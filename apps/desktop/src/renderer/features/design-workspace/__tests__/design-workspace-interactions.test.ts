@@ -261,6 +261,10 @@ describe("design workspace interaction wiring", () => {
       "activeElement.closest(DESIGN_SURFACE_SELECTOR)",
     );
     expect(source).toContain("keyboardCopyRef.current()");
+    // Cut deletes only once its source is captured for the paste.
+    expect(source).toContain("void keyboardCutRef.current().then(");
+    expect(source).toContain("clipboardRef.current = { ...clip, cut: { source: document.source, sourceVersion: document.sourceVersion } };");
+    expect(source).toContain("cutSource: clip.cut?.source");
     expect(source).toContain("navigator.clipboard.writeText");
     expect(source).not.toContain('document.execCommand("copy")');
     expect(source).toContain('window.addEventListener("paste", paste)');

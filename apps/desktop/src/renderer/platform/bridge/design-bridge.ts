@@ -1,5 +1,5 @@
 
-import { DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, type DesignComponentCopy, type DesignRelocation, type DesignMovementGuard } from "@zeros/protocol/design-relocation";
+import { DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_CUT_PASTE_CAPABILITY, DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, type DesignComponentCopy, type DesignRelocation, type DesignMovementGuard } from "@zeros/protocol/design-relocation";
 import {
   designFoundationManifestSchema,
   designTransactionSchema,
@@ -1274,12 +1274,17 @@ export async function bridgeDesignMoveFrames(
   return normalizeDesignWorkspaceSnapshotPages(result.snapshot);
 }
 
+/** Cut removes its source only where the engine can paste it back. */
+export function designCutPasteSupported(bridge: RuntimeClient, workspaceId: string): boolean {
+  return !isCloudWorkspace(workspaceId) && bridge.supportsEngineCapability?.(DESIGN_CUT_PASTE_CAPABILITY, workspaceId) === true;
+}
+
 export async function bridgeDesignDuplicateFrame(
   bridge: RuntimeClient,
   workspaceId: string,
   frame: string,
   pageId?: string,
-  placement?: { sourceVersion?: string; geometry?: DesignFrameGeometryWire; componentCopy?: DesignComponentCopy },
+  placement?: { sourceVersion?: string; geometry?: DesignFrameGeometryWire; componentCopy?: DesignComponentCopy; cutSource?: string },
 ): Promise<{
   frame: DesignFrameSummaryWire;
   snapshot: DesignWorkspaceSnapshotWire;
@@ -1288,6 +1293,8 @@ export async function bridgeDesignDuplicateFrame(
     throw new Error("Update the Local engine to duplicate this component as a linked instance.");
   if (placement?.geometry && (isCloudWorkspace(workspaceId) || !bridge.supportsEngineCapability?.(DESIGN_COPY_PLACEMENT_CAPABILITY, workspaceId)))
     throw new Error("Update the Local engine to copy frames at the pointer.");
+  if (placement?.cutSource !== undefined && !designCutPasteSupported(bridge, workspaceId))
+    throw new Error("Update the Local engine to paste a cut frame.");
   const result = (await workspaceOp(bridge, "design.frame.duplicate", {
     workspaceId,
     frame,
@@ -1358,6 +1365,8 @@ export interface DesignNodeTransferInput {
   sourceVersion: string;
   nodeId: string;
   duplicateNodeId?: string;
+  /** The source frame as a cut captured it, before the cut removed the layer. */
+  cutSource?: string;
   componentCopy?: DesignComponentCopy;
   destinationFrame?: string;
   destinationSourceVersion?: string;
@@ -1391,6 +1400,8 @@ export async function bridgeDesignTransferNode(
     throw new Error("Update the Local engine to duplicate this component as a linked instance.");
   if (input.duplicateNodeId !== undefined && (isCloudWorkspace(workspaceId) || !bridge.supportsEngineCapability?.(DESIGN_COPY_PLACEMENT_CAPABILITY, workspaceId)))
     throw new Error("Update the Local engine to copy layers between frames.");
+  if (input.cutSource !== undefined && !designCutPasteSupported(bridge, workspaceId))
+    throw new Error("Update the Local engine to paste a cut layer.");
   const value = (await workspaceOp(bridge, "design.node.transfer", {
     workspaceId,
     ...input,
