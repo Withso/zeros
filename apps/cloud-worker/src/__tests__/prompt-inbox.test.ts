@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SessionUpdate } from "@zeros/protocol/agent-events";
 import { CloudWorker } from "../worker";
-import type { Agents } from "../agents";
+import { Agents } from "../agents";
 import type { CheckoutRefresh } from "../workspace/checkout";
 import { SessionStore, type SessionData } from "../sessions/session-store";
 import { TurnService } from "../workspace/turns";
@@ -599,9 +599,12 @@ it("keeps steering into the running turn after a mode switch managed policy refu
 it("steers a follow-up that arrived while a refused mode switch was still pending", async () => {
   const relay = new PullRelay(), first = delivery(), driver = new FakeDriver(), held = defer();
   Object.assign(first.payload, { permissionMode: "bypass" }); relay.enqueue({ prompts: [first], stops: [] });
+  const resumes = vi.spyOn(Agents.prototype, "resumeOutbox");
+  let pending = false, resumesWhenPending = 0;
   const apply = driver.setMode.bind(driver);
   vi.spyOn(driver, "setMode").mockImplementation(async mode => {
     if (mode !== "read-only") return apply(mode);
+    pending = true; resumesWhenPending = resumes.mock.calls.length;
     await held.promise;
     throw new WorkspaceError("invalid-params", "Your organization's Codex policy does not allow the \"read-only\" permission mode.");
   });
@@ -611,16 +614,19 @@ it("steers a follow-up that arrived while a refused mode switch was still pendin
   await relay.receive({ t: "open", clientId: CLIENT_A });
   const mode = browserFrame("AGENT_SET_MODE", { agentId: "codex", chatId: "chat", executionId, sessionId: executionId, modeId: "read-only" });
   const switching = relay.request(CLIENT_A, mode);
+  await until(() => pending).toBe(true);
   const second = delivery(randomUUID(), "chat", "0", "2");
   Object.assign(second.payload, { mode: "steer", permissionMode: "bypass" });
   relay.enqueue({ prompts: [second], stops: [] });
-  // The follow-up is admitted while the switch still holds the mode cleared.
-  await until(async () => ((await persisted(f.directory))[0].inbox ?? []).some((item: { userMessageId?: string; receipt?: { userMessageId?: string } }) =>
-    JSON.stringify(item).includes(second.receipt.userMessageId))).toBe(true);
-  await new Promise(resolve => setTimeout(resolve, 50));
+  // Signals, not sleeps: the follow-up is saved and its own resumeOutbox ran
+  // while setMode was still held, so it could not steer then.
+  await until(async () => JSON.stringify((await persisted(f.directory))[0].inbox ?? []).includes(second.receipt.userMessageId)).toBe(true);
+  await until(() => resumes.mock.calls.length > resumesWhenPending).toBe(true);
   expect(driver.steers).toHaveLength(0);
+  const resumesBeforeRefusal = resumes.mock.calls.length;
   held.resolve();
   await switching;
+  expect(resumes.mock.calls.length).toBeGreaterThan(resumesBeforeRefusal);
   await until(() => driver.steers.length).toBe(1);
   expect(driver.prompts).toHaveLength(1);
   driver.complete();
