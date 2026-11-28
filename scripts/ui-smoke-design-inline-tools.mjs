@@ -2548,4 +2548,38 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
       ],
     ],
   );
+
+  await run(40, "corner radius handles drag every corner, or one with Option, and Escape cancels", [
+    [
+      "four corners",
+      async () => {
+        await css({ "border-radius": "8px" });
+        await camera(1);
+        const handles = frame.locator("[data-design-radius-handle]");
+        await verify(() => handles.count(), (count) => count === 4, "A handle sits at each corner");
+        const drag = async (corner, dx, dy, finish = "up") => {
+          const start = center(await box(frame.locator(`[data-design-radius-handle="${corner}"]`)));
+          await page.mouse.move(start.x, start.y);
+          await page.mouse.down();
+          await page.mouse.move(start.x + dx, start.y + dy, { steps: 8 });
+          if (finish === "escape") await page.keyboard.press("Escape");
+          await page.mouse.up();
+          await painted();
+        };
+        await drag("bottom-right", -20, -20);
+        for (const corner of ["top-left", "top-right", "bottom-right", "bottom-left"])
+          await pixels(`border-${corner}-radius`, 28);
+        await page.keyboard.down("Alt");
+        await drag("top-right", -10, 10);
+        await page.keyboard.up("Alt");
+        await pixels("border-top-right-radius", 38);
+        await pixels("border-top-left-radius", 28);
+        await pixels("border-bottom-left-radius", 28);
+        await drag("top-left", 10, 10, "escape");
+        await painted();
+        await pixels("border-top-left-radius", 28);
+        await pixels("border-top-right-radius", 38);
+      },
+    ],
+  ]);
 }

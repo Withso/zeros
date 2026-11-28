@@ -25,6 +25,24 @@
   z-index: var(--z-panel);
 }
 
+.zd-design-radius-handle[data-design-radius-handle$="right"] {
+  left: auto;
+  right: calc(12px * var(--design-canvas-inverse-zoom));
+  transform-origin: top right;
+  cursor: nesw-resize;
+}
+
+.zd-design-radius-handle[data-design-radius-handle^="bottom"] {
+  top: auto;
+  bottom: calc(12px * var(--design-canvas-inverse-zoom));
+  transform-origin: bottom left;
+}
+
+.zd-design-radius-handle[data-design-radius-handle="bottom-right"] {
+  transform-origin: bottom right;
+  cursor: nwse-resize;
+}
+
 .zd-design-radius-handle[data-value]::after {
   content: attr(data-value);
   position: absolute;

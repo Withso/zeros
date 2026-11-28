@@ -211,7 +211,11 @@ import {
   type DesignGapProperty,
   type DesignSizeBadgeMode,
   designRadiusBase,
+  designRadiusCornerDelta,
+  designRadiusDragStyles,
   designRadiusDragValue,
+  DESIGN_RADIUS_CORNERS,
+  type DesignRadiusCorner,
   designRadiusHandleFits,
 } from "./design-layout-tools";
 import {
@@ -4952,45 +4956,58 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const overlay = designSelectionOverlayFrame(box);
     if (!workspaceId || activeTool !== "select" || !designRadiusHandleFits(overlay.width, overlay.height, view.zoom) ||
       designRuntimeLayerLabel(details) === "Text" || designCanvasStyleToolsBlocked(frame, [details.oid])) return null;
-    const base = designRadiusBase(details.styles.borderTopLeftRadius, box.width, box.height);
-    const commit = (value: number) => commitInlineSpacing(frame, details, { "border-radius": `${value}px` });
-    return <span role="slider" tabIndex={0} aria-label="Corner radius" aria-valuenow={base} aria-valuemin={0}
-      aria-valuemax={Math.max(base, Math.floor(Math.min(box.width, box.height) / 2))}
-      data-design-controls="" data-design-radius-handle="" className="zd-design-radius-handle"
-      onKeyDown={event => {
-        if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
-        event.preventDefault(); event.stopPropagation();
-        const step = (event.shiftKey ? 10 : 1) * (["ArrowLeft", "ArrowDown"].includes(event.key) ? -1 : 1);
-        void commit(designRadiusDragValue(base, { x: step, y: step }, box.width, box.height));
-      }}
-      onPointerDown={event => {
-        if (!event.isPrimary || event.button !== 0 || spacePressedRef.current) return;
-        event.preventDefault(); event.stopPropagation();
-        gestureCancelRef.current?.();
-        const target = event.currentTarget, sx = event.clientX, sy = event.clientY;
-        const args = { workspaceId, frame: frame.file, sourceVersion: frame.sourceVersion, nodeId: details.oid };
-        const loop = createDesignGestureLoop({ request: styles => previewDesignNodeStylesTransient({ ...args, styles }) });
-        let latest = base;
-        const clean = () => { delete target.dataset.value; gestureCancelRef.current = null; };
-        gestureCancelRef.current = beginDesignPointerGesture({ target, pointerId: event.pointerId, cursor: "nwse-resize",
-          onMove: e => {
-            const z = liveDesignZoom();
-            const delta = designSelectionLocalDelta({ x: (e.clientX - sx) / z, y: (e.clientY - sy) / z }, box);
-            const value = designRadiusDragValue(base, delta, box.width, box.height);
-            if (latest === value) return;
-            releaseDesignNodeStateOn(workspaceId, frame.file, details.oid);
-            latest = value;
-            target.dataset.value = `Radius ${value}`;
-            const styles = { "border-radius": `${value}px` };
-            publishDesignGestureLivePreview(workspaceId, frame.file, details.oid, styles);
-            loop.author(styles);
-          },
-          onFinish: () => { loop.finish(); clean(); if (latest !== base) void commit(latest);
-            else { clearDesignLivePreview(workspaceId, frame.file, details.oid); void clearDesignNodeStylePreviewTransient(args).catch(() => {}); } },
-          onCancel: () => { loop.stop(); clean(); clearDesignLivePreview(workspaceId, frame.file, details.oid);
-            void clearDesignNodeStylePreviewTransient(args).catch(() => {}); },
-        });
-      }} />;
+    const computed: Record<DesignRadiusCorner, string | undefined> = {
+      "top-left": details.styles.borderTopLeftRadius, "top-right": details.styles.borderTopRightRadius,
+      "bottom-right": details.styles.borderBottomRightRadius, "bottom-left": details.styles.borderBottomLeftRadius,
+    };
+    const bases = Object.fromEntries(DESIGN_RADIUS_CORNERS.map(corner =>
+      [corner, designRadiusBase(computed[corner], box.width, box.height)])) as Record<DesignRadiusCorner, number>;
+    const max = Math.floor(Math.min(box.width, box.height) / 2);
+    // As in Figma: a corner's handle sets every corner, Option-drag only its own.
+    return DESIGN_RADIUS_CORNERS.map(corner => {
+      const base = bases[corner];
+      const styles = (value: number, single: boolean) => designRadiusDragStyles(corner, value, single, bases);
+      const commit = (value: number, single: boolean) => commitInlineSpacing(frame, details, styles(value, single).commit);
+      const cursor = corner === "top-left" || corner === "bottom-right" ? "nwse-resize" : "nesw-resize";
+      return <span key={corner} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
+        corner === "top-right" ? "Top right" : corner === "bottom-right" ? "Bottom right" : "Bottom left"} corner radius`}
+        aria-valuenow={base} aria-valuemin={0} aria-valuemax={Math.max(base, max)}
+        data-design-controls="" data-design-radius-handle={corner} className="zd-design-radius-handle"
+        onKeyDown={event => {
+          if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(event.key)) return;
+          event.preventDefault(); event.stopPropagation();
+          const step = (event.shiftKey ? 10 : 1) * (["ArrowLeft", "ArrowDown"].includes(event.key) ? -1 : 1);
+          void commit(designRadiusDragValue(base, { x: step, y: step }, box.width, box.height), event.altKey);
+        }}
+        onPointerDown={event => {
+          if (!event.isPrimary || event.button !== 0 || spacePressedRef.current) return;
+          event.preventDefault(); event.stopPropagation();
+          gestureCancelRef.current?.();
+          const target = event.currentTarget, sx = event.clientX, sy = event.clientY;
+          const args = { workspaceId, frame: frame.file, sourceVersion: frame.sourceVersion, nodeId: details.oid };
+          const loop = createDesignGestureLoop({ request: styles => previewDesignNodeStylesTransient({ ...args, styles }) });
+          let latest = base, single = event.altKey, moved = false;
+          const clean = () => { delete target.dataset.value; gestureCancelRef.current = null; };
+          gestureCancelRef.current = beginDesignPointerGesture({ target, pointerId: event.pointerId, cursor,
+            onMove: e => {
+              const z = liveDesignZoom();
+              const delta = designSelectionLocalDelta({ x: (e.clientX - sx) / z, y: (e.clientY - sy) / z }, box);
+              const value = designRadiusDragValue(base, designRadiusCornerDelta(corner, delta), box.width, box.height);
+              if (latest === value && single === e.altKey) return;
+              releaseDesignNodeStateOn(workspaceId, frame.file, details.oid);
+              latest = value; single = e.altKey; moved = true;
+              target.dataset.value = `Radius ${value}`;
+              const { preview } = styles(value, single);
+              publishDesignGestureLivePreview(workspaceId, frame.file, details.oid, preview);
+              loop.author(preview);
+            },
+            onFinish: () => { loop.finish(); clean(); if (moved && latest !== base) void commit(latest, single);
+              else { clearDesignLivePreview(workspaceId, frame.file, details.oid); void clearDesignNodeStylePreviewTransient(args).catch(() => {}); } },
+            onCancel: () => { loop.stop(); clean(); clearDesignLivePreview(workspaceId, frame.file, details.oid);
+              void clearDesignNodeStylePreviewTransient(args).catch(() => {}); },
+          });
+        }} />;
+    });
   };
 
   const startNodeGroupMove = useCallback(

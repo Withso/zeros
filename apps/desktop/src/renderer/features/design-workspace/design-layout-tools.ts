@@ -57,6 +57,23 @@ export function designRadiusDragValue(base: number, delta: { x: number; y: numbe
   return Math.max(0, Math.min(Math.floor(Math.min(width, height) / 2), Math.round(base + (delta.x + delta.y) / 2)));
 }
 
+export const DESIGN_RADIUS_CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"] as const;
+export type DesignRadiusCorner = (typeof DESIGN_RADIUS_CORNERS)[number];
+
+/** Motion toward the box's centre from a corner, which grows its radius. */
+export function designRadiusCornerDelta(corner: DesignRadiusCorner, delta: { x: number; y: number }) {
+  return { x: corner.endsWith("left") ? delta.x : -delta.x, y: corner.startsWith("top") ? delta.y : -delta.y };
+}
+
+/** A radius drag sets every corner, or with Option only its own. The preview
+ * names all four corners, so switching Option mid-drag leaves none stale. */
+export function designRadiusDragStyles(corner: DesignRadiusCorner, value: number, single: boolean,
+  bases: Record<DesignRadiusCorner, number>) {
+  const preview = Object.fromEntries(DESIGN_RADIUS_CORNERS.map(candidate => [`border-${candidate}-radius`,
+    `${!single || candidate === corner ? value : bases[candidate]}px`])) as Record<string, string>;
+  return { commit: single ? { [`border-${corner}-radius`]: `${value}px` } : { "border-radius": `${value}px` }, preview };
+}
+
 /** A computed length in pixels, or null for anything that is not one (`auto`,
  * `normal`, a percentage the browser kept, an unresolved expression). */
 export function designLayoutPixels(value: string | undefined): number | null {
