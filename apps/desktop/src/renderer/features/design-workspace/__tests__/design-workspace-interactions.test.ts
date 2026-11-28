@@ -719,14 +719,18 @@ describe("design workspace interaction wiring", () => {
     expect(semanticTokensSource).toContain("--design-selection-handle-fill:");
     const radiusHandle = /\.zd-design-radius-handle \{([^}]*)\}/.exec(uiSource)?.[1] ?? "";
     // Each dot's hover cursor runs along its corner's diagonal, as its drag does.
-    for (const [corner, cursor] of [["top-right", "nesw"], ["bottom-left", "nesw"], ["bottom-right", ""]]) {
+    for (const [corner, cursor] of [["top-left", ""], ["top-right", "nesw"], ["bottom-left", "nesw"], ["bottom-right", ""]]) {
       const cornerCursor = [...uiSource.matchAll(/\.zd-design-radius-handle\[data-design-radius-handle([$^]?)="([a-z-]+)"\] \{([^}]*)\}/g)]
         .filter(([, op, value]) => (op === "$" ? corner.endsWith(value!) : op === "^" ? corner.startsWith(value!) : corner === value))
         .map(([, , , body]) => /cursor: ([^;]+);/.exec(body!)?.[1])
         .filter(Boolean)
-        .at(-1);
+        .at(-1) ?? /cursor: ([^;]+);/.exec(radiusHandle)?.[1];
       expect(cornerCursor).toBe(`var(--design-radius${cursor ? `-${cursor}` : ""}-cursor, ${cursor || "nwse"}-resize)`);
     }
+    expect(source).toContain("const DESIGN_RADIUS_CURSOR = designResizeCursor(45);");
+    expect(source).toContain("const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);");
+    expect(source).toContain('"--design-radius-cursor": DESIGN_RADIUS_CURSOR');
+    expect(source).toContain('"--design-radius-nesw-cursor": DESIGN_RADIUS_NESW_CURSOR');
     expect(radiusHandle).toContain("background: var(--design-selection-handle-fill)");
     expect(radiusHandle).not.toContain("var(--bg1)");
     const componentSelection = /\[data-design-frame-component\]\[data-design-frame-root-selected\] \{([^}]*)\}/
