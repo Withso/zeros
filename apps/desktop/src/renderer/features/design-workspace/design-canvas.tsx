@@ -6548,13 +6548,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       // could not come back, so nothing is deleted.
       const written = await navigator.clipboard.writeText(`Zeros Design selection: ${clip.token}`).then(() => true, () => false);
       if (!written) { toast.error("Couldn't cut the selection", { description: "The clipboard is unavailable." }); return false; }
+      // The system clipboard now names this token: keep its payload even
+      // when the cut stops here, so paste still has what was captured.
+      clipboardRef.current = { ...clip, cut: { source: document.source, sourceVersion: document.sourceVersion } };
       // A save that landed meanwhile would be deleted without being captured.
       const current = designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data?.frames.find(item => item.file === clip.frame.file);
       if (current?.sourceVersion !== document.sourceVersion || !designSelectionUnchangedSince(workspaceId, view)) {
         toast.error("Couldn't cut the selection", { description: "It changed while it was being cut. Try again." });
         return false;
       }
-      clipboardRef.current = { ...clip, cut: { source: document.source, sourceVersion: document.sourceVersion } };
       return true;
     };
     const paste = (event: ClipboardEvent) => {
