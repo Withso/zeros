@@ -156,6 +156,9 @@ export function DesignFillEditor({
       ) : null}
     </span>
   );
+  const label = fillType === "solid" ? null : fillType === "gradient"
+    ? `${GRADIENT_TYPES.find((type) => type.value === gradient?.type)?.label ?? "Custom"} gradient`
+    : "Image";
   const popover = (
     <DesignFillPopover
       color={color}
@@ -170,7 +173,14 @@ export function DesignFillEditor({
       onPreview={onPreview}
       onCancelPreview={onCancelPreview}
       onCommit={onCommit}
-      trigger={swatch}
+      // As in Figma, a gradient or image fill's name opens its editor too.
+      trigger={label ? (
+        <>
+          {swatch}
+          <span className="text-fg1 min-w-0 flex-1 truncate pl-1.5 text-left">{label}</span>
+        </>
+      ) : swatch}
+      triggerWide={label !== null}
     />
   );
 
@@ -208,16 +218,7 @@ export function DesignFillEditor({
             onCommit({ "background-color": next, "background-image": "none" })
           }
         />
-      ) : (
-        <span className="text-fg1 min-w-0 flex-1 truncate pl-1.5">
-          {fillType === "gradient"
-            ? `${
-                GRADIENT_TYPES.find((type) => type.value === gradient?.type)
-                  ?.label ?? "Custom"
-              } gradient`
-            : "Image"}
-        </span>
-      )}
+      ) : null}
     </div>
     </DesignColorPreviewScope>
   );
@@ -227,6 +228,7 @@ interface DesignFillPopoverProps extends DesignFillEditorProps {
   resolvedGradient: DesignGradientValue | null;
   resolvedImage: string;
   trigger: React.ReactNode;
+  triggerWide?: boolean;
 }
 
 function DesignFillPopover({
@@ -240,6 +242,7 @@ function DesignFillPopover({
   resolvedImage,
   tokenName,
   trigger,
+  triggerWide = false,
   onPreview,
   onCancelPreview,
   onCommit,
@@ -417,7 +420,10 @@ function DesignFillPopover({
           type="button"
           disabled={disabled}
           aria-label="Edit fill"
-          className="focus-visible:ring-accent flex size-5 shrink-0 items-center justify-center rounded-sm focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50"
+          className={cn(
+            "focus-visible:ring-accent flex items-center rounded-sm focus-visible:ring-1 focus-visible:outline-none disabled:opacity-50",
+            triggerWide ? "h-5 min-w-0 flex-1" : "size-5 shrink-0 justify-center",
+          )}
         >
           {trigger}
         </button>
