@@ -818,7 +818,10 @@ function frameSelection(frame: DesignCanvasFrameWire) {
  * left out instead, as it is only a hint. */
 const persistableKeyStyle = (property: string, value: string) =>
   /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(property) && value.length <= 512 &&
-  ![...value].some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127);
+  ![...value].some((character) => {
+    const code = character.charCodeAt(0);
+    return code === 127 || (code < 32 && code !== 9 && code !== 10 && code !== 13);
+  });
 
 export function designPersistedKeyStyles(styles: Record<string, string>) {
   const projected: Record<string, string> = {};
