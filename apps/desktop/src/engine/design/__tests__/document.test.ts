@@ -122,6 +122,20 @@ describe("design document", () => {
     await expect(duplicateDesignFrame(root, original.file, { geometry, sourceVersion: "0".repeat(24) })).rejects.toThrow(/changed/i);
   });
 
+  it("pastes a cut frame from its captured source at the requested geometry", async () => {
+    const original = await createDesignFrame(root, { title: "Original" });
+    const restore = await captureDesignFrameRestorePoint(root, original.file);
+    const sourceVersion = (await readDesignFrameRenderIdentity(root, original.file)).sourceVersion;
+    await deleteDesignFrame(root, original.file);
+    const geometry = { x: 40, y: 60, w: original.width, h: original.height, z: 0 };
+    await expect(duplicateDesignFrame(root, original.file, { geometry, sourceVersion })).rejects.toThrow();
+    await expect(duplicateDesignFrame(root, original.file, { geometry, sourceVersion: "0".repeat(24), cutSource: restore.source }))
+      .rejects.toThrow(/changed/i);
+    const pasted = await duplicateDesignFrame(root, original.file, { geometry, sourceVersion, cutSource: restore.source });
+    expect(pasted).toMatchObject({ title: "Original", x: 40, y: 60 });
+    expect(await listDesignFrames(root)).toHaveLength(1);
+  });
+
   it("detaches and reattaches a child atomically with exact structural undo", async () => {
     const frame = await createDesignFrame(root);
     const before = await readDesignFrame(root, frame.file);

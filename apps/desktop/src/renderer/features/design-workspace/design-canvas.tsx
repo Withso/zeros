@@ -57,6 +57,7 @@ import { retainDesignResource } from "./state/design-resource-counters";
 import { designFrameRuntime, waitForDesignFrameRuntime, type DesignFrameRuntimeConnection } from "../../platform/bridge/design-frame-runtime";
 import { applyDesignNodeAction, captureDesignPendingDeletion, type DesignPendingDeletion } from "./state/design-node-actions";
 import {
+  designFrame,
   type DesignCanvasFrameWire,
   type DesignFrameGeometryWire,
 } from "../../platform/git";
@@ -271,6 +272,7 @@ import { useDesignFrameResidency } from "./state/use-design-frame-residency";
 import { designFramePreparationProblem, designFrameViews, designFramesAtPresentedGeometry, designPresentedFrame, isPreparedDesignFrame, type DesignFrameView } from "./state/design-frame-view";
 import { DesignPassiveSelectionPublisher } from "./state/design-passive-selection";
 import { getActiveBridge, onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
+import { designCutPasteSupported } from "../../platform/bridge/design-bridge";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useDesignHistoryGeometryPreview, useDesignHistorySelection } from "./state/design-history-presentation";
 import { useDesignFramePreparation } from "./state/use-design-frame-preparation";
@@ -6443,8 +6445,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     directoryRevision: number | undefined;
     appearance: Promise<DesignRuntimeNodeDetails | null>;
     component: ReturnType<typeof captureDesignFrameComponentCopy>;
+    /** A cut's source as it was before the cut removed the selection. */
+    cut?: { source: string; sourceVersion: string };
   } | null>(null);
   const keyboardCopyRef = useRef<() => boolean>(() => false);
+  /** Resolves true once the cut is on the clipboard and its selection may go. */
+  const keyboardCutRef = useRef<() => Promise<boolean>>(async () => false);
   /** Whether focus was last owned inside this visible surface, and whether a
    * panel control gained that focus by pointer rather than keyboard. */
   const designFocusOwnerRef = useRef(false);
@@ -6520,6 +6526,28 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       void navigator.clipboard.writeText(`Zeros Design selection: ${clip.token}`).catch(() => {});
       return true;
     };
+    keyboardCutRef.current = async () => {
+      const view = designWorkspaceView(workspaceId);
+      const clip = captureCopy();
+      if (!clip) return false;
+      const bridge = getActiveBridge();
+      if (!bridge || !designCutPasteSupported(bridge, workspaceId)) {
+        toast.error("Update the Local engine to cut and paste."); return false;
+      }
+      if (clip.component?.componentCopy) { toast.info("Copy a component instead of cutting it."); return false; }
+      // Paste reads the layer from this source once the cut has removed it,
+      // so nothing is deleted until the exact source shown is captured.
+      const [document, appearance] = await Promise.all([
+        designFrame(workspaceId, clip.frame.file, 0).catch(() => null), clip.appearance]);
+      if (!document || document.sourceVersion !== clip.frame.sourceVersion || (clip.nodeId && !appearance)) {
+        toast.error("Couldn't cut the selection", { description: "It changed while it was being cut. Try again." });
+        return false;
+      }
+      if (!designSelectionUnchangedSince(workspaceId, view)) return false;
+      clipboardRef.current = { ...clip, cut: { source: document.source, sourceVersion: document.sourceVersion } };
+      void navigator.clipboard.writeText(`Zeros Design selection: ${clip.token}`).catch(() => {});
+      return true;
+    };
     const paste = (event: ClipboardEvent) => {
       const clip = clipboardRef.current;
       if (!clip || !owns(event)) return;
@@ -6532,9 +6560,23 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       const destinationView = designWorkspaceView(workspaceId);
       const frames = designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data);
       const source = frames.find(item => item.file === clip.frame.file);
-      if (source?.sourceVersion !== clip.frame.sourceVersion) { toast.error("The copied source changed. Copy it again."); return; }
+      const cut = clip.cut;
+      if (!cut && source?.sourceVersion !== clip.frame.sourceVersion) { toast.error("The copied source changed. Copy it again."); return; }
       const destination = frames.find(item => item.file === destinationView.selectedFrame);
-      if (!clip.nodeId && (!destination || (!destinationView.frameSelected && !destinationView.selectedNodeId) ||
+      if (!clip.nodeId && cut) {
+        // A cut frame comes back where it was, from the source the cut kept.
+        const { x, y, width: w, height: h, z } = clip.frame;
+        const save = duplicateDesignFrameCached(workspaceId, clip.frame.file, owner.pageId,
+          { sourceVersion: cut.sourceVersion, geometry: { x, y, w, h, z }, cutSource: cut.source });
+        savedEditingSession?.retain(save);
+        void save.then(result => {
+          const pasted = result.snapshot.frames.find(candidate => candidate.file === result.frame.file);
+          if (pasted && isCurrentDesignPageOwner(owner))
+            void selectDesignFrame(workspaceId, pasted, { selected: true, reveal: true, owner }).catch(() => {});
+        }, error => { if (isCurrentDesignPageOwner(owner)) toast.error("Couldn't paste the frame", { description: errorMessage(error) }); });
+        return;
+      }
+      if (!clip.nodeId && source && (!destination || (!destinationView.frameSelected && !destinationView.selectedNodeId) ||
         (destination.file === source.file && !destinationView.selectedNodeId))) {
         void duplicateSelectedFrame("copy", { frame: source, owner, anyPage: true }); return;
       }
@@ -6550,16 +6592,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         const selected = destinationView.selectedNodeId;
         const target = selected ? await runtime.getNodeDetails(selected) : (await runtime.getSnapshot()).frame;
         if (!current() || !designSelectionUnchangedSince(workspaceId, destinationView)) return;
-        const same = source.file === destination.file && selected === clip.nodeId;
+        const same = clip.frame.file === destination.file && selected === clip.nodeId;
         const parentId = target && (same || !(canInsertDesignFrame(target) || target.tag === "body") ? target.layout?.parentId : target.oid);
         if (!parentId) throw new Error("Select a container to paste into.");
         const pasted = await transferDesignLayerOnCanvas({ workspaceId, folder, frame: clip.frame, frames, details: appearance,
-          duplicateNodeId: `copy-${crypto.randomUUID()}`, componentCopy: clip.component?.componentCopy,
+          duplicateNodeId: `copy-${crypto.randomUUID()}`, componentCopy: clip.component?.componentCopy, cutSource: clip.cut?.source,
           statePreview: clip.component?.statePreview, destination, pasteParentId: parentId, origin: destination,
           detach: false, requireRelocation: true, isCurrent: current,
           presented: async next => { await waitForDesignFrameRuntime(workspaceId, next.file, 2_000, { sourceVersion: next.sourceVersion }); } });
         if (!pasted && current()) throw new Error("The paste destination changed.");
-        const advanced = designClipboardFollowedFrame({ frame: clip.frame.file, nodeId: clip.nodeId }, destination.file, pasted,
+        const advanced = designClipboardFollowedFrame({ frame: clip.frame.file, nodeId: clip.nodeId, cut: !!clip.cut }, destination.file, pasted,
           designFrameViews(designWorkspaceSnapshotCache.peekSnapshot(workspaceId).data));
         if (advanced && isPreparedDesignFrame(advanced) && clipboardRef.current === clip) {
           const nodeId = clip.nodeId!;
@@ -6574,7 +6616,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     };
     window.addEventListener("copy", copy);
     window.addEventListener("paste", paste);
-    return () => { keyboardCopyRef.current = () => false; window.removeEventListener("copy", copy); window.removeEventListener("paste", paste); };
+    return () => { keyboardCopyRef.current = () => false; keyboardCutRef.current = async () => false; window.removeEventListener("copy", copy); window.removeEventListener("paste", paste); };
   }, [active, workspaceId, folder, duplicateSelectedFrame, savedEditingSession]);
 
   // Canvas shortcuts are focus-scoped and attach only while the visible design
@@ -6760,7 +6802,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           return;
         }
         event.preventDefault();
-        if (selectionShortcut === "delete") {
+        if (selectionShortcut === "cut") {
+          void keyboardCutRef.current().then(cut => {
+            if (!cut) return;
+            if (selectedNodeIsTarget) void deleteSelectedNode();
+            else if (shortcutFrame) void onDeleteFrame(shortcutFrame);
+          });
+        } else if (selectionShortcut === "delete") {
           if (selectedNodeIsTarget) void deleteSelectedNode();
           else if (shortcutFrame) void deleteSelectedFrame(shortcutFrame);
         } else {

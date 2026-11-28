@@ -578,20 +578,27 @@ function designComponentHost(source: string, component: string, variant: string 
 export async function duplicateDesignFrame(
   workspacePath: string,
   frame: string,
-  input: { pageId?: string; geometry?: DesignFrameGeometry; sourceVersion?: string; componentCopy?: DesignComponentCopy } = {},
+  input: {
+    pageId?: string; geometry?: DesignFrameGeometry; sourceVersion?: string; componentCopy?: DesignComponentCopy;
+    /** The frame's source as a cut captured it; the cut may have deleted it. */
+    cutSource?: string;
+  } = {},
 ): Promise<DesignFrameSummary> {
   const originalFile = assertFrameFile(frame);
+  const cut = input.cutSource;
+  if (cut !== undefined && (input.componentCopy || typeof cut !== "string" || utf8Bytes(cut) > MAX_DESIGN_TEXT_BYTES))
+    throw new Error("A cut frame can only be pasted as a plain frame.");
   return withDocumentWrite(workspacePath, async () => {
     await initializeDesignDocumentUnlocked(workspacePath);
-    await designFrameTarget(workspacePath, originalFile);
+    if (cut === undefined) await designFrameTarget(workspacePath, originalFile);
     const canvas = await readCanvas(workspacePath);
     const page = designPageForWrite(canvas, input.pageId);
     assertDesignPageHasRoom(page.title, designPageFrameFiles(canvas, page).length);
-    const original = await readBoundedDesignFrameSource(
+    const original = cut ?? await readBoundedDesignFrameSource(
       workspacePath,
       originalFile,
     );
-    if (input.geometry || input.componentCopy) {
+    if (input.geometry || input.componentCopy || cut !== undefined) {
       if (!input.sourceVersion || (await readDesignFrameRenderIdentityFromSource(workspacePath, originalFile, original)).sourceVersion !== input.sourceVersion)
         throw new Error("The source frame changed before the copy.");
     }
@@ -600,9 +607,10 @@ export async function duplicateDesignFrame(
       originalFile,
       canvas,
     );
-    const title = `${originalMeta.title} copy`.slice(0, 120);
+    // A cut frame comes back as itself, not as a copy of itself.
+    const title = cut === undefined ? `${originalMeta.title} copy`.slice(0, 120) : originalMeta.title;
     const directory = designDirectory(workspacePath);
-    const base = `${designTitleSlug(originalMeta.title, { maxLength: 72, fallback: "frame" })}-copy`;
+    const base = `${designTitleSlug(originalMeta.title, { maxLength: 72, fallback: "frame" })}${cut === undefined ? "-copy" : ""}`;
     const folder = page.folder;
     let file = folder ? `${folder}/${base}.html` : `${base}.html`;
     for (let suffix = 2; existsSync(path.join(directory, file)); suffix += 1) {
@@ -1010,6 +1018,9 @@ export async function transferDesignNode(
   input: DesignFrameMutationInput & {
     /** Copy into the destination; preserve the exact original source bytes. */
     duplicateNodeId?: string;
+    /** The source frame as a cut captured it, before the cut removed the
+     * layer; it must still be the version named by `sourceVersion`. */
+    cutSource?: string;
     pageId?: string;
     componentCopy?: DesignComponentCopy;
     destinationFrame?: string;
@@ -1033,6 +1044,9 @@ export async function transferDesignNode(
     input = { ...input, duplicateNodeId: designNodeIdSchema.parse(input.duplicateNodeId) };
     if (input.duplicateNodeId === input.nodeId) throw new Error("A copy needs a fresh identity.");
   }
+  if (input.cutSource !== undefined && (input.duplicateNodeId === undefined || input.componentCopy ||
+    typeof input.cutSource !== "string" || utf8Bytes(input.cutSource) > MAX_DESIGN_TEXT_BYTES))
+    throw new Error("A cut layer can only be pasted as a plain copy.");
   return withDocumentWrite(workspacePath, async () => {
     await initializeDesignDocumentUnlocked(workspacePath);
     const { restorePoint: from } = await designFrameRestorePointUnlocked(
@@ -1042,7 +1056,7 @@ export async function transferDesignNode(
     if (
       input.movementGuard &&
       (input.movementGuard.sourceVersion !== input.sourceVersion ||
-        (input.movementGuard.geometry &&
+        (input.movementGuard.geometry && input.cutSource === undefined &&
           !isDeepStrictEqual(input.movementGuard.geometry, from.geometry)))
     )
       throw new Error(
@@ -1058,16 +1072,18 @@ export async function transferDesignNode(
       throw new Error("A layer move can only make its new parent positioned.");
     if (input.frameBackground !== undefined)
       validateDesignCssValue("background-color", input.frameBackground);
+    // A cut has already removed the layer: its copy comes from the source
+    // the cut captured, which must still be the version the paste names.
     const identity = await readDesignFrameRenderIdentityFromSource(
       workspacePath,
       from.file,
-      from.source,
+      input.cutSource ?? from.source,
     );
     if (identity.sourceVersion !== input.sourceVersion)
       throw new Error("The source frame changed before the layer move.");
     if (input.destinationFrame === from.file && !relocationStyles)
       throw new Error("Use a node move for layers in the same frame.");
-    const fromSource = healDesignOids(from.source).html;
+    const fromSource = healDesignOids(input.cutSource ?? from.source).html;
     const sourceDocument = parse(fromSource, { sourceCodeLocationInfo: true });
     const bodyElement = elementRecords(sourceDocument).find(
       ({ element }) => element.tagName === "body",
@@ -1105,6 +1121,8 @@ export async function transferDesignNode(
         (!linkedMainCopy && input.nodeId !== DESIGN_RUNTIME_DOCUMENT_BODY_ID && runtimeRoot?.oid !== input.nodeId))
     )
       throw new Error("A linked component copy must duplicate a whole frame.");
+    if (wholeFrame && input.cutSource !== undefined)
+      throw new Error("A cut frame is pasted as a frame.");
     if (
       wholeFrame &&
       (!input.destinationFrame ||
@@ -1131,7 +1149,7 @@ export async function transferDesignNode(
       : record?.element.sourceCodeLocation;
     if ((!wholeFrame && !record) || !span)
       throw new Error("The layer has no movable source span.");
-    if (input.destinationFrame === from.file && relocationStyles) {
+    if (input.destinationFrame === from.file && relocationStyles && input.cutSource === undefined) {
       if (input.destinationSourceVersion !== input.sourceVersion)
         throw new Error("The destination frame changed before the layer move.");
       const nodeId = input.duplicateNodeId ?? input.nodeId;
@@ -1424,7 +1442,7 @@ export async function transferDesignNode(
       workspacePath,
       changes,
       new Map([
-        [from.file, input.sourceVersion],
+        ...(input.cutSource === undefined ? [[from.file, input.sourceVersion] as const] : []),
         ...(destination
           ? [[destination.file, input.destinationSourceVersion!] as const]
           : []),
