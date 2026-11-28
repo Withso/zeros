@@ -53,6 +53,13 @@ export function designRadiusBase(value: string | undefined, width: number, heigh
   return Math.max(0, Math.round(designLayoutPixels(first) ?? 0));
 }
 
+/** How far in from the corner the radius dot sits, in layout pixels: at the
+ * radius, as in Figma, at least 12 screen pixels in and never past the middle. */
+export function designRadiusHandleInset(radius: number, width: number, height: number, zoom: number): number {
+  // Stops 12 screen px short of the middle, which stays the layer's move target.
+  return Math.min(Math.min(width, height) / 2 - 12 / zoom, Math.max(12 / zoom, radius));
+}
+
 export function designRadiusDragValue(base: number, delta: { x: number; y: number }, width: number, height: number): number {
   // A corner already past half the short side is never shrunk by the cap.
   const limit = Math.max(base, Math.floor(Math.min(width, height) / 2));
