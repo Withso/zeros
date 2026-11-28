@@ -729,7 +729,9 @@ describe("design workspace interaction wiring", () => {
       "utf8",
     );
     const gapZ = Number(/zd-design-inline-gap-handle[^"]*z-\[(\d+)\]/.exec(overlaySource)?.[1]);
-    const radiusZ = Number(/z-index: (\d+);/.exec(radiusHandle)?.[1]);
+    const radiusZToken = /z-index: var\((--z-[a-z]+)\);/.exec(radiusHandle)?.[1];
+    const platformSource = readFileSync(resolve(process.cwd(), "styles/global/platform.css"), "utf8");
+    const radiusZ = Number(new RegExp(`${radiusZToken}: (\\d+);`).exec(platformSource)?.[1]);
     expect(gapZ).toBeGreaterThan(0);
     expect(radiusZ).toBeGreaterThan(gapZ);
     expect(uiSource).toMatch(/\.zd-design-radius-handle:is\(\[data-near\], \[data-value\], :focus-visible\) \{[^}]*pointer-events: auto/);
