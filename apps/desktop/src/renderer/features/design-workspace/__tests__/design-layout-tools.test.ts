@@ -51,18 +51,18 @@ it("grows a corner's radius as its handle moves toward the box's centre", () => 
   expect(designRadiusCornerDelta("bottom-left", { x: 10, y: -6 })).toEqual({ x: 10, y: 6 });
 });
 
-it("drags every corner together, or one corner with Option, keeping the others", () => {
-  const corners = { "top-left": 4, "top-right": 8, "bottom-right": 0, "bottom-left": 2 };
-  expect(designRadiusDragStyles("bottom-right", 12, false, corners)).toEqual({
-    commit: { "border-radius": "12px" },
-    preview: { "border-top-left-radius": "12px", "border-top-right-radius": "12px",
-      "border-bottom-right-radius": "12px", "border-bottom-left-radius": "12px" },
-  });
-  expect(designRadiusDragStyles("bottom-right", 12, true, corners)).toEqual({
-    commit: { "border-bottom-right-radius": "12px" },
-    preview: { "border-top-left-radius": "4px", "border-top-right-radius": "8px",
-      "border-bottom-right-radius": "12px", "border-bottom-left-radius": "2px" },
-  });
+it("drags every corner together, clearing single-corner overrides, or one corner with Option", () => {
+  const all = designRadiusDragStyles("bottom-right", 12, false);
+  expect(Object.entries(all)).toEqual([
+    ["border-top-left-radius", null], ["border-top-right-radius", null],
+    ["border-bottom-right-radius", null], ["border-bottom-left-radius", null], ["border-radius", "12px"],
+  ]);
+  expect(designRadiusDragStyles("bottom-right", 12, true)).toEqual({ "border-bottom-right-radius": "12px" });
+});
+
+it("never shrinks a corner already past half the short side when dragged inward", () => {
+  expect(designRadiusDragValue(50, { x: 4, y: 4 }, 100, 60)).toBe(50);
+  expect(designRadiusDragValue(50, { x: -4, y: -4 }, 100, 60)).toBe(46);
 });
 
 it("starts the radius handle at a percentage corner's drawn size", () => {

@@ -4910,7 +4910,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     (
       frame: DesignCanvasFrameWire,
       details: DesignRuntimeNodeDetails,
-      styles: Record<string, string>,
+      styles: Record<string, string | null>,
     ) => {
       if (!workspaceId || !active || isDesignComponentPartNodeId(details.oid)) return Promise.resolve();
       // Paint the value in this frame before the save round trip; the saved
@@ -4966,8 +4966,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // As in Figma: a corner's handle sets every corner, Option-drag only its own.
     return DESIGN_RADIUS_CORNERS.map(corner => {
       const base = bases[corner];
-      const styles = (value: number, single: boolean) => designRadiusDragStyles(corner, value, single, bases);
-      const commit = (value: number, single: boolean) => commitInlineSpacing(frame, details, styles(value, single).commit);
+      const commit = (value: number, single: boolean) => commitInlineSpacing(frame, details, designRadiusDragStyles(corner, value, single));
       const cursor = corner === "top-left" || corner === "bottom-right" ? "nwse-resize" : "nesw-resize";
       return <span key={corner} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
         corner === "top-right" ? "Top right" : corner === "bottom-right" ? "Bottom right" : "Bottom left"} corner radius`}
@@ -4986,22 +4985,24 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           const target = event.currentTarget, sx = event.clientX, sy = event.clientY;
           const args = { workspaceId, frame: frame.file, sourceVersion: frame.sourceVersion, nodeId: details.oid };
           const loop = createDesignGestureLoop({ request: styles => previewDesignNodeStylesTransient({ ...args, styles }) });
-          let latest = base, single = event.altKey, moved = false;
+          // Option at press decides the drag, so its preview and save name the same corners.
+          const single = event.altKey;
+          let latest = base;
           const clean = () => { delete target.dataset.value; gestureCancelRef.current = null; };
           gestureCancelRef.current = beginDesignPointerGesture({ target, pointerId: event.pointerId, cursor,
             onMove: e => {
               const z = liveDesignZoom();
               const delta = designSelectionLocalDelta({ x: (e.clientX - sx) / z, y: (e.clientY - sy) / z }, box);
               const value = designRadiusDragValue(base, designRadiusCornerDelta(corner, delta), box.width, box.height);
-              if (latest === value && single === e.altKey) return;
+              if (latest === value) return;
               releaseDesignNodeStateOn(workspaceId, frame.file, details.oid);
-              latest = value; single = e.altKey; moved = true;
+              latest = value;
               target.dataset.value = `Radius ${value}`;
-              const { preview } = styles(value, single);
+              const preview = designRadiusDragStyles(corner, value, single);
               publishDesignGestureLivePreview(workspaceId, frame.file, details.oid, preview);
               loop.author(preview);
             },
-            onFinish: () => { loop.finish(); clean(); if (moved && latest !== base) void commit(latest, single);
+            onFinish: () => { loop.finish(); clean(); if (latest !== base) void commit(latest, single);
               else { clearDesignLivePreview(workspaceId, frame.file, details.oid); void clearDesignNodeStylePreviewTransient(args).catch(() => {}); } },
             onCancel: () => { loop.stop(); clean(); clearDesignLivePreview(workspaceId, frame.file, details.oid);
               void clearDesignNodeStylePreviewTransient(args).catch(() => {}); },

@@ -2575,10 +2575,13 @@ export async function runDesignInlineToolsSmoke({ page, waitFor, check }) {
         await pixels("border-top-right-radius", 38);
         await pixels("border-top-left-radius", 28);
         await pixels("border-bottom-left-radius", 28);
+        // A plain drag after a single-corner edit sets that corner too.
+        await drag("bottom-left", 20, -20);
+        for (const corner of ["top-left", "top-right", "bottom-right", "bottom-left"])
+          await pixels(`border-${corner}-radius`, 48);
         await drag("top-left", 10, 10, "escape");
         await painted();
-        await pixels("border-top-left-radius", 28);
-        await pixels("border-top-right-radius", 38);
+        await pixels("border-top-left-radius", 48);
       },
     ],
   ]);

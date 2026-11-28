@@ -54,7 +54,9 @@ export function designRadiusBase(value: string | undefined, width: number, heigh
 }
 
 export function designRadiusDragValue(base: number, delta: { x: number; y: number }, width: number, height: number): number {
-  return Math.max(0, Math.min(Math.floor(Math.min(width, height) / 2), Math.round(base + (delta.x + delta.y) / 2)));
+  // A corner already past half the short side is never shrunk by the cap.
+  const limit = Math.max(base, Math.floor(Math.min(width, height) / 2));
+  return Math.max(0, Math.min(limit, Math.round(base + (delta.x + delta.y) / 2)));
 }
 
 export const DESIGN_RADIUS_CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"] as const;
@@ -65,13 +67,13 @@ export function designRadiusCornerDelta(corner: DesignRadiusCorner, delta: { x: 
   return { x: corner.endsWith("left") ? delta.x : -delta.x, y: corner.startsWith("top") ? delta.y : -delta.y };
 }
 
-/** A radius drag sets every corner, or with Option only its own. The preview
- * names all four corners, so switching Option mid-drag leaves none stale. */
-export function designRadiusDragStyles(corner: DesignRadiusCorner, value: number, single: boolean,
-  bases: Record<DesignRadiusCorner, number>) {
-  const preview = Object.fromEntries(DESIGN_RADIUS_CORNERS.map(candidate => [`border-${candidate}-radius`,
-    `${!single || candidate === corner ? value : bases[candidate]}px`])) as Record<string, string>;
-  return { commit: single ? { [`border-${corner}-radius`]: `${value}px` } : { "border-radius": `${value}px` }, preview };
+/** Every corner drops its own longhand, which would otherwise outrank the
+ * shorthand written after an earlier single-corner edit. */
+export function designRadiusDragStyles(corner: DesignRadiusCorner, value: number, single: boolean): Record<string, string | null> {
+  if (single) return { [`border-${corner}-radius`]: `${value}px` };
+  // Longhands go first: removing one after the shorthand would clear its corner.
+  return { ...Object.fromEntries(DESIGN_RADIUS_CORNERS.map(candidate => [`border-${candidate}-radius`, null])),
+    "border-radius": `${value}px` };
 }
 
 /** A computed length in pixels, or null for anything that is not one (`auto`,
