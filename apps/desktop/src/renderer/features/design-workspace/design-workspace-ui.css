@@ -23,8 +23,8 @@
   cursor: nwse-resize;
   /* Hidden, it never takes a press meant for the layer. */
   pointer-events: none;
-  /* Above the selection's spacing zones inside the transformed canvas. */
-  z-index: var(--z-panel);
+  /* Above the selection's spacing zones and gap handles (z-46). */
+  z-index: 47; /* check:ui ignore-line (above the gap handles in the transformed canvas) */
   opacity: 0;
 }
 

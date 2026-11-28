@@ -723,6 +723,15 @@ describe("design workspace interaction wiring", () => {
     expect(radiusHandle).toContain("var(--design-radius-inset)");
     expect(radiusHandle).toContain("opacity: 0");
     expect(radiusHandle).toContain("pointer-events: none");
+    // A dot that lands in a layout gap still takes the drag, not the gap handle.
+    const overlaySource = readFileSync(
+      resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-layout-tools-overlay.tsx"),
+      "utf8",
+    );
+    const gapZ = Number(/zd-design-inline-gap-handle[^"]*z-\[(\d+)\]/.exec(overlaySource)?.[1]);
+    const radiusZ = Number(/z-index: (\d+);/.exec(radiusHandle)?.[1]);
+    expect(gapZ).toBeGreaterThan(0);
+    expect(radiusZ).toBeGreaterThan(gapZ);
     expect(uiSource).toMatch(/\.zd-design-radius-handle:is\(\[data-near\], \[data-value\], :focus-visible\) \{[^}]*pointer-events: auto/);
     expect(source).toContain("target.dataset.value = String(value)");
     expect(source).not.toContain("`Radius ${value}`");
