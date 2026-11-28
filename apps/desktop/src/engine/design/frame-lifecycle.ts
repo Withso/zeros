@@ -598,8 +598,15 @@ export async function duplicateDesignFrame(
       workspacePath,
       originalFile,
     );
+    if (cut !== undefined && !input.geometry) throw new Error("A cut frame is pasted at its own geometry.");
     if (input.geometry || input.componentCopy || cut !== undefined) {
-      if (!input.sourceVersion || (await readDesignFrameRenderIdentityFromSource(workspacePath, originalFile, original)).sourceVersion !== input.sourceVersion)
+      // The cut removed the frame's canvas size, which its identity hashes;
+      // hash the source at the size the cut saw.
+      const sourceVersion = cut === undefined
+        ? (await readDesignFrameRenderIdentityFromSource(workspacePath, originalFile, original)).sourceVersion
+        : (await prepareFrameRenderSourceForFile(workspacePath, originalFile, original, { identityOnly: true },
+          { ...canvas, frames: { ...canvas.frames, [originalFile]: input.geometry! } })).sourceVersion;
+      if (!input.sourceVersion || sourceVersion !== input.sourceVersion)
         throw new Error("The source frame changed before the copy.");
     }
     const originalMeta = readFrameMeta(
