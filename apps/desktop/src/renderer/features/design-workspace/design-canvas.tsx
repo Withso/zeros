@@ -4963,10 +4963,11 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const bases = Object.fromEntries(DESIGN_RADIUS_CORNERS.map(corner =>
       [corner, designRadiusBase(computed[corner], box.width, box.height)])) as Record<DesignRadiusCorner, number>;
     const max = Math.floor(Math.min(box.width, box.height) / 2);
+    const mixed = new Set(Object.values(computed)).size > 1;
     // As in Figma: a corner's handle sets every corner, Option-drag only its own.
     return DESIGN_RADIUS_CORNERS.map(corner => {
       const base = bases[corner];
-      const commit = (value: number, single: boolean) => commitInlineSpacing(frame, details, designRadiusDragStyles(corner, value, single));
+      const commit = (value: number, single: boolean) => commitInlineSpacing(frame, details, designRadiusDragStyles(corner, value, single, mixed));
       const cursor = corner === "top-left" || corner === "bottom-right" ? "nwse-resize" : "nesw-resize";
       return <span key={corner} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
         corner === "top-right" ? "Top right" : corner === "bottom-right" ? "Bottom right" : "Bottom left"} corner radius`}
@@ -4998,7 +4999,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               releaseDesignNodeStateOn(workspaceId, frame.file, details.oid);
               latest = value;
               target.dataset.value = `Radius ${value}`;
-              const preview = designRadiusDragStyles(corner, value, single);
+              const preview = designRadiusDragStyles(corner, value, single, mixed);
               publishDesignGestureLivePreview(workspaceId, frame.file, details.oid, preview);
               loop.author(preview);
             },
