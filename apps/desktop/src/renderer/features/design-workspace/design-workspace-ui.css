@@ -38,6 +38,10 @@
   transform-origin: bottom left;
 }
 
+.zd-design-radius-handle[data-design-radius-handle="bottom-left"] {
+  cursor: var(--design-radius-nesw-cursor, nesw-resize);
+}
+
 .zd-design-radius-handle[data-design-radius-handle="bottom-right"] {
   transform-origin: bottom right;
   cursor: var(--design-radius-cursor, nwse-resize);

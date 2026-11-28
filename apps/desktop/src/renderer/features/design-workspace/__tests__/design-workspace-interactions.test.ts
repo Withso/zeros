@@ -718,6 +718,15 @@ describe("design workspace interaction wiring", () => {
     );
     expect(semanticTokensSource).toContain("--design-selection-handle-fill:");
     const radiusHandle = /\.zd-design-radius-handle \{([^}]*)\}/.exec(uiSource)?.[1] ?? "";
+    // Each dot's hover cursor runs along its corner's diagonal, as its drag does.
+    for (const [corner, cursor] of [["top-right", "nesw"], ["bottom-left", "nesw"], ["bottom-right", ""]]) {
+      const cornerCursor = [...uiSource.matchAll(/\.zd-design-radius-handle\[data-design-radius-handle([$^]?)="([a-z-]+)"\] \{([^}]*)\}/g)]
+        .filter(([, op, value]) => (op === "$" ? corner.endsWith(value!) : op === "^" ? corner.startsWith(value!) : corner === value))
+        .map(([, , , body]) => /cursor: ([^;]+);/.exec(body!)?.[1])
+        .filter(Boolean)
+        .at(-1);
+      expect(cornerCursor).toBe(`var(--design-radius${cursor ? `-${cursor}` : ""}-cursor, ${cursor || "nwse"}-resize)`);
+    }
     expect(radiusHandle).toContain("background: var(--design-selection-handle-fill)");
     expect(radiusHandle).not.toContain("var(--bg1)");
     const componentSelection = /\[data-design-frame-component\]\[data-design-frame-root-selected\] \{([^}]*)\}/
