@@ -87,6 +87,23 @@ function setInputValue(input: HTMLInputElement, value: string) {
 }
 
 describe("destructive fill edits", () => {
+  it("opens a gradient fill's editor from its name, as from its swatch", async () => {
+    await renderEditor(
+      detailsFor({
+        backgroundColor: "rgba(0, 0, 0, 0)", // check:ui ignore-line -- CSSOM fixture
+        backgroundImage: "linear-gradient(90deg, rgb(255, 0, 0) 0%, rgb(0, 0, 255) 100%)", // check:ui ignore-line -- CSSOM fixture
+      }),
+    );
+    const name = [...document.querySelectorAll("span")].find(
+      (element) => element.textContent === "Linear gradient",
+    );
+    expect(name).toBeDefined();
+    await act(async () => name!.click());
+    expect(
+      document.querySelector('input[aria-label="Gradient angle value"]'),
+    ).not.toBeNull();
+  });
+
   it("adds a fill on a layer with a gradient and image stack without discarding it", async () => {
     const existing =
       "linear-gradient(180deg, rgb(0 0 0 / 0) 30%, rgb(0 0 0 / 0.7)), url(../assets/images/orbit.jpg)"; // check:ui ignore-line -- authored CSS fixture
