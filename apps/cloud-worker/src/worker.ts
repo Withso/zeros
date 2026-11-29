@@ -18,6 +18,7 @@ import { ClaudeDriver } from "./drivers/claude/driver";
 import { CursorDriver } from "./drivers/cursor/driver";
 import { SessionStore } from "./sessions/session-store";
 import { HistoryMirror } from "./sessions/history-mirror";
+import { HistoryMirrorMetrics } from "./sessions/history-mirror-metrics";
 import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
 import { cloneMissingCheckout, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
@@ -902,7 +903,8 @@ export class CloudWorker {
       history = new HistoryMirror(store, this.options.transport, () => this.historyReplacementEnabled, value => application.value(value),
         { enabled: () => this.historyDigestEnabled, restored: () => restored,
           delivered: () => { restoredHistoryDelivered = true; void settleRestoreMarker(); } },
-        () => this.historyBatchEnabled && !this.options.transport.historyBatchRefused);
+        () => this.historyBatchEnabled && !this.options.transport.historyBatchRefused,
+        new HistoryMirrorMetrics(line => this.options.log?.(line)));
       unsubscribers.push(store.onChange((change) => {
         this.runtimeGate.activity();
         if (!change.chat && !change.deleted && !change.rows.length && !change.replace) return;

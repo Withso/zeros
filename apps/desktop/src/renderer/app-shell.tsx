@@ -32,8 +32,10 @@ import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
 import {
   canMirrorChat,
   reconcileChatSnapshot,
+  persistedChatDiff,
   samePersistedChat,
 } from "./state/chat-reconciliation";
+import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
 import { startAgentPreferencesSync } from "./features/settings/agent-preferences-sync";
@@ -438,6 +440,10 @@ function ChatsPersistence() {
       engineRows.set(row.id, row);
       engineDeletedIdsRef.current.delete(row.id);
     }
+    chatSyncMetrics.pushed(rows.map((row) => {
+      const prior = previous.get(row.id);
+      return { id: row.id, fields: prior ? persistedChatDiff(prior, row) : ["new"] };
+    }));
     const identityClears = rows.flatMap((row) => {
       const clear = providerIdentityClearForTransition(
         previous.get(row.id),

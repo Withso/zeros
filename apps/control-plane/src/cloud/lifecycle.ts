@@ -165,6 +165,11 @@ export type CloudV2TimingRecord = {
 } & ({
   phase: LifecyclePhase | CloudV2WorkerTiming["phase"] | "worker_hello" | "relay_ready";
   durationMs: number;
+} | {
+  /** One active minute of hot-path cost per workspace (cloud/hot-path-metrics.ts): durationMs is the window. */
+  phase: "relay_window" | "history_window";
+  durationMs: number;
+  counters: Record<string, number>;
 } | CloudV2WorkerBootTiming);
 type TimingDetail = Pick<CloudV2TimingRecord, "runtimeChanged" | "runtimeKept" | "checkpoint">;
 export function emitCloudV2Timing(observer: ((record: CloudV2TimingRecord) => void) | undefined, record: CloudV2TimingRecord): void {

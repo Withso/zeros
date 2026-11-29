@@ -13,7 +13,11 @@ type Faults = { cancelAck?: "missing" | "request" | "chat" | "state"; completedB
   canaryStatus?: "missing" | "wrong" | "inaccessible" | "not-deleted"; wakeRuntime?: false; lostCreate?: true;
   outbox?: true; outboxStop?: "ignored" | "settled";
   /** The stopped chat's last row settles after the probe's snapshot (seen on Alpha). */
-  stopRowSettlesLater?: true };
+  stopRowSettlesLater?: true;
+  /** Chat changes reach only the bridge that made them. */
+  fanoutPeerSilent?: true;
+  /** The chat list never shows the latest title. */
+  fanoutStaleList?: true };
 async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults = {}) {
   const id = randomUUID(), organizationId = randomUUID();
   const repository = "example/project", root = `/home/user/${repository}`, branch = "zeros/gate0";
@@ -30,7 +34,9 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
   const workspace = () => ({ id, organizationId, repository, branch, baseBranch: "master", name, state, boatSandboxId: "bx_23456789",
     agentCost: faults.outbox ? { totalUsd: 0.0042, estimated: false } : null, ...(faults.outbox ? { capabilities: { promptOutbox: 1 } } : {}) });
   const prompts: { chatId: string; userMessageId: string; agentId: string; epoch: string; state: string }[] = [];
-  let liveSend: ((frame: Record<string, unknown>) => void) | undefined;
+  const bridges = new Set<(frame: Record<string, unknown>) => void>(), titles = new Map<string, string>();
+  // Like the worker, session updates reach every open bridge, so a closed fan-out peer cannot take them.
+  const broadcast = (frame: Record<string, unknown>) => { for (const each of bridges) each(frame); };
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -66,7 +72,7 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
     if (faults.outbox && method === "POST" && path === `/v1/cloud-v2/workspaces/${id}/prompts`) {
       const row = { chatId: body.chatId, userMessageId: body.userMessageId, agentId: body.agentId, epoch: "1", state: "accepted" };
       prompts.push(row);
-      const update = (sessionUpdate: string, text: string) => liveSend!({ type: "AGENT_SESSION_UPDATE", chatId: body.chatId,
+      const update = (sessionUpdate: string, text: string) => broadcast({ type: "AGENT_SESSION_UPDATE", chatId: body.chatId,
         notification: { sessionId: body.chatId, update: { sessionUpdate, content: { type: "text", text } } } });
       if (body.chatId.startsWith("gate0-stop-")) {
         chats.set(body.chatId, [{ msgId: body.userMessageId, kind: "text", payload: JSON.stringify({ role: "user", text: body.prompt[0].text }), createdAt: 1 }]);
@@ -119,7 +125,9 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
   });
   wss.on("connection", ws => {
     const send = (frame: Record<string, unknown>) => ws.send(JSON.stringify({ id: randomUUID(), source: "engine", timestamp: Date.now(), ...frame }));
-    send({ type: "ENGINE_READY", protocolVersion, minProtocolVersion: 2 }); liveSend = send;
+    send({ type: "ENGINE_READY", protocolVersion, minProtocolVersion: 2 });
+    bridges.add(send); ws.on("close", () => bridges.delete(send));
+    const chatsChanged = () => { for (const each of faults.fanoutPeerSilent ? [send] : bridges) each({ type: "DB_CHANGED", kinds: ["chats"] }); };
     ws.on("message", raw => {
       const frame = JSON.parse(String(raw)); frames.push(frame);
       const reply = (type: string, fields: object = {}) => send({ type, requestId: frame.id, ...fields });
@@ -136,7 +144,9 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
             case "git.stage": staged = true; return { ok: true };
             case "git.unstage": staged = false; return { ok: true };
             case "git.diff": return { patch: `+${[...files.values()].join("")}`, hunks: [{}] };
-            case "chats.upsert": chats.set(p.chat.id, []); return {};
+            case "chats.upsert": chats.set(p.chat.id, []); titles.set(p.chat.id, p.chat.title); queueMicrotask(chatsChanged); return {};
+            case "chats.list": return { chats: [...chats.keys()].map(chatId => ({ id: chatId, title: faults.fanoutStaleList ? "stale" : titles.get(chatId) })), chatDeletions: [] };
+            case "chats.delete": chats.delete(p.id); queueMicrotask(chatsChanged); return { ok: true };
             case "messages.window": {
               const rows = chats.get(p.chatId) ?? [];
               if (faults.stopRowSettlesLater && p.chatId.startsWith("gate0-stop-") && ++stopReads === 2 && rows[1])
@@ -209,10 +219,45 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
   });
   const options = { apiOrigin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, organizationId, repository,
     accessToken: async () => "synthetic-gate0-access", log: (line: string) => logs.push(line), pollMs: 1, timeoutMs: 2_000 };
-  return { options, calls, frames, logs, sessions, canary, prompts, canaryHeaders, connections: () => connections, state: () => state };
+  return { options, calls, frames, logs, sessions, canary, prompts, canaryHeaders, chats, connections: () => connections, state: () => state, bridges: () => bridges.size };
 }
 
 describe("cloud v2 gate0 through a fake HTTP control plane and relay", () => {
+  it("times opt-in chat fan-out to a second bridge and reports p50 and max only", async () => {
+    const f = await fixture();
+    const metrics: { name: string; ms: number }[] = [];
+    const result = await runCloudV2Gate0({ ...f.options, agents: ["codex"], fanoutSamples: 3, onMetric: metric => metrics.push(metric) });
+    expect(result.deleted).toBe(true);
+    const fanout = metrics.filter(metric => metric.name.startsWith("fanout_"));
+    expect(fanout.map(metric => metric.name).sort()).toEqual(["fanout_peer_connect", ...["peer_changed", "peer_list", "reply", "sender_changed", "skew"]
+      .flatMap(name => [`fanout_${name}_max`, `fanout_${name}_p50`])].sort());
+    expect(fanout.every(metric => Number.isInteger(metric.ms) && metric.ms >= 0)).toBe(true);
+    expect(f.frames.filter(frame => frame.op === "chats.upsert" && frame.params.chat.id.startsWith("gate0-fanout-"))).toHaveLength(3);
+    expect([...f.chats.keys()].some(chatId => chatId.startsWith("gate0-fanout-"))).toBe(false);
+    expect(f.logs).toContain("fanout passed");
+  });
+
+  it("fails fan-out when the second bridge never sees the change, and rejects an unbounded sample count", async () => {
+    const silent = await fixture(undefined, 21, { fanoutPeerSilent: true });
+    await expect(runCloudV2Gate0({ ...silent.options, agents: ["codex"], timeoutMs: 300, fanoutSamples: 1 })).rejects.toThrow("fanout_peer_changed");
+    expect(silent.state()).toBe("deleted");
+    const stale = await fixture(undefined, 21, { fanoutStaleList: true });
+    await expect(runCloudV2Gate0({ ...stale.options, agents: ["codex"], fanoutSamples: 1 })).rejects.toThrow("fanout_peer_title");
+    for (const samples of [0, 51, 2.5, Number.NaN]) {
+      const bounded = await fixture();
+      await expect(runCloudV2Gate0({ ...bounded.options, agents: ["codex"], fanoutSamples: samples })).rejects.toThrow("fanout_configuration");
+      // Refused before any workspace exists.
+      expect(bounded.calls.some(call => call.method === "POST" && call.path === "/v1/cloud-v2/workspaces")).toBe(false);
+    }
+  });
+
+  it("keeps outbox turns streaming to the first bridge after the fan-out peer closes", async () => {
+    const f = await fixture(undefined, 21, { outbox: true });
+    const result = await runCloudV2Gate0({ ...f.options, agents: ["codex"], fanoutSamples: 1 });
+    expect(result.deleted).toBe(true);
+    expect(f.logs).toContain("fanout passed");
+  });
+
   it("waits for the mirror to match the VM's current rows when a stopped turn's last row settles after the snapshot", async () => {
     const f = await fixture(undefined, 21, { stopRowSettlesLater: true });
     const result = await runCloudV2Gate0({ ...f.options, timeoutMs: 5_000 });

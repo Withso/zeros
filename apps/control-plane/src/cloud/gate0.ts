@@ -59,6 +59,8 @@ async function until<T>(stage: string, timeoutMs: number, pollMs: number, probe:
 
 export class BridgeProbe {
   readonly frames: Frame[] = [];
+  /** performance.now() at each frame's arrival, index-aligned with frames. */
+  readonly arrivals: number[] = [];
   private failed = false;
   /** Why the bridge stopped being usable: the first of a close (with its code), a socket error or an unusable frame. */
   private failure?: string;
@@ -70,7 +72,7 @@ export class BridgeProbe {
       try {
         const parsed = FrameSchema.safeParse(JSON.parse(String(raw)));
         if (!parsed.success || this.frames.length >= 4096) { this.fail(parsed.success ? "bridge_frames_full" : "bridge_frame_invalid"); return; }
-        this.frames.push(parsed.data);
+        this.frames.push(parsed.data); this.arrivals.push(performance.now());
       } catch { this.fail("bridge_frame_invalid"); }
     });
   }
@@ -97,14 +99,33 @@ export class BridgeProbe {
       return false;
     });
   }
+  /** Arrival time of the first matching frame at or after index `from`; polling never delays the timestamp. */
+  async arrivedAfter(from: number, predicate: (frame: Frame) => boolean, stage: string): Promise<number> {
+    let index = -1;
+    await until(stage, this.timeoutMs, this.pollMs, async () => {
+      index = this.frames.findIndex((frame, position) => position >= from && predicate(frame));
+      if (index >= 0) return true;
+      requireCheck(!this.failed, stage, this.failure);
+      return false;
+    });
+    return this.arrivals[index]!;
+  }
   async request(type: string, fields: Record<string, unknown>, stage: string): Promise<Frame> {
+    return (await this.timedRequest(type, fields, stage)).frame;
+  }
+  /** The reply with its arrival time, which the poll interval does not delay. */
+  async timedRequest(type: string, fields: Record<string, unknown>, stage: string): Promise<{ frame: Frame; arrivedAt: number }> {
     const id = this.send(type, fields);
-    return this.wait(frame => frame.requestId === id, stage);
+    const frame = await this.wait(candidate => candidate.requestId === id, stage);
+    return { frame, arrivedAt: this.arrivals[this.frames.indexOf(frame)]! };
   }
   async op(op: string, params: Record<string, unknown> = {}): Promise<unknown> {
-    const reply = await this.request("WORKSPACE_REQUEST", { op, params }, op);
-    requireCheck(reply.type === "WORKSPACE_RESPONSE", op, `reply_${reply.type}`);
-    return reply.result;
+    return (await this.timedOp(op, params)).result;
+  }
+  async timedOp(op: string, params: Record<string, unknown> = {}): Promise<{ result: unknown; arrivedAt: number }> {
+    const { frame, arrivedAt } = await this.timedRequest("WORKSPACE_REQUEST", { op, params }, op);
+    requireCheck(frame.type === "WORKSPACE_RESPONSE", op, `reply_${frame.type}`);
+    return { result: frame.result, arrivedAt };
   }
   close(): void { this.socket.terminate(); }
 }
@@ -128,6 +149,8 @@ export type CloudV2Gate0Options = {
   log?(message: string): void;
   timeoutMs?: number;
   pollMs?: number;
+  /** Opt-in: chat changes from one bridge timed until a second bridge (a second Mac) sees them. */
+  fanoutSamples?: number;
 };
 
 /** Wall-clock duration of one probe phase, as the API client observes it. */
@@ -175,6 +198,8 @@ export async function runCloudV2Gate0(options: CloudV2Gate0Options): Promise<Clo
   const models = { ...GATE0_DEFAULT_MODELS, ...options.models };
   requireCheck(GATE0_AGENTS.every(agent => typeof models[agent] === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:/[\]-]{0,199}$/.test(models[agent])), "model_configuration");
   requireCheck(options.runtimeSha === undefined || /^[a-f0-9]{64}$/.test(options.runtimeSha), "runtime_pin");
+  requireCheck(options.fanoutSamples === undefined || Number.isInteger(options.fanoutSamples) && options.fanoutSamples >= 1 && options.fanoutSamples <= 50,
+    "fanout_configuration");
   const timeoutMs = options.timeoutMs ?? 600_000, pollMs = options.pollMs ?? 1_000;
   const fetchImpl = options.fetch ?? fetch, log = options.log ?? (() => {});
   for (const agent of agents) log(`${agent} model=${models[agent]} effort=low${agent === "cursor" ? " (no native effort control)" : ""}`);
@@ -283,6 +308,42 @@ export async function runCloudV2Gate0(options: CloudV2Gate0Options): Promise<Clo
     const diff = parse(z.object({ patch: z.string() }), await bridge.op("git.diff", { ...scope, mode: "index-vs-head", filePath: path, rawPatch: true }), "git_diff");
     requireCheck(diff.patch.includes(content.trim()), "git_diff_content");
     await bridge.op("git.unstage", { ...scope, paths: [path] }); measure("files_git", startedAt); log("files and git passed");
+
+    if (options.fanoutSamples !== undefined) {
+      const sender = bridge;
+      startedAt = now();
+      const peer = await connect();
+      measure("fanout_peer_connect", startedAt);
+      try {
+        const samples = new Map<string, number[]>([["reply", []], ["sender_changed", []], ["peer_changed", []], ["skew", []], ["peer_list", []]]);
+        const add = (name: string, ms: number) => samples.get(name)!.push(ms);
+        const changed = (frame: Frame) => frame.type === "DB_CHANGED" && Array.isArray(frame.kinds) && frame.kinds.includes("chats");
+        const chatId = `gate0-fanout-${runId}`;
+        const Listed = z.object({ chats: z.array(z.object({ id: z.string(), title: z.string().optional() }).passthrough()) });
+        for (let sample = 0; sample < options.fanoutSamples; sample++) {
+          const title = `Gate0 fanout ${sample}`;
+          const fromSender = sender.frames.length, fromPeer = peer.frames.length, sent = now();
+          const reply = await sender.timedOp("chats.upsert", { chat: { id: chatId, folder: root, title, createdAt: 1, updatedAt: Date.now() } });
+          add("reply", reply.arrivedAt - sent);
+          const [own, other] = await Promise.all([sender.arrivedAfter(fromSender, changed, "fanout_sender_changed"),
+            peer.arrivedAfter(fromPeer, changed, "fanout_peer_changed")]);
+          add("sender_changed", own - sent); add("peer_changed", other - sent); add("skew", Math.abs(other - own));
+          const listed = now(), list = await peer.timedOp("chats.list");
+          // A notification alone does not prove the peer reads this sample's write.
+          requireCheck(parse(Listed, list.result, "fanout_peer_list").chats.some(chat => chat.id === chatId && chat.title === title), "fanout_peer_title");
+          add("peer_list", list.arrivedAt - listed);
+        }
+        for (const [name, values] of samples) {
+          const sorted = [...values].sort((a, b) => a - b);
+          for (const [suffix, value] of [["p50", sorted[Math.floor(sorted.length / 2)]!], ["max", sorted.at(-1)!]] as const) {
+            const metric = { name: `fanout_${name}_${suffix}`, ms: Math.round(value) };
+            metrics.push(metric); options.onMetric?.(metric);
+          }
+        }
+        await sender.op("chats.delete", { id: chatId });
+      } finally { peer.close(); }
+      log("fanout passed");
+    }
 
     const transcripts = new Map<string, MessageRows>();
     for (const agentId of agents) {

@@ -21,6 +21,13 @@ export function gate0ModelsFromEnv(env: NodeJS.Dict<string>): Record<typeof GATE
   };
 }
 
+/** --fanout: a whole number of samples, 1 to 50. */
+export function gate0FanoutSamples(value: string): number {
+  const samples = Number(value);
+  if (!/^[0-9]{1,2}$/.test(value) || samples < 1 || samples > 50) throw new Gate0Failure("fanout_configuration");
+  return samples;
+}
+
 export function gate0DevTarget(input: string, domain: string): { origin: string; owner: string } {
   try {
     const url = new URL(input), suffix = `.${domain}`;
@@ -158,12 +165,13 @@ async function main() {
   const { values } = parseArgs({ options: {
     api: { type: "string" }, profile: { type: "string" }, "agent-env": { type: "string" }, organization: { type: "string" },
     repository: { type: "string" }, agents: { type: "string" }, runtime: { type: "string" }, keep: { type: "boolean" }, help: { type: "boolean" },
-    local: { type: "boolean" }, alpha: { type: "boolean" }, report: { type: "string" },
+    local: { type: "boolean" }, alpha: { type: "boolean" }, report: { type: "string" }, fanout: { type: "string" },
   } });
   if (values.help) {
-    console.log("cloud-v2:gate0 [--local | --api <Dev API origin>] [--profile <private JSON>] [--agent-env <private .env.agent>] [--organization <UUID>] [--repository owner/name] [--runtime <sha256>] [--agents codex,claude,cursor] [--keep]");
+    console.log("cloud-v2:gate0 [--local | --api <Dev API origin>] [--profile <private JSON>] [--agent-env <private .env.agent>] [--organization <UUID>] [--repository owner/name] [--runtime <sha256>] [--agents codex,claude,cursor] [--keep] [--fanout <samples>]");
     console.log("--local uses the running electron:cloud instance and its private signing key; --api may select its exact loopback port. Hosted mode reads the encrypted Dev registry. Requires an installed Computer, connected provider logins and the dedicated .env.agent test password. Creates one workspace and deletes it unless --keep is set.");
     console.log("--alpha measures deployed Alpha (`pnpm alpha:probe`): needs --organization <test org slug or UUID> or ZEROS_ALPHA_PROBE_ORGANIZATION, defaults to that organization's connected agents, and --report <path> writes the JSON metrics report.");
+    console.log("--fanout <1-50> opens a second bridge as a second Mac and times chat changes reaching both (fanout_* metrics, p50 and max).");
     console.log("Models: gpt-6-luna, claude-haiku-5-5, Cursor default. Override in .env.agent with ZEROS_GATE0_{CODEX,CLAUDE,CURSOR}_MODEL. All probe chats select low effort; Cursor Auto has no native effort control.");
     return;
   }
@@ -243,7 +251,9 @@ async function main() {
     for (const agent of agents) if (!logins.connections.some(row => row.provider === agent && row.connected)) throw new Gate0Failure(`agent_${agent}_login`);
     const result = await runCloudV2Gate0({ apiOrigin: target.origin, organizationId, repository, accessToken: session.accessToken, agents, models: gate0ModelsFromEnv(env), transportProbe,
       readTimings,
-      ...(values.runtime ? { runtimeSha: values.runtime } : {}), ...(values.keep ? { keep: true } : {}), log: message => console.log(`[gate0] ${message}`) });
+      ...(values.runtime ? { runtimeSha: values.runtime } : {}), ...(values.keep ? { keep: true } : {}),
+      ...(values.fanout !== undefined ? { fanoutSamples: gate0FanoutSamples(values.fanout) } : {}),
+      onMetric: metric => console.log(`[gate0] ${metric.name} ${metric.ms}ms`), log: message => console.log(`[gate0] ${message}`) });
     const skipped = GATE0_AGENTS.filter(agent => !agents.includes(agent));
     if (skipped.length) console.log(`[gate0] Not checked: ${skipped.join(", ")}`);
     console.log(`[gate0] PASSED; workspace ${result.workspaceId} ${result.deleted ? "deleted" : "retained (--keep)"}`);
