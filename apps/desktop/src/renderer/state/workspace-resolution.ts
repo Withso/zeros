@@ -375,6 +375,14 @@ export function folderIsOwnedByWorkspace(
 ): boolean {
   if (!folderIsWithinRoot(folder, workspace.path)) return false;
   const project = findProjectForFolder(workspace.repoRoot, projects);
+  // A managed worktree's path resolves to its own project before any nested
+  // prefix, so reject a folder under another project registered inside it.
+  const nested = projects.some((other) =>
+    other.id !== project?.id &&
+    folderIsWithinRoot(other.repoRoot, workspace.path) &&
+    !folderIsWithinRoot(workspace.path, other.repoRoot) &&
+    folderIsWithinRoot(folder, other.repoRoot));
+  if (nested) return false;
   return (
     !project ||
     folderIsOwnedByProject(folder, project.id, projects, [workspace.path])

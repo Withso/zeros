@@ -645,6 +645,26 @@ describe("an archive the user undoes before it finishes", () => {
     expect(onRestored).toHaveBeenCalledOnce();
   });
 
+  // Archive chosen again while a timed-out restore is still being followed
+  // lands once that restore settles live.
+  it("archives again after a timed-out restore when Archive was chosen meanwhile", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result());
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    const live = deferred<Workspace>();
+    vi.mocked(workspaceGet).mockReturnValueOnce(live.promise).mockResolvedValue({ ...target, lastActiveAt: 300 });
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await settle();
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    live.resolve({ ...target, lastActiveAt: 300 });
+    await vi.waitFor(() => expect(workspaceArchive).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
+    expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target")).toBe(false);
+  });
+
   // A timed-out restore that then stops short leaves the archive standing:
   // published like any confirmed archive, child workspaces included.
   it("publishes the archive, children too, when a timed-out restore stops short", async () => {

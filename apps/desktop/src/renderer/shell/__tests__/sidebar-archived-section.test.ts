@@ -77,7 +77,9 @@ describe("the sidebar's Archived list", () => {
     const compact = render("section", { compact: true });
     expect(compact).toContain('data-sidebar-archived="w"');
     expect(compact).toContain('data-compact="true"');
-    expect(compact).toMatch(/class="text-fg3 min-w-0 truncate" data-sidebar-archived-name="true">Title w</);
+    // Dim at rest; hover lifts it to fg2 and the open row reads fg1.
+    const name = compact.match(/class="([^"]*)" data-sidebar-archived-name="true">Title w</)?.[1].split(" ") ?? [];
+    expect(name).toEqual(expect.arrayContaining(["text-fg3", "group-hover/workspace:text-fg2", "group-data-[active=true]/workspace:text-fg1"]));
     expect(compact).toContain('aria-label="1 merged pull request"');
     expect(compact).not.toContain("data-sidebar-row-meta");
 

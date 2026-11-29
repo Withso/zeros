@@ -33,6 +33,11 @@ import {
 } from "./sidebar-workspace-row";
 import { workspaceLabel } from "./workspace-tabs";
 
+// Dim at rest to set it apart from live rows; hover lifts it a tier and the
+// open row reads fg1, like any selected navigation row.
+const ARCHIVED_NAME_CLS =
+  "min-w-0 truncate text-fg3 group-hover/workspace:text-fg2 group-focus-within/workspace:text-fg2 group-data-[active=true]/workspace:text-fg1";
+
 export function SidebarArchivedWorkspaceRow({
   workspace,
   project,
@@ -99,7 +104,7 @@ export function SidebarArchivedWorkspaceRow({
         <span className={GLYPH_BOX_CLS} aria-hidden="true" data-sidebar-lead="logo">{lead}</span>
         <span className={twoLine ? "flex min-w-0 flex-1 flex-col gap-0.5" : "contents"}>
           <span className={twoLine ? "flex h-4.5 min-w-0 items-center gap-2" : "contents"}>
-            <span className="text-fg3 min-w-0 truncate" data-sidebar-archived-name>{label}</span>
+            <span className={ARCHIVED_NAME_CLS} data-sidebar-archived-name>{label}</span>
             {compact && localWorkShowsEverywhere() && (
               <span className="text-fg3 inline-flex shrink-0">
                 <SidebarPlacementIcon cloud={cloud} cloudStatus={null} />

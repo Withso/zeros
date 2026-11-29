@@ -783,13 +783,24 @@ async function restoreUndoneArchive(
     // published (child workspaces too) as if the Unarchive never happened.
     if (isWorkspaceOpStillRunning(err)) {
       watchTimedOutWorkspaceRestore(archived, label, undefined, () => {
-        archiveFlights.delete(original.id);
         void workspaceGet(original.id).then(
           (current) => {
-            if (current.archivedAt != null) commitConfirmedArchive(original, current, flight.dispatch, flight.opts, false);
-            else clearWorkspaceArchiving(original.id);
+            if (current.archivedAt != null) {
+              archiveFlights.delete(original.id);
+              commitConfirmedArchive(original, current, flight.dispatch, flight.opts, false);
+            } else if (flight.desired === "archived" && current.present !== false) {
+              // Archived again while the watch ran: archive the restored row.
+              flight.phase = "archive";
+              void runArchive(current, flight.dispatch);
+            } else {
+              archiveFlights.delete(original.id);
+              clearWorkspaceArchiving(original.id);
+            }
           },
-          () => clearWorkspaceArchiving(original.id),
+          () => {
+            archiveFlights.delete(original.id);
+            clearWorkspaceArchiving(original.id);
+          },
         ).finally(() => notifyWorkspacesChanged(original.repoSlug));
       });
       return;
