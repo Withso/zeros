@@ -667,6 +667,31 @@ describe("an archive the user undoes before it finishes", () => {
     expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target")).toBe(false);
   });
 
+  // The watch can read the row live while the engine still finishes the
+  // restore; the renewed Archive waits for that operation, not a busy refusal.
+  it("sends a renewed Archive only once the engine has finished the restore", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result());
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    const live = deferred<Workspace>();
+    vi.mocked(workspaceGet).mockReturnValueOnce(live.promise).mockRejectedValue(new Error("engine unavailable"));
+    const idle = deferred<WorkspaceLifecycleStatus>();
+    vi.mocked(workspaceLifecycleStatus).mockReturnValueOnce(idle.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await settle();
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    live.resolve({ ...target, lastActiveAt: 300 });
+    await vi.waitFor(() => expect(workspaceLifecycleStatus).toHaveBeenCalledWith(target.id));
+    expect(workspaceArchive).toHaveBeenCalledOnce();
+    idle.resolve({ active: false } as WorkspaceLifecycleStatus);
+    await vi.waitFor(() => expect(workspaceArchive).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   // A timed-out restore that then stops short leaves the archive standing:
   // published like any confirmed archive, child workspaces included.
   it("publishes the archive, children too, when a timed-out restore stops short", async () => {

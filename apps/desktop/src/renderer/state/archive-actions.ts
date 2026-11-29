@@ -789,9 +789,10 @@ async function restoreUndoneArchive(
           archiveFlights.delete(original.id);
           commitConfirmedArchive(original, latest, flight.dispatch, flight.opts, false);
         } else if (latest && latest.present !== false && flight.desired === "archived") {
-          // Archived again while the watch ran: archive the restored row.
+          // Archived again while the watch ran: archive the restored row, once
+          // the engine's restore flight has let go of it.
           flight.phase = "archive";
-          void runArchive(latest, flight.dispatch);
+          void archiveAfterLifecycleIdle(latest, flight);
         } else {
           archiveFlights.delete(original.id);
           clearWorkspaceArchiving(original.id);
@@ -809,6 +810,33 @@ async function restoreUndoneArchive(
     });
   }
 }
+
+/** The watch reads the row live as soon as the restore commits, while the
+ * engine can still hold its lifecycle flight for cleanup and would refuse an
+ * archive as busy. Follow the flight to its end, then archive; an Unarchive
+ * meanwhile leaves the workspace live. */
+async function archiveAfterLifecycleIdle(workspace: Workspace, flight: ArchiveFlight): Promise<void> {
+  for (;;) {
+    let active = false;
+    try {
+      active = (await workspaceLifecycleStatus(workspace.id)).active;
+    } catch {
+      // An unreachable engine cannot hold the flight either; the archive's own
+      // timeout handling follows it from here.
+    }
+    if (archiveFlights.get(workspace.id) !== flight) return;
+    if (flight.desired !== "archived") {
+      archiveFlights.delete(workspace.id);
+      clearWorkspaceArchiving(workspace.id);
+      notifyWorkspacesChanged(workspace.repoSlug);
+      return;
+    }
+    if (!active) break;
+    await new Promise((resolve) => window.setTimeout(resolve, LIFECYCLE_IDLE_POLL_MS));
+  }
+  await runArchive(workspace, flight.dispatch);
+}
+const LIFECYCLE_IDLE_POLL_MS = 1_000;
 
 function workspaceDisplayLabel(workspace: Workspace): string {
   return workspace.title?.trim() || branchDisplayName(workspace.branch);
