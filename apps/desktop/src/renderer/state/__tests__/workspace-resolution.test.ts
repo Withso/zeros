@@ -4,6 +4,7 @@ import {
   findProjectForFolder,
   findWorkspaceForFolder,
   folderIsOwnedByProject,
+  folderIsOwnedByWorkspace,
   folderIsWithinRoot,
   isWorktreePath,
   repoRootForCwd,
@@ -651,3 +652,22 @@ describe("repoRootForCwd", () => {
     );
   });
 });
+
+describe("folderIsOwnedByWorkspace", () => {
+  // A managed worktree resolves to its own project before any nested prefix,
+  // so a project registered inside it must be excluded explicitly.
+  const workspace = { path: "/Users/dev/zeros/workspaces/app/w-1", repoRoot: "/code/app" };
+  const projects = [
+    project({ repoRoot: "/code/app", repoSlug: "app" }),
+    project({ repoRoot: "/Users/dev/zeros/workspaces/app/w-1/vendor/lib", repoSlug: "lib" }),
+  ];
+
+  it("rejects a nested project's root and its descendants, and accepts the workspace's own folders", () => {
+    expect(folderIsOwnedByWorkspace(workspace, `${workspace.path}/vendor/lib`, projects)).toBe(false);
+    expect(folderIsOwnedByWorkspace(workspace, `${workspace.path}/vendor/lib/src`, projects)).toBe(false);
+    expect(folderIsOwnedByWorkspace(workspace, `${workspace.path}/packages/api`, projects)).toBe(true);
+    expect(folderIsOwnedByWorkspace(workspace, workspace.path, projects)).toBe(true);
+    expect(folderIsOwnedByWorkspace(workspace, "/elsewhere", projects)).toBe(false);
+  });
+});
+

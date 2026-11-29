@@ -37,13 +37,15 @@ export function ConversationWorkspaceHeader({ workspace, ...props }: {
   const title = current ? workspaceLabel(current) : undefined;
   // The column names a workspace by its number (`w-310`); the sidebar by its title.
   const name = workspaceNumberName(current) ?? title ?? (folder?.split(/[\\/]/).pop() || "Workspace");
-  return <WorkspaceHeader {...props} folder={folder} name={name} title={title} branch={workspaceHeaderBranch(current)} />;
+  return <WorkspaceHeader {...props} folder={folder} owner={current} name={name} title={title} branch={workspaceHeaderBranch(current)} />;
 }
 
 /** Column chrome is mounted once above the split tree. Only the cloud branch
  * subscribes to cloud catalog state; organization-owned Local stays Local. */
-export function WorkspaceHeader({ folder, ...props }: {
+export function WorkspaceHeader({ folder, owner = null, ...props }: {
   folder: string | null;
+  /** The workspace itself: read-only history lists all of its folders' sessions. */
+  owner?: Workspace | null;
   /** What the header shows: `w-<n>` when the workspace has a number. */
   name: string;
   /** The workspace's title (its first chat's name, or "Untitled"). */
@@ -57,9 +59,9 @@ export function WorkspaceHeader({ folder, ...props }: {
 }) {
   const sessionFolder = useSessionFolder(folder, props.readOnly);
   return folder && parseCloudWorkspaceKey(folder)
-    ? <CloudHeader key={`${getOrganizationStoreGeneration()}:${cloudCatalogGeneration()}:${folder}`} {...props} folder={folder} />
+    ? <CloudHeader key={`${getOrganizationStoreGeneration()}:${cloudCatalogGeneration()}:${folder}`} {...props} folder={folder} owner={owner} />
     : <WorkspaceHeaderView {...props} sessionFolder={sessionFolder} identity={folder && sessionFolder
-      ? <SessionSwitcher folder={sessionFolder} placement="local" readOnly={props.readOnly}
+      ? <SessionSwitcher folder={sessionFolder} placement="local" readOnly={props.readOnly} owner={owner}
           fallback={<LocalWorkspaceDetails key={folder} folder={folder} name={props.name} title={props.title} branch={props.branch} />} />
       : <WorkspaceIdentityLabel name={props.name} title={props.title} placement="local" />} />;
 }
@@ -72,7 +74,7 @@ function useSessionFolder(folder: string | null, readOnly?: boolean): string | n
   return active.startsWith(`${folder}/`) || active.startsWith(`${folder}\\`) ? active : folder;
 }
 
-function CloudHeader({ folder, ...props }: Parameters<typeof WorkspaceHeader>[0] & { folder: string }) {
+function CloudHeader({ folder, owner, ...props }: Parameters<typeof WorkspaceHeader>[0] & { folder: string }) {
   const active = useWorkspaceStore(state => state.activePage === "workspace");
   const target = parseCloudWorkspaceKey(folder)!;
   const subscribe = useCallback((listener: () => void) => active ? subscribeCloudWorkspaces(listener) : () => {}, [active]);
@@ -83,7 +85,7 @@ function CloudHeader({ folder, ...props }: Parameters<typeof WorkspaceHeader>[0]
   return <WorkspaceHeaderView {...props} sessionFolder={folder} identity={
     <div className="flex min-w-0 items-center gap-1">
       <CloudWorkspaceDetails folder={folder} name={number ?? workspace?.name ?? props.name} title={title} workspace={workspace} />
-      <SessionSwitcher folder={folder} placement="cloud" showPlacement={false} readOnly={props.readOnly} fallback={null} />
+      <SessionSwitcher folder={folder} placement="cloud" showPlacement={false} readOnly={props.readOnly} owner={owner} fallback={null} />
     </div>
   } sharing={workspace?.sharing && <TeamSharingHeaderControls target={target} workspace={workspace} active={active} />} />;
 }

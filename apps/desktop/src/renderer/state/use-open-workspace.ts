@@ -14,7 +14,7 @@ import {
 } from "../shell/prefetch-workspace-surface";
 import { prepareChatView } from "../shell/conversation/chat-intent";
 import { resolveWorkspacePresentationKind } from "./workspace-resolution";
-import { pendingWorkspaceMode } from "./pending-workspaces";
+import { pendingWorkspaceMode, usePendingWorkspacesStore } from "./pending-workspaces";
 import type { WorkspaceListFilter } from "./workspace-list-filter";
 import { workspaceIsReadOnly } from "./workspace-history";
 import { cloudFolderIsReader } from "./cloud-workspace-creators";
@@ -49,8 +49,11 @@ export function useOpenWorkspace(): (
   const cloudComputerV2 = useCloudWorkspaceAccountAccess();
   return useCallback(
     (workspace: WorkspaceNavigationTarget, options?: OpenWorkspaceOptions) => {
-      // A teammate's workspace this account only reads opens like history: no warm-up, wake or new chat.
-      const historyOnly = workspaceIsReadOnly(workspace) || cloudFolderIsReader(workspace.path);
+      // A teammate's workspace this account only reads opens like history: no
+      // warm-up, wake or new chat. So does one whose archive is in flight.
+      const historyOnly = workspaceIsReadOnly(workspace) ||
+        (workspace.id !== undefined && workspace.id in usePendingWorkspacesStore.getState().archiveIntents) ||
+        cloudFolderIsReader(workspace.path);
       const presentationKind = resolveWorkspacePresentationKind({
         confirmedKind: workspace.kind,
         requestedKind: pendingWorkspaceMode(workspace.id),

@@ -27,16 +27,17 @@ import { editChat } from "../../state/cloud-chat-edits";
 import { openSession } from "../../state/open-session";
 import type { ChatThread } from "../../state/store";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
-import { buildSessionTree, sessionDescendantIds, sessionLineage, type SessionNode, type SessionTree } from "../../state/session-tree";
+import { buildSessionTree, sessionDescendantIds, sessionLineage, treeHistorySessionId, type SessionNode, type SessionTree } from "../../state/session-tree";
 import { useActiveChatId, useChats } from "../../state/workspace-store";
-import { useArchivedWorkspaces, useLiveWorkspaces } from "../../state/use-projects";
+import { useArchivedWorkspaces, useLiveWorkspaces, useProjects } from "../../state/use-projects";
 import type { Workspace } from "../../platform/git";
-import { findWorkspaceForFolder } from "../../state/workspace-resolution";
+import { findWorkspaceForFolder, folderIsOwnedByWorkspace } from "../../state/workspace-resolution";
 import { workspaceLabel } from "../workspace-tabs";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useNativeRuntime } from "../../platform/runtime";
 import { OpenInSubmenu } from "./conversation-header";
 import type { WorkspacePlacement } from "./workspace-identity";
+import { SessionContextMenu } from "./session-context-menu";
 
 export function sessionName(chat: ChatThread): string {
   return chat.title.trim() || "New session";
@@ -71,10 +72,16 @@ export function workspaceBadgeLabel(
 }
 
 /** Names the workspace a child session lives in, as the sidebar does. Archived
- *  child workspaces leave the sidebar but their sessions stay listed. */
-export function WorkspaceBadge({ folder }: { folder: string }) {
+ *  child workspaces leave the sidebar but their sessions stay listed. A session
+ *  in a subfolder of the menu's own workspace needs no badge. */
+export function WorkspaceBadge({ folder, home }: { folder: string; home?: string }) {
   const { workspaces } = useLiveWorkspaces();
   const { workspaces: archived } = useArchivedWorkspaces();
+  if (home !== undefined) {
+    const owner = (path: string) => findWorkspaceForFolder(path, workspaces) ?? findWorkspaceForFolder(path, archived);
+    const own = owner(folder);
+    if (own && own === owner(home)) return null;
+  }
   return (
     <span className="text-fg3 border-border1 shrink-0 rounded-sm border px-1 text-3xxs leading-4" data-session-workspace="">
       {workspaceBadgeLabel(folder, workspaces, archived)}
@@ -96,40 +103,42 @@ function SessionRow({ node, depth, folder, activeId, expanded, onToggle, onSelec
   const hasNative = useNativeSubagents(ownIds).length > 0;
   const hasChildren = node.children.length > 0 || hasNative;
   return (
-    <DropdownMenuItem
-      onSelect={() => onSelect(node.chat.id)}
-      onKeyDown={onToggle && hasChildren ? (event) => {
-        if ((event.key === "ArrowRight" && !expanded) || (event.key === "ArrowLeft" && expanded)) {
-          event.preventDefault();
-          onToggle();
-        }
-      } : undefined}
-      aria-expanded={onToggle && hasChildren ? !!expanded : undefined}
-      data-session-row={node.chat.id}
-      aria-current={node.chat.id === activeId ? "true" : undefined}
-      className={`aria-[current=true]:bg-selected-bg ${ROW_INDENT_CLS[Math.min(depth, ROW_INDENT_CLS.length - 1)]}`}
-    >
-      {onToggle ? (
-        <span
-          role="button"
-          tabIndex={-1}
-          aria-label={expanded ? "Collapse" : "Expand"}
-          aria-expanded={expanded}
-          className={`text-fg3 -ml-1 flex size-4 shrink-0 items-center justify-center ${hasChildren ? "" : "invisible"}`}
-          // The item selects on a pointerup it did not see go down, so keep
-          // both halves of the press on the arrow.
-          onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
-          onPointerUp={(event) => { event.preventDefault(); event.stopPropagation(); }}
-          onClick={(event) => { event.preventDefault(); event.stopPropagation(); onToggle(); }}
-        >
-          <ChevronRight className={`size-3.5 transition-transform ${expanded ? "rotate-90" : ""}`} strokeWidth={1.5} />
-        </span>
-      ) : null}
-      <AgentIcon agentId={node.chat.agentId ?? ""} iconUrl={null} size={14} />
-      <span className="min-w-0 flex-1 truncate">{sessionName(node.chat)}</span>
-      {node.chat.folder !== folder && <WorkspaceBadge folder={node.chat.folder} />}
-      <SessionStatus ids={ids} />
-    </DropdownMenuItem>
+    <SessionContextMenu chat={node.chat}>
+      <DropdownMenuItem
+        onSelect={() => onSelect(node.chat.id)}
+        onKeyDown={onToggle && hasChildren ? (event) => {
+          if ((event.key === "ArrowRight" && !expanded) || (event.key === "ArrowLeft" && expanded)) {
+            event.preventDefault();
+            onToggle();
+          }
+        } : undefined}
+        aria-expanded={onToggle && hasChildren ? !!expanded : undefined}
+        data-session-row={node.chat.id}
+        aria-current={node.chat.id === activeId ? "true" : undefined}
+        className={`aria-[current=true]:bg-selected-bg ${ROW_INDENT_CLS[Math.min(depth, ROW_INDENT_CLS.length - 1)]}`}
+      >
+        {onToggle ? (
+          <span
+            role="button"
+            tabIndex={-1}
+            aria-label={expanded ? "Collapse" : "Expand"}
+            aria-expanded={expanded}
+            className={`text-fg3 -ml-1 flex size-4 shrink-0 items-center justify-center ${hasChildren ? "" : "invisible"}`}
+            // The item selects on a pointerup it did not see go down, so keep
+            // both halves of the press on the arrow.
+            onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
+            onPointerUp={(event) => { event.preventDefault(); event.stopPropagation(); }}
+            onClick={(event) => { event.preventDefault(); event.stopPropagation(); onToggle(); }}
+          >
+            <ChevronRight className={`size-3.5 transition-transform ${expanded ? "rotate-90" : ""}`} strokeWidth={1.5} />
+          </span>
+        ) : null}
+        <AgentIcon agentId={node.chat.agentId ?? ""} iconUrl={null} size={14} />
+        <span className="min-w-0 flex-1 truncate">{sessionName(node.chat)}</span>
+        {node.chat.folder !== folder && <WorkspaceBadge folder={node.chat.folder} home={folder} />}
+        <SessionStatus ids={ids} />
+      </DropdownMenuItem>
+    </SessionContextMenu>
   );
 }
 
@@ -300,20 +309,22 @@ function Crumb({ chat, leading, identity, rename, children }: {
   const name = sessionName(chat);
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          className={CRUMB_CLS}
-          data-session-crumb={chat.id}
-          {...(identity ? {
-            "data-workspace-identity": "",
-            "aria-label": `${name}, ${identity === "cloud" ? "Cloud" : "Local"} workspace`,
-          } : {})}
-        >
-          {leading}
-          <span className="min-w-0 truncate" {...(identity ? { "data-workspace-name": "" } : {})}>{name}</span>
-        </Button>
-      </DropdownMenuTrigger>
+      <SessionContextMenu chat={chat}>
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            className={CRUMB_CLS}
+            data-session-crumb={chat.id}
+            {...(identity ? {
+              "data-workspace-identity": "",
+              "aria-label": `${name}, ${identity === "cloud" ? "Cloud" : "Local"} workspace`,
+            } : {})}
+          >
+            {leading}
+            <span className="min-w-0 truncate" {...(identity ? { "data-workspace-name": "" } : {})}>{name}</span>
+          </Button>
+        </DropdownMenuTrigger>
+      </SessionContextMenu>
       <DropdownMenuContent align="start" sideOffset={6} className="max-h-96 min-w-64 max-w-96 overflow-y-auto">
         {rename && <RenameRow chat={chat} />}
         {children}
@@ -324,7 +335,7 @@ function Crumb({ chat, leading, identity, rename, children }: {
 
 /** The header's Parent › Child › Grandchild path. The parent opens every
  * parent session; a child opens only its own line and descendants. */
-export function SessionSwitcher({ folder, placement, showPlacement = true, fallback, readOnly = false }: {
+export function SessionSwitcher({ folder, placement, showPlacement = true, fallback, readOnly = false, owner = null }: {
   folder: string;
   placement: WorkspacePlacement;
   /** Cloud shows its placement on the workspace details beside it. */
@@ -332,7 +343,10 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
   /** Shown while the folder has no session yet. */
   fallback: React.ReactNode;
   readOnly?: boolean;
+  /** A read-only workspace's history lists the sessions of every folder it owns. */
+  owner?: Workspace | null;
 }) {
+  const { projects } = useProjects();
   const chats = useChats();
   const focusedId = useActiveChatId();
   // A focused side chat is a Workbench tab, not a session: the crumbs keep
@@ -340,11 +354,20 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
   const activeId = sessionViewChatId(chats, focusedId, folder);
   const dispatch = useWorkspaceDispatch();
   const sessions = useOptionalAgentSessions();
-  const tree = useMemo(() => buildSessionTree(chats, folder, { includeArchived: true }), [chats, folder]);
+  const historyOwner = readOnly ? owner : null;
+  const tree = useMemo(() => buildSessionTree(chats, folder, {
+    includeArchived: true,
+    owns: historyOwner ? (candidate) => folderIsOwnedByWorkspace(historyOwner, candidate, projects) : undefined,
+  }), [chats, folder, historyOwner, projects]);
+  // History shows the session the pane picks (historySessionId), even when no
+  // chat is active yet: the crumbs then name, mark and copy that one.
+  const shownId = useMemo(() => historyOwner
+    ? treeHistorySessionId(tree, folder, (candidate) => folderIsOwnedByWorkspace(historyOwner, candidate, projects), activeId)
+    : activeId, [tree, activeId, historyOwner, folder, projects]);
   const lineage = useMemo(() => {
-    const path = activeId ? sessionLineage(tree, activeId) : [];
+    const path = shownId ? sessionLineage(tree, shownId) : [];
     return path.length ? path : tree.roots[0] ? [tree.roots[0].chat] : [];
-  }, [tree, activeId]);
+  }, [tree, shownId]);
   if (lineage.length === 0) return <>{fallback}</>;
   const select = (id: string) => readOnly ? dispatch({ type: "SET_ACTIVE_CHAT", id }) : openSession(dispatch, id);
   const newParent = readOnly || !sessions ? undefined : () => {
@@ -360,24 +383,24 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
             {index > 0 && <ChevronRight className="text-fg3 size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />}
             <Crumb
               chat={chat}
-              rename={!readOnly && chat.id === activeId}
+              rename={!readOnly && chat.id === shownId}
               identity={index === 0 && showPlacement ? placement : undefined}
               leading={index === 0 && showPlacement
                 ? <Icon className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" data-workspace-placement={placement} />
                 : undefined}
             >
               {index === 0 ? (
-                <ParentMenu tree={tree} folder={folder} activeId={activeId} onSelect={select} onNewParent={newParent} />
+                <ParentMenu tree={tree} folder={folder} activeId={shownId} onSelect={select} onNewParent={newParent} />
               ) : (
                 <>
                   {lineage.slice(0, index).map((ancestor, depth) => {
                     const ancestorNode = tree.byId.get(ancestor.id);
                     return ancestorNode
-                      ? <SessionRow key={ancestor.id} node={{ ...ancestorNode, children: [] }} depth={depth} folder={folder} activeId={activeId} onSelect={select} />
+                      ? <SessionRow key={ancestor.id} node={{ ...ancestorNode, children: [] }} depth={depth} folder={folder} activeId={shownId} onSelect={select} />
                       : null;
                   })}
-                  {node && <SessionRow node={node} depth={index} folder={folder} activeId={activeId} onSelect={select} />}
-                  {node && <SubtreeRows node={node} depth={index + 1} folder={folder} activeId={activeId} onSelect={select} />}
+                  {node && <SessionRow node={node} depth={index} folder={folder} activeId={shownId} onSelect={select} />}
+                  {node && <SubtreeRows node={node} depth={index + 1} folder={folder} activeId={shownId} onSelect={select} />}
                 </>
               )}
             </Crumb>
@@ -451,10 +474,11 @@ export function SessionActionsMenu({ folder, readOnly = false }: { folder: strin
 
 /** A split pane's slim row: which session it shows. */
 export function PaneSessionBar({ chat, focused }: { chat: ChatThread | null; focused: boolean }) {
-  return (
+  const bar = (
     <div className="border-border1 flex h-8 shrink-0 items-center gap-1.5 border-b px-3" data-pane-session-bar="" data-chat-id={chat?.id} data-focused={focused ? "true" : "false"}>
       {chat && <AgentIcon agentId={chat.agentId ?? ""} iconUrl={null} size={14} />}
       <span className={`min-w-0 truncate text-xs ${focused ? "text-fg1" : "text-fg2"}`}>{chat ? sessionName(chat) : "New session"}</span>
     </div>
   );
+  return chat ? <SessionContextMenu chat={chat}>{bar}</SessionContextMenu> : bar;
 }

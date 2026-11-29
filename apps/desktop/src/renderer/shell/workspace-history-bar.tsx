@@ -23,7 +23,9 @@ import { workspaceHistoryBanner } from "../state/workspace-history";
 import {
   commitConfirmedRestore,
   commitConfirmedRestoreWithFeedback,
+  undoArchiveInFlight,
 } from "../state/archive-actions";
+import { isWorkspaceArchiving } from "../state/pending-workspaces";
 import { notifyWorkspacesChanged } from "../state/use-projects";
 
 export function WorkspaceHistoryBar({
@@ -50,7 +52,8 @@ export function WorkspaceHistoryBar({
     let cancelled = false;
     let lastSourceCheck = Date.now();
     const check = async () => {
-      if (document.visibilityState === "hidden" || busy || inFlight) return;
+      // An archive still running reads live from the engine; it is not a restore.
+      if (document.visibilityState === "hidden" || busy || inFlight || isWorkspaceArchiving(workspace.id)) return;
       inFlight = true;
       try {
         const current = await workspaceGet(workspace.id);
@@ -88,6 +91,7 @@ export function WorkspaceHistoryBar({
   }, [workspace, busy, recoveryKey, surfaceActive]);
   const act = async () => {
     if (!surfaceActive || busy || !banner.action) return;
+    if (banner.action === "Unarchive" && undoArchiveInFlight(workspace)) return;
     setBusy(true);
     setError(null);
     try {

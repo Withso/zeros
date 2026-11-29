@@ -349,11 +349,10 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
         name: /Retry|Resend|Send|Edit|New chat|Run|Terminal|Files|Turn actions|Continue/,
       }),
     ).toHaveCount(0);
+    // History uses the live workspace's session row, not a chat tab strip.
+    await expect(history.locator('[data-chat-tab="true"]')).toHaveCount(0);
     await expect(
-      history.getByRole("tablist", { name: "Chat sessions" }),
-    ).toBeVisible();
-    await expect(
-      history.locator('[data-chat-tab="true"][data-active="true"]'),
+      history.locator("[data-session-switcher] [data-session-crumb]").first(),
     ).toHaveText(title);
     await expect(
       history
@@ -397,10 +396,15 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
   await expect(
     history.getByRole("button", { name: "Unarchive", exact: true }),
   ).toBeVisible();
-  const recentTab = history.locator('[data-chat-id="recent-chat"]');
-  const otherTab = history.locator('[data-chat-id="recent-other"]');
-  await otherTab.click();
-  await expect(otherTab).toHaveAttribute("aria-selected", "true");
+  const sessions = history.locator("[data-session-switcher]");
+  const chooseSession = async (id) => {
+    await sessions.locator("[data-session-crumb]").first().click();
+    await page.locator(`[data-session-row="${id}"]`).click();
+  };
+  await chooseSession("recent-other");
+  await expect(sessions.locator("[data-session-crumb]").first()).toHaveText(
+    "Untitled",
+  );
   await expect(
     history.getByText("A separate saved conversation.", { exact: true }),
   ).toBeVisible();
@@ -409,44 +413,39 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
       exact: true,
     }),
   ).toBeHidden();
-  await otherTab.press("ArrowLeft");
-  await expect(recentTab).toHaveAttribute("aria-selected", "true");
-  await expect(
-    history.getByText("Your saved conversation remains readable here.", {
-      exact: true,
-    }),
-  ).toBeVisible();
-  await expect(
-    history.getByText("A separate saved conversation.", { exact: true }),
-  ).toBeHidden();
-  await history
-    .getByRole("button", { name: "Chat history", exact: true })
-    .click();
-  await page.getByRole("menuitem", { name: /Closed chat/ }).click();
+  // A closed chat is one of the sessions; reading it never reopens it.
+  await chooseSession("recent-closed");
   await expect(
     history.getByText("Saved conversation from a closed tab.", { exact: true }),
   ).toBeVisible();
-  await recentTab.click();
-  await recentTab.click({ button: "right" });
+  await chooseSession("recent-chat");
   await expect(
-    page.getByRole("menuitem", { name: "Copy full transcript", exact: true }),
+    history.getByText("Your saved conversation remains readable here.", {
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(
-    page.getByRole("menuitem", { name: /Rename|Close Tab/ }),
-  ).toHaveCount(0);
-  // The same dismissable-layer race as the archive options menu: an early
-  // Escape leaves this modal menu open and the rest of the page aria-hidden.
-  await dismissMenu(page);
-  await history
-    .getByRole("button", { name: "Pane options", exact: true })
-    .click();
-  await expect(
-    page.getByRole("menuitem", { name: "Split Right", exact: true }),
-  ).toHaveAttribute("aria-disabled", "true");
-  await expect(
-    page.getByRole("menuitem", { name: "Split Down", exact: true }),
-  ).toHaveAttribute("aria-disabled", "true");
-  await dismissMenu(page);
+    history.getByText("A separate saved conversation.", { exact: true }),
+  ).toBeHidden();
+  // An archived session still copies its transcript from a right-click.
+  await sessions.locator("[data-session-crumb]").first().click({ button: "right" });
+  const copyMenu = page.locator("[data-session-context-menu]");
+  await expect(copyMenu.getByRole("menuitem", { name: "Copy concise transcript", exact: true })).toBeVisible();
+  await expect(copyMenu.getByRole("menuitem", { name: "Copy full transcript", exact: true })).toBeVisible();
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await expect(copyMenu).toHaveCount(0, { timeout: 500 });
+  }).toPass();
+  // Read-only: no rename, new session, child session or split.
+  await sessions.locator("[data-session-crumb]").first().click();
+  await expect(page.getByRole("textbox", { name: "Rename session" })).toHaveCount(0);
+  await expect(page.locator("[data-session-new-parent]")).toHaveCount(0);
+  // Focus rests on a row, not the menu; retry Escape until the layer takes it.
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0, { timeout: 500 });
+  }).toPass();
+  await expect(history.locator("[data-session-actions]")).toHaveCount(0);
   expect(await interactionState()).toEqual(pendingBefore);
   expect(
     await page.evaluate(
@@ -457,7 +456,7 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
     ),
   ).toBe(true);
   check(
-    "Shared chat tabs preserve navigation, closed history, and pending drafts without enabling writes",
+    "The session row navigates sessions and closed chats and keeps pending drafts without enabling writes",
     true,
   );
   await openHistory("No recovery");
@@ -605,7 +604,7 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
           .filter({ visible: true }),
       ).toBeVisible();
       await expect(
-        history.locator('[data-chat-tab="true"][data-active="true"]'),
+        history.locator("[data-session-switcher] [data-session-crumb]").first(),
       ).toHaveText("Saved edge conversation");
       const saved = await page.evaluate(
         (id) =>

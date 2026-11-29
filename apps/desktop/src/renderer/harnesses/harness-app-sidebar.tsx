@@ -155,6 +155,10 @@ const requests: { op: string; params?: Record<string, unknown> }[] = [];
 let deferChangeLines = false;
 const pendingChangeLines: (() => void)[] = [];
 let deferDashboardArchives = params.has("defer-dashboard-archives");
+// ?archive-flow: an archive holds until appSidebarFinishArchive, and, like the
+// engine's lifecycle single-flight, a restore during it is refused.
+const archiveFlow = params.has("archive-flow");
+const pendingArchives = new Map<string, () => void>();
 let failDashboardArchives = false;
 const pendingDashboardArchives: { resolve: () => void; reject: (error: Error) => void }[] = [];
 const resourceTotals = params.has("resource-pressure")
@@ -370,6 +374,19 @@ const fixtureBridge = {
           [...rows, ...shortcutCloudRows()].filter((row) => (!slug || row.repoSlug === slug) &&
             (message.params?.archived === true ? row.archivedAt != null : row.archivedAt == null)),
       };
+    }
+    if (archiveFlow && ["workspace.archive", "workspace.restore"].includes(message.op)) {
+      const id = String(message.params?.workspaceId);
+      const index = rows.findIndex(row => row.id === id);
+      if (index < 0) throw new Error("Unknown fixture workspace");
+      if (pendingArchives.has(id)) throw new Error(`Workspace ${id} is already being archived`);
+      if (message.op === "workspace.archive") await new Promise<void>(resolve => pendingArchives.set(id, resolve));
+      pendingArchives.delete(id);
+      rows[index] = { ...rows[index], ...(message.op === "workspace.archive"
+        ? { archivedAt: Date.now(), present: false } : { archivedAt: null, present: true }) };
+      return { type: "WORKSPACE_RESPONSE", result: message.op === "workspace.restore"
+        ? { workspace: rows[index], restoredAt: Date.now(), path: rows[index].path, branch: rows[index].branch, conflicts: [], adaptations: [] }
+        : { workspace: rows[index], archivedAt: rows[index].archivedAt, stashRef: null } };
     }
     if (params.has("dashboard") && ["workspace.archive", "workspace.restore", "workspace.setStatus"].includes(message.op)) {
       const index = rows.findIndex(row => row.id === message.params?.workspaceId);
@@ -644,6 +661,8 @@ Object.assign(window, {
     const { finishPendingCreate } = await import("../state/pending-workspaces");
     finishPendingCreate(token);
   },
+  appSidebarArchivePending: (id: string) => pendingArchives.has(id),
+  appSidebarFinishArchive: (id: string) => pendingArchives.get(id)?.(),
   appSidebarUpdateWorkspace: (id: string, patch: Partial<Workspace>) => {
     const index = rows.findIndex(row => row.id === id);
     if (index < 0) throw new Error("Unknown fixture workspace");

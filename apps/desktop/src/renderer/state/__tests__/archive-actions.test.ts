@@ -3,11 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   archiveWorkspaceWithFeedback,
   deleteWorkspacePermanently,
+  restoreWorkspaceWithFeedback,
+  undoArchiveInFlight,
+  useArchiveWorkspace,
 } from "../archive-actions";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { cloudWorkspaceLifecycleTask, manageCloudWorkspace } from "../cloud-workspace-catalog";
 import { loadProjects } from "../projects-store";
 import { selectLiveVisible } from "../live-workspace-selectors";
 import {
   beginPendingCreate,
+  presentedWorkspace,
   usePendingWorkspacesStore,
 } from "../pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../store";
@@ -19,7 +26,10 @@ import {
   workspaceDelete,
   workspaceGet,
   workspaceLifecycleStatus,
+  workspaceRestore,
   type ArchiveResult,
+  type RestoreResult,
+  type WorkspaceLifecycleStatus,
   type Workspace,
 } from "../../platform/git";
 import { toast } from "../../shared/ui/primitives/elements";
@@ -29,7 +39,12 @@ import {
 } from "../../features/code-review/review-cache";
 
 vi.mock("../../shared/ui/primitives/elements", () => ({
-  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn() },
+  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn() },
+}));
+vi.mock("../cloud-workspace-catalog", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cloud-workspace-catalog")>()),
+  manageCloudWorkspace: vi.fn(),
+  cloudWorkspaceLifecycleTask: vi.fn(() => undefined),
 }));
 vi.mock("../../platform/observability/analytics/agent-events", () => ({
   trackGitOp: vi.fn(),
@@ -40,6 +55,7 @@ vi.mock("../../platform/git", async (importOriginal) => ({
   workspaceDelete: vi.fn(),
   workspaceGet: vi.fn(),
   workspaceLifecycleStatus: vi.fn(),
+  workspaceRestore: vi.fn(),
 }));
 vi.mock("../projects-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../projects-store")>()),
@@ -477,5 +493,261 @@ describe("immediate archive presentation", () => {
     expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(left.path);
     expect(toast.error).toHaveBeenCalledOnce();
     expect(usePendingWorkspacesStore.getState().archivingIds).toEqual({});
+  });
+});
+
+describe("an archive the user undoes before it finishes", () => {
+  const restored = (row = target): RestoreResult => ({
+    restoredAt: 200,
+    conflicts: [],
+    path: row.path,
+    branch: row.branch,
+    adaptations: [],
+    workspace: { ...row, lastActiveAt: 200 },
+  });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const pending = () => usePendingWorkspacesStore.getState();
+
+  it("lists the workspace as archived from the click, before the archive settles", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+
+    expect(pending().archivingRows.target?.archivedAt).toEqual(expect.any(Number));
+    expect(presentedWorkspace(target).archivedAt).toEqual(expect.any(Number));
+    expect(presentedWorkspace(left)).toBe(left);
+
+    flight.resolve(result());
+    await archive;
+    expect(pending().archivingRows).toEqual({});
+  });
+
+  // Local: the engine refuses a restore while it archives, so the renderer
+  // shows the row live at once and restores when the archive lands.
+  it("shows a Local row live at once and restores it once the engine has archived it", async () => {
+    const flight = deferred<ArchiveResult>();
+    const restore = deferred<RestoreResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(workspaceRestore).mockReturnValueOnce(restore.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    const onRestored = vi.fn();
+    const onSettled = vi.fn();
+
+    await restoreWorkspaceWithFeedback(pending().archivingRows.target!, { onRestored, onSettled });
+
+    expect(visible()).toEqual([left, target, right]);
+    expect(presentedWorkspace(target)).toBe(target);
+    expect(pending().archiveReverts.target).toEqual(expect.any(Number));
+    expect(onRestored).toHaveBeenCalledWith(expect.objectContaining({ workspace: target }));
+    expect(onSettled).toHaveBeenCalledOnce();
+    expect(workspaceRestore).not.toHaveBeenCalled();
+
+    flight.resolve(result());
+    await archive;
+    await settle();
+    expect(workspaceRestore).toHaveBeenCalledWith({ workspaceId: target.id });
+    // The live row never left while the restore ran.
+    expect(peekWorkspacesFor(target.repoSlug)?.map((row) => row.id)).toEqual(["left", "target", "right"]);
+
+    restore.resolve(restored());
+    await settle();
+    expect(pending().archivingIds).toEqual({});
+    expect(pending().archiveReverts).toEqual({});
+    expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("keeps one archive when the user archives again before it finished", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    expect(undoArchiveInFlight(target)).toBe(true);
+    await archiveWorkspaceWithFeedback(target, dispatch);
+
+    expect(visible()).toEqual([left, right]);
+    expect(workspaceArchive).toHaveBeenCalledOnce();
+    flight.resolve(result());
+    await archive;
+    await settle();
+    expect(workspaceRestore).not.toHaveBeenCalled();
+    expect(peekWorkspacesFor(target.repoSlug)).toEqual([left, right]);
+    expect(pending().archivingIds).toEqual({});
+  });
+
+  // Every surface archives through useArchiveWorkspace; its own busy guard
+  // must not swallow an Archive after an Unarchive the operation has not seen.
+  it("archives again through the shared hook after an Unarchive", async () => {
+    let archiveFromSurface!: ReturnType<typeof useArchiveWorkspace>;
+    renderToStaticMarkup(createElement(() => {
+      archiveFromSurface = useArchiveWorkspace();
+      return null;
+    }));
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    const archive = archiveFromSurface(target);
+    undoArchiveInFlight(target);
+    expect(visible()).toEqual([left, target, right]);
+    await archiveFromSurface(target);
+    expect(visible()).toEqual([left, right]);
+    flight.resolve(result());
+    await archive;
+    await settle();
+    expect(workspaceRestore).not.toHaveBeenCalled();
+    expect(peekWorkspacesFor(target.repoSlug)).toEqual([left, right]);
+  });
+
+  it("stays live without an error when the undone archive fails", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.reject(new Error("blocked"));
+    await archive;
+
+    expect(visible()).toEqual([left, target, right]);
+    expect(pending().archivingIds).toEqual({});
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(workspaceRestore).not.toHaveBeenCalled();
+  });
+
+  it("publishes the archive and says so when the following restore fails", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("checkout busy"));
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await settle();
+
+    expect(peekWorkspacesFor(target.repoSlug)).toEqual([left, right]);
+    expect(pending().archivingIds).toEqual({});
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Couldn't unarchive"), expect.anything());
+  });
+
+  // A lost restore reply is followed through the engine's exact row, not
+  // reported as a failed Unarchive.
+  it("follows a timed-out restore after an undone archive until the row is live", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    vi.mocked(workspaceGet).mockResolvedValue({ ...target, lastActiveAt: 300 });
+    const onRestored = vi.fn();
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    await restoreWorkspaceWithFeedback(pending().archivingRows.target!, { onRestored });
+    flight.resolve(result());
+    await archive;
+    await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
+
+    expect(workspaceGet).toHaveBeenCalledWith(target.id);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
+    // The Unarchive opened it once; the late success does not open it again.
+    expect(onRestored).toHaveBeenCalledOnce();
+  });
+
+  // Archive chosen again while a timed-out restore is still being followed
+  // lands once that restore settles live.
+  it("archives again after a timed-out restore when Archive was chosen meanwhile", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result());
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    const live = deferred<Workspace>();
+    // Only the watch's own read succeeds: the renewed Archive must not hang
+    // on a further read after the watch has confirmed the restore.
+    vi.mocked(workspaceGet).mockReturnValueOnce(live.promise).mockRejectedValue(new Error("engine unavailable"));
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await settle();
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    live.resolve({ ...target, lastActiveAt: 300 });
+    await vi.waitFor(() => expect(workspaceArchive).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
+    expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target")).toBe(false);
+  });
+
+  // The watch can read the row live while the engine still finishes the
+  // restore; the renewed Archive waits for that operation, not a busy refusal.
+  it("sends a renewed Archive only once the engine has finished the restore", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result());
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    const live = deferred<Workspace>();
+    vi.mocked(workspaceGet).mockReturnValueOnce(live.promise).mockRejectedValue(new Error("engine unavailable"));
+    const idle = deferred<WorkspaceLifecycleStatus>();
+    vi.mocked(workspaceLifecycleStatus).mockReturnValueOnce(idle.promise);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await settle();
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    live.resolve({ ...target, lastActiveAt: 300 });
+    await vi.waitFor(() => expect(workspaceLifecycleStatus).toHaveBeenCalledWith(target.id));
+    expect(workspaceArchive).toHaveBeenCalledOnce();
+    idle.resolve({ active: false } as WorkspaceLifecycleStatus);
+    await vi.waitFor(() => expect(workspaceArchive).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  // A timed-out restore that then stops short leaves the archive standing:
+  // published like any confirmed archive, child workspaces included.
+  it("publishes the archive, children too, when a timed-out restore stops short", async () => {
+    const child: Workspace = { ...workspace("child", 0), parentWorkspaceId: target.id };
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, right, child]);
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result(child));
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    vi.mocked(workspaceGet).mockResolvedValue({ ...target, archivedAt: 100, present: false });
+    vi.mocked(workspaceLifecycleStatus).mockResolvedValue({ active: false, operation: "restore" } as never);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await vi.waitFor(() => expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target")).toBe(false));
+
+    expect(workspaceArchive).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "child" }));
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Couldn't finish restoring"), expect.anything());
+  });
+
+  // Cloud: starting a workspace while it stops clears its archive mark and
+  // leaves the machine stopped, so Unarchive never waits for the archive.
+  it("unarchives a cloud workspace while its machine stops, without waking it or an error", async () => {
+    const organizationId = "11111111-1111-4111-8111-111111111111";
+    const workspaceId = "22222222-2222-4222-8222-222222222222";
+    const cloud: Workspace = {
+      ...workspace("cloud", 4),
+      id: `cloud://${organizationId}/${workspaceId}`,
+      path: `cloud://${organizationId}/${workspaceId}`,
+      repoRoot: `cloud://${organizationId}/${workspaceId}`,
+      placement: "cloud",
+    };
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, right, cloud]);
+    const flight = deferred<ArchiveResult>();
+    const accepted = deferred<never>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(cloudWorkspaceLifecycleTask).mockReturnValueOnce(accepted.promise);
+    vi.mocked(manageCloudWorkspace).mockResolvedValueOnce({} as never);
+    const archive = archiveWorkspaceWithFeedback(cloud, dispatch);
+    undoArchiveInFlight(cloud);
+    await settle();
+    // The start never overtakes the archive request it undoes.
+    expect(cloudWorkspaceLifecycleTask).toHaveBeenCalledWith(expect.objectContaining({ organizationId, workspaceId }), "archive");
+    expect(manageCloudWorkspace).not.toHaveBeenCalled();
+    accepted.resolve({} as never);
+    await settle();
+
+    expect(manageCloudWorkspace).toHaveBeenCalledWith(expect.objectContaining({ organizationId, workspaceId }), "wake");
+    const undone = new Error("unarchived");
+    undone.name = "CloudWorkspaceArchiveUndone";
+    flight.reject(undone);
+    await archive;
+
+    expect(pending().archivingIds).toEqual({});
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(workspaceRestore).not.toHaveBeenCalled();
   });
 });

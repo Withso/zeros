@@ -1263,6 +1263,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
                         organization={activeOrganization}
                         collapsed={view.collapsedGroups.includes(ARCHIVED_GROUP_COLLAPSE_KEY)}
                         compact={preferences.view.compact}
+                        showProjectName={preferences.view.showProjectName && !preferences.view.compact}
                         onToggle={(collapsed) => setSidebarGroupCollapsed(ARCHIVED_GROUP_COLLAPSE_KEY, collapsed)}
                       />
                     )}
@@ -1276,6 +1277,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
                 organization={activeOrganization}
                 collapsed={preferences.view.collapsedSections.includes("archived")}
                 compact={preferences.view.compact}
+                showProjectName={preferences.view.showProjectName && !preferences.view.compact}
                 onToggle={(collapsed) => setSidebarSectionCollapsed("archived", collapsed)}
               />
             )}

@@ -82,6 +82,59 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   await expect(identity).toHaveAttribute("aria-expanded", "false");
   check("Workspace header: the Local parent session opens its sessions and New parent session, holds its fill while open and closes on Escape", true);
 
+  // Right-click any session copies its transcript: the parent crumb, a row in
+  // the open session menu (which stays open beneath it), and a side chat tab.
+  const copyMenu = page.locator("[data-session-context-menu]");
+  const expectCopyMenu = async () => {
+    await expect(copyMenu.getByRole("menuitem", { name: "Copy concise transcript", exact: true })).toBeVisible();
+    await expect(copyMenu.getByRole("menuitem", { name: "Copy full transcript", exact: true })).toBeVisible();
+  };
+  // Escape before the menu's layer registers is dropped; retry until it closes.
+  const closeCopyMenu = () => expect(async () => {
+    await page.keyboard.press("Escape");
+    await expect(copyMenu).toHaveCount(0, { timeout: 500 });
+  }).toPass();
+  await identity.click({ button: "right" });
+  await expectCopyMenu();
+  await expect(identity).toHaveAttribute("aria-expanded", "false");
+  await closeCopyMenu();
+  await identity.click();
+  const sessionRow = page.locator("[data-session-row]").first();
+  await expect(sessionRow).toBeVisible();
+  await sessionRow.click({ button: "right" });
+  await expectCopyMenu();
+  await closeCopyMenu();
+  await expect(sessionRow).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("[data-session-row]")).toHaveCount(0);
+  const before = await page.evaluate(async () => {
+    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+    const state = useWorkspaceStore.getState();
+    const source = state.chats.find((chat) => chat.id === state.activeChatId);
+    const scope = Object.entries(state.workbenchByScope).find(([, value]) => value.tabs.some((tab) => tab.id === value.activeId));
+    state.dispatch({ type: "OPEN_SIDE_CHAT", chat: { ...source, id: "side-copy-fixture", title: "Side question",
+      kind: "side", sourceChatId: source.id, parentChatId: null, createdAt: Date.now(), updatedAt: Date.now() } });
+    return { chatId: source.id, scope: scope?.[0], tabId: scope?.[1].activeId };
+  });
+  const sideTab = page.locator('[data-workbench-tab="true"]').filter({ hasText: "Side question" });
+  await sideTab.click({ button: "right" });
+  await expectCopyMenu();
+  await closeCopyMenu();
+  // Put the earlier tab back before removing the fixture, so no other tab
+  // (Setup, whose read this fixture does not serve) becomes active.
+  await page.evaluate(async ({ chatId, scope, tabId }) => {
+    const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+    const state = useWorkspaceStore.getState();
+    if (tabId) state.dispatch({ type: "ACTIVATE_WORKBENCH_TAB", scope, id: tabId });
+    const tab = Object.entries(useWorkspaceStore.getState().workbenchByScope)
+      .flatMap(([key, value]) => value.tabs.map((row) => ({ key, row })))
+      .find(({ row }) => row.chatId === "side-copy-fixture");
+    if (tab) state.dispatch({ type: "REMOVE_WORKBENCH_TAB", scope: tab.key, id: tab.row.id });
+    state.dispatch({ type: "SET_ACTIVE_CHAT", id: chatId });
+  }, before);
+  await expect(sideTab).toHaveCount(0);
+  check("Right-click on a parent session, a session menu row and a side chat tab copies its concise or full transcript", true);
+
   // This harness unmounts the chat on Settings; the shell keeps it mounted,
   // inert and invisible, which workspace-details-open.test.ts covers.
   await identity.click();

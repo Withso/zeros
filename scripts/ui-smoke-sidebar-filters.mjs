@@ -88,7 +88,9 @@ export async function runSidebarWorkspaceFilters({ page, check, harnessBase }) {
     window.appSidebarUpdateWorkspace("ws-new-york", { archivedAt: 1 }),
   );
   const archived = page.getByRole("group", { name: "Archived workspaces", exact: true });
-  await expect(archived.locator('[data-workspace-id="ws-new-york"]')).toHaveCount(0);
+  // Archived lists it as an archived row, never as a live one.
+  await expect(archived.locator('[data-workspace-tab][data-workspace-id="ws-new-york"]')).toHaveCount(0);
+  await expect(archived.locator('[data-sidebar-archived="ws-new-york"]')).toBeVisible();
   await expect(page.locator('[data-sidebar-group="group:archived"]')).toBeVisible();
   expect((await groupKeys()).at(-1)).toBe("group:archived");
   check(
