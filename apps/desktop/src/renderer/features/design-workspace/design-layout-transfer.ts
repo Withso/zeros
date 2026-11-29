@@ -158,6 +158,8 @@ export async function transferDesignLayerOnCanvas(input: {
   /** The destination the gesture already highlighted, kept at release. */
   destination?: DesignFrameView;
   pasteParentId?: string;
+  /** The source frame as a cut captured it; the cut removed the layer. */
+  cutSource?: string;
 }): Promise<boolean> {
   const { workspaceId, folder, frame } = input;
   let origin = input.origin;
@@ -323,7 +325,8 @@ export async function transferDesignLayerOnCanvas(input: {
     destinationParent.styles.position === "static"
       ? { position: "relative" as const }
       : undefined;
-  if (relocation && !(input.pasteParentId && !sourceRuntime) && sourceRuntime?.sourceVersion !== details.sourceVersion)
+  if (relocation && input.cutSource === undefined && !(input.pasteParentId && !sourceRuntime) &&
+    sourceRuntime?.sourceVersion !== details.sourceVersion)
     throw new Error("The source frame changed before the layer move.");
   const transfer: Parameters<typeof transferDesignNodeCached>[1] = {
     frame: frame.file,
@@ -348,6 +351,7 @@ export async function transferDesignLayerOnCanvas(input: {
       : {}),
     nodeId: details.oid,
     ...(input.duplicateNodeId ? { duplicateNodeId: input.duplicateNodeId } : {}),
+    ...(input.cutSource !== undefined ? { cutSource: input.cutSource } : {}),
     ...(input.componentCopy ? { componentCopy: input.componentCopy } : {}),
     ...(destination && drop
       ? {

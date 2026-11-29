@@ -23,7 +23,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("createDesignGestureLoop", () => {
   it("keeps one request in flight and dispatches only the newest authored styles", async () => {
     const pending: Array<ReturnType<typeof deferred<string>>> = [];
-    const requested: Array<Record<string, string>> = [];
+    const requested: Array<Record<string, string | null>> = [];
     const measured: string[] = [];
     const loop = createDesignGestureLoop<string>({
       request: (styles) => {
@@ -123,7 +123,7 @@ describe("createDesignGestureLoop", () => {
 
   it("drains queued styles authored while a request was in flight", async () => {
     const results: Array<ReturnType<typeof deferred<string>>> = [];
-    const requested: Array<Record<string, string>> = [];
+    const requested: Array<Record<string, string | null>> = [];
     const loop = createDesignGestureLoop<string>({
       request: (styles) => {
         requested.push(styles);
@@ -148,7 +148,7 @@ describe("createDesignGestureLoop", () => {
     // flight. Stopping dropped the queued release sample, so the element sat
     // one sample short of the committed value until the save was adopted.
     const results: Array<ReturnType<typeof deferred<string>>> = [];
-    const requested: Array<Record<string, string>> = [];
+    const requested: Array<Record<string, string | null>> = [];
     const measured: string[] = [];
     const loop = createDesignGestureLoop<string>({
       request: (styles) => {
