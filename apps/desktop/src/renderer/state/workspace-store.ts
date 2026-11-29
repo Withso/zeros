@@ -224,7 +224,13 @@ export type Action =
     }
   | { type: "SET_ACTIVE_CHAT"; id: string | null }
   /** Publish a side chat and its Workbench tab, focused, in one transition. */
-  | { type: "OPEN_SIDE_CHAT"; chat: ChatThread }
+  | {
+      type: "OPEN_SIDE_CHAT";
+      chat: ChatThread;
+      /** A side chat this one replaces (/clear, a model switch): its tab now shows this chat. */
+      replaceChatId?: string;
+      recordWorkspaceActivity?: boolean;
+    }
   | { type: "DELETE_CHAT"; id: string }
   | { type: "ARCHIVE_CHAT"; id: string }
   | { type: "UNARCHIVE_CHAT"; id: string }
@@ -422,6 +428,12 @@ function removeRecordKey<T>(
   return next;
 }
 
+/** Edit stashes are keyed `${chatId}:${messageId}`; a cloud-scoped chat id
+ * has exactly four colon-separated parts because its native id is encoded. */
+export function editDraftChatId(key: string): string {
+  return key.startsWith("cloud:") ? key.split(":").slice(0, 4).join(":") : key.slice(0, key.indexOf(":"));
+}
+
 function removeRecordKeysMatching<T>(
   record: Record<string, T>,
   matches: (key: string) => boolean,
@@ -492,6 +504,12 @@ function initialPendingWorkspaceValidation(): string | null {
   const project = findProjectForFolder(folder, loadProjects());
   if (!project || folderIsWithinRoot(folder, project.repoRoot)) return null;
   return folder;
+}
+
+/** Bounded so a long session never grows it without limit. */
+function retireDraftChats(state: WorkspaceState, chatIds: readonly string[]): readonly string[] | undefined {
+  if (!chatIds.length) return state.retiredDraftChatIds;
+  return [...new Set([...(state.retiredDraftChatIds ?? []), ...chatIds])].slice(-500);
 }
 
 const initialState: WorkspaceState = {
@@ -1280,6 +1298,11 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const folders = action.folders.filter(isCloudWorkspace);
       if (!folders.length) return state;
       const removed = (folder: string) => folders.some(root => folderIsWithinRoot(folder, root));
+      // Unsent drafts belong to the chats being removed, as DELETE_CHAT drops them.
+      const removedChat = (chatId: string) => {
+        const scope = parseCloudScopedId(chatId);
+        return !!scope && removed(cloudWorkspaceKey(scope));
+      };
       const activeRemoved = removed(selectActiveFolder(state) ?? "");
       let next = state;
       for (const folder of folders) {
@@ -1287,7 +1310,13 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       }
       return {
         ...next,
+        retiredDraftChatIds: retireDraftChats(state, [
+          ...state.chats.filter(chat => removed(chat.folder)).map(chat => chat.id),
+          ...Object.keys(state.chatComposerDrafts).filter(removedChat),
+        ]),
         chats: next.chats.filter(chat => !removed(chat.folder)),
+        chatComposerDrafts: removeRecordKeysMatching(next.chatComposerDrafts, removedChat),
+        editComposerDrafts: removeRecordKeysMatching(next.editComposerDrafts, key => removedChat(editDraftChatId(key))),
         pendingChatHydrationFolder: next.pendingChatHydrationFolder && removed(next.pendingChatHydrationFolder) ? null : next.pendingChatHydrationFolder,
         lastWorkspaceByRepoRoot: removeRecordKeysMatching(next.lastWorkspaceByRepoRoot, removed),
         ...(activeRemoved ? {
@@ -1402,9 +1431,17 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const scope = workbenchScopeForFolder(action.chat.folder);
       const cur = state.workbenchByScope[scope] ?? defaultScopeFor(scope);
       const existing = cur.tabs.find((tab) => tab.type === "chat" && tab.chatId === action.chat.id);
-      const tab = existing ?? createSideChatTab(action.chat.id, action.chat.title || "Side chat");
+      const replaced = existing || !action.replaceChatId
+        ? undefined
+        : cur.tabs.find((tab) => tab.type === "chat" && tab.chatId === action.replaceChatId);
+      const tab = existing ?? (replaced
+        ? { ...replaced, chatId: action.chat.id }
+        : createSideChatTab(action.chat.id, action.chat.title || "Side chat"));
       return {
         ...state,
+        workspaceActivityByFolder: action.recordWorkspaceActivity
+          ? nextWorkspaceActivityRecord(state.workspaceActivityByFolder, action.chat.folder)
+          : state.workspaceActivityByFolder,
         chats: state.chats.some((chat) => chat.id === action.chat.id)
           ? state.chats
           : [...state.chats, action.chat],
@@ -1412,7 +1449,11 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         newAgentFolder: null,
         workbenchByScope: setWorkbenchScope(state.workbenchByScope, scope, {
           ...cur,
-          tabs: existing ? cur.tabs : orderWorkbenchTabs([...cur.tabs, tab]),
+          tabs: existing
+            ? cur.tabs
+            : replaced
+              ? cur.tabs.map((row) => (row === replaced ? tab : row))
+              : orderWorkbenchTabs([...cur.tabs, tab]),
           activeId: tab.id,
         }),
       };
@@ -1458,6 +1499,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       }
       return {
         ...state,
+        retiredDraftChatIds: retireDraftChats(state, [action.id]),
         chats: next,
         activeChatId: nextActiveId,
         // No replacement in that workspace: keep the chrome on it, as ARCHIVE_CHAT does.
@@ -1641,6 +1683,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         ),
       };
     case "SET_CHAT_DRAFT":
+      if (state.retiredDraftChatIds?.includes(action.chatId)) return state;
       return {
         ...state,
         chatComposerDrafts: {
@@ -1655,6 +1698,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       return { ...state, chatComposerDrafts: next };
     }
     case "SET_EDIT_DRAFT": {
+      if (state.retiredDraftChatIds?.includes(action.chatId)) return state;
       const key = `${action.chatId}:${action.messageId}`;
       return {
         ...state,
