@@ -49,6 +49,17 @@ describe("buildSessionTree", () => {
     expect(sessionDescendantIds(tree.byId.get("p1")!)).toEqual(["c3", "g4", "x5"]);
   });
 
+  it("never lists a blank side chat made before the marker, Local or cloud", () => {
+    const tree = buildSessionTree([
+      ...chats,
+      chat("b11", { title: "Side chat", parentChatId: "p1", rootChatId: "p1" }),
+      chat("b12", { title: "Side chat", folder: "cloud://o/w" }),
+    ], "/ws/a", { includeArchived: true });
+    expect(tree.byId.has("b11")).toBe(false);
+    expect(sessionDescendantIds(tree.byId.get("p1")!)).toEqual(["c3", "g4", "x5"]);
+    expect(buildSessionTree([chat("b12", { title: "Side chat", folder: "cloud://o/w" })], "cloud://o/w").roots).toEqual([]);
+  });
+
   it("returns the lineage from the parent session", () => {
     const tree = buildSessionTree(chats, "/ws/a");
     expect(sessionLineage(tree, "g4").map((c) => c.id)).toEqual(["p1", "c3", "g4"]);

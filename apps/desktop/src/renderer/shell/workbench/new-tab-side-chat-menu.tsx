@@ -43,8 +43,10 @@ export function sideChatEntries(
     .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
     .map((chat) => ({
       chat,
+      // A blank side chat made before the marker kept only its parent link.
       from: (chat.sourceChatId ? titles.get(chat.sourceChatId)?.trim() : null) ||
-        getSideChatSeed(chat.id)?.sourceTitle || null,
+        getSideChatSeed(chat.id)?.sourceTitle ||
+        (chat.parentChatId ? titles.get(chat.parentChatId)?.trim() : null) || null,
       open: openChatIds.has(chat.id),
     }));
 }

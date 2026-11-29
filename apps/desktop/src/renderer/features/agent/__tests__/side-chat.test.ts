@@ -16,6 +16,7 @@ import {
   markSideChatSeedSent,
   openSideChat,
   publishReplacementChat,
+  rememberSideChatIds,
   rememberColumnChat,
   resetSideChatSeedsForTesting,
   sessionViewChatId,
@@ -99,6 +100,26 @@ describe("createSideChat", () => {
   it("forks of a side chat are ordinary chats", () => {
     expect(createForkedChat({ ...local, kind: "side" }).kind).toBeUndefined();
     expect(createForkedChat({ ...local, kind: "terminal" }).kind).toBe("terminal");
+  });
+
+  it("recognizes a blank side chat made before the marker by its title, Local and cloud", () => {
+    // Local: the old ⋯ New side chat linked it as a child; cloud made a parent.
+    const localBlank = { ...local, id: "blank-local", kind: "chat" as const, title: "Side chat", parentChatId: "source", rootChatId: "source" };
+    const cloudBlank = { ...cloud, id: "blank-cloud", title: "Side chat" };
+    expect(isSideChat(localBlank)).toBe(true);
+    expect(isSideChat(cloudBlank)).toBe(true);
+    expect(isSideChat({ ...local, id: "term", kind: "terminal" as const, title: "Side chat" })).toBe(false);
+    expect(isSideChat({ ...local, id: "other", title: "Side chats are fun" })).toBe(false);
+  });
+
+  it("keeps a remembered side chat a side chat after a rename and a reload, until it is forgotten", () => {
+    rememberSideChatIds(["renamed"]);
+    const renamed = { ...local, id: "renamed", kind: "chat" as const, title: "Token lifetime" };
+    expect(isSideChat(renamed)).toBe(true);
+    resetSideChatSeedsForTesting();
+    expect(isSideChat(renamed)).toBe(true);
+    forgetSideChatSeed("renamed");
+    expect(isSideChat(renamed)).toBe(false);
   });
 
   it("still recognizes side chats branched before the marker existed", () => {

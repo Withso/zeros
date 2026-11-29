@@ -44,6 +44,19 @@ describe("sideChatEntries", () => {
   });
 });
 
+describe("legacy blank side chats in the list", () => {
+  it("lists one by its title and names the chat it was opened from by its parent link", () => {
+    const chats = [
+      chat("source", { title: "Fix login redirect" }),
+      chat("blank", { title: "Side chat", parentChatId: "source", rootChatId: "source", updatedAt: 4 }),
+      chat("session", { parentChatId: "source", rootChatId: "source" }),
+    ];
+    const entries = sideChatEntries(chats, workbenchScopeForFolder("/repo"), new Set());
+    expect(entries.map((e) => e.chat.id)).toEqual(["blank"]);
+    expect(entries[0]!.from).toBe("Fix login redirect");
+  });
+});
+
 describe("sideChatListLabel", () => {
   it("never calls a list empty while the workspace's chats are still loading", () => {
     expect(sideChatListLabel(0, true)).toBe("Loading side chats…");
