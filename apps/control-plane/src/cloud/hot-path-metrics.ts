@@ -6,14 +6,17 @@ type Phase = "relay_window" | "history_window";
 type Window = { start: number; counts: Map<string, number>; samples: Map<string, number[]>; maxima: Map<string, number> };
 
 /** Per-workspace, per-minute counts and durations for interactive paths. Only
- * the workspace id prefix, closed counter names and numbers leave the process. */
+ * the workspace id prefix, closed counter names and numbers leave the process.
+ * `<name>MsP50` comes from a uniform sample of at most 256 durations, so it is an
+ * estimate once a window has more; `<name>Count` and `<name>MsMax` are exact. */
 export class HotPathMetrics {
   private readonly windows = new Map<string, Window>();
   private sweeper?: ReturnType<typeof setInterval>;
   private closed = false;
 
   constructor(private readonly phase: Phase, private readonly observer: ((record: CloudV2TimingRecord) => void) | undefined,
-    private readonly now: () => number = () => performance.now(), private readonly windowMs = HOT_PATH_WINDOW_MS) {}
+    private readonly now: () => number = () => performance.now(), private readonly windowMs = HOT_PATH_WINDOW_MS,
+    private readonly random: () => number = Math.random) {}
 
   count(workspaceId: string, name: string, by = 1): void {
     const window = this.window(workspaceId);
@@ -24,9 +27,14 @@ export class HotPathMetrics {
     const window = this.window(workspaceId);
     if (!window) return;
     const value = Math.max(0, ms), samples = window.samples.get(name) ?? [];
+    const seen = (window.counts.get(`${name}Count`) ?? 0) + 1;
+    window.counts.set(`${name}Count`, seen);
     if (samples.length < MAX_SAMPLES) samples.push(value);
+    else {
+      const slot = Math.floor(this.random() * seen);
+      if (slot < MAX_SAMPLES) samples[slot] = value;
+    }
     window.samples.set(name, samples);
-    window.counts.set(`${name}Count`, (window.counts.get(`${name}Count`) ?? 0) + 1);
     window.maxima.set(name, Math.max(window.maxima.get(name) ?? 0, value));
   }
 

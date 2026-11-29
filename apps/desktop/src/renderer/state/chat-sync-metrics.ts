@@ -2,6 +2,15 @@ import { logEvent } from "../platform/observability/logging/renderer-log";
 
 /** One summary per active minute: counts, durations and field names only. */
 export const CHAT_SYNC_WINDOW_MS = 60_000;
+const MAX_SAMPLES = 256;
+/** Chat IDs remembered per window to spot re-pushes; past this, `repushSaturated` is set. */
+export const CHAT_SYNC_MAX_PUSHED_IDS = 1024;
+/** Owners (Local, or one cloud workspace) with an open change; more are counted as untracked. */
+const MAX_PENDING_OWNERS = 64;
+/** An open change no snapshot has covered after this long is dropped and counted. */
+export const CHAT_SYNC_PENDING_EXPIRY_MS = 5 * 60_000;
+/** The owner key for Local changes; cloud owners use their workspace key. */
+export const LOCAL_CHAT_OWNER = "local";
 
 export interface ChatSyncWindow {
   windowMs: number;
@@ -12,19 +21,24 @@ export interface ChatSyncWindow {
   /** Replies dropped because a newer pull had started. */
   superseded: number;
   failed: number;
+  /** From a uniform sample of at most 256 applied pulls. */
   pullMsP50: number;
   pullMsMax: number;
-  /** Oldest unapplied change notification to the next applied snapshot. */
+  /** A change to the first applied snapshot whose data for that owner was read after it. */
   changeToApplyMsMax: number;
+  /** Open changes dropped after CHAT_SYNC_PENDING_EXPIRY_MS, or past the owner bound. */
+  expiredChanges: number;
+  untrackedChanges: number;
   pushes: number;
   pushedRows: number;
   /** Rows pushed again within this window: a write-back loop shows here. */
   repushedRows: number;
+  /** Too many distinct chats this window to recognize every re-push. */
+  repushSaturated: boolean;
   pushFields: Record<string, number>;
 }
 
 type Sink = (window: ChatSyncWindow) => void;
-const MAX_SAMPLES = 256;
 
 /** No timer: a window closes on the first event after it ends, or on flush. */
 export class ChatSyncMetrics {
@@ -35,37 +49,60 @@ export class ChatSyncMetrics {
   private superseded = 0;
   private failed = 0;
   private pullMs: number[] = [];
+  private pullMsSeen = 0;
   private pullMsMax = 0;
   private changeToApplyMsMax = 0;
+  private expiredChanges = 0;
+  private untrackedChanges = 0;
   private pushes = 0;
   private pushedRows = 0;
   private repushedRows = 0;
+  private repushSaturated = false;
   private pushFields = new Map<string, number>();
   private pushedIds = new Set<string>();
-  private oldestUnapplied: number | null = null;
+  /** Oldest uncovered change per owner. Kept across windows, cleared when the subscription ends. */
+  private readonly pending = new Map<string, number>();
 
   constructor(
     private readonly sink: Sink = window => logEvent("chat_sync_window", { ...window }, ["sync", "chats"]),
     private readonly now: () => number = () => performance.now(),
+    private readonly random: () => number = Math.random,
   ) {}
 
-  change(): void { this.tick(); this.changes++; this.oldestUnapplied ??= this.now(); }
+  change(owners: readonly string[]): void {
+    this.tick();
+    this.changes++;
+    const at = this.now();
+    for (const owner of owners) {
+      if (this.pending.has(owner)) continue;
+      if (this.pending.size >= MAX_PENDING_OWNERS) { this.untrackedChanges++; continue; }
+      this.pending.set(owner, at);
+    }
+  }
 
   /** Returns the pull's start time for `pullSettled`. */
   pullStarted(): number { this.tick(); this.pulls++; return this.now(); }
 
-  pullSettled(startedAt: number, outcome: "applied" | "superseded" | "failed"): void {
+  /** `freshAt` gives, per owner, when the read behind the applied data started; only those owners can close. */
+  pullSettled(startedAt: number, outcome: "applied" | "superseded" | "failed", freshAt: ReadonlyMap<string, number> = new Map()): void {
     this.tick();
-    const now = this.now(), ms = Math.max(0, now - startedAt);
+    const now = this.now();
     if (outcome === "failed") { this.failed++; return; }
     if (outcome === "superseded") { this.superseded++; return; }
     this.applied++;
+    const ms = Math.max(0, now - startedAt);
+    this.pullMsSeen++;
     if (this.pullMs.length < MAX_SAMPLES) this.pullMs.push(ms);
+    else {
+      const slot = Math.floor(this.random() * this.pullMsSeen);
+      if (slot < MAX_SAMPLES) this.pullMs[slot] = ms;
+    }
     this.pullMsMax = Math.max(this.pullMsMax, ms);
-    // A change that arrived after this pull began is not covered by its reply.
-    if (this.oldestUnapplied !== null && this.oldestUnapplied <= startedAt) {
-      this.changeToApplyMsMax = Math.max(this.changeToApplyMsMax, now - this.oldestUnapplied);
-      this.oldestUnapplied = null;
+    for (const [owner, since] of [...this.pending]) {
+      const readAt = freshAt.get(owner);
+      if (readAt === undefined || readAt < since) continue;
+      this.changeToApplyMsMax = Math.max(this.changeToApplyMsMax, now - since);
+      this.pending.delete(owner);
     }
   }
 
@@ -76,39 +113,58 @@ export class ChatSyncMetrics {
     for (const row of rows) {
       this.pushedRows++;
       if (this.pushedIds.has(row.id)) this.repushedRows++;
-      else this.pushedIds.add(row.id);
+      else if (this.pushedIds.size < CHAT_SYNC_MAX_PUSHED_IDS) this.pushedIds.add(row.id);
+      else this.repushSaturated = true;
       for (const field of row.fields) this.pushFields.set(field, (this.pushFields.get(field) ?? 0) + 1);
     }
   }
 
+  /** Window rollover: pending changes carry into the next window. */
   flush(): void {
     if (this.start === null) return;
+    this.expire();
     const sorted = [...this.pullMs].sort((a, b) => a - b);
     const window: ChatSyncWindow = {
       windowMs: Math.round(this.now() - this.start),
       changes: this.changes, pulls: this.pulls, applied: this.applied, superseded: this.superseded, failed: this.failed,
       pullMsP50: Math.round(sorted[Math.floor(sorted.length / 2)] ?? 0), pullMsMax: Math.round(this.pullMsMax),
       changeToApplyMsMax: Math.round(this.changeToApplyMsMax),
-      pushes: this.pushes, pushedRows: this.pushedRows, repushedRows: this.repushedRows,
+      expiredChanges: this.expiredChanges, untrackedChanges: this.untrackedChanges,
+      pushes: this.pushes, pushedRows: this.pushedRows, repushedRows: this.repushedRows, repushSaturated: this.repushSaturated,
       pushFields: Object.fromEntries(this.pushFields),
     };
-    const pending = this.oldestUnapplied;
     this.reset();
-    this.oldestUnapplied = pending;
     try { this.sink(window); } catch { /* Diagnostics never affect sync. */ }
+  }
+
+  /** The subscription ended: report the window and forget its open changes. */
+  end(): void {
+    this.flush();
+    this.pending.clear();
+  }
+
+  private expire(): void {
+    const now = this.now();
+    for (const [owner, since] of [...this.pending]) {
+      if (now - since < CHAT_SYNC_PENDING_EXPIRY_MS) continue;
+      this.pending.delete(owner);
+      this.expiredChanges++;
+    }
   }
 
   private tick(): void {
     const now = this.now();
     if (this.start !== null && now - this.start >= CHAT_SYNC_WINDOW_MS) this.flush();
     this.start ??= now;
+    this.expire();
   }
 
   private reset(): void {
     this.start = null;
     this.changes = this.pulls = this.applied = this.superseded = this.failed = 0;
-    this.pullMs = []; this.pullMsMax = 0; this.changeToApplyMsMax = 0;
-    this.pushes = this.pushedRows = this.repushedRows = 0;
+    this.pullMs = []; this.pullMsSeen = 0; this.pullMsMax = 0; this.changeToApplyMsMax = 0;
+    this.expiredChanges = this.untrackedChanges = 0;
+    this.pushes = this.pushedRows = this.repushedRows = 0; this.repushSaturated = false;
     this.pushFields = new Map(); this.pushedIds = new Set();
   }
 }

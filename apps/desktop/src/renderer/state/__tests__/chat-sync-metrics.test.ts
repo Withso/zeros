@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { ChatSyncMetrics, CHAT_SYNC_WINDOW_MS, type ChatSyncWindow } from "../chat-sync-metrics";
+import { ChatSyncMetrics, CHAT_SYNC_MAX_PUSHED_IDS, CHAT_SYNC_PENDING_EXPIRY_MS, CHAT_SYNC_WINDOW_MS, type ChatSyncWindow } from "../chat-sync-metrics";
 import { subscribeChatSnapshots } from "../chat-snapshot-subscription";
 import { persistedChatDiff, samePersistedChat } from "../chat-reconciliation";
 import { RuntimeClient } from "../../platform/bridge/ws-client";
@@ -14,26 +14,28 @@ function clocked() {
   return { metrics, windows, advance: (ms: number) => { now += ms; } };
 }
 
+const localAt = (at: number) => new Map([["local", at]]);
+
 it("summarizes one active window and stays silent while idle", () => {
   const { metrics, windows, advance } = clocked();
   metrics.flush();
   expect(windows).toEqual([]);
-  metrics.change();
+  metrics.change(["local"]);
   const first = metrics.pullStarted();
   advance(40);
-  metrics.change();
+  metrics.change(["local"]);
   const second = metrics.pullStarted();
   advance(10);
   metrics.pullSettled(first, "superseded");
   advance(30);
-  metrics.pullSettled(second, "applied");
+  metrics.pullSettled(second, "applied", localAt(second));
   metrics.pushed([{ id: "a", fields: ["updatedAt"] }, { id: "a", fields: ["updatedAt", "providerMetadata"] }]);
   advance(CHAT_SYNC_WINDOW_MS);
-  metrics.change();
+  metrics.change(["local"]);
   expect(windows).toHaveLength(1);
   expect(windows[0]).toMatchObject({
     changes: 2, pulls: 2, applied: 1, superseded: 1, failed: 0, pullMsMax: 40, changeToApplyMsMax: 80,
-    pushes: 1, pushedRows: 2, repushedRows: 1, pushFields: { updatedAt: 2, providerMetadata: 1 },
+    pushes: 1, pushedRows: 2, repushedRows: 1, repushSaturated: false, pushFields: { updatedAt: 2, providerMetadata: 1 },
   });
 });
 
@@ -41,14 +43,70 @@ it("a change that arrives after a pull starts waits for a later pull", () => {
   const { metrics, windows, advance } = clocked();
   const pull = metrics.pullStarted();
   advance(5);
-  metrics.change();
+  metrics.change(["local"]);
   advance(5);
-  metrics.pullSettled(pull, "applied");
+  metrics.pullSettled(pull, "applied", localAt(pull));
   const next = metrics.pullStarted();
   advance(20);
-  metrics.pullSettled(next, "applied");
+  metrics.pullSettled(next, "applied", localAt(next));
   metrics.flush();
   expect(windows[0]?.changeToApplyMsMax).toBe(25);
+});
+
+it("keeps a Local change open through a reply that leaves Local unconfirmed", () => {
+  const { metrics, windows, advance } = clocked();
+  metrics.change(["local"]);
+  const retained = metrics.pullStarted();
+  advance(10);
+  metrics.pullSettled(retained, "applied", new Map([["cloud:a", 5]]));
+  advance(30);
+  const confirmed = metrics.pullStarted();
+  advance(10);
+  metrics.pullSettled(confirmed, "applied", localAt(confirmed));
+  metrics.flush();
+  expect(windows[0]?.changeToApplyMsMax).toBe(50);
+});
+
+it("closes a cloud change only when its rows come from a read that started after it", () => {
+  const { metrics, windows, advance } = clocked();
+  advance(100);
+  metrics.change(["cloud:a"]);
+  const cached = metrics.pullStarted();
+  advance(5);
+  // The aggregate answered from the peer's earlier read while a new one runs.
+  metrics.pullSettled(cached, "applied", new Map([["cloud:a", 50]]));
+  advance(200);
+  const fresh = metrics.pullStarted();
+  advance(5);
+  metrics.pullSettled(fresh, "applied", new Map([["cloud:a", 110]]));
+  metrics.flush();
+  expect(windows[0]?.changeToApplyMsMax).toBe(210);
+});
+
+it("forgets open changes when a subscription ends but keeps them across a window rollover", () => {
+  const { metrics, windows, advance } = clocked();
+  metrics.change(["local"]);
+  advance(CHAT_SYNC_WINDOW_MS);
+  const later = metrics.pullStarted();
+  metrics.pullSettled(later, "applied", localAt(later));
+  metrics.flush();
+  expect(windows.map(window => window.changeToApplyMsMax)).toEqual([0, CHAT_SYNC_WINDOW_MS]);
+  metrics.change(["local"]);
+  metrics.end();
+  advance(10);
+  const next = metrics.pullStarted();
+  metrics.pullSettled(next, "applied", localAt(next));
+  metrics.flush();
+  expect(windows.at(-1)?.changeToApplyMsMax).toBe(0);
+});
+
+it("bounds open changes and remembered push IDs and says when either is cut", () => {
+  const { metrics, windows, advance } = clocked();
+  metrics.change(Array.from({ length: 65 }, (_, index) => `cloud:${index}`));
+  metrics.pushed(Array.from({ length: CHAT_SYNC_MAX_PUSHED_IDS + 1 }, (_, index) => ({ id: `chat-${index}`, fields: ["new"] })));
+  advance(CHAT_SYNC_PENDING_EXPIRY_MS);
+  metrics.flush();
+  expect(windows[0]).toMatchObject({ untrackedChanges: 1, expiredChanges: 64, repushSaturated: true, pushedRows: CHAT_SYNC_MAX_PUSHED_IDS + 1 });
 });
 
 it("counts replies dropped because a newer change pull started", async () => {

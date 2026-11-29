@@ -864,6 +864,7 @@ export class CloudV2Relay {
         if ((frame as { type?: unknown } | null)?.type === "HEARTBEAT") return;
         // Queue wait is head-of-line blocking behind this client's earlier frames.
         this.metrics.count(room.workspace.id, "frames");
+        this.metrics.max(room.workspace.id, "clients", room.clients.size);
         this.metrics.duration(room.workspace.id, "queueWait", started - arrived);
         this.metrics.duration(room.workspace.id, "frame", this.clock() - started);
       }).catch(() => ws.close(1011, "relay_unavailable")).finally(() => { inboundFrames--; inboundBytes -= queued?.bytes ?? bytes; });

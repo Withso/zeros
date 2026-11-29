@@ -111,13 +111,21 @@ export class BridgeProbe {
     return this.arrivals[index]!;
   }
   async request(type: string, fields: Record<string, unknown>, stage: string): Promise<Frame> {
+    return (await this.timedRequest(type, fields, stage)).frame;
+  }
+  /** The reply with its arrival time, which the poll interval does not delay. */
+  async timedRequest(type: string, fields: Record<string, unknown>, stage: string): Promise<{ frame: Frame; arrivedAt: number }> {
     const id = this.send(type, fields);
-    return this.wait(frame => frame.requestId === id, stage);
+    const frame = await this.wait(candidate => candidate.requestId === id, stage);
+    return { frame, arrivedAt: this.arrivals[this.frames.indexOf(frame)]! };
   }
   async op(op: string, params: Record<string, unknown> = {}): Promise<unknown> {
-    const reply = await this.request("WORKSPACE_REQUEST", { op, params }, op);
-    requireCheck(reply.type === "WORKSPACE_RESPONSE", op, `reply_${reply.type}`);
-    return reply.result;
+    return (await this.timedOp(op, params)).result;
+  }
+  async timedOp(op: string, params: Record<string, unknown> = {}): Promise<{ result: unknown; arrivedAt: number }> {
+    const { frame, arrivedAt } = await this.timedRequest("WORKSPACE_REQUEST", { op, params }, op);
+    requireCheck(frame.type === "WORKSPACE_RESPONSE", op, `reply_${frame.type}`);
+    return { result: frame.result, arrivedAt };
   }
   close(): void { this.socket.terminate(); }
 }
@@ -190,6 +198,8 @@ export async function runCloudV2Gate0(options: CloudV2Gate0Options): Promise<Clo
   const models = { ...GATE0_DEFAULT_MODELS, ...options.models };
   requireCheck(GATE0_AGENTS.every(agent => typeof models[agent] === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:/[\]-]{0,199}$/.test(models[agent])), "model_configuration");
   requireCheck(options.runtimeSha === undefined || /^[a-f0-9]{64}$/.test(options.runtimeSha), "runtime_pin");
+  requireCheck(options.fanoutSamples === undefined || Number.isInteger(options.fanoutSamples) && options.fanoutSamples >= 1 && options.fanoutSamples <= 50,
+    "fanout_configuration");
   const timeoutMs = options.timeoutMs ?? 600_000, pollMs = options.pollMs ?? 1_000;
   const fetchImpl = options.fetch ?? fetch, log = options.log ?? (() => {});
   for (const agent of agents) log(`${agent} model=${models[agent]} effort=low${agent === "cursor" ? " (no native effort control)" : ""}`);
@@ -299,8 +309,7 @@ export async function runCloudV2Gate0(options: CloudV2Gate0Options): Promise<Clo
     requireCheck(diff.patch.includes(content.trim()), "git_diff_content");
     await bridge.op("git.unstage", { ...scope, paths: [path] }); measure("files_git", startedAt); log("files and git passed");
 
-    if (options.fanoutSamples) {
-      requireCheck(Number.isInteger(options.fanoutSamples) && options.fanoutSamples > 0 && options.fanoutSamples <= 50, "fanout_configuration");
+    if (options.fanoutSamples !== undefined) {
       const sender = bridge;
       startedAt = now();
       const peer = await connect();
@@ -310,16 +319,19 @@ export async function runCloudV2Gate0(options: CloudV2Gate0Options): Promise<Clo
         const add = (name: string, ms: number) => samples.get(name)!.push(ms);
         const changed = (frame: Frame) => frame.type === "DB_CHANGED" && Array.isArray(frame.kinds) && frame.kinds.includes("chats");
         const chatId = `gate0-fanout-${runId}`;
+        const Listed = z.object({ chats: z.array(z.object({ id: z.string(), title: z.string().optional() }).passthrough()) });
         for (let sample = 0; sample < options.fanoutSamples; sample++) {
+          const title = `Gate0 fanout ${sample}`;
           const fromSender = sender.frames.length, fromPeer = peer.frames.length, sent = now();
-          await sender.op("chats.upsert", { chat: { id: chatId, folder: root, title: `Gate0 fanout ${sample}`, createdAt: 1, updatedAt: Date.now() } });
-          add("reply", now() - sent);
+          const reply = await sender.timedOp("chats.upsert", { chat: { id: chatId, folder: root, title, createdAt: 1, updatedAt: Date.now() } });
+          add("reply", reply.arrivedAt - sent);
           const [own, other] = await Promise.all([sender.arrivedAfter(fromSender, changed, "fanout_sender_changed"),
             peer.arrivedAfter(fromPeer, changed, "fanout_peer_changed")]);
           add("sender_changed", own - sent); add("peer_changed", other - sent); add("skew", Math.abs(other - own));
-          const listed = now();
-          await peer.op("chats.list");
-          add("peer_list", now() - listed);
+          const listed = now(), list = await peer.timedOp("chats.list");
+          // A notification alone does not prove the peer reads this sample's write.
+          requireCheck(parse(Listed, list.result, "fanout_peer_list").chats.some(chat => chat.id === chatId && chat.title === title), "fanout_peer_title");
+          add("peer_list", list.arrivedAt - listed);
         }
         for (const [name, values] of samples) {
           const sorted = [...values].sort((a, b) => a - b);

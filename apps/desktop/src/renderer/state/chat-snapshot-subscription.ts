@@ -5,7 +5,7 @@ import {
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type ChatSnapshotRefresh } from "../platform/bridge/workspace-runtime-client";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
-import { chatSyncMetrics, type ChatSyncMetrics } from "./chat-sync-metrics";
+import { chatSyncMetrics, LOCAL_CHAT_OWNER, type ChatSyncMetrics } from "./chat-sync-metrics";
 
 /** The persistence controller's read-before-write subscription. */
 export function subscribeChatSnapshots(options: {
@@ -41,7 +41,12 @@ export function subscribeChatSnapshots(options: {
     try {
       const snapshot = await bridgeChatSnapshot(options.bridge, refresh);
       if (cancelled) return;
-      metrics.pullSettled(startedAt, id === pullId ? "applied" : "superseded");
+      // Only owners whose data in this reply was read after the pull began can close an open change: Local when this
+      // pull refreshed it and it is confirmed, a cloud workspace when its rows came from a read that started later.
+      const freshAt = new Map(Object.entries(snapshot.cloudReadAt ?? {}));
+      if ((refresh === "all" || refresh === "local" || refresh === "retained") && snapshot.confirmedLocalChats !== false)
+        freshAt.set(LOCAL_CHAT_OWNER, startedAt);
+      metrics.pullSettled(startedAt, id === pullId ? "applied" : "superseded", freshAt);
       // A cloud publication must not cancel Local's recovery. Partial results
       // can publish confirmed cloud data, but cannot complete the Local pull.
       if (refreshLocal && localId === localPullId && snapshot.confirmedLocalChats === false)
@@ -65,7 +70,7 @@ export function subscribeChatSnapshots(options: {
     // A malformed cloud owner must not turn into a Local/global refresh.
     if (cloudWorkspace !== undefined && !owners.length) return;
     if (!owners.length) options.onLocalReadinessChange();
-    metrics.change();
+    metrics.change(owners.length ? owners : [LOCAL_CHAT_OWNER]);
     void reconcile(owners.length ? owners : "local");
   });
   const offStatus = options.bridge.onStatusChange((status) => {
@@ -82,6 +87,6 @@ export function subscribeChatSnapshots(options: {
     clearTimeout(localRetry);
     offChanged();
     offStatus();
-    metrics.flush();
+    metrics.end();
   };
 }

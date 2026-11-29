@@ -120,7 +120,7 @@ export async function runAlphaProbe(values: { profile?: string; "agent-env"?: st
     try {
       result = await runCloudV2Gate0({ apiOrigin: ALPHA_PROBE_ORIGIN, organizationId: organization.id, repository, accessToken: session.accessToken,
         agents, models: gate0ModelsFromEnv(env), timingsOptional: true, ...(values.keep ? { keep: true } : {}),
-        ...(values.fanout ? { fanoutSamples: gate0FanoutSamples(values.fanout) } : {}),
+        ...(values.fanout !== undefined ? { fanoutSamples: gate0FanoutSamples(values.fanout) } : {}),
         // Alpha's VMs may belong to a Boat account this operator key cannot read.
         readTimings: async workspace => {
           try { workerTimings.push(...await readTimings(workspace)); } catch { console.log("[alpha-probe] worker timings unavailable with this Boat key"); }

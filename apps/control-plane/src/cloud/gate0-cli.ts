@@ -252,7 +252,8 @@ async function main() {
     const result = await runCloudV2Gate0({ apiOrigin: target.origin, organizationId, repository, accessToken: session.accessToken, agents, models: gate0ModelsFromEnv(env), transportProbe,
       readTimings,
       ...(values.runtime ? { runtimeSha: values.runtime } : {}), ...(values.keep ? { keep: true } : {}),
-      ...(values.fanout ? { fanoutSamples: gate0FanoutSamples(values.fanout) } : {}), log: message => console.log(`[gate0] ${message}`) });
+      ...(values.fanout !== undefined ? { fanoutSamples: gate0FanoutSamples(values.fanout) } : {}),
+      onMetric: metric => console.log(`[gate0] ${metric.name} ${metric.ms}ms`), log: message => console.log(`[gate0] ${message}`) });
     const skipped = GATE0_AGENTS.filter(agent => !agents.includes(agent));
     if (skipped.length) console.log(`[gate0] Not checked: ${skipped.join(", ")}`);
     console.log(`[gate0] PASSED; workspace ${result.workspaceId} ${result.deleted ? "deleted" : "retained (--keep)"}`);

@@ -39,3 +39,14 @@ it("does nothing without an observer", () => {
   metrics.count("x", "frames");
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("estimates the window median from a uniform sample after 256 durations", () => {
+  let seed = 1;
+  const random = () => { seed = (seed * 48271) % 2147483647; return seed / 2147483647; };
+  const observer = vi.fn();
+  const metrics = new HotPathMetrics("history_window", observer, () => 0, HOT_PATH_WINDOW_MS, random);
+  for (let index = 0; index < 256; index++) metrics.duration("b:abcdef", "write", 1);
+  for (let index = 0; index < 768; index++) metrics.duration("b:abcdef", "write", 100);
+  metrics.close();
+  expect(observer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ counters: { writeCount: 1024, writeMsP50: 100, writeMsMax: 100 } }));
+});

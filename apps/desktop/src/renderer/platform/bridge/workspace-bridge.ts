@@ -596,6 +596,8 @@ export interface ChatSnapshotWire {
   confirmedCloudWorkspaces?: string[];
   /** False for a partial cloud publication while Local is cold/reconnecting. */
   confirmedLocalChats?: boolean;
+  /** Diagnostics: per cloud workspace key, when (performance.now()) the read behind its rows started. */
+  cloudReadAt?: Record<string, number>;
 }
 
 export async function bridgeChatSnapshot(
@@ -604,7 +606,7 @@ export async function bridgeChatSnapshot(
 ): Promise<ChatSnapshotWire> {
   const r = (await (refresh && bridge instanceof WorkspaceRuntimeClient
     ? bridge.chatSnapshot(refresh) : workspaceOp(bridge, "chats.list"))) as
-    | { chats?: ChatRowWire[]; chatDeletions?: unknown; confirmedCloudWorkspaces?: unknown; confirmedLocalChats?: boolean }
+    | { chats?: ChatRowWire[]; chatDeletions?: unknown; confirmedCloudWorkspaces?: unknown; confirmedLocalChats?: boolean; cloudReadAt?: unknown }
     | undefined;
   // Failure/malformed data cannot establish an empty workspace or authorize
   // default-chat creation. Keep the last confirmed snapshot and retry later.
@@ -620,6 +622,8 @@ export async function bridgeChatSnapshot(
           (id): id is string => typeof id === "string" && id.length > 0,
         )
       : [],
+    ...(r.cloudReadAt && typeof r.cloudReadAt === "object" ? { cloudReadAt: Object.fromEntries(Object.entries(r.cloudReadAt)
+      .filter((entry): entry is [string, number] => typeof entry[1] === "number" && Number.isFinite(entry[1]))) } : {}),
   };
 }
 

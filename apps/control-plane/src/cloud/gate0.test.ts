@@ -15,7 +15,9 @@ type Faults = { cancelAck?: "missing" | "request" | "chat" | "state"; completedB
   /** The stopped chat's last row settles after the probe's snapshot (seen on Alpha). */
   stopRowSettlesLater?: true;
   /** Chat changes reach only the bridge that made them. */
-  fanoutPeerSilent?: true };
+  fanoutPeerSilent?: true;
+  /** The chat list never shows the latest title. */
+  fanoutStaleList?: true };
 async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults = {}) {
   const id = randomUUID(), organizationId = randomUUID();
   const repository = "example/project", root = `/home/user/${repository}`, branch = "zeros/gate0";
@@ -32,8 +34,9 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
   const workspace = () => ({ id, organizationId, repository, branch, baseBranch: "master", name, state, boatSandboxId: "bx_23456789",
     agentCost: faults.outbox ? { totalUsd: 0.0042, estimated: false } : null, ...(faults.outbox ? { capabilities: { promptOutbox: 1 } } : {}) });
   const prompts: { chatId: string; userMessageId: string; agentId: string; epoch: string; state: string }[] = [];
-  let liveSend: ((frame: Record<string, unknown>) => void) | undefined;
-  const bridges = new Set<(frame: Record<string, unknown>) => void>();
+  const bridges = new Set<(frame: Record<string, unknown>) => void>(), titles = new Map<string, string>();
+  // Like the worker, session updates reach every open bridge, so a closed fan-out peer cannot take them.
+  const broadcast = (frame: Record<string, unknown>) => { for (const each of bridges) each(frame); };
   const server = createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -69,7 +72,7 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
     if (faults.outbox && method === "POST" && path === `/v1/cloud-v2/workspaces/${id}/prompts`) {
       const row = { chatId: body.chatId, userMessageId: body.userMessageId, agentId: body.agentId, epoch: "1", state: "accepted" };
       prompts.push(row);
-      const update = (sessionUpdate: string, text: string) => liveSend!({ type: "AGENT_SESSION_UPDATE", chatId: body.chatId,
+      const update = (sessionUpdate: string, text: string) => broadcast({ type: "AGENT_SESSION_UPDATE", chatId: body.chatId,
         notification: { sessionId: body.chatId, update: { sessionUpdate, content: { type: "text", text } } } });
       if (body.chatId.startsWith("gate0-stop-")) {
         chats.set(body.chatId, [{ msgId: body.userMessageId, kind: "text", payload: JSON.stringify({ role: "user", text: body.prompt[0].text }), createdAt: 1 }]);
@@ -122,7 +125,7 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
   });
   wss.on("connection", ws => {
     const send = (frame: Record<string, unknown>) => ws.send(JSON.stringify({ id: randomUUID(), source: "engine", timestamp: Date.now(), ...frame }));
-    send({ type: "ENGINE_READY", protocolVersion, minProtocolVersion: 2 }); liveSend = send;
+    send({ type: "ENGINE_READY", protocolVersion, minProtocolVersion: 2 });
     bridges.add(send); ws.on("close", () => bridges.delete(send));
     const chatsChanged = () => { for (const each of faults.fanoutPeerSilent ? [send] : bridges) each({ type: "DB_CHANGED", kinds: ["chats"] }); };
     ws.on("message", raw => {
@@ -141,8 +144,8 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
             case "git.stage": staged = true; return { ok: true };
             case "git.unstage": staged = false; return { ok: true };
             case "git.diff": return { patch: `+${[...files.values()].join("")}`, hunks: [{}] };
-            case "chats.upsert": chats.set(p.chat.id, []); queueMicrotask(chatsChanged); return {};
-            case "chats.list": return { chats: [...chats.keys()].map(chatId => ({ id: chatId })), chatDeletions: [] };
+            case "chats.upsert": chats.set(p.chat.id, []); titles.set(p.chat.id, p.chat.title); queueMicrotask(chatsChanged); return {};
+            case "chats.list": return { chats: [...chats.keys()].map(chatId => ({ id: chatId, title: faults.fanoutStaleList ? "stale" : titles.get(chatId) })), chatDeletions: [] };
             case "chats.delete": chats.delete(p.id); queueMicrotask(chatsChanged); return { ok: true };
             case "messages.window": {
               const rows = chats.get(p.chatId) ?? [];
@@ -238,8 +241,21 @@ describe("cloud v2 gate0 through a fake HTTP control plane and relay", () => {
     const silent = await fixture(undefined, 21, { fanoutPeerSilent: true });
     await expect(runCloudV2Gate0({ ...silent.options, agents: ["codex"], timeoutMs: 300, fanoutSamples: 1 })).rejects.toThrow("fanout_peer_changed");
     expect(silent.state()).toBe("deleted");
-    const bounded = await fixture();
-    await expect(runCloudV2Gate0({ ...bounded.options, agents: ["codex"], fanoutSamples: 51 })).rejects.toThrow("fanout_configuration");
+    const stale = await fixture(undefined, 21, { fanoutStaleList: true });
+    await expect(runCloudV2Gate0({ ...stale.options, agents: ["codex"], fanoutSamples: 1 })).rejects.toThrow("fanout_peer_title");
+    for (const samples of [0, 51, 2.5, Number.NaN]) {
+      const bounded = await fixture();
+      await expect(runCloudV2Gate0({ ...bounded.options, agents: ["codex"], fanoutSamples: samples })).rejects.toThrow("fanout_configuration");
+      // Refused before any workspace exists.
+      expect(bounded.calls.some(call => call.method === "POST" && call.path === "/v1/cloud-v2/workspaces")).toBe(false);
+    }
+  });
+
+  it("keeps outbox turns streaming to the first bridge after the fan-out peer closes", async () => {
+    const f = await fixture(undefined, 21, { outbox: true });
+    const result = await runCloudV2Gate0({ ...f.options, agents: ["codex"], fanoutSamples: 1 });
+    expect(result.deleted).toBe(true);
+    expect(f.logs).toContain("fanout passed");
   });
 
   it("waits for the mirror to match the VM's current rows when a stopped turn's last row settles after the snapshot", async () => {

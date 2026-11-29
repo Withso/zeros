@@ -267,14 +267,26 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   const historyMetrics = new HotPathMetrics("history_window", deps.timing);
   /** History writes verify the workspace inside their transaction, so the route only has the boot: an opaque "b:" key. */
   const historyKey = (bootId: string) => `b:${createHash("sha256").update(bootId).digest("hex").slice(0, 6)}`;
+  /** Recorded whole at completion, in one window. A refused worker credential records nothing, so unverified boots
+   * cannot occupy the bounded keys. */
   const measureHistory = async <T>(bootId: string, frames: ReadonlyArray<{ chats?: unknown[] | undefined; messages?: unknown; chatDeletions?: unknown[] | undefined }>,
     write: () => Promise<T>): Promise<T> => {
-    const key = historyKey(bootId), started = performance.now();
-    historyMetrics.count(key, "requests"); historyMetrics.count(key, "frames", frames.length);
-    historyMetrics.count(key, "chatOnlyFrames", frames.filter(frame => frame.chats?.length && !frame.messages && !frame.chatDeletions?.length).length);
-    try { return await write(); }
-    catch (error) { historyMetrics.count(key, "failures"); throw error; }
-    finally { historyMetrics.duration(key, "write", performance.now() - started); }
+    const started = performance.now();
+    const record = (failed: boolean) => {
+      const key = historyKey(bootId);
+      historyMetrics.count(key, "requests"); historyMetrics.count(key, "frames", frames.length);
+      historyMetrics.count(key, "chatOnlyFrames", frames.filter(frame => frame.chats?.length && !frame.messages && !frame.chatDeletions?.length).length);
+      if (failed) historyMetrics.count(key, "failures");
+      historyMetrics.duration(key, "write", performance.now() - started);
+    };
+    try {
+      const result = await write();
+      record(false);
+      return result;
+    } catch (error) {
+      if (!(error instanceof HttpError && error.status === 401)) record(true);
+      throw error;
+    }
   };
   app.use(`${CLOUD_V2_WORKER_API}/*`, bodyLimit({ maxSize: CLOUD_V2_MAX_FRAME_BYTES, onError: c => c.json({ error: { code: "payload_too_large" } }, 413) }));
   app.use(`${CLOUD_V2_WORKER_API}/*`, async (c, next) => { bearer(c); c.header("Cache-Control", "no-store"); await next(); });

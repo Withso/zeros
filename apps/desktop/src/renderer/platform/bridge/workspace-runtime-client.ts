@@ -95,6 +95,8 @@ interface PeerEntry extends CloudPeer {
   epoch: number;
   identity: string;
   snapshotRevision: number;
+  /** performance.now() when the read behind `snapshot` started; diagnostics only. */
+  snapshotReadAt?: number;
   /** The wake that opened this peer. Its worker is the one that wake started. */
   wakeOwner?: WakeOwner;
 }
@@ -329,10 +331,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     } as unknown as BridgeMessage;
     const confirmed = this.confirmedCloudChats();
     const snapshots = [...confirmed.values()];
+    const cloudReadAt = Object.fromEntries([...this.peers.values()].flatMap(entry => {
+      const key = cloudWorkspaceKey(entry.scope);
+      return confirmed.get(key) === entry.snapshot && entry.snapshotReadAt !== undefined ? [[key, entry.snapshotReadAt]] : [];
+    }));
     return {
       type: "WORKSPACE_RESPONSE", op: wire.op, result: {
         ...result, confirmedLocalChats: confirmedLocal,
-        confirmedCloudWorkspaces: [...confirmed.keys()],
+        confirmedCloudWorkspaces: [...confirmed.keys()], cloudReadAt,
         chats: [...(Array.isArray(result.chats) ? result.chats : []),
           ...snapshots.flatMap(s => Array.isArray(s.chats) ? s.chats : [])],
         chatDeletions: [...(Array.isArray(result.chatDeletions) ? result.chatDeletions : []),
@@ -951,7 +957,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
 
   private async readChats(entry: PeerEntry, warming?: Promise<WireRecord>): Promise<WireRecord> {
     this.assertCurrent(entry);
-    const revision = ++entry.snapshotRevision;
+    const revision = ++entry.snapshotRevision, readAt = performance.now();
     let snapshot: WireRecord;
     if (entry.client.status !== "connected" && this.routing.readHistory) {
       snapshot = await (warming ?? this.readHistory(entry.scope, "chats.list", {}));
@@ -972,6 +978,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (revision === entry.snapshotRevision) {
       if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) entry.snapshot = snapshot;
       entry.hasChatSnapshot = true;
+      entry.snapshotReadAt = readAt;
     }
     return entry.snapshot;
   }

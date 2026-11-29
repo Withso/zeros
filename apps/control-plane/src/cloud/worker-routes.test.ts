@@ -681,10 +681,14 @@ it("summarizes history writes per boot minute under an opaque key", async () => 
     expect((await post({ t: "history", bootId: f.bootId, sequence: 2, messages: { chatId: "a", rows: [] } })).status).toBe(200);
     vi.mocked(f.deps.store.writeWorkerHistory).mockRejectedValueOnce(new HttpError(409, "history_sequence_gap", "gap"));
     expect((await post({ t: "history", bootId: f.bootId, sequence: 4, chats: [{ id: "a" }] })).status).toBe(409);
+    // A refused credential is not a history write: it must not create or count toward a key.
+    vi.mocked(f.deps.store.writeWorkerHistory).mockRejectedValueOnce(new HttpError(401, "worker_boot_changed", "changed"));
+    expect((await post({ t: "history", bootId: f.bootId, sequence: 5, chats: [{ id: "a" }] })).status).toBe(401);
     vi.advanceTimersByTime(60_000);
     const records = timing.mock.calls.map(([record]) => record).filter(record => record.phase === "history_window");
     expect(records).toEqual([expect.objectContaining({ counters: expect.objectContaining({ requests: 3, frames: 3, chatOnlyFrames: 2, failures: 1, writeCount: 3 }) })]);
     expect(records[0].workspaceId).toMatch(/^b:[0-9a-f]{6}$/);
+    expect(records).toHaveLength(1);
     expect(JSON.stringify(records)).not.toContain(f.bootId.slice(0, 6));
   } finally { vi.useRealTimers(); }
 });
