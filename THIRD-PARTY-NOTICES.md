@@ -179,10 +179,18 @@ NOTICE also records code derived from Ratatui under MIT.
   Phosphor Icons, under MIT. The license is preserved at
   [`third_party/phosphor-icons/LICENSE`](third_party/phosphor-icons/LICENSE).
 
+### Lucide icon paths
+
+- **Marketing path:** `apps/marketing/src/home/markup.ts` inlines SVG path
+  data from [Lucide](https://lucide.dev) icons for the homepage product
+  previews. Lucide is ISC licensed (with portions MIT, from Feather); the
+  `lucide-react` license text is reproduced in the generated bundle.
+
 ### Agent integration marks
 
 - **Desktop path:** `apps/desktop/src/assets/agents/*.svg`
-- **Marketing path:** `apps/marketing/public/agents/*.svg`
+- **Marketing path:** `apps/marketing/public/agents/*.svg`; the homepage
+  inlines the same paths in `apps/marketing/src/home/markup.ts`
 - **Lobe Icons source:** The desktop set and the marketing Claude and Codex
   files come from `@lobehub/icons-static-svg@1.94.0`, published by
   [Lobe Icons](https://github.com/lobehub/lobe-icons). The desktop and
@@ -215,12 +223,6 @@ available.
   the generated bundle.
 - **`@pierre/trees`:** Apache-2.0 and an upstream NOTICE file. Both are included
   in the generated bundle.
-- **gsap (marketing site):** Standard "No Charge" GSAP License. The npm archive
-  omits a standalone license file; a reviewed copy of
-  [the published terms](https://gsap.com/standard-license) is stored at
-  [`third_party/gsap/LICENSE`](third_party/gsap/LICENSE) and reproduced in the
-  generated bundle. Marketing uses the public `gsap` package only (no Club
-  plugins).
 - **fsevents (macOS desktop):** MIT. `pyright` installs this file watcher as a
   darwin-only optional dependency, so only a macOS host installs it and packs
   it into the app. The unmodified `LICENSE` from the `fsevents@2.3.3` archive,
