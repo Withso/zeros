@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { DesignRuntimeNodeDetails } from "@zeros/protocol/design-runtime";
 import { TooltipProvider } from "../../../shared/ui/primitives";
 import { DesignAutoLayoutControls } from "../design-auto-layout-controls";
 import { publishDesignLivePreviewStyles, resetDesignLivePreviewForTests } from "../state/design-live-preview";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
 let root: Root | null = null;
 afterEach(() => {
   act(() => root?.unmount());
