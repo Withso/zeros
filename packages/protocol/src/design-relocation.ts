@@ -5,6 +5,8 @@ import { isDesignComponentVariantName } from "./design-path";
 /** Never send a copy to an older engine as a move that would remove its source. */
 export const DESIGN_COPY_PLACEMENT_CAPABILITY = "design.copy-placement.v1";
 export const DESIGN_LINKED_COMPONENT_COPY_CAPABILITY = "design.linked-component-copy.v1";
+/** The engine pastes a cut layer or frame from the source the cut captured. */
+export const DESIGN_CUT_PASTE_CAPABILITY = "design.cut-paste.v1";
 
 export const designComponentCopySchema = z.object({
   variant: z.string().nullable().refine((value) => value === null || isDesignComponentVariantName(value)),
