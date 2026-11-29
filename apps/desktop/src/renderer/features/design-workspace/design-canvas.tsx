@@ -99,7 +99,13 @@ import {
   designSizingMode,
   designSizingStyles,
 } from "./design-auto-layout-values";
-import { DESIGN_ARROW_CURSOR, designResizeCursor, designRotationCursor } from "./design-canvas-cursors";
+import {
+  DESIGN_ARROW_CURSOR,
+  DESIGN_CROSSHAIR_CURSOR,
+  DESIGN_TEXT_CURSOR,
+  designResizeCursor,
+  designRotationCursor,
+} from "./design-canvas-cursors";
 import {
   DESIGN_ROTATION_CORNERS,
   type DesignRotationCorner,
@@ -416,6 +422,14 @@ type FrameGeometryPreview = {
 };
 type DesignCanvasTool = "select" | "frame" | "rectangle" | "text" | DesignCanvasItemTool;
 
+const DESIGN_RADIUS_CURSOR = designResizeCursor(45);
+const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);
+
+function designToolCursor(tool: DesignCanvasTool): string {
+  if (tool === "select") return DESIGN_ARROW_CURSOR;
+  return tool === "text" ? DESIGN_TEXT_CURSOR : DESIGN_CROSSHAIR_CURSOR;
+}
+
 interface CanvasHitStackMenu {
   frame: DesignCanvasFrameWire;
   workspaceId: string;
@@ -547,7 +561,8 @@ function DesignRadiusDot({ active, inset, style, ...props }: React.ComponentProp
       // A press elsewhere is a gesture that reflows the canvas every frame.
       if (event.buttons) return;
       const rect = dot.getBoundingClientRect();
-      const near = Math.hypot(
+      // Cmd/Ctrl reaches past selection chrome to the layer's contents.
+      const near = !event.metaKey && !event.ctrlKey && Math.hypot(
         event.clientX - (rect.left + rect.width / 2),
         event.clientY - (rect.top + rect.height / 2),
       ) <= RADIUS_DOT_REVEAL_PX;
@@ -563,8 +578,12 @@ function DesignRadiusDot({ active, inset, style, ...props }: React.ComponentProp
 function blocksDesignCanvasDoubleClick(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   const control = target.closest("[data-design-controls]");
+  // Spacing zones and the radius dot cover the selected layer's content, so a
+  // double-click on them still enters it.
   return Boolean(
-    control && control.closest("[data-design-inline-spacing]") === null,
+    control &&
+      control.closest("[data-design-inline-spacing]") === null &&
+      !control.hasAttribute("data-design-radius-handle"),
   );
 }
 
@@ -1851,6 +1870,15 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     [cancelPendingWheelGesture, setViewport, workspaceId, canvasPageOwner],
   );
 
+  const fitSelection = useCallback(() => {
+    if (!workspaceId || !selectedDescription) return;
+    const current = designWorkspaceView(workspaceId);
+    const targets = current.selectedTargets.length ? current.selectedTargets :
+      [{ frame: selectedDescription.file, nodeId: current.selectedNodeId ?? undefined }];
+    const runtimeFrames = useDesignRuntimeStore.getState().byWorkspace[workspaceId]?.frames;
+    fitFrames(designSelectionFitRects(targets, frameViews, (file, id) => runtimeFrames?.[file]?.detailsByNode[id]?.rect));
+  }, [fitFrames, frameViews, selectedDescription, workspaceId]);
+
   /** Zoom about a screen point so the content beneath it does not jump. */
   const zoomAt = useCallback(
     (
@@ -2032,13 +2060,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     const actions: DesignCanvasZoomActions = {
       zoomIn: () => zoomAt((currentZoom) => currentZoom * 1.2),
       zoomOut: () => zoomAt((currentZoom) => currentZoom / 1.2),
+      zoomTo: (zoom) => zoomAt(zoom),
+      zoomToFit: () => fitFrames(frameViews),
+      zoomToSelection: fitSelection,
       revealFrames: ({ files, pageId }) => revealAgentTarget({ files: [...files], rects: [], pageId: pageId ?? null }),
     };
     zoomActionsRef.current = actions;
     return () => {
       if (zoomActionsRef.current === actions) zoomActionsRef.current = null;
     };
-  }, [active, revealAgentTarget, zoomActionsRef, zoomAt]);
+  }, [active, fitFrames, fitSelection, frameViews, revealAgentTarget, zoomActionsRef, zoomAt]);
 
   /** Frame creation returns the aggregate snapshot, avoiding a follow-up read.
    * Drawn geometry is authored in that same mutation, so no default-size frame
@@ -4999,8 +5030,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     return DESIGN_RADIUS_CORNERS.map(corner => {
       const base = bases[corner];
       const commit = (value: number, single: boolean) => commitInlineSpacing(frame, details, designRadiusDragStyles(corner, value, single, mixed));
+<<<<<<< HEAD
       const cursor = corner === "top-left" || corner === "bottom-right" ? "nwse-resize" : "nesw-resize";
       return <DesignRadiusDot key={corner} active={active} inset={inset(base, view.zoom)} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
+||||||| 1a7fed174
+      const cursor = corner === "top-left" || corner === "bottom-right" ? "nwse-resize" : "nesw-resize";
+      return <span key={corner} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
+=======
+      const cursor = corner === "top-left" || corner === "bottom-right" ? DESIGN_RADIUS_CURSOR : DESIGN_RADIUS_NESW_CURSOR;
+      return <span key={corner} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
+>>>>>>> origin/main
         corner === "top-right" ? "Top right" : corner === "bottom-right" ? "Bottom right" : "Bottom left"} corner radius`}
         aria-valuenow={base} aria-valuemin={0} aria-valuemax={Math.max(base, max)}
         data-design-controls="" data-design-radius-handle={corner} className="zd-design-radius-handle"
@@ -5437,6 +5476,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (
         !workspaceId ||
         !active ||
+        activeTool !== "select" ||
         !event.isPrimary ||
         event.button !== 0 ||
         nodes.length === 0 ||
@@ -5756,6 +5796,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     },
     [
       active,
+      activeTool,
       canvasFoundation.data,
       liveDesignZoom,
       parentOutlineDetails,
@@ -7150,10 +7191,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         fitFrames(frameViews);
       } else if (event.code === "Digit2" && selectedDescription) {
         event.preventDefault();
-        const targets = shortcutView.selectedTargets.length ? shortcutView.selectedTargets :
-          [{ frame: selectedDescription.file, nodeId: shortcutView.selectedNodeId ?? undefined }];
-        const runtimeFrames = useDesignRuntimeStore.getState().byWorkspace[workspaceId!]?.frames;
-        fitFrames(designSelectionFitRects(targets, frameViews, (file, id) => runtimeFrames?.[file]?.detailsByNode[id]?.rect));
+        fitSelection();
       } else if (event.code === "Digit0") {
         event.preventDefault();
         zoomAt(1);
@@ -7215,6 +7253,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     finishInlineTextTool,
     finishNodeNudge,
     fitFrames,
+    fitSelection,
     hitStackMenu,
     itemsWritable,
     stopFramePlayback,
@@ -7975,7 +8014,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
       gestureCancelRef.current?.();
       gestureCancelRef.current = cancel;
-      document.body.style.cursor = "crosshair";
+      document.body.style.cursor = DESIGN_CROSSHAIR_CURSOR;
       document.body.style.userSelect = "none";
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", finish);
@@ -8119,7 +8158,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
       gestureCancelRef.current?.();
       gestureCancelRef.current = cancel;
-      document.body.style.cursor = "crosshair";
+      document.body.style.cursor = DESIGN_TEXT_CURSOR;
       document.body.style.userSelect = "none";
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", finish);
@@ -8426,7 +8465,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
 
       gestureCancelRef.current?.();
       gestureCancelRef.current = cancel;
-      document.body.style.cursor = "crosshair";
+      document.body.style.cursor = DESIGN_TEXT_CURSOR;
       document.body.style.userSelect = "none";
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", finish);
@@ -8944,15 +8983,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         tabIndex={0}
         className={cn(
           "bg-bg2 relative size-full overflow-clip outline-none",
-          spacePressed
-            ? "cursor-grab"
-            : activeTool !== "select" && "cursor-crosshair",
+          spacePressed && "cursor-grab",
         )}
         style={{
           // Runtime user color is an intentional canvas boundary.
           backgroundColor: canvasBackground,
-          cursor: spacePressed || activeTool !== "select" ? undefined : DESIGN_ARROW_CURSOR,
-        }}
+          cursor: spacePressed ? undefined : designToolCursor(activeTool),
+          "--design-tool-cursor": spacePressed ? "grab" : designToolCursor(activeTool),
+          "--design-radius-cursor": DESIGN_RADIUS_CURSOR,
+          "--design-radius-nesw-cursor": DESIGN_RADIUS_NESW_CURSOR,
+        } as React.CSSProperties}
         onPointerDown={handleViewportPointerDown}
         // Pointer movement carries the authoritative modifier state, so a
         // keydown lost to another focus owner (or pressed before the window was

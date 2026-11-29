@@ -718,6 +718,19 @@ describe("design workspace interaction wiring", () => {
     );
     expect(semanticTokensSource).toContain("--design-selection-handle-fill:");
     const radiusHandle = /\.zd-design-radius-handle \{([^}]*)\}/.exec(uiSource)?.[1] ?? "";
+    // Each dot's hover cursor runs along its corner's diagonal, as its drag does.
+    for (const [corner, cursor] of [["top-left", ""], ["top-right", "nesw"], ["bottom-left", "nesw"], ["bottom-right", ""]]) {
+      const cornerCursor = [...uiSource.matchAll(/\.zd-design-radius-handle\[data-design-radius-handle([$^]?)="([a-z-]+)"\] \{([^}]*)\}/g)]
+        .filter(([, op, value]) => (op === "$" ? corner.endsWith(value!) : op === "^" ? corner.startsWith(value!) : corner === value))
+        .map(([, , , body]) => /cursor: ([^;]+);/.exec(body!)?.[1])
+        .filter(Boolean)
+        .at(-1) ?? /cursor: ([^;]+);/.exec(radiusHandle)?.[1];
+      expect(cornerCursor).toBe(`var(--design-radius${cursor ? `-${cursor}` : ""}-cursor, ${cursor || "nwse"}-resize)`);
+    }
+    expect(source).toContain("const DESIGN_RADIUS_CURSOR = designResizeCursor(45);");
+    expect(source).toContain("const DESIGN_RADIUS_NESW_CURSOR = designResizeCursor(135);");
+    expect(source).toContain('"--design-radius-cursor": DESIGN_RADIUS_CURSOR');
+    expect(source).toContain('"--design-radius-nesw-cursor": DESIGN_RADIUS_NESW_CURSOR');
     expect(radiusHandle).toContain("background: var(--design-selection-handle-fill)");
     expect(radiusHandle).not.toContain("var(--bg1)");
     expect(radiusHandle).toContain("var(--design-radius-inset)");
@@ -736,6 +749,8 @@ describe("design workspace interaction wiring", () => {
     expect(radiusZ).toBeGreaterThan(gapZ);
     expect(uiSource).toMatch(/\.zd-design-radius-handle:is\(\[data-near\], \[data-value\], :focus-visible\) \{[^}]*pointer-events: auto/);
     expect(source).toContain("target.dataset.value = String(value)");
+    // Cmd/Ctrl-drag from a corner marquees inside the layer instead of grabbing the hidden dot.
+    expect(source).toContain("const near = !event.metaKey && !event.ctrlKey && Math.hypot(");
     expect(source).not.toContain("`Radius ${value}`");
     const componentSelection = /\[data-design-frame-component\]\[data-design-frame-root-selected\] \{([^}]*)\}/
       .exec(uiSource)?.[1] ?? "";
@@ -1062,10 +1077,11 @@ describe("design workspace interaction wiring", () => {
     expect(source).toContain("designResizeStyleAxes");
   });
 
-  it("does not let invisible spacing hit regions swallow nested-text double clicks", () => {
+  it("does not let spacing hit regions or the radius dot swallow nested double clicks", () => {
     expect(source).toContain("blocksDesignCanvasDoubleClick(");
     expect(source).toContain(
       'control.closest("[data-design-inline-spacing]") === null',
     );
+    expect(source).toContain('!control.hasAttribute("data-design-radius-handle")');
   });
 });
