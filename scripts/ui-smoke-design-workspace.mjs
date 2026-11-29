@@ -4305,14 +4305,15 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     .click();
   await page.getByRole("button", { name: "Text tool" }).click();
   check(
-    "Text tool enters insertion mode with a crosshair cursor",
+    "Text tool enters insertion mode with an I-beam cursor",
     (await page
       .getByRole("button", { name: "Text tool" })
       .getAttribute("aria-pressed")) === "true" &&
-      (await page
-        .getByLabel("Design canvas")
-        .evaluate((element) => getComputedStyle(element).cursor)) ===
-        "crosshair",
+      (
+        await page
+          .getByLabel("Design canvas")
+          .evaluate((element) => getComputedStyle(element).cursor)
+      ).includes("zd-cursor-text"),
   );
   const inlineHeadingOverlay = homeFrame.locator(
     "[data-design-selected-element]",
