@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatThread } from "../store";
-import { buildSessionTree, sessionDescendantIds, sessionLineage, sessionRootId } from "../session-tree";
+import { buildSessionTree, historySessionId, sessionDescendantIds, sessionLineage, sessionRootId, treeHistorySessionId } from "../session-tree";
 
 const chat = (id: string, extra: Partial<ChatThread> = {}): ChatThread => ({
   id, folder: "/ws/a", agentId: "claude", agentName: null, model: null, effort: "high",
@@ -45,6 +45,23 @@ describe("buildSessionTree", () => {
     const tree = buildSessionTree(history, "/ws/a", { includeArchived: true, owns });
     expect(tree.roots.map((n) => n.chat.id)).toEqual(["p1", "s2"]);
     expect(tree.byId.get("s2")!.children.map((n) => n.chat.id)).toEqual(["c3"]);
+  });
+
+  // The history pane and the header's crumbs show (and copy) one session:
+  // with no root chat and nothing active, the oldest open one in a subfolder.
+  it("picks the same history session for the pane and the header", () => {
+    const history = [
+      chat("notes1", { folder: "/ws/a/packages/api", archived: true, createdAt: 1 }),
+      chat("tests2", { folder: "/ws/a/packages/api", createdAt: 2 }),
+      chat("t3", { folder: "/ws/a/packages/api", kind: "terminal", createdAt: 3 }),
+    ];
+    const owns = (folder: string) => folder.startsWith("/ws/a/");
+    const tree = buildSessionTree(history, "/ws/a", { includeArchived: true, owns });
+    const paneSessions = history.filter((c) => c.kind !== "terminal").sort((a, b) => a.createdAt - b.createdAt);
+    expect(historySessionId(paneSessions, null)).toBe("tests2");
+    expect(treeHistorySessionId(tree, "/ws/a", owns, null)).toBe("tests2");
+    expect(treeHistorySessionId(tree, "/ws/a", owns, "notes1")).toBe("notes1");
+    expect(treeHistorySessionId(tree, "/ws/a", owns, "t3")).toBe("tests2");
   });
 
   it("makes a child-workspace session a parent there", () => {

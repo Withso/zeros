@@ -778,11 +778,19 @@ async function restoreUndoneArchive(
   } catch (err) {
     // A lost reply is not a failed restore: follow the engine's exact row,
     // as restoreWorkspaceWithFeedback does, until it is live or settled.
+    // Its Unarchive already opened the workspace, so a late success must not
+    // navigate again; a restore that stops short leaves the archive standing,
+    // published (child workspaces too) as if the Unarchive never happened.
     if (isWorkspaceOpStillRunning(err)) {
-      watchTimedOutWorkspaceRestore(archived, label, flight.restoreOpts, () => {
+      watchTimedOutWorkspaceRestore(archived, label, undefined, () => {
         archiveFlights.delete(original.id);
-        clearWorkspaceArchiving(original.id);
-        notifyWorkspacesChanged(original.repoSlug);
+        void workspaceGet(original.id).then(
+          (current) => {
+            if (current.archivedAt != null) commitConfirmedArchive(original, current, flight.dispatch, flight.opts, false);
+            else clearWorkspaceArchiving(original.id);
+          },
+          () => clearWorkspaceArchiving(original.id),
+        ).finally(() => notifyWorkspacesChanged(original.repoSlug));
       });
       return;
     }

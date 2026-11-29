@@ -27,7 +27,7 @@ import { editChat } from "../../state/cloud-chat-edits";
 import { openSession } from "../../state/open-session";
 import type { ChatThread } from "../../state/store";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
-import { buildSessionTree, sessionDescendantIds, sessionLineage, type SessionNode, type SessionTree } from "../../state/session-tree";
+import { buildSessionTree, sessionDescendantIds, sessionLineage, treeHistorySessionId, type SessionNode, type SessionTree } from "../../state/session-tree";
 import { useActiveChatId, useChats } from "../../state/workspace-store";
 import { useArchivedWorkspaces, useLiveWorkspaces, useProjects } from "../../state/use-projects";
 import type { Workspace } from "../../platform/git";
@@ -359,10 +359,15 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
     includeArchived: true,
     owns: historyOwner ? (candidate) => folderIsOwnedByWorkspace(historyOwner, candidate, projects) : undefined,
   }), [chats, folder, historyOwner, projects]);
+  // History shows the session the pane picks (historySessionId), even when no
+  // chat is active yet: the crumbs then name, mark and copy that one.
+  const shownId = useMemo(() => historyOwner
+    ? treeHistorySessionId(tree, folder, (candidate) => folderIsOwnedByWorkspace(historyOwner, candidate, projects), activeId)
+    : activeId, [tree, activeId, historyOwner, folder, projects]);
   const lineage = useMemo(() => {
-    const path = activeId ? sessionLineage(tree, activeId) : [];
+    const path = shownId ? sessionLineage(tree, shownId) : [];
     return path.length ? path : tree.roots[0] ? [tree.roots[0].chat] : [];
-  }, [tree, activeId]);
+  }, [tree, shownId]);
   if (lineage.length === 0) return <>{fallback}</>;
   const select = (id: string) => readOnly ? dispatch({ type: "SET_ACTIVE_CHAT", id }) : openSession(dispatch, id);
   const newParent = readOnly || !sessions ? undefined : () => {
@@ -378,24 +383,24 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
             {index > 0 && <ChevronRight className="text-fg3 size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />}
             <Crumb
               chat={chat}
-              rename={!readOnly && chat.id === activeId}
+              rename={!readOnly && chat.id === shownId}
               identity={index === 0 && showPlacement ? placement : undefined}
               leading={index === 0 && showPlacement
                 ? <Icon className="text-fg2 size-4 shrink-0" strokeWidth={1.5} aria-hidden="true" data-workspace-placement={placement} />
                 : undefined}
             >
               {index === 0 ? (
-                <ParentMenu tree={tree} folder={folder} activeId={activeId} onSelect={select} onNewParent={newParent} />
+                <ParentMenu tree={tree} folder={folder} activeId={shownId} onSelect={select} onNewParent={newParent} />
               ) : (
                 <>
                   {lineage.slice(0, index).map((ancestor, depth) => {
                     const ancestorNode = tree.byId.get(ancestor.id);
                     return ancestorNode
-                      ? <SessionRow key={ancestor.id} node={{ ...ancestorNode, children: [] }} depth={depth} folder={folder} activeId={activeId} onSelect={select} />
+                      ? <SessionRow key={ancestor.id} node={{ ...ancestorNode, children: [] }} depth={depth} folder={folder} activeId={shownId} onSelect={select} />
                       : null;
                   })}
-                  {node && <SessionRow node={node} depth={index} folder={folder} activeId={activeId} onSelect={select} />}
-                  {node && <SubtreeRows node={node} depth={index + 1} folder={folder} activeId={activeId} onSelect={select} />}
+                  {node && <SessionRow node={node} depth={index} folder={folder} activeId={shownId} onSelect={select} />}
+                  {node && <SubtreeRows node={node} depth={index + 1} folder={folder} activeId={shownId} onSelect={select} />}
                 </>
               )}
             </Crumb>

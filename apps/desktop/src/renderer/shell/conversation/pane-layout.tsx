@@ -96,7 +96,7 @@ import {
 import { prepareChatView } from "./chat-intent";
 import { onFocusedPaneSplitRequest } from "./pane-split-requests";
 import { PaneSessionBar } from "./session-switcher";
-import { buildSessionTree, sessionRootId } from "../../state/session-tree";
+import { buildSessionTree, historySessionId, sessionRootId } from "../../state/session-tree";
 import { warmCloudWorkspaceDestination } from "../../state/cloud-workspace-warmup";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
 import { useWorkspaceProvisioning } from "../../state/pending-workspaces";
@@ -319,11 +319,7 @@ export function ConversationPaneLayout({
     return columnChatIdForSideChat(chats, hostedActive, columnChatId, (chat) => shown.has(chat.id));
   }, [hostedActive, allChats, chats, columnChatId]);
   const selectedChatId = readOnly
-    ? ((
-        allChats.find((chat) => chat.id === activeChatId) ??
-        allChats.find((chat) => !chat.archived) ??
-        allChats[0]
-      )?.id ?? null)
+    ? historySessionId(allChats, activeChatId)
     : activeIsHosted ? columnSelection : activeChatId;
 
   const visibleChats = useMemo(

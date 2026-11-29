@@ -82,3 +82,35 @@ export function sessionRootId(tree: SessionTree, chatId: string): string | null 
 export function sessionDescendantIds(node: SessionNode): string[] {
   return node.children.flatMap((child) => [child.chat.id, ...sessionDescendantIds(child)]);
 }
+
+/** The session a read-only workspace's history shows, from its sessions in
+ *  created order: the active chat when it is one of them, else the oldest open
+ *  session, else the oldest. The pane and the header's crumbs share it, so a
+ *  right-click on the crumb copies the transcript on screen. */
+export function historySessionId(
+  sessions: readonly ChatThread[],
+  activeId: string | null,
+): string | null {
+  return (
+    sessions.find((chat) => chat.id === activeId) ??
+    sessions.find((chat) => !chat.archived) ??
+    sessions[0]
+  )?.id ?? null;
+}
+
+/** historySessionId over a tree built for history: its sessions in `folder`
+ *  or a folder `owns` accepts, in created order. */
+export function treeHistorySessionId(
+  tree: SessionTree,
+  folder: string,
+  owns: (folder: string) => boolean,
+  activeId: string | null,
+): string | null {
+  return historySessionId(
+    [...tree.byId.values()]
+      .map((node) => node.chat)
+      .filter((chat) => chat.folder === folder || owns(chat.folder))
+      .sort((a, b) => a.createdAt - b.createdAt),
+    activeId,
+  );
+}

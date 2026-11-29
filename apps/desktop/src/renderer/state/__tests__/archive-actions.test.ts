@@ -631,8 +631,9 @@ describe("an archive the user undoes before it finishes", () => {
     vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
     vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
     vi.mocked(workspaceGet).mockResolvedValue({ ...target, lastActiveAt: 300 });
+    const onRestored = vi.fn();
     const archive = archiveWorkspaceWithFeedback(target, dispatch);
-    undoArchiveInFlight(target);
+    await restoreWorkspaceWithFeedback(pending().archivingRows.target!, { onRestored });
     flight.resolve(result());
     await archive;
     await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
@@ -640,6 +641,28 @@ describe("an archive the user undoes before it finishes", () => {
     expect(workspaceGet).toHaveBeenCalledWith(target.id);
     expect(toast.error).not.toHaveBeenCalled();
     expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
+    // The Unarchive opened it once; the late success does not open it again.
+    expect(onRestored).toHaveBeenCalledOnce();
+  });
+
+  // A timed-out restore that then stops short leaves the archive standing:
+  // published like any confirmed archive, child workspaces included.
+  it("publishes the archive, children too, when a timed-out restore stops short", async () => {
+    const child: Workspace = { ...workspace("child", 0), parentWorkspaceId: target.id };
+    setWorkspaceRowsForTesting(target.repoSlug, [left, target, right, child]);
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result(child));
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    vi.mocked(workspaceGet).mockResolvedValue({ ...target, archivedAt: 100, present: false });
+    vi.mocked(workspaceLifecycleStatus).mockResolvedValue({ active: false, operation: "restore" } as never);
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await vi.waitFor(() => expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target")).toBe(false));
+
+    expect(workspaceArchive).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "child" }));
+    expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Couldn't finish restoring"), expect.anything());
   });
 
   // Cloud: starting a workspace while it stops clears its archive mark and
