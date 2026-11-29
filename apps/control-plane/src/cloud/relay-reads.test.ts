@@ -219,6 +219,32 @@ describe("activated relay read admission", () => {
     expect(forwarded("after-hint")).toBe(false);
   });
 
+  it("delivers output held behind an authority read when another device attaches during it", async () => {
+    await read("warm");
+    const pending: Array<() => void> = [];
+    const original = clients.current.getMockImplementation()!;
+    clients.current.mockImplementation(() => new Promise(resolve => pending.push(() => resolve(original()))));
+    notify();
+    await expect.poll(() => pending.length).toBe(1);
+    const clientId = frames.find(frame => frame.t === "open").clientId;
+    const carrier = [...worker.clients][0]!;
+    carrier.send(JSON.stringify({ t: "frame", clientId, frame: { requestId: "output-during-attach" } }));
+    const second = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v2/cloud/workspaces/${workspaceId}/bridge`,
+      [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`]);
+    try {
+      await new Promise<void>((resolve, reject) => { second.once("open", resolve); second.once("error", reject); });
+      const room = () => (relay as unknown as { rooms: Map<string, { clients: Map<string, unknown> }> }).rooms.get(workspaceId)!;
+      await expect.poll(() => pending.length).toBe(2);
+      clients.current.mockImplementation(original);
+      pending[1]!();
+      await expect.poll(() => room().clients.size).toBe(2);
+      pending[0]!();
+      // A changed roster is not a failed verification: re-check it rather than drop the shared carrier.
+      await expect.poll(() => replies.some(reply => reply.requestId === "output-during-attach")).toBe(true);
+      expect(carrier.readyState).toBe(WebSocket.OPEN);
+    } finally { second.terminate(); }
+  });
+
   it("parks worker output immediately behind a received removal notice", async () => {
     await read("warm");
     let resume!: () => void;

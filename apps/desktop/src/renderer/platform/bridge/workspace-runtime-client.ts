@@ -116,6 +116,8 @@ interface PeerEntry extends CloudPeer {
   /** Rows from change notifications, tagged with the newest read revision started before each
    * arrived; a read reply re-applies the ones it may predate. */
   chatDeltas?: ChatDelta[];
+  /** The newest `after` among deltas dropped past MAX_CHAT_DELTAS: a read at or below it may predate rows it can no longer re-apply. */
+  droppedChatDeltaAfter?: number;
   /** performance.now() when the read behind `snapshot` started; diagnostics only. */
   snapshotReadAt?: number;
   /** The wake that opened this peer. Its worker is the one that wake started. */
@@ -831,7 +833,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (mapped.chats.some(row => typeof row.id !== "string")) return null;
     const deltas = entry.chatDeltas ??= [];
     deltas.push(mapped);
-    if (deltas.length > MAX_CHAT_DELTAS) deltas.splice(0, deltas.length - MAX_CHAT_DELTAS);
+    if (deltas.length > MAX_CHAT_DELTAS) for (const dropped of deltas.splice(0, deltas.length - MAX_CHAT_DELTAS))
+      entry.droppedChatDeltaAfter = Math.max(entry.droppedChatDeltaAfter ?? -1, dropped.after);
     const appliedAt = performance.now();
     entry.snapshot = overlayChatDeltas(entry.snapshot, [mapped]);
     entry.snapshotReadAt = appliedAt;
@@ -1030,6 +1033,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     // A read that started later than the one shown is at least as new. Apply
     // it even when a still newer read is in flight: under continuous changes a
     // newer read always exists, and waiting for the newest would never refresh.
+    if (revision <= (entry.droppedChatDeltaAfter ?? -1) && revision > (entry.appliedSnapshotRevision ?? 0)) {
+      // This reply may be older than a delta no longer kept to re-apply over it: read again instead.
+      void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
+      return entry.snapshot;
+    }
     if (revision > (entry.appliedSnapshotRevision ?? 0)) {
       entry.appliedSnapshotRevision = revision;
       // Rows a notification delivered after this read started may be newer than the reply's.

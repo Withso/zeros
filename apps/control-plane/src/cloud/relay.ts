@@ -25,6 +25,7 @@ import type { CloudSourceContinuation, CloudSourceProof } from "./source-authori
 import { CLOUD_CLIENT_ROLLOVER_PROTOCOL, CloudConnectionRenewSchema, clientAuthenticationSchedule } from "./client-auth-contract.js";
 
 const ADMISSION_RETRY_MIN_MS = 250, ADMISSION_RETRY_MAX_MS = 2_000;
+const OUTPUT_AUTHORITY_ATTEMPTS = 3;
 /** Older connections have no execution proof carrying their authority expiry. */
 const LEGACY_AUTHORITY_WINDOW_MS = 5_000;
 export const CLOUD_V2_BRIDGE_PROTOCOL = "zeros.cloud.v2";
@@ -590,10 +591,15 @@ export class CloudV2Relay {
         queuedBytes += bytes;
         if (pending) { pending.push(frame); return; }
         pending = [frame];
-        void this.authorized(room).then(allowed => {
-          if (allowed === "allowed" && this.fresh(room)) for (const output of pending ?? []) forward(output);
-          else if (allowed === "allowed") ws.close(1013, "workspace_verification_unavailable");
-        }).catch(() => ws.close(1013, "workspace_verification_unavailable")).finally(() => { pending = undefined; queuedBytes = 0; });
+        void (async () => {
+          // An allowed read can still leave no window when a device attached during it: check the new
+          // roster again (bounded) instead of treating that as failed verification.
+          for (let attempt = 0; attempt < OUTPUT_AUTHORITY_ATTEMPTS; attempt++) {
+            if (await this.authorized(room) !== "allowed") return;
+            if (this.fresh(room)) { for (const output of pending ?? []) forward(output); return; }
+          }
+          ws.close(1013, "workspace_verification_unavailable");
+        })().catch(() => ws.close(1013, "workspace_verification_unavailable")).finally(() => { pending = undefined; queuedBytes = 0; });
       } catch { ws.close(4003, "invalid_frame"); }
     });
     ws.on("close", code => {
