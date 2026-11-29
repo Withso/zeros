@@ -151,9 +151,10 @@ it("reads again instead of applying a reply older than a delta it can no longer 
   for (let index = 1; index <= 256; index++)
     handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats"], chats: [{ id: `other-${index}`, folder: scope.root, title: "Other", updatedAt: 2 }] });
   fixture.held[0]!("Older read");
-  await settle();
+  // The client itself asks for a recovery read rather than trusting the stale reply.
+  await vi.waitFor(() => expect(fixture.held).toHaveLength(2));
   const titlesById = (snapshot: Record<string, unknown>) => Object.fromEntries((snapshot.chats as Array<{ id: string; title: string }>).map(chat => [chat.id.split(":").at(-1), chat.title]));
-  expect(titlesById(await client.chatSnapshot([folder])).chat).toBe("Delta 0");
-  // A recovery read was requested rather than trusting the stale reply.
-  await vi.waitFor(() => expect(fixture.held.length).toBeGreaterThanOrEqual(2));
+  // "retained" reads the copy without starting another read of its own.
+  expect(titlesById(await client.chatSnapshot("retained")).chat).toBe("Delta 0");
+  expect(fixture.held).toHaveLength(2);
 });

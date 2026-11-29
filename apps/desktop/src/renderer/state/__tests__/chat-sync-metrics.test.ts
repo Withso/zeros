@@ -152,8 +152,10 @@ it("does not count worker-owned fields as a reason to push a cloud chat", () => 
   const workerOnly = { ...cloud, sessionId: "s", providerBinding: binding, createdAt: 9, composerModeRevision: 3 };
   expect(sameMirroredChat(cloud, workerOnly)).toBe(true);
   expect(sameMirroredChat(cloud, { ...cloud, title: "U" })).toBe(false);
+  expect(sameMirroredChat(cloud, { ...cloud, providerBinding: binding })).toBe(true);
   const local = { ...cloud, id: "c", folder: "/repo" };
   expect(sameMirroredChat(local, { ...local, sessionId: "s" })).toBe(false);
+  expect(sameMirroredChat(local, { ...local, providerBinding: binding })).toBe(false);
 });
 
 it("times a change already applied from a delta from when it arrived", () => {
