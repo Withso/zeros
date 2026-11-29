@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { EditorState, Text } from "@codemirror/state";
+import { EditorState, Text, type Transaction } from "@codemirror/state";
+import { history, undo } from "@codemirror/commands";
 import {
   alignBlame,
   blameLineLabel,
@@ -80,6 +81,26 @@ describe("git blame gutter", () => {
       ],
     }).state;
     expect(owners(state)).toEqual(["a", null, "a", null, null, "a", null]);
+  });
+
+  it("restores every commit when Undo or Discard brings back the saved text, with no new Git reply", () => {
+    const saved = "one\ntwo\nthree\nfour\nfive\n";
+    const expected = ["a", "a", "b", null, "a", null];
+    let state = EditorState.create({ doc: saved, extensions: [editorBlame, history()] });
+    state = state.update({ effects: setEditorBlame.of(alignBlame(blame, state.doc, state.doc)) }).state;
+    const line = state.doc.line(3);
+    state = state.update({ changes: { from: line.from, to: line.to, insert: "THREE" }, userEvent: "input" }).state;
+    expect(owners(state)[2]).toBeNull();
+    undo({ state, dispatch: (transaction: Transaction) => { state = transaction.state; } });
+    expect(state.doc.toString()).toBe(saved);
+    expect(owners(state)).toEqual(expected);
+
+    // Discard replaces the whole draft with the saved file.
+    state = state.update({ changes: { from: 0, insert: "draft\n" } }).state;
+    state = state.update({ changes: { from: state.doc.line(4).from, insert: "x" } }).state;
+    expect(owners(state)).toEqual([null, "a", "a", null, null, "a", null]);
+    state = state.update({ changes: { from: 0, to: state.doc.length, insert: saved } }).state;
+    expect(owners(state)).toEqual(expected);
   });
 
   it("replaces the annotations when a new blame arrives", () => {

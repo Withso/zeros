@@ -167,6 +167,28 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
         await expect(fixture.locator(".cm-vimMode")).toHaveCount(0);
         check("Vim keybindings edit and undo the source draft through the ordinary save", true);
       }
+      // Discard brings back the saved file, and with it each line's commit.
+      await toggle("Auto save");
+      // The hover title names a line's commit even when it does not open a run.
+      const commitBeside = (index) =>
+        fixture.evaluate((index) => {
+          const line = [...document.querySelectorAll(".cm-line")].filter((row) => row.offsetParent)[index];
+          const row = [...document.querySelectorAll(".cm-gitBlame .cm-gutterElement")].find(
+            (row) => row.offsetParent && Math.abs(row.getBoundingClientRect().top - line.getBoundingClientRect().top) < 1,
+          );
+          return row?.querySelector(".cm-gitBlame-line")?.title ?? "";
+        }, index);
+      await expect.poll(() => commitBeside(1)).toContain("Ada Lovelace");
+      await source().click();
+      await source().press("ControlOrMeta+Home");
+      await source().press("ArrowDown");
+      await source().press("End");
+      await fixture.keyboard.insertText(" // edited");
+      await expect.poll(() => commitBeside(1)).toBe("");
+      await act("Discard changes");
+      await expect(dirty()).toHaveCount(0);
+      await expect.poll(() => commitBeside(1)).toContain("Ada Lovelace");
+      await toggle("Auto save");
       await toggle("Git blame");
       await expect(fixture.locator(".cm-gitBlame")).toHaveCount(0);
 
@@ -197,6 +219,13 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
       await expect(diffNumbers).not.toHaveCount(0);
       await toggle("Line numbers");
       await expect(diffNumbers).toHaveCount(0);
+      const diffRows = (overflow) => fixture.locator(`[data-editable-diff] pre[data-overflow="${overflow}"]`);
+      await expect(diffRows("wrap")).not.toHaveCount(0);
+      await toggle("Word wrap");
+      await expect(diffRows("scroll")).not.toHaveCount(0);
+      await expect(diffRows("wrap")).toHaveCount(0);
+      await toggle("Word wrap");
+      await expect(diffRows("wrap")).not.toHaveCount(0);
       await toggle("Diff view");
       await expect(blameLabels.first()).toBeVisible();
       await toggle("Git blame");
@@ -468,6 +497,20 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
       );
       expect(errors).toEqual([]);
     }
+    // A cloud workspace on a runtime from before git.blame: one notice, an
+    // empty column, and the editor keeps working.
+    await fixture.goto(`${url}?owner=cloud&blame=unsupported&reset`);
+    await expect(source()).toBeVisible();
+    await toggle("Git blame");
+    await expect(fixture.getByText("Couldn't load Git blame", { exact: true })).toHaveCount(1);
+    await expect(fixture.locator(".cm-gitBlame")).toHaveCount(1);
+    await expect(fixture.locator(".cm-gitBlame-author, .cm-gitBlame-uncommitted")).toHaveCount(0);
+    const beforeRefusal = await disk();
+    await prepend(source(), "// after refusal\n");
+    await expect.poll(disk).toBe("// after refusal\n" + beforeRefusal);
+    await toggle("Git blame");
+    check("A runtime that refuses git.blame leaves an empty column, one notice and a working editor", true);
+    expect(errors).toEqual([]);
     await fixture.goto(`${url}?owner=plain`);
     await expect(source()).toBeVisible();
     await expect(diff()).toHaveCount(0);

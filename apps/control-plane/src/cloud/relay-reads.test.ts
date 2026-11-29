@@ -112,7 +112,7 @@ describe("activated relay read admission", () => {
   };
 
   it("serves an admitted burst of history, file and Git reads without per-frame execution admission", async () => {
-    for (const [id, op] of [["history", "messages.windowOlder"], ["file", "file.read"], ["git", "git.status"]]) await read(id!, op);
+    for (const [id, op] of [["history", "messages.windowOlder"], ["file", "file.read"], ["git", "git.status"], ["blame", "git.blame"]]) await read(id!, op);
     expect(clients.forward).not.toHaveBeenCalled();
   });
 

@@ -28,8 +28,12 @@ export interface EditorBlame {
   commits: Record<string, GitBlameCommit>;
   /** False until a blame arrives: unknown is not the same as uncommitted. */
   loaded: boolean;
+  /** The confirmed blame and the saved file it describes. A draft that
+   *  returns to that file (Undo, Discard) is projected from it again, since
+   *  the edit that left it already dropped the commits from `lines`. */
+  source: { blame: GitBlameResult; saved: Text } | null;
 }
-const NO_BLAME: EditorBlame = { lines: RangeSet.empty, commits: {}, loaded: false };
+const NO_BLAME: EditorBlame = { lines: RangeSet.empty, commits: {}, loaded: false, source: null };
 
 /** Lines as Git counts them: a final line without a newline is still a line. */
 export function gitLineCount(content: string): number {
@@ -75,7 +79,7 @@ export function alignBlame(blame: GitBlameResult, saved: Text, draft: Text): Edi
   for (let line = 1; line <= top; line += 1) add(line, line);
   for (let line = draft.lines - bottom + 1; line <= draft.lines; line += 1)
     add(line, line - draft.lines + saved.lines);
-  return { lines: builder.finish(), commits: blame.commits, loaded: true };
+  return { lines: builder.finish(), commits: blame.commits, loaded: true, source: { blame, saved } };
 }
 
 export const setEditorBlame = StateEffect.define<EditorBlame>();
@@ -86,9 +90,13 @@ export const editorBlame = StateField.define<EditorBlame>({
     for (const effect of transaction.effects)
       if (effect.is(setEditorBlame)) return effect.value;
     if (!transaction.docChanged) return value;
+    const after = transaction.newDoc;
+    const { source } = value;
+    if (source && after.length === source.saved.length && after.eq(source.saved))
+      return alignBlame(source.blame, source.saved, after);
     // A line whose text an edit changed is no longer the commit's. Lines an
     // edit only moved (Enter before or after them) keep it.
-    const before = transaction.startState.doc, after = transaction.newDoc;
+    const before = transaction.startState.doc;
     const edited: [number, number][] = [];
     const kept = new Map<number, string>();
     transaction.changes.iterChangedRanges((fromA, toA, fromB, toB) => {

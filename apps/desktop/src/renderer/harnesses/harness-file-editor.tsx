@@ -43,6 +43,8 @@ const owner =
       : requestedOwner === "plain"
         ? "plain"
         : "personal";
+// A runtime from before git.blame refuses it the way an older cloud worker does.
+const blameUnsupported = new URLSearchParams(location.search).get("blame") === "unsupported";
 const cloud =
   "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const roots = [
@@ -254,6 +256,13 @@ class FixtureBridge extends WorkspaceRuntimeClient {
     requests.push(request);
     if (owner === "plain" && (request.op === "git.diff" || request.op === "git.blame"))
       throw new Error("not a git repository");
+    if (blameUnsupported && request.op === "git.blame")
+      return {
+        type: "WORKSPACE_ERROR",
+        op: request.op,
+        code: "CLOUD_V2_UNSUPPORTED",
+        message: "This operation is not available in cloud workspaces yet.",
+      } as unknown as T;
     const root = String(request.params?.workspaceId ?? roots[0]);
     const path = String(request.params?.path ?? request.params?.filePath ?? "");
     const current = files.get(root) ?? files.get(roots[0])!;
