@@ -73,6 +73,7 @@ import {
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { closeSideChat, sideChatCloseConfirmation } from "../../features/agent/side-chat";
 import { ChatCloseDialog } from "../conversation/chat-close-dialog";
+import { SessionContextMenu } from "../conversation/session-context-menu";
 import type { ChatCloseConfirmationCopy } from "../conversation/chat-close";
 import { leaveSimulatorAnnotation } from "../../features/simulators/simulator-annotation-actions";
 import { nativeInvoke } from "../../platform/runtime";
@@ -322,6 +323,8 @@ function TabPill({
   const browserWorking =
     tab.type === "browser" && browserSessionIsAgentActive(browserActivity);
   const sessions = useAgentSessions();
+  const sideChat = useWorkspaceStore((state) =>
+    tab.type === "chat" && tab.chatId ? state.chats.find((chat) => chat.id === tab.chatId) : undefined);
   const [stoppingBrowser, setStoppingBrowser] = React.useState(false);
   const stopAgentBrowser = React.useCallback(
     (event: React.MouseEvent) => {
@@ -338,7 +341,7 @@ function TabPill({
     },
     [browserActivity?.browserSessionId, sessions, stoppingBrowser, tab],
   );
-  return (
+  const pill = (
     <div
       ref={registerRef}
       role="tab"
@@ -482,4 +485,6 @@ function TabPill({
       ) : null}
     </div>
   );
+  // A side chat is a session: right-click copies its transcript or link.
+  return sideChat ? <SessionContextMenu chat={sideChat}>{pill}</SessionContextMenu> : pill;
 }

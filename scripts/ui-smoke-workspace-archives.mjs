@@ -427,6 +427,15 @@ export async function runWorkspaceArchivesSmoke({ page, check }) {
   await expect(
     history.getByText("A separate saved conversation.", { exact: true }),
   ).toBeHidden();
+  // An archived session still copies its transcript from a right-click.
+  await sessions.locator("[data-session-crumb]").first().click({ button: "right" });
+  const copyMenu = page.locator("[data-session-context-menu]");
+  await expect(copyMenu.getByRole("menuitem", { name: "Copy concise transcript", exact: true })).toBeVisible();
+  await expect(copyMenu.getByRole("menuitem", { name: "Copy full transcript", exact: true })).toBeVisible();
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await expect(copyMenu).toHaveCount(0, { timeout: 500 });
+  }).toPass();
   // Read-only: no rename, new session, child session or split.
   await sessions.locator("[data-session-crumb]").first().click();
   await expect(page.getByRole("textbox", { name: "Rename session" })).toHaveCount(0);
