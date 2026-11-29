@@ -24,6 +24,7 @@ import { HttpError } from "../authz.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 import { CLOUD_CLIENT_ROLLOVER_PROTOCOL, CloudConnectionRenewSchema, clientAuthenticationSchedule } from "./client-auth-contract.js";
 
+const ADMISSION_RETRY_MIN_MS = 250, ADMISSION_RETRY_MAX_MS = 2_000;
 /** Older connections have no execution proof carrying their authority expiry. */
 const LEGACY_AUTHORITY_WINDOW_MS = 5_000;
 export const CLOUD_V2_BRIDGE_PROTOCOL = "zeros.cloud.v2";
@@ -309,12 +310,14 @@ export class CloudV2Relay {
     const proof = snapshot.loginRevision !== undefined ? { accessEpoch: snapshot.accessEpoch, loginRevision: snapshot.loginRevision } : undefined;
     let clientsUntil: number | undefined;
     if (room.acting && this.deps.execution) {
-      for (const [id, client] of room.clients) {
+      const execution = this.deps.execution;
+      // Each client's check is independent, so a second device does not wait behind the first's reads.
+      await Promise.all([...room.clients].map(async ([id, client]) => {
         try {
           if (!client.grant?.execution) throw new HttpError(409, "actor_changed", "Client authority is no longer current");
           let until: number;
           if (client.contextId) {
-            const worker = room.worker, { context, proof } = await this.deps.execution.clients.current(room.workspace.id, client.contextId);
+            const worker = room.worker, { context, proof } = await execution.clients.current(room.workspace.id, client.contextId);
             until = Math.min(context.expires_at.getTime(), context.client_token_expires_at?.getTime() ?? Infinity,
               proof.until, client.grant.execution.tokenEnd);
             if (worker && context.kind === "client" && !context.operation && !context.sync_device_id)
@@ -322,12 +325,12 @@ export class CloudV2Relay {
             else delete client.readProof;
           }
           else {
-            const proof = await this.deps.execution.clients.validateGrant(room.workspace.id, client.grant);
+            const proof = await execution.clients.validateGrant(room.workspace.id, client.grant);
             until = Math.min(proof.until, client.grant.execution.tokenEnd);
           }
           clientsUntil = Math.min(clientsUntil ?? Infinity, until);
         } catch (error) { this.refuseExecutionClient(room, id, error); }
-      }
+      }));
     }
     room.authorityCheckAt = clientsUntil ?? readStartedAt + LEGACY_AUTHORITY_WINDOW_MS;
     if (room.revoked) return "revoked";
@@ -807,9 +810,11 @@ export class CloudV2Relay {
       }
       if (this.deps.runtimeAdmission) {
         const deadline = Date.now() + 120_000;
-        while (!await this.deps.runtimeAdmission.admitClient(workspace.id, clientId)) {
+        // Each attempt locks the workspace row; back off while a runtime handoff holds admission.
+        for (let wait = ADMISSION_RETRY_MIN_MS; !await this.deps.runtimeAdmission.admitClient(workspace.id, clientId);
+          wait = Math.min(wait * 2, ADMISSION_RETRY_MAX_MS)) {
           if (room.revoked || this.closed || ws.readyState !== WebSocket.OPEN || Date.now() >= deadline) { ws.close(1013); return; }
-          await delay(250, undefined, { signal: room.abort.signal }).catch(() => {});
+          await delay(wait, undefined, { signal: room.abort.signal }).catch(() => {});
         }
         const current = room.revoked || this.closed || ws.readyState !== WebSocket.OPEN ? "unavailable" : await this.authorized(room, sessionId, true);
         if (current !== "allowed") {

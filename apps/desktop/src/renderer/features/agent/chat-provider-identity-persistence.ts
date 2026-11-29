@@ -4,9 +4,11 @@ import {
   type ProviderBinding,
   type ProviderMetadata,
 } from "@zeros/protocol/identities";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 
 interface ProviderIdentityChat {
   id: string;
+  folder?: string;
   agentId?: string | null;
   providerBinding?: ProviderBinding | null;
   providerMetadata?: ProviderMetadata | null;
@@ -83,7 +85,9 @@ export function liveProviderBindingUpdate(
   binding: ProviderBinding | null,
   metadata: ProviderMetadata | null,
 ): { providerBinding: ProviderBinding; providerMetadata?: ProviderMetadata; sessionId: string } | null {
-  if (!binding || binding.providerId !== chat.agentId) return null;
+  // A cloud worker owns its chat's binding and keeps its own on every upsert.
+  // Writing one only bumps updatedAt, and the worker's row then replaces it.
+  if (!binding || binding.providerId !== chat.agentId || isCloudWorkspace(chat.folder)) return null;
   const metadataChanged = metadata !== null && !sameProviderMetadata(metadata, chat.providerMetadata);
   if (sameProviderBinding(binding, chat.providerBinding) && !metadataChanged) return null;
   return {

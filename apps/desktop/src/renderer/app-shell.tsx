@@ -33,7 +33,7 @@ import {
   canMirrorChat,
   reconcileChatSnapshot,
   persistedChatDiff,
-  samePersistedChat,
+  sameMirroredChat,
 } from "./state/chat-reconciliation";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
@@ -618,7 +618,7 @@ function ChatsPersistence() {
         const engineChat = engineChatsRef.current.get(chat.id);
         if (!engineChat) return true;
         if (chat.updatedAt < engineChat.updatedAt) return false;
-        return !samePersistedChat(chat, engineChat);
+        return !sameMirroredChat(chat, engineChat);
       });
       pushRowsToEngine(rowsToPush);
     }

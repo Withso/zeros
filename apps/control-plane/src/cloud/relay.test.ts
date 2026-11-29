@@ -1184,6 +1184,21 @@ describe("cloud v2 relay", () => {
     expect(frame.runtimeUpdate).toBe(features === "runtime-update-v1" ? 1 : undefined);
   });
 
+  it("backs off its runtime admission retries instead of locking the workspace every 250 ms", async () => {
+    const attempts: number[] = [];
+    let open = false;
+    deps.runtimeAdmission = { admitClient: vi.fn(async () => { attempts.push(Date.now()); return open; }),
+      renewClient: vi.fn(async () => true), releaseClient: vi.fn(async () => {}) };
+    const ws = await app();
+    await new Promise(resolve => setTimeout(resolve, 1_600));
+    // 0, 250, 750 ms; a fixed 250 ms retry would already have made seven attempts.
+    expect(attempts.length).toBeGreaterThanOrEqual(2);
+    expect(attempts.length).toBeLessThanOrEqual(4);
+    open = true;
+    await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 3_000 });
+    ws.terminate();
+  }, 8_000);
+
   it("bounds inbound frames while runtime admission is waiting", async () => {
     let finish!: (allowed: boolean) => void;
     deps.runtimeAdmission = { admitClient: vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; })),

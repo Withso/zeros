@@ -770,10 +770,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           return;
         if (this.routing.canAccess && !this.routing.canAccess(entry.scope))
           return;
-        const wire = message as unknown as WireRecord;
+        let wire = message as unknown as WireRecord;
         if (type === "DB_CHANGED") {
           this.invalidateHistory(entry.scope);
-          if (this.routing.readHistory && Array.isArray(wire.kinds) && wire.kinds.includes("chats"))
+          const { chats, chatDeletions, ...rest } = wire;
+          const appliedAt = this.applyChatDelta(entry, chats, chatDeletions);
+          // Native rows stay inside this client; listeners re-read the scoped snapshot.
+          wire = appliedAt === null ? rest : { ...rest, chatDeltaAt: appliedAt };
+          if (appliedAt === null && this.routing.readHistory && Array.isArray(wire.kinds) && wire.kinds.includes("chats"))
             void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
         }
         // Scope engine-wide exits to this peer so the same provider's other conversations survive.
@@ -786,6 +790,34 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         this.emit(type, cloudIncoming(entry.scope, wire));
       }),
     );
+  }
+
+  /** A worker change notification can carry the changed rows exactly as
+   * chats.list returns them. Patch the confirmed copy at once and fence older
+   * in-flight reads, so the list does not wait for a full re-read. Returns when
+   * it was applied, or null when there was nothing to apply. */
+  private applyChatDelta(entry: PeerEntry, chats: unknown, chatDeletions: unknown): number | null {
+    const rows = Array.isArray(chats) ? chats : [], deletions = Array.isArray(chatDeletions) ? chatDeletions : [];
+    if (!entry.hasChatSnapshot || (!rows.length && !deletions.length)) return null;
+    let delta: WireRecord;
+    try {
+      delta = record(cloudIncoming(entry.scope, { type: "WORKSPACE_RESPONSE", op: "chats.list",
+        result: { chats: rows, chatDeletions: deletions } } as WireRecord).result);
+    } catch { return null; }
+    const byId = new Map<unknown, WireRecord>((Array.isArray(entry.snapshot.chats) ? entry.snapshot.chats : []).map(row => [record(row).id, record(row)]));
+    const deleted = new Set<unknown>(Array.isArray(entry.snapshot.chatDeletions) ? entry.snapshot.chatDeletions : []);
+    for (const row of Array.isArray(delta.chats) ? delta.chats.map(record) : []) {
+      if (typeof row.id !== "string") return null;
+      byId.set(row.id, row); deleted.delete(row.id);
+    }
+    for (const id of Array.isArray(delta.chatDeletions) ? delta.chatDeletions : []) { byId.delete(id); deleted.add(id); }
+    const appliedAt = performance.now();
+    entry.snapshot = { ...entry.snapshot,
+      chats: [...byId.values()].sort((a, b) => Number(b.updatedAt ?? 0) - Number(a.updatedAt ?? 0)),
+      chatDeletions: [...deleted] };
+    entry.appliedSnapshotRevision = ++entry.snapshotRevision;
+    entry.snapshotReadAt = appliedAt;
+    return appliedAt;
   }
 
   private peer(target: CloudWorkspaceTarget, wake = false, reason?: "interaction", intentOwner?: WakeOwner, wakeIntent?: CloudWorkspaceWakeIntent): Promise<PeerEntry> {

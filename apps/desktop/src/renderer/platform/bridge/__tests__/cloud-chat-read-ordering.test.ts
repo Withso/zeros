@@ -71,3 +71,34 @@ it("never lets an older read's late reply replace a newer one", async () => {
   await settle();
   expect(titles(await client.chatSnapshot([folder]))).toEqual(["Newer read"]);
 });
+
+it("applies the chat row a change notification carries without waiting for a list read", async () => {
+  vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+  const fixture = peerWithHeldReads();
+  const handlers = new Map<string, (message: unknown) => void>();
+  (fixture.peer.client as unknown as { on: unknown }).on = (type: string, handler: (message: unknown) => void) => { handlers.set(type, handler); return () => handlers.delete(type); };
+  const client = new WorkspaceRuntimeClient({ open: async () => fixture.peer, workspaces: () => [] });
+  clients.push(client);
+  const emitted: Array<Record<string, unknown>> = [];
+  client.on("DB_CHANGED", message => emitted.push(message as unknown as Record<string, unknown>));
+  await client.warmWorkspace(scope);
+  fixture.hold();
+  // A read started before the change is still in flight; its older reply must not undo the delta.
+  await client.chatSnapshot([folder]);
+  await vi.waitFor(() => expect(fixture.held).toHaveLength(1));
+  handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats"], chats: [{ id: "chat", folder: scope.root, title: "From the delta", updatedAt: 2 }] });
+  expect(titles(await client.chatSnapshot([folder]))).toEqual(["From the delta"]);
+  fixture.held[0]!("Older read");
+  await settle();
+  expect(titles(await client.chatSnapshot([folder]))).toEqual(["From the delta"]);
+  // Clients see scoped identities only, never the worker's native rows.
+  const change = emitted.find(message => "chatDeltaAt" in message)!;
+  expect(change).toMatchObject({ kinds: ["chats"], cloudWorkspace: folder });
+  expect(change).not.toHaveProperty("chats");
+  expect(typeof change.chatDeltaAt).toBe("number");
+
+  handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats", "workspaces"], chatDeletions: ["chat"] });
+  const snapshot = await client.chatSnapshot([folder]);
+  expect(titles(snapshot)).toEqual([]);
+  expect(snapshot.chatDeletions).toEqual([expect.stringContaining("chat")]);
+});

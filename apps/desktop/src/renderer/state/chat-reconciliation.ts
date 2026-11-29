@@ -73,6 +73,17 @@ export function samePersistedChat(
   return PERSISTED_CHAT_FIELDS.every(([, same]) => same(left, right));
 }
 
+/** Fields a cloud worker keeps from its own row on every upsert
+ * (SessionStore.upsert); a pushed difference in these alone changes nothing. */
+const WORKER_OWNED_CHAT_FIELDS = new Set(["createdAt", "composerModeRevision", "sessionId", "providerBinding", "providerMetadata"]);
+
+/** Whether pushing `left` over `right` could change the stored row: Local
+ * compares every persisted field, a cloud chat only those its worker accepts. */
+export function sameMirroredChat(left: ChatThread, right: ChatThread): boolean {
+  if (!isCloudWorkspace(left.folder)) return samePersistedChat(left, right);
+  return PERSISTED_CHAT_FIELDS.every(([name, same]) => WORKER_OWNED_CHAT_FIELDS.has(name) || same(left, right));
+}
+
 /** Names (never values) of the persisted fields that differ, for diagnostics. */
 export function persistedChatDiff(left: ChatThread, right: ChatThread): string[] {
   return PERSISTED_CHAT_FIELDS.flatMap(([name, same]) => same(left, right) ? [] : [name]);

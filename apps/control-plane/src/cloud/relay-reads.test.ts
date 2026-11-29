@@ -46,6 +46,7 @@ describe("activated relay read admission", () => {
   let now: number, contextEnd: number, tokenEnd: number, allowed: boolean;
   let notify: () => void, frames: any[], replies: any[];
   let clients: { current: ReturnType<typeof vi.fn>; forward: ReturnType<typeof vi.fn> };
+  let ticket: string;
   const workspaceId = randomUUID(), contextId = randomUUID(), bootId = randomUUID();
   const workspace = { id: workspaceId, organizationId: workspaceId, creatorUserId: workspaceId, name: "fixture", repository: "o/r",
     branch: "main", baseBranch: "main", state: "running", boatSandboxId: "bx_fixture", computerBuildId: null, errorCode: null,
@@ -65,7 +66,7 @@ describe("activated relay read admission", () => {
     worker.on("headers", headers => headers.push("X-Zeros-Worker-Features: acting-user-v1"));
     worker.on("connection", socket => socket.on("message", raw => frames.push(JSON.parse(String(raw)))));
     await new Promise<void>(resolve => worker.once("listening", resolve));
-    const ticket = newCloudV2Token("connect").token;
+    ticket = newCloudV2Token("connect").token;
     const deps: CloudV2RelayDeps = {
       now: () => now,
       store: {
@@ -110,6 +111,25 @@ describe("activated relay read admission", () => {
     const socket = [...room.clients.values()][0]!.ws;
     return new Promise<void>(resolve => socket.once("message", () => resolve()));
   };
+
+  it("re-reads each attached device's authority at the same time, not one after another", async () => {
+    const second = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v2/cloud/workspaces/${workspaceId}/bridge`,
+      [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`]);
+    try {
+      await new Promise<void>((resolve, reject) => { second.once("open", resolve); second.once("error", reject); });
+      await expect.poll(() => frames.filter(frame => frame.t === "open").length).toBe(2);
+      await read("warm");
+      const pending: Array<() => void> = [];
+      const original = clients.current.getMockImplementation()!;
+      clients.current.mockClear();
+      clients.current.mockImplementation(() => new Promise(resolve => pending.push(() => resolve(original()))));
+      notify();
+      // Sequential checks would leave the second device's read unstarted until the first returned.
+      await expect.poll(() => pending.length).toBe(2);
+      for (const release of pending) release();
+      clients.current.mockImplementation(original);
+    } finally { second.terminate(); }
+  });
 
   it("serves an admitted burst of history, file and Git reads without per-frame execution admission", async () => {
     for (const [id, op] of [["history", "messages.windowOlder"], ["file", "file.read"], ["git", "git.status"], ["blame", "git.blame"]]) await read(id!, op);
