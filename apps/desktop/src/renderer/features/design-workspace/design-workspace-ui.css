@@ -114,8 +114,8 @@
 }
 
 /* Editing shows the caret and the selected value, and an open menu keeps the
- * hover fill. Only focus that keyboard navigation brought rings, as on the
- * shared Field (focus-navigation.ts marks it). */
+ * hover fill. Focus that keyboard navigation brought rings, as on the shared
+ * Field (focus-navigation.ts marks it); inspector text fields ring below. */
 .zd-field:focus-within {
   --zd-field-fill: var(--zd-field-rest, var(--bg2));
   outline: 0;
@@ -130,6 +130,12 @@
   --zd-field-fill: var(--zd-field-rest, var(--bg2));
   box-shadow: inset 0 0 0 1px var(--accent);
   outline: 0;
+}
+
+/* As in Figma, an inspector text or number field rings while it is being
+ * edited, whichever way it took focus. */
+.zd-inspector-field:has(input:not([readonly]):focus):not([aria-invalid="true"]):not(:has([aria-invalid="true"])) {
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 
 .zd-field[aria-invalid="true"],
