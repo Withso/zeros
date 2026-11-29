@@ -2754,7 +2754,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   );
 
   // Property fields (UI components · Property field): hover fills
-  // selected-bg, a click edits with only the caret, and keyboard focus rings.
+  // selected-bg, and a text or number field rings while it edits, as in Figma.
   {
     // X and Y are locked while auto layout places the layer.
     const field = page.locator("[data-design-inspector] .zd-inspector-field:has(input:not(:disabled))").first();
@@ -2771,7 +2771,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
     await field.hover();
     await expect.poll(async () => (await fieldLook()).hovered).toBe(true);
     await field.locator("input").first().click();
-    await expect.poll(async () => (await fieldLook()).ring).toBe("none");
+    await expect.poll(async () => (await fieldLook()).ring).toContain("0px 0px 0px 1px inset");
     // The next tab stop may be a control beside the field; return to it by keyboard.
     await page.keyboard.press("Tab");
     await page.keyboard.press("Shift+Tab");
@@ -2785,7 +2785,7 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
       .toContain("0px 0px 0px 1px inset");
     await page.evaluate(() => document.activeElement?.blur());
     await page.mouse.move(1, 1);
-    check("property fields hover in selected-bg, edit without a ring and ring on keyboard focus", true);
+    check("property fields hover in selected-bg and ring while editing, by pointer or keyboard", true);
 
     // The W/H resizing menu sits over its field, outside it: the pointer on
     // the menu keeps the field hovered, so the fill does not flicker back.

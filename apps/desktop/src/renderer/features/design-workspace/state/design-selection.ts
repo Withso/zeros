@@ -813,19 +813,29 @@ function frameSelection(frame: DesignCanvasFrameWire) {
  * context contract is intentionally capped at 64 properties. The inspector
  * keeps the complete runtime details locally; this projection only chooses a
  * stable, useful summary for integrations and session restoration. */
-function persistedKeyStyles(styles: Record<string, string>) {
+/** The engine refuses a selection whose key styles hold a long or control
+ * character value (a layered background's resolved URLs); such a value is
+ * left out instead, as it is only a hint. */
+const persistableKeyStyle = (property: string, value: string) =>
+  /^[A-Za-z][A-Za-z0-9-]{0,63}$/.test(property) && value.length <= 512 &&
+  ![...value].some((character) => {
+    const code = character.charCodeAt(0);
+    return code === 127 || (code < 32 && code !== 9 && code !== 10 && code !== 13);
+  });
+
+export function designPersistedKeyStyles(styles: Record<string, string>) {
   const projected: Record<string, string> = {};
   let count = 0;
   for (const property of PERSISTED_KEY_STYLE_PRIORITY) {
     if (count >= MAX_PERSISTED_KEY_STYLES) break;
     const value = styles[property];
-    if (value === undefined) continue;
+    if (value === undefined || !persistableKeyStyle(property, value)) continue;
     projected[property] = value;
     count += 1;
   }
   for (const [property, value] of Object.entries(styles)) {
     if (count >= MAX_PERSISTED_KEY_STYLES) break;
-    if (Object.hasOwn(projected, property)) continue;
+    if (Object.hasOwn(projected, property) || !persistableKeyStyle(property, value)) continue;
     projected[property] = value;
     count += 1;
   }
@@ -844,7 +854,7 @@ function elementSelection(
     nodeIds: [designComponentPartHost(details.oid)],
     breadcrumb: details.breadcrumb,
     rects: [details.rect],
-    keyComputedStyles: persistedKeyStyles(details.styles),
+    keyComputedStyles: designPersistedKeyStyles(details.styles),
   };
 }
 
@@ -853,7 +863,7 @@ function multiElementSelection(
   details: readonly DesignRuntimeNodeDetails[],
 ) {
   const primary = details[0]!;
-  const keyComputedStyles = persistedKeyStyles(primary.styles);
+  const keyComputedStyles = designPersistedKeyStyles(primary.styles);
   for (const property of Object.keys(keyComputedStyles)) {
     if (
       details.some(
