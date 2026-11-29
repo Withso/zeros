@@ -751,6 +751,8 @@ describe("design workspace interaction wiring", () => {
     expect(source).toContain("target.dataset.value = String(value)");
     // Cmd/Ctrl-drag from a corner marquees inside the layer instead of grabbing the hidden dot.
     expect(source).toContain("const near = !event.metaKey && !event.ctrlKey && Math.hypot(");
+    // Releasing Cmd/Ctrl over a corner shows the dot again without a pointer move.
+    expect(source).toMatch(/function DesignRadiusDot[\s\S]*?window\.addEventListener\("keyup", update\)/);
     expect(source).not.toContain("`Radius ${value}`");
     const componentSelection = /\[data-design-frame-component\]\[data-design-frame-root-selected\] \{([^}]*)\}/
       .exec(uiSource)?.[1] ?? "";
