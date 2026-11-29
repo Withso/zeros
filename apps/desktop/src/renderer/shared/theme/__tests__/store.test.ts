@@ -68,14 +68,14 @@ beforeEach(() => {
 });
 
 describe("codeTheme resolution follows the variant", () => {
-  it("no stored pick: dark app → Default, light app → Catppuccin Latte", async () => {
+  it("no stored pick: each app variant gets its Zeros Default", async () => {
     installDom({ stored: { mode: "dark" } });
     let store = await freshStore();
-    expect(store.getPrefs().codeTheme).toBe("default");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-dark");
 
     installDom({ stored: { mode: "light" } });
     store = await freshStore();
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
     expect(store.getVariant()).toBe("light");
   });
 
@@ -95,11 +95,11 @@ describe("codeTheme resolution follows the variant", () => {
   it("re-resolves live on a mode change — the old bug froze it at load", async () => {
     installDom({ stored: { mode: "dark" } });
     const store = await freshStore();
-    expect(store.getPrefs().codeTheme).toBe("default");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-dark");
     store.setPrefs({ mode: "light" });
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
     store.setPrefs({ mode: "dark" });
-    expect(store.getPrefs().codeTheme).toBe("default");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-dark");
   });
 
   it("re-resolves (and notifies) on an OS flip in system mode", async () => {
@@ -111,10 +111,10 @@ describe("codeTheme resolution follows the variant", () => {
 
     dom.flipSystem(false);
     expect(store.getVariant()).toBe("light");
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
     // Subscribers must fire — the pre-fix store emitted a reference-equal
     // prefs object here and every useSyncExternalStore consumer bailed.
-    expect(seen).toEqual(["catppuccin-latte"]);
+    expect(seen).toEqual(["zeros-default-light"]);
   });
 });
 
@@ -126,7 +126,7 @@ describe("explicit picks", () => {
     expect(store.getPrefs().codeTheme).toBe("dracula");
 
     store.setPrefs({ mode: "light" });
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte"); // not dracula
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light"); // not dracula
     store.setPrefs({ codeTheme: "one-light" });
     expect(store.getPrefs().codeTheme).toBe("one-light");
 
@@ -195,7 +195,7 @@ describe("durable-mode fallback (localStorage purged)", () => {
     const store = await freshStore();
     expect(store.getPrefs().mode).toBe("light");
     expect(store.getVariant()).toBe("light");
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
   });
 
   it("an actual localStorage value still wins over the fallback", async () => {
@@ -220,10 +220,10 @@ describe("durable-mode fallback (localStorage purged)", () => {
 });
 
 describe("legacy storage migration", () => {
-  it("unfreezes the old implicit 'default' — light users finally get Latte", async () => {
+  it("unfreezes the old implicit 'default' — light users get the light Default", async () => {
     installDom({ stored: { mode: "light", codeTheme: "default" } });
     const store = await freshStore();
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
   });
 
   it("keeps a real legacy pick, slotted by its appearance", async () => {
@@ -231,7 +231,7 @@ describe("legacy storage migration", () => {
     const store = await freshStore();
     expect(store.getPrefs().codeTheme).toBe("nord");
     store.setPrefs({ mode: "light" });
-    expect(store.getPrefs().codeTheme).toBe("catppuccin-latte");
+    expect(store.getPrefs().codeTheme).toBe("zeros-default-light");
     store.setPrefs({ mode: "dark" });
     expect(store.getPrefs().codeTheme).toBe("nord");
   });
