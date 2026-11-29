@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatSyncMetrics, CHAT_SYNC_MAX_PUSHED_IDS, CHAT_SYNC_PENDING_EXPIRY_MS, CHAT_SYNC_WINDOW_MS, type ChatSyncWindow } from "../chat-sync-metrics";
 import { subscribeChatSnapshots } from "../chat-snapshot-subscription";
-import { persistedChatDiff, sameMirroredChat, samePersistedChat } from "../chat-reconciliation";
+import { chatsAheadOfEngine, persistedChatDiff, sameMirroredChat, samePersistedChat } from "../chat-reconciliation";
 import { RuntimeClient } from "../../platform/bridge/ws-client";
 import type { ChatThread } from "../store";
 
@@ -169,4 +169,16 @@ it("times a change already applied from a delta from when it arrived", () => {
   metrics.pullSettled(pull, "applied", new Map([["cloud:a", arrived]]));
   metrics.flush();
   expect(windows[0]?.changeToApplyMsMax).toBe(10);
+});
+
+it("writes back a cloud chat only for fields its worker stores, and a Local chat for any field", () => {
+  const binding = { version: 1 as const, providerId: "codex", kind: "native" as const, resumeId: "r" };
+  const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  const cloud = { id: `${folder}/c`, folder, title: "T", createdAt: 1, updatedAt: 2 } as ChatThread;
+  const local = { id: "l", folder: "/repo", title: "T", createdAt: 1, updatedAt: 2 } as ChatThread;
+  const engine = new Map([[cloud.id, cloud], [local.id, local]]);
+  const bound = [{ ...cloud, sessionId: "s", providerBinding: binding }, { ...local, sessionId: "s", providerBinding: binding }];
+  expect(chatsAheadOfEngine(bound, engine).map(chat => chat.id)).toEqual([local.id]);
+  expect(chatsAheadOfEngine([{ ...cloud, title: "Renamed", updatedAt: 3 }], engine).map(chat => chat.title)).toEqual(["Renamed"]);
+  expect(chatsAheadOfEngine([{ ...cloud, title: "Older", updatedAt: 1 }], engine)).toEqual([]);
 });

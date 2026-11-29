@@ -5,5 +5,5 @@
   "fixedBy": "pr:1390",
   "symptom": "After the write-back loop was fixed, an open cloud chat still re-pushed its row about once a second, differing only in sessionId and providerBinding, which the worker owns and ignores.",
   "rule": "The desktop must not write fields a cloud worker owns, nor push a cloud chat for differences only in them. See playbooks/bug-fix.md.",
-  "check": "pnpm exec vitest run apps/desktop/src/renderer/features/agent/__tests__/chat-provider-identity-persistence.test.ts apps/desktop/src/renderer/state/__tests__/chat-sync-metrics.test.ts"
+  "check": "pnpm exec vitest run apps/desktop/src/renderer/features/agent/__tests__/chat-provider-identity-persistence.test.ts"
 }

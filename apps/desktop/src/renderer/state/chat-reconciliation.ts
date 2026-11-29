@@ -84,6 +84,17 @@ export function sameMirroredChat(left: ChatThread, right: ChatThread): boolean {
   return PERSISTED_CHAT_FIELDS.every(([name, same]) => WORKER_OWNED_CHAT_FIELDS.has(name) || same(left, right));
 }
 
+/** The rows a chat-list change writes back: new to the engine copy, or no older
+ * than it and different in something the engine would store. */
+export function chatsAheadOfEngine(chats: readonly ChatThread[], engine: ReadonlyMap<string, ChatThread>): ChatThread[] {
+  return chats.filter((chat) => {
+    const engineChat = engine.get(chat.id);
+    if (!engineChat) return true;
+    if (chat.updatedAt < engineChat.updatedAt) return false;
+    return !sameMirroredChat(chat, engineChat);
+  });
+}
+
 /** Names (never values) of the persisted fields that differ, for diagnostics. */
 export function persistedChatDiff(left: ChatThread, right: ChatThread): string[] {
   return PERSISTED_CHAT_FIELDS.flatMap(([name, same]) => same(left, right) ? [] : [name]);
