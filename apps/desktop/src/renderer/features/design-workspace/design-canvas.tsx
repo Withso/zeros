@@ -5030,16 +5030,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     return DESIGN_RADIUS_CORNERS.map(corner => {
       const base = bases[corner];
       const commit = (value: number, single: boolean) => commitInlineSpacing(frame, details, designRadiusDragStyles(corner, value, single, mixed));
-<<<<<<< HEAD
-      const cursor = corner === "top-left" || corner === "bottom-right" ? "nwse-resize" : "nesw-resize";
-      return <DesignRadiusDot key={corner} active={active} inset={inset(base, view.zoom)} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
-||||||| 1a7fed174
-      const cursor = corner === "top-left" || corner === "bottom-right" ? "nwse-resize" : "nesw-resize";
-      return <span key={corner} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
-=======
       const cursor = corner === "top-left" || corner === "bottom-right" ? DESIGN_RADIUS_CURSOR : DESIGN_RADIUS_NESW_CURSOR;
-      return <span key={corner} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
->>>>>>> origin/main
+      return <DesignRadiusDot key={corner} active={active} inset={inset(base, view.zoom)} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
         corner === "top-right" ? "Top right" : corner === "bottom-right" ? "Bottom right" : "Bottom left"} corner radius`}
         aria-valuenow={base} aria-valuemin={0} aria-valuemax={Math.max(base, max)}
         data-design-controls="" data-design-radius-handle={corner} className="zd-design-radius-handle"
