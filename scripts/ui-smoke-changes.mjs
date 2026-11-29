@@ -302,6 +302,9 @@ try {
   await expect(
     page.getByRole("tab", { name: "Edit", exact: true }),
   ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: /^Show (preview|code)$/ }),
+  ).toHaveCount(0);
   const hiddenContext = page.getByText(/unmodified lines/).first();
   await expect(hiddenContext).toBeVisible();
   await expectDiffSeparatorCards(diffScroller);

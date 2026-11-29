@@ -55,6 +55,7 @@ const routed: Record<string, Call> = {
   gitHasChanges: id => git.gitHasChanges(id),
   gitDiff: id => git.gitDiff({ workspaceId: id, filePath: "a.ts" }),
   gitShowCommit: id => git.gitShowCommit({ workspaceId: id, sha: sha("c") }),
+  gitBlame: id => git.gitBlame({ workspaceId: id, filePath: "a.ts" }),
   gitLog: id => git.gitLog({ workspaceId: id }),
   gitListBranches: id => git.gitListBranches(id),
   gitListRemoteBranches: id => git.gitListRemoteBranches(id),

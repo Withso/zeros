@@ -48,6 +48,8 @@ import { useCodeThemeFg } from "./use-code-theme-fg";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import { resolveCodeTheme } from "@/renderer/shared/theme/code-themes";
 import { useScrollMemory } from "../../../scroll-memory";
+import type { EditorKeybindings } from "./editor-preferences";
+import { editorSaveCommand, loadVimKeybindings } from "./vim-keybindings";
 
 export interface CodeEditorProps {
   /** Opted in by a Local owner; embedded and cloud editors keep their policy. */
@@ -66,6 +68,12 @@ export interface CodeEditorProps {
   onSave?: (value: string) => void;
   /** Compact, content-height layout for small embedded command editors. */
   compact?: boolean;
+  /** The number gutter. A feature extension that owns one keeps its own. */
+  lineNumbers?: boolean;
+  /** Soft-wrap long lines in a full file editor; off scrolls sideways. */
+  lineWrapping?: boolean;
+  /** Vim swaps the editing keys; ⌘S and the editor's other shortcuts stay. */
+  keybindings?: EditorKeybindings;
   /** Accessible name applied to CodeMirror's contenteditable surface. */
   ariaLabel?: string;
   /** Optional id applied to CodeMirror's contenteditable surface. */
@@ -90,8 +98,8 @@ const editorHistory = new Compartment();
 
 // Editor essentials only — the curated set (NOT basicSetup, so no autocompletion
 // popups). Stable module-level array → no extension churn across renders.
+const LINE_NUMBERS = lineNumbers();
 const BASE_EXTENSIONS: Extension[] = [
-  lineNumbers(),
   highlightActiveLineGutter(),
   highlightActiveLine(),
   drawSelection(),
@@ -169,13 +177,13 @@ const COMPACT_EDITOR_THEME = EditorView.theme({
   },
 });
 
-// Full File-tab editors fold ranges, wrap every logical line and reserve
-// vertical scrolling as the only navigation axis. Wrapped continuation rows
+// Full File-tab editors fold ranges. With Word wrap on they wrap every logical
+// line and reserve vertical scrolling as the only navigation axis. Wrapped continuation rows
 // hang at the line's own indentation so long lines stay inside their block
 // instead of cutting across the indent guides. Kept out of compact command editors, whose
 // single-line command ergonomics are a separate contract.
-const FILE_EDITOR_EXTENSIONS: Extension[] = [
-  fileFolding(),
+const FILE_FOLDING = fileFolding();
+const FILE_LINE_WRAP_EXTENSIONS: Extension[] = [
   EditorView.lineWrapping,
   wrappedLineIndent(),
   EditorView.theme({
@@ -192,6 +200,9 @@ export function CodeEditor({
   onChange,
   onSave,
   compact = false,
+  lineNumbers: showLineNumbers = true,
+  lineWrapping = true,
+  keybindings = "default",
   ariaLabel,
   editorId,
   offscreen = false,
@@ -201,6 +212,7 @@ export function CodeEditor({
   className,
 }: CodeEditorProps) {
   const [langExt, setLangExt] = useState<Extension[]>([]);
+  const [vimExt, setVimExt] = useState<Extension | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const initialValue = useRef(value.replace(/\r\n?/g, "\n"));
   const received = useRef({ value, historyRevision, filePath });
@@ -274,28 +286,46 @@ export function CodeEditor({
     };
   }, [filePath]);
 
-  // ⌘S / Ctrl-S → save. Prec.highest so it beats any default binding.
-  const saveKeymap = useMemo(
-    () =>
+  const vim = keybindings === "vim";
+  useEffect(() => {
+    if (!vim) return;
+    let cancelled = false;
+    // A failed load keeps the default keys.
+    void loadVimKeybindings().then(
+      (ext) => { if (!cancelled) setVimExt(ext); },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [vim]);
+
+  // ⌘S / Ctrl-S → save, and Vim's :w. Prec.highest so it beats any default binding.
+  const saveKeymap = useMemo(() => {
+    const save = (view: EditorView) => {
+      const { value: controlled, onSave, offscreen: hidden } = latest.current;
+      // CodeMirror normalizes line endings. Save the controlled text while
+      // it is the same document, so an untouched CRLF file stays as is;
+      // the live document wins only when the parent has not caught up.
+      if (!hidden)
+        onSave?.(view.state.toText(controlled).eq(view.state.doc) ? controlled : view.state.doc.toString());
+    };
+    return [
+      editorSaveCommand.of(save),
       Prec.highest(
         keymap.of([
           {
             key: "Mod-s",
             preventDefault: true,
             run: (view) => {
-              const { value: controlled, onSave: save, offscreen: hidden } = latest.current;
-              // CodeMirror normalizes line endings. Save the controlled text while
-              // it is the same document, so an untouched CRLF file stays as is;
-              // the live document wins only when the parent has not caught up.
-              if (!hidden)
-                save?.(view.state.toText(controlled).eq(view.state.doc) ? controlled : view.state.doc.toString());
+              save(view);
               return true;
             },
           },
         ]),
       ),
-    [],
-  );
+    ];
+  }, []);
 
   const contentAttributes = useMemo(
     () =>
@@ -315,16 +345,20 @@ export function CodeEditor({
 
   const extensions = useMemo(
     () => [
+      // Vim reads keys before the editor's own keymaps.
+      ...(vim && vimExt ? [vimExt] : []),
       saveKeymap,
       contentAttributes,
       ...(additionalExtensions ? [additionalExtensions] : []),
+      ...(showLineNumbers ? [LINE_NUMBERS] : []),
       ...BASE_EXTENSIONS,
       // Chrome rides live CSS vars, but CM's `dark` flag (polarity of unstyled
       // internals like the autocomplete tooltip) is a JS boolean — recreate it
       // when the code theme's appearance (=== the app variant) flips. The base
       // foreground rides along so it applies on the first paint.
       zerosEditorTheme(codeThemeOpt.appearance === "dark", baseFg),
-      ...(!compact ? FILE_EDITOR_EXTENSIONS : []),
+      ...(!compact ? [FILE_FOLDING] : []),
+      ...(!compact && lineWrapping ? FILE_LINE_WRAP_EXTENSIONS : []),
       ...(compact ? [Prec.highest(COMPACT_EDITOR_THEME)] : []),
       ...langExt,
       // Shiki color layer (exact parity). Recreated when the file's language or
@@ -344,6 +378,10 @@ export function CodeEditor({
       contentAttributes,
       additionalExtensions,
       compact,
+      showLineNumbers,
+      lineWrapping,
+      vim,
+      vimExt,
       langExt,
       shikiLang,
       codeThemeOpt.shiki,

@@ -27,6 +27,21 @@ it("includes committed, worktree and untracked changes from the fork point", asy
   expect(await service.handle("git.diff", { mode: "worktree-vs-base", summaryLimit: 0 })).toMatchObject({ summary: true, hunks: [], files: expect.arrayContaining([{ path: "committed.txt", status: "added", additions: 1, deletions: 0, binary: false }]) });
 });
 
+it("blames committed lines, leaves uncommitted ones out, and has nothing for a file without history", async () => {
+  const { root, scope, git } = await repositoryFixture(); const service = new GitService(scope);
+  const initial = await git("rev-parse", "HEAD");
+  await writeFile(join(root, "readme.txt"), "initial\nsecond\n"); await git("add", "."); await git("commit", "-m", "Add a second line");
+  const second = await git("rev-parse", "HEAD");
+  await writeFile(join(root, "readme.txt"), "initial\nsecond\ndraft\n"); await writeFile(join(root, "untracked.txt"), "new\n");
+  const blame = await service.handle("git.blame", { filePath: "readme.txt" }) as { commits: Record<string, { author: string; authorTime: number; summary: string }>; ranges: unknown[]; lines: number };
+  expect(blame).toMatchObject({ ranges: [{ sha: initial, start: 1, count: 1 }, { sha: second, start: 2, count: 1 }], lines: 3 });
+  expect(blame.commits[second]).toMatchObject({ summary: "Add a second line", authorTime: expect.any(Number) });
+  expect(JSON.stringify(blame)).not.toContain("@");
+  expect(await service.handle("git.blame", { filePath: "untracked.txt" })).toEqual({ commits: {}, ranges: [], lines: 0 });
+  await expect(service.handle("git.blame", { filePath: "../outside" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  await expect(service.handle("git.blame", {})).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+});
+
 it("uses literal paths so a magic-looking file stages only itself", async () => {
   const { root, scope } = await repositoryFixture(); const service = new GitService(scope);
   await writeFile(join(root, ":(glob)*.txt"), "literal\n"); await writeFile(join(root, "other.txt"), "other\n");

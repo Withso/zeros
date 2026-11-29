@@ -37,7 +37,10 @@ import { conflictMarkerNotice } from "@/renderer/features/code-review/merge-conf
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import type { EditorView } from "@codemirror/view";
-import type { WorkspaceFileDiffQuery } from "../../../workspace-file-data-cache";
+import type { WorkspaceFileBlameQuery, WorkspaceFileDiffQuery } from "../../../workspace-file-data-cache";
+import { EditorGitBlame } from "./editor-git-blame";
+import type { EditorKeybindings } from "./editor-preferences";
+import { gitBlameGutter } from "./git-blame-gutter";
 import { EditableDiffEditor } from "./editable-diff-editor";
 import type { FileEditorControls } from "./file-editor-options";
 import { goToConflict, mergeConflictBlocks, type EditorConflictStatus } from "./merge-conflict-blocks";
@@ -49,6 +52,7 @@ const saveRetryDelay = (attempt: number) =>
   SAVE_RETRY_DELAYS_MS[Math.min(attempt, SAVE_RETRY_DELAYS_MS.length) - 1]!;
 const DRAFT_JOURNAL_DELAY_MS = 150;
 const fileName = (path: string) => path.split("/").pop() || path;
+const BLAME_GUTTER = gitBlameGutter();
 
 interface SourceEditorProps {
   /** Owning File-tab id. Dirty state is registered per tab so this editor can
@@ -65,6 +69,13 @@ interface SourceEditorProps {
   /** The owning File tab may still save its draft while showing Preview. */
   active?: boolean;
   autoSave?: boolean;
+  /** File options: the number gutter and soft wrap, in source and Diff view. */
+  lineNumbers?: boolean;
+  wordWrap?: boolean;
+  /** File options: the source editor's keys. Diff view has only its own. */
+  keybindings?: EditorKeybindings;
+  /** File options: annotate the source editor with each line's last commit. */
+  gitBlameQuery?: WorkspaceFileBlameQuery;
   editableDiffQuery?: WorkspaceFileDiffQuery;
   refreshKey?: number;
   isNewFile?: boolean;
@@ -82,6 +93,10 @@ export function SourceEditor({
   offscreen,
   active = !offscreen,
   autoSave = false,
+  lineNumbers = true,
+  wordWrap = true,
+  keybindings = "default",
+  gitBlameQuery,
   editableDiffQuery,
   refreshKey = 0,
   isNewFile = false,
@@ -105,6 +120,7 @@ export function SourceEditor({
   const dirty = draft !== baselineRef.current;
   const currentDraft = useRef(draft);
   const viewRef = useRef<EditorView | null>(null);
+  const [editorView, setEditorView] = useState<EditorView | null>(null);
   const [conflictStatus, setConflictStatus] = useState<EditorConflictStatus | null>(null);
   const conflicts = isGitConflict ? conflictStatus : null;
   // Diff view waits until Git no longer lists the file as conflicted, so an
@@ -143,13 +159,21 @@ export function SourceEditor({
     () => (isGitConflict ? mergeConflictBlocks(setConflictStatus) : null),
     [isGitConflict],
   );
+  // Diff view has no source editor to annotate.
+  const blameQuery = diffQuery ? undefined : gitBlameQuery;
+  const blameShown = !!blameQuery;
   const editorExtensions = useMemo(
-    () => (conflictBlocks ? [editorReview.extensions, conflictBlocks] : editorReview.extensions),
-    [editorReview.extensions, conflictBlocks],
+    () => [
+      ...(blameShown ? [BLAME_GUTTER] : []),
+      editorReview.extensions,
+      ...(conflictBlocks ? [conflictBlocks] : []),
+    ],
+    [editorReview.extensions, conflictBlocks, blameShown],
   );
   const reviewCreateView = editorReview.onCreateView;
   const createView = useCallback((view: EditorView) => {
     viewRef.current = view;
+    setEditorView(view);
     reviewCreateView?.(view);
   }, [reviewCreateView]);
 
@@ -434,6 +458,7 @@ export function SourceEditor({
           <EditableDiffEditor query={diffQuery} value={draft} savedContent={content}
             revision={editRevision} refreshKey={refreshKey} isNewFile={isNewFile}
             active={!offscreen} onChange={changeDraft} onSave={save}
+            lineNumbers={lineNumbers} wordWrap={wordWrap}
             scrollMemoryKey={JSON.stringify(["editable-diff", cwd, editorId, path])} />
         ) : <>
         <CodeEditor
@@ -444,12 +469,19 @@ export function SourceEditor({
           onChange={changeDraft}
           onSave={save}
           offscreen={offscreen}
+          lineNumbers={lineNumbers}
+          lineWrapping={wordWrap}
+          keybindings={keybindings}
           additionalExtensions={editorExtensions}
           onCreateView={createView}
           ariaLabel={review.commentsAvailable === false ? `Source editor for ${path}` : `Source editor for ${path}. Press Command or Control Shift M to comment.`}
           scrollMemoryKey={JSON.stringify(["editor", cwd, editorId, path])}
         />
         {editorReview.portals}
+        {blameQuery && (
+          <EditorGitBlame query={blameQuery} view={editorView} content={content}
+            active={!offscreen} refreshKey={refreshKey} />
+        )}
         </>}
       </div>
     </div>

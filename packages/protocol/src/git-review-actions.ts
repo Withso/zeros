@@ -3,6 +3,8 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 export { validateGitReference, requireGitPaths, validateGitReset, gitResetArgs, gitRestoreArgs } from "./git-operations";
 export type { GitResetMode } from "./git-operations";
 export { parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees } from "./git-branches";
+export { EMPTY_GIT_BLAME, GIT_BLAME_ARGS, isGitBlameUnavailable, parseGitBlame } from "./git-blame";
+export type { GitBlameCommit, GitBlameRange, GitBlameResult } from "./git-blame";
 export {
   parseMergeConflicts,
   applyConflictChoices,

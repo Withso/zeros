@@ -63,9 +63,14 @@ const foldTheme = EditorView.theme({
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
-    padding: "0 4px 0 0",
+    // The 12px chevron in a 16px column; the numbers and the code each keep
+    // their own 4px beside it.
+    width: "16px",
+    padding: "0",
     cursor: "pointer",
   },
+  // With Line numbers off the chevron keeps clear of the pane edge.
+  ".cm-foldGutter:first-child": { paddingLeft: "8px" },
   ".cm-foldGutter [data-fold]": {
     display: "inline-flex",
     color: "var(--fg3)",

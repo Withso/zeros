@@ -140,7 +140,8 @@ export function finishDiffRender(node: HTMLElement): void {
 /** Workbench diffs (Changes and the Files Diff view) read in the plain
  *  editor's type, so turning Diff view on or off moves no text: 12px mono on
  *  a 1.6 line, numbers padded 12px each side with code 4px past them, and the
- *  editor's fg1 18% selection over any row wash. The virtualizer's line estimate is the same
+ *  editor's fg1 18% selection over any row wash (the Files Diff view narrows
+ *  that gutter with the editor's, FILES_DIFF_GUTTER_CSS). The virtualizer's line estimate is the same
  *  height, or the estimates drift from the painted rows across files. Chat
  *  EditCards and Review keep the 13/20 chat code style. */
 const WORKBENCH_DIFF_LINE_HEIGHT = 19.2;
@@ -207,6 +208,16 @@ const WORKBENCH_DIFF_CSS = `
      Set below :host so it wins over the editor's own :host rule. */
   pre { --diffs-editor-selection-bg: color-mix(in srgb, var(--fg1) 18%, transparent); }
 ${CHANGE_GUTTER_CSS}${CARET_LINE_CSS}`;
+
+/** The Files Diff view's gutter, matching the plain editor's: 12px before the
+ *  number and a 16px column after it, where the editor has its fold chevron
+ *  and a changed row its + or −, then the code's own 4px. Without numbers the
+ *  change bar and that column remain. */
+export const FILES_DIFF_GUTTER_CSS = `
+  [data-column-number] { padding-inline: 12px 20px; }
+  [data-column-number]:is([data-line-type="change-addition"], [data-line-type="change-deletion"])::after { right: 3px; }
+  [data-disable-line-numbers] [data-column-number] { padding-inline: 4px 16px; }
+`;
 
 /** For a single-file diff whose base is empty (the Files Diff view of a new
  *  or untracked file), which has no Pierre file header to key on. */

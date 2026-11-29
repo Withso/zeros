@@ -52,6 +52,11 @@ describe("requests on a workspace of several repositories", () => {
     const diff = one("git.diff", { filePath: "web/new.ts", oldFilePath: "web/old.ts", against: "HEAD" });
     expect(diff.params).toEqual({ workspaceId: key, repository: "withso/web", filePath: "new.ts", oldFilePath: "old.ts", against: "HEAD" });
     expect(diff.merge([{ hunks: [], files: [{ path: "new.ts", oldPath: "old.ts" }] }])).toEqual({ hunks: [], files: [{ path: "web/new.ts", oldPath: "web/old.ts" }] });
+    // Blame names one file; its reply has no paths, so it comes back as the repository sent it.
+    const blame = one("git.blame", { filePath: "web/src/a.ts" });
+    expect(blame.params).toEqual({ workspaceId: key, repository: "withso/web", filePath: "src/a.ts" });
+    const annotated = { commits: { abc: { author: "Ada", authorTime: 1, summary: "First" } }, ranges: [{ sha: "abc", start: 1, count: 2 }], lines: 2 };
+    expect(blame.merge([annotated])).toEqual(annotated);
     expect(one("git.commit", { message: "m", files: ["api/a.ts"] }).params).toEqual({ workspaceId: key, repository: "withso/api", message: "m", files: ["a.ts"] });
     expect(one("git.clean", { paths: ["api/n.ts"] }).merge([{ removed: ["n.ts"] }])).toEqual({ removed: ["api/n.ts"] });
     expect(one("git.stage", { paths: ["api/a.ts"] }).merge([undefined])).toBeUndefined();

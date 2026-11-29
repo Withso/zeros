@@ -17,6 +17,7 @@ import {
   bridgeGitPush,
   bridgeGitRebase,
   bridgeGitShow,
+  bridgeGitBlame,
   bridgeGitStage,
   bridgeGhPrCreate,
   bridgeGhBranchList,
@@ -561,6 +562,24 @@ describe("workspace-bridge read ops", () => {
       { workspaceId: "ws1", sha: "deadbeef" },
     );
     expect(seen.op).toBe("git.show");
+    expect(out).toEqual(res);
+  });
+
+  it("bridgeGitBlame sends git.blame for one file and returns its commits and ranges", async () => {
+    const seen: { op?: string; params?: Record<string, unknown> } = {};
+    const res = {
+      commits: { abc: { author: "Ada", authorTime: 1, summary: "First" } },
+      ranges: [{ sha: "abc", start: 1, count: 2 }],
+      lines: 2,
+    };
+    const out = await bridgeGitBlame(
+      fakeBridge(
+        { type: "WORKSPACE_RESPONSE", op: "git.blame", result: res },
+        seen,
+      ),
+      { workspaceId: "ws1", filePath: "src/a.ts" },
+    );
+    expect(seen.op).toBe("git.blame");
     expect(out).toEqual(res);
   });
 

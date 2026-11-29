@@ -100,11 +100,13 @@ export function FileGroupViewer({
           active={active}
           refreshKey={refreshKey}
           headerBorder
+          denseHeader
           headerLeading={
             <IconButton
               label="Toggle attached files"
               aria-pressed={showSidebar}
-              size="standard"
+              size="dense"
+              pressedTone="quiet"
               disabled={!active}
               onClick={() => setSidebar(!showSidebar)}
             >
@@ -115,7 +117,7 @@ export function FileGroupViewer({
             <>
               <IconButton
                 label="Previous file"
-                size="standard"
+                size="dense"
                 disabled={!active || index === 0}
                 onClick={() => onSelect(group.files[index - 1].path)}
               >
@@ -126,7 +128,7 @@ export function FileGroupViewer({
               </span>
               <IconButton
                 label="Next file"
-                size="standard"
+                size="dense"
                 disabled={!active || index === group.files.length - 1}
                 onClick={() => onSelect(group.files[index + 1].path)}
               >

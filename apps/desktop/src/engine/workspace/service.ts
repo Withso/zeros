@@ -116,6 +116,7 @@ import * as nodePath from "node:path";
 import { parse as parseToml } from "smol-toml";
 import {
   GitError,
+  blame,
   changeTargetBranch,
   checkoutBranch,
   commit,
@@ -1184,6 +1185,7 @@ const REMOTE_READABLE = new Set<string>([
   "git.changeLineCounts",
   "git.diff",
   "git.show",
+  "git.blame",
   "git.log",
   "git.branches",
   "git.remoteBranches",
@@ -4604,6 +4606,19 @@ export class WorkspaceService {
           files: filterSecretFiles(result.files),
           patch: filterSecretPatch(result.patch),
         };
+      }
+      case "git.blame": {
+        // Blame carries no file content, but a remote client gets nothing
+        // about a secret file: the same path boundary as file.read and git.diff.
+        const filePath = reqStr(params, "filePath");
+        if (remote && isSensitiveRepoPath(filePath)) {
+          throw new GitError({
+            code: "VALIDATION_FAILED",
+            message:
+              "refusing to blame a secret/credential file over a remote connection",
+          });
+        }
+        return blame(reqStr(params, "workspaceId"), filePath);
       }
       case "git.log":
         return {

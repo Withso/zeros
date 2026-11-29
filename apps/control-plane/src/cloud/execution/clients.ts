@@ -22,7 +22,7 @@ const READ_OPERATIONS: ReadonlySet<string> = new Set([
   "file.read", "file.readRange", "file.tree", "file.ignored", "fs.listDir",
   "chats.list", "chats.titleSeeds", "chats.summariesForFolder", "messages.window", "messages.windowOlder", "messages.search",
   "turns.get", "turns.list", "turns.diff", "turns.commits",
-  "git.status", "git.changeCounts", "git.changeLineCounts", "git.hasChanges", "git.diff", "git.show", "git.log",
+  "git.status", "git.changeCounts", "git.changeLineCounts", "git.hasChanges", "git.diff", "git.show", "git.blame", "git.log",
   "git.branches", "git.remoteBranches", "git.listAllBranches", "git.stashList", "git.tagList", "git.repoBranchCatalog",
 ]);
 

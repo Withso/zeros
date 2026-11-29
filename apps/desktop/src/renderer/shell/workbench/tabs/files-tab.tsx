@@ -235,9 +235,9 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
       }
     >
       <IconButton
-        size="standard"
-        // The open column's toggle fills selected-bg, with no edge.
-        className="text-fg2 shrink-0"
+        size="dense"
+        // The open column shows which is on; its toggle only brightens.
+        pressedTone="quiet"
         label={
           sidebarMode === "tree" && layout.hasFile
             ? "Hide file tree"
@@ -246,7 +246,7 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
         aria-pressed={sidebarMode === "tree"}
         onClick={() => toggleSidebarMode("tree")}
       >
-        <FolderTree className="size-3.5" />
+        <FolderTree />
       </IconButton>
     </Tooltip>
   );
@@ -254,14 +254,14 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
   const searchTrigger = (
     <Tooltip label="Search files">
       <IconButton
-        size="standard"
-        // The open column's toggle fills selected-bg, with no edge.
-        className="text-fg2 shrink-0"
+        size="dense"
+        // The open column shows which is on; its toggle only brightens.
+        pressedTone="quiet"
         label="Search files"
         aria-pressed={sidebarMode === "search"}
         onClick={() => toggleSidebarMode("search")}
       >
-        <Search className="size-3.5" />
+        <Search />
       </IconButton>
     </Tooltip>
   );
@@ -274,31 +274,29 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
   const directoriesTrigger = directoriesAvailable ? (
     <Tooltip label="Working folders">
       <IconButton
-        size="standard"
-        // The open column's toggle fills selected-bg, with no edge.
-        className="text-fg2 shrink-0"
+        size="dense"
+        // The open column shows which is on; its toggle only brightens.
+        pressedTone="quiet"
         label="Choose working folders"
         aria-pressed={sidebarMode === "directories"}
         onPointerEnter={warmWorkingDirectories}
         onFocus={warmWorkingDirectories}
         onClick={() => toggleSidebarMode("directories")}
       >
-        <FolderOpen className="size-3.5" />
+        <FolderOpen />
       </IconButton>
     </Tooltip>
   ) : null;
 
   const sidebarActions = (
-    <Inline
+    <div
       data-testid="files-sidebar-actions"
-      gap={1}
-      align="center"
-      className="shrink-0"
+      className="flex shrink-0 items-center gap-px"
     >
       {directoriesTrigger}
       {searchTrigger}
       {treeToggle}
-    </Inline>
+    </div>
   );
 
   const sidebarPane = sidebarMode ? (
@@ -428,6 +426,7 @@ const WorkspaceFilesTab = React.memo(function WorkspaceFilesTab({
             contentRevision={tab.contentRevision ?? 0}
             viewerMode={tab.viewerMode}
             headerBorder
+            denseHeader
             headerTrailing={sidebarActions}
             bodyTrailing={
               sidebarMode ? (
@@ -488,7 +487,7 @@ function SkillFileTab({ tab, active, scope }: TabBodyProps) {
   const dispatch = useWorkspaceDispatch();
   return <FileViewer tabId={tab.id} active={active} cwd={cwd}
     path={tab.skillSource!.path} workspaceId={null} refreshKey={0} readOnly
-    skillSource={tab.skillSource} viewerMode={tab.viewerMode} headerBorder
+    skillSource={tab.skillSource} viewerMode={tab.viewerMode} headerBorder denseHeader
     onOpenPath={() => {}}
     onViewerModeChange={viewerMode => dispatch({ type: "UPDATE_WORKBENCH_TAB", id: tab.id, scope, updates: { viewerMode } })} />;
 }

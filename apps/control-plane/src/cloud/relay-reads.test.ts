@@ -16,6 +16,10 @@ describe("relay read classification", () => {
     expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op, params: { fetch: true } })).toBe(false);
   });
 
+  it("admits a file's blame as a read", () => {
+    expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "git.blame", params: { filePath: "src/a.ts" } })).toBe(true);
+  });
+
   it("distinguishes the branch catalog's cached read from its fetch", () => {
     const frame = { type: "WORKSPACE_REQUEST", id: "request", op: "git.repoBranchCatalog" };
     expect(cloudClientReadFrame(frame)).toBe(true);

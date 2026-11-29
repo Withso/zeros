@@ -5,7 +5,7 @@ import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
 import "./isolated-editor-drafts";
 import { createRoot } from "react-dom/client";
-import { createTwoFilesPatch } from "diff";
+import { createTwoFilesPatch, diffLines } from "diff";
 import { Toaster, toast } from "sonner";
 import type { Workspace, StatusResult } from "../platform/git";
 import type { BridgeMessage } from "../platform/bridge/messages";
@@ -182,6 +182,38 @@ function patch(root: string, path: string): string {
     )
   );
 }
+const BLAME_COMMITS = {
+  ["a".repeat(40)]: { author: "Ada Lovelace", authorTime: Date.UTC(2026, 0, 5, 10), summary: "Add the sample constants" },
+  ["b".repeat(40)]: { author: "Grace Brewster Murray Hopper", authorTime: Date.UTC(2026, 5, 18, 9), summary: "Extend the sample" },
+};
+/** Lines a file still shares with its base belong to a commit, in runs of twelve base lines. */
+function blame(root: string, path: string) {
+  const before = base.get(path),
+    after = files.get(root)!.get(path);
+  if (before === undefined || after === undefined)
+    return { commits: {}, ranges: [], lines: 0 };
+  const shas = Object.keys(BLAME_COMMITS);
+  const ranges: { sha: string; start: number; count: number }[] = [];
+  let baseLine = 0,
+    line = 1;
+  for (const part of diffLines(before, after)) {
+    const count = part.count ?? 0;
+    if (part.removed) {
+      baseLine += count;
+      continue;
+    }
+    if (!part.added)
+      for (let offset = 0; offset < count; offset += 1, baseLine += 1) {
+        const sha = shas[Math.floor(baseLine / 12) % shas.length]!,
+          last = ranges.at(-1);
+        if (last?.sha === sha && last.start + last.count === line + offset)
+          last.count += 1;
+        else ranges.push({ sha, start: line + offset, count: 1 });
+      }
+    line += count;
+  }
+  return { commits: BLAME_COMMITS, ranges, lines: line - 1 };
+}
 class FixtureBridge extends WorkspaceRuntimeClient {
   constructor() {
     super({
@@ -220,7 +252,7 @@ class FixtureBridge extends WorkspaceRuntimeClient {
       params?: Record<string, unknown>;
     };
     requests.push(request);
-    if (owner === "plain" && request.op === "git.diff")
+    if (owner === "plain" && (request.op === "git.diff" || request.op === "git.blame"))
       throw new Error("not a git repository");
     const root = String(request.params?.workspaceId ?? roots[0]);
     const path = String(request.params?.path ?? request.params?.filePath ?? "");
@@ -272,6 +304,7 @@ class FixtureBridge extends WorkspaceRuntimeClient {
           ? patch(root, path)
           : [...base.keys()].map((path) => patch(root, path)).join(""),
       };
+    if (request.op === "git.blame") result = blame(root, path);
     if (request.op === "git.changeCounts")
       result = { all: 4, uncommitted: 4, staged: 1, unstaged: 3 };
     if (request.op === "git.log") result = { commits: [] };

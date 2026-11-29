@@ -27,7 +27,8 @@ import { useCallback, useSyncExternalStore } from "react";
 import { fileMediaType } from "@zeros/protocol/file-media";
 import { isNativeRuntime } from "@/renderer/platform/runtime";
 
-import { gitDiff } from "@/renderer/platform/git";
+import { gitBlame, gitDiff } from "@/renderer/platform/git";
+import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
 import {
   readWorkspaceFile,
   type ReadFileResult,
@@ -70,6 +71,11 @@ export interface WorkspaceFileDiffQuery {
   turnId?: string;
 }
 
+export interface WorkspaceFileBlameQuery {
+  workspaceId: string;
+  path: string;
+}
+
 // Keep the existing entry counts for normal files, but also bound large media
 // payloads for both placements and Local full-context patches. String lengths
 // estimate retained UTF-16 bytes without allocating a serialized copy. These
@@ -97,8 +103,12 @@ const fileDiffCache = new KeyedAsyncCache<string>({
 // or vice versa. Cloud diff retention keeps its existing policy.
 const cloudFileReadCache = new KeyedAsyncCache<ReadFileResult>(fileReadCacheOptions);
 const cloudFileDiffCache = new KeyedAsyncCache<string>(160);
+// Blame is small metadata for the few files annotated at once.
+const fileBlameCache = new KeyedAsyncCache<GitBlameResult>(32);
+const cloudFileBlameCache = new KeyedAsyncCache<GitBlameResult>(32);
 const fileReadCaches = [fileReadCache, cloudFileReadCache];
 const fileDiffCaches = [fileDiffCache, cloudFileDiffCache];
+const fileBlameCaches = [fileBlameCache, cloudFileBlameCache];
 
 function readCacheFor(cwd: string): KeyedAsyncCache<ReadFileResult> {
   return isCloudWorkspace(cwd) ? cloudFileReadCache : fileReadCache;
@@ -106,6 +116,10 @@ function readCacheFor(cwd: string): KeyedAsyncCache<ReadFileResult> {
 
 function diffCacheFor(workspaceId: string): KeyedAsyncCache<string> {
   return isCloudWorkspace(workspaceId) ? cloudFileDiffCache : fileDiffCache;
+}
+
+function blameCacheFor(workspaceId: string): KeyedAsyncCache<GitBlameResult> {
+  return isCloudWorkspace(workspaceId) ? cloudFileBlameCache : fileBlameCache;
 }
 
 // A large Changes summary has no per-file patches to reuse. Pointer travel
@@ -143,6 +157,10 @@ export function workspaceFileDiffKey(query: WorkspaceFileDiffQuery): string {
     ...(query.fullContext ? ["full-context"] : []),
     ...(query.oldPath ? [{ oldPath: query.oldPath }] : []),
   ]);
+}
+
+export function workspaceFileBlameKey(query: WorkspaceFileBlameQuery): string {
+  return JSON.stringify([query.workspaceId, query.path]);
 }
 
 async function fetchWorkspaceFileRead(
@@ -273,6 +291,29 @@ export function useWorkspaceFileDiffSnapshot(
   query: WorkspaceFileDiffQuery,
 ): AsyncCacheSnapshot<string> {
   return useSnapshot(diffCacheFor(query.workspaceId), workspaceFileDiffKey(query));
+}
+
+export function useWorkspaceFileBlameSnapshot(
+  query: WorkspaceFileBlameQuery,
+): AsyncCacheSnapshot<GitBlameResult> {
+  return useSnapshot(blameCacheFor(query.workspaceId), workspaceFileBlameKey(query));
+}
+
+export function loadWorkspaceFileBlame(
+  query: WorkspaceFileBlameQuery,
+  options: { force?: boolean; maxAgeMs?: number } = {},
+): Promise<GitBlameResult> {
+  return blameCacheFor(query.workspaceId).load(
+    workspaceFileBlameKey(query),
+    () => gitBlame({ workspaceId: query.workspaceId, filePath: query.path }),
+    options,
+  );
+}
+
+export function peekWorkspaceFileBlame(
+  query: WorkspaceFileBlameQuery,
+): GitBlameResult | undefined {
+  return blameCacheFor(query.workspaceId).getSnapshot(workspaceFileBlameKey(query)).data;
 }
 
 export function loadWorkspaceFileRead(
@@ -407,29 +448,28 @@ export function invalidateWorkspaceFileData(
     }
   }
   if (workspaceId) {
-    const cache = diffCacheFor(workspaceId);
-    for (const key of cache.keys()) {
-      try {
-        const value = JSON.parse(key) as unknown[];
-        if (value[0] === workspaceId) cache.invalidate(key);
-      } catch {
-        // Cache keys are module-owned JSON; ignore a malformed legacy key.
+    for (const cache of [diffCacheFor(workspaceId), blameCacheFor(workspaceId)]) {
+      for (const key of cache.keys()) {
+        try {
+          const value = JSON.parse(key) as unknown[];
+          if (value[0] === workspaceId) cache.invalidate(key);
+        } catch {
+          // Cache keys are module-owned JSON; ignore a malformed legacy key.
+        }
       }
     }
   } else {
-    for (const cache of fileDiffCaches) cache.invalidateAll();
+    for (const cache of [...fileDiffCaches, ...fileBlameCaches]) cache.invalidateAll();
   }
 }
 
 export function invalidateAllWorkspaceFileData(): void {
-  for (const cache of fileReadCaches) cache.invalidateAll();
-  for (const cache of fileDiffCaches) cache.invalidateAll();
+  for (const cache of [...fileReadCaches, ...fileDiffCaches, ...fileBlameCaches]) cache.invalidateAll();
 }
 
 /** Test-only reset. Cache instances stay module singletons in production. */
 export function resetWorkspaceFileDataCacheForTests(): void {
   queuedDiffPrefetch = null;
   diffPrefetches.clear();
-  for (const cache of fileReadCaches) cache.clear();
-  for (const cache of fileDiffCaches) cache.clear();
+  for (const cache of [...fileReadCaches, ...fileDiffCaches, ...fileBlameCaches]) cache.clear();
 }
