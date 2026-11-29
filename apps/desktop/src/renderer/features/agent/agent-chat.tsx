@@ -166,7 +166,7 @@ import {
 } from "./composer-text-attachment-delivery";
 import { registerLiveChatFileStager } from "./composer-file-attachment-delivery";
 import { buildForkTranscriptAttachment, createForkedChat } from "./fork-chat";
-import { markSideChatSeedSent, openSideChat as openSideChatFrom, publishSideChat, sideChatHandoffFor, useSideChatSeed, warmSideChat as warmSideChatFrom, type SideChatSource } from "./side-chat";
+import { markSideChatSeedSent, openSideChat as openSideChatFrom, publishReplacementChat, publishSideChat, sideChatHandoffFor, useSideChatSeed, warmSideChat as warmSideChatFrom, type SideChatSource } from "./side-chat";
 import { SideChatBranchBanner } from "./side-chat-banner";
 import { hasParentContext } from "./add-child-session";
 import { resolveComposerPlaceholder } from "./composer-placeholder";
@@ -1079,6 +1079,10 @@ function AgentChatBody({
   );
 
   const chatAgentId = chatThread?.agentId ?? session.agentId ?? null;
+  // A Local provider may advertise fewer modes than its static vocabulary
+  // (Codex under managed policy). Only the bound agent's own list applies.
+  const advertisedModes =
+    !cloudModes && session.agentId === chatAgentId ? session.availableModes : undefined;
 
   const planAgentModeId =
     effectiveModes.find((m) => PLAN_MODE_RX.test(m.id))?.id ?? "plan";
@@ -1201,6 +1205,7 @@ function AgentChatBody({
     }),
     session.boundary,
     cloudModes ? effectiveModes : undefined,
+    advertisedModes,
   );
 
   const permissionModes = permissionModesAvailable(chatThread?.folder ?? session.cwd, effectiveModes);
@@ -1208,6 +1213,7 @@ function AgentChatBody({
     chatAgentId,
     chatThread?.model ?? null,
     cloudModes ? effectiveModes : undefined,
+    advertisedModes,
   );
 
   // Dashed composer frame for the guarded "propose, don't act" modes — Claude
@@ -1335,11 +1341,7 @@ function AgentChatBody({
       if (draft) {
         dispatch({ type: "SET_CHAT_DRAFT", chatId: fresh.id, draft });
       }
-      dispatch({
-        type: "ADD_CHAT",
-        chat: fresh,
-        recordWorkspaceActivity: true,
-      });
+      publishReplacementChat(dispatch, chatThread, fresh);
     },
     [chatThread, chatId, dispatch, agentSessions, updateChatSettings],
   );
@@ -1558,6 +1560,7 @@ function AgentChatBody({
             model={chatThread.model}
             boundary={session.boundary}
             availableModes={cloudModes ? effectiveModes : undefined}
+            advertisedModes={advertisedModes}
             currentModeId={currentPermissionModeId}
             onSelectMode={selectNativeMode}
           />
@@ -1584,6 +1587,7 @@ function AgentChatBody({
     showPermissionToggle,
     cloudModes,
     effectiveModes,
+    advertisedModes,
     currentPermissionModeId,
     selectNativeMode,
     maybeShowCostBumpToast,
@@ -1769,7 +1773,7 @@ function AgentChatBody({
             const state = useWorkspaceStore.getState(), current = state.chats.find((row) => row.id === chatId);
             if (!current || current.archived || current.folder !== chatThread.folder || current.agentId !== chatThread.agentId) return;
             if (!deferred || state.navigationVersion === navigationVersion && state.activeChatId === activeChatId)
-              dispatch({ type: "ADD_CHAT", chat: fresh, recordWorkspaceActivity: true });
+              publishReplacementChat(dispatch, chatThread, fresh);
             editChat(dispatch, chatId, { archived: true });
           };
           const closing = agentSessions.closeSession(chatId);
@@ -4766,6 +4770,10 @@ function AgentChatBody({
               session.messages.length === 0 && (
                 <p className={TRANSCRIPT_STATUS_ROW_CLS}>No chat history.</p>
               )}
+            {/* A side chat opens on its branch banner, above Add chat
+                transcripts; after the first send only the banner remains, as
+                the transcript's first item, so it scrolls away with it. */}
+            {sideChatSeed && <SideChatBranchBanner seed={sideChatSeed} active={surfaceActive} />}
             {!readOnly &&
               emptyStateReady &&
               session.messages.length === 0 &&
@@ -4787,9 +4795,7 @@ function AgentChatBody({
                   />
                 </ChatProvenance>
               )}
-            {sideChatSeed ? (
-              <SideChatBranchBanner seed={sideChatSeed} />
-            ) : hasParentContext(chatThread) && (
+            {!sideChatSeed && hasParentContext(chatThread) && (
               <p className={TRANSCRIPT_STATUS_ROW_CLS} data-parent-context-banner="">
                 <GitBranch className="size-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
                 Includes context from parent

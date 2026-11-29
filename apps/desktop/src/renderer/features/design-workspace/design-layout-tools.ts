@@ -54,7 +54,28 @@ export function designRadiusBase(value: string | undefined, width: number, heigh
 }
 
 export function designRadiusDragValue(base: number, delta: { x: number; y: number }, width: number, height: number): number {
-  return Math.max(0, Math.min(Math.floor(Math.min(width, height) / 2), Math.round(base + (delta.x + delta.y) / 2)));
+  // A corner already past half the short side is never shrunk by the cap.
+  const limit = Math.max(base, Math.floor(Math.min(width, height) / 2));
+  return Math.max(0, Math.min(limit, Math.round(base + (delta.x + delta.y) / 2)));
+}
+
+export const DESIGN_RADIUS_CORNERS = ["top-left", "top-right", "bottom-right", "bottom-left"] as const;
+export type DesignRadiusCorner = (typeof DESIGN_RADIUS_CORNERS)[number];
+
+/** Motion toward the box's centre from a corner, which grows its radius. */
+export function designRadiusCornerDelta(corner: DesignRadiusCorner, delta: { x: number; y: number }) {
+  return { x: corner.endsWith("left") ? delta.x : -delta.x, y: corner.startsWith("top") ? delta.y : -delta.y };
+}
+
+/** Mixed corners drop their longhands, which would otherwise outrank the
+ * shorthand; equal corners write only the shorthand, as a single edit. */
+export function designRadiusDragStyles(corner: DesignRadiusCorner, value: number, single: boolean,
+  mixed: boolean): Record<string, string | null> {
+  if (single) return { [`border-${corner}-radius`]: `${value}px` };
+  if (!mixed) return { "border-radius": `${value}px` };
+  // Longhands go first: removing one after the shorthand would clear its corner.
+  return { ...Object.fromEntries(DESIGN_RADIUS_CORNERS.map(candidate => [`border-${candidate}-radius`, null])),
+    "border-radius": `${value}px` };
 }
 
 /** A computed length in pixels, or null for anything that is not one (`auto`,

@@ -18,4 +18,9 @@ describe("design canvas clipboard", () => {
     expect(designClipboardFollowedFrame(copied, "home.html", false, frames)).toBeNull();
     expect(designClipboardFollowedFrame({ frame: "home.html", nodeId: null }, "home.html", true, frames)).toBeNull();
   });
+
+  it("keeps a cut where it was after a paste, so the next paste still uses the cut source", () => {
+    const frames = [{ file: "home.html", sourceVersion: "v3" }];
+    expect(designClipboardFollowedFrame({ frame: "home.html", nodeId: "label", cut: true }, "home.html", true, frames)).toBeNull();
+  });
 });

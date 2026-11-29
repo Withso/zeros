@@ -136,6 +136,22 @@ describe("bounded source-preserving relocation", () => {
     expect(pasted.match(/<zd-card /g)).toHaveLength(2);
     expect(pasted).toContain('data-oid="copy"');
   });
+  it("pastes a cut layer from the source it was cut from, after the cut removed it", async () => {
+    const { file, source, input } = await fixture();
+    await writeFile(file, source.replace(/<div data-oid="child".*?<\/div>/, ""));
+    const after = await readDesignFrameRenderIdentity(workspace, input.frame);
+    const paste = { ...input, duplicateNodeId: "copy", destinationFrame: input.frame,
+      destinationSourceVersion: after.sourceVersion, parentId: "destination" };
+    await expect(transferDesignNode(workspace, paste)).rejects.toThrow(/changed/);
+    await expect(transferDesignNode(workspace, { ...paste, cutSource: source.replace("navy", "teal") })).rejects.toThrow(/changed/);
+    const result = await transferDesignNode(workspace, { ...paste, cutSource: source });
+    const pasted = (await captureDesignFrameRestorePoint(workspace, input.frame)).source;
+    expect(result.changes).toHaveLength(1);
+    expect(pasted).toContain('data-oid="copy"');
+    expect(pasted).not.toContain('data-oid="child"');
+    expect(pasted).toMatch(/data-oid="destination"[^>]*>\s*<div data-oid="copy"/);
+  });
+
   it("refuses a component instance inside the moving layer without changing source or catalog", async () => {
     const { file, input } = await fixture();
     const source = (await readFile(file, "utf8")).replace('<img data-oid="image"', '<zd-card data-oid="card"></zd-card><img data-oid="image"');

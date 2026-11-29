@@ -29,8 +29,8 @@
  * nothing: the element is already there and the canvas is already painted from
  * the measurement that said so. */
 export function sameDesignGestureStyles(
-  left: Readonly<Record<string, string>>,
-  right: Readonly<Record<string, string>>,
+  left: Readonly<Record<string, string | null>>,
+  right: Readonly<Record<string, string | null>>,
 ): boolean {
   const keys = Object.keys(left);
   return (
@@ -51,7 +51,7 @@ export interface DesignGestureLoopStats {
 export interface DesignGestureLoop {
   /** Author the styles this pointer sample wants previewed. Repeated calls
    * before the in-flight request settles keep only the newest. */
-  author(styles: Record<string, string>): void;
+  author(styles: Record<string, string | null>): void;
   /** Release the loop. No request is dispatched and no callback fires after. */
   stop(): void;
   /** End a gesture that commits: send the newest authored styles now if the
@@ -66,7 +66,7 @@ export interface DesignGestureLoop {
 
 export interface DesignGestureLoopOptions<Measurement> {
   /** Apply one authored style set inside the runtime and measure the result. */
-  request(styles: Record<string, string>): Promise<Measurement>;
+  request(styles: Record<string, string | null>): Promise<Measurement>;
   /** Settle the canvas onto what the element actually became. */
   measured?(measurement: Measurement): void;
   /** A request that failed. Gesture previews are speculative: the commit is
@@ -82,7 +82,7 @@ export function createDesignGestureLoop<Measurement>(
   let inFlight = 0;
   // Once finishing, nothing sends again, so the newest request is the last.
   let latest = 0;
-  let queued: Record<string, string> | null = null;
+  let queued: Record<string, string | null> | null = null;
   let idle: (() => void) | null = null;
   const stats = { revisions: 0, requests: 0, coalesced: 0 };
 
@@ -95,7 +95,7 @@ export function createDesignGestureLoop<Measurement>(
   // After finish, an older sample's answer no longer describes the element.
   const answers = (id: number) => !stopped && (!finishing || id === latest);
 
-  const send = (styles: Record<string, string>): void => {
+  const send = (styles: Record<string, string | null>): void => {
     const id = ++latest;
     inFlight += 1;
     stats.requests += 1;
