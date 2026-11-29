@@ -23,7 +23,7 @@ import {
   workbenchScopeForFolder,
 } from "../workspace-store";
 import type { Action, ChatThread } from "../store";
-import { closeSideChat, sideChatCloseConfirmation } from "../../features/agent/side-chat";
+import { closeSideChat, isSideChat, sideChatCloseConfirmation } from "../../features/agent/side-chat";
 import { cloudScopedId, cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 
 const dispatch = (action: Action) => useWorkspaceStore.getState().dispatch(action);
@@ -56,6 +56,26 @@ describe("OPEN_SIDE_CHAT", () => {
     // The side chat takes keyboard focus but lives only in its tab.
     expect(state.activeChatId).toBe("side");
     expect([...workbenchHostedChatIds(state, folder)]).toEqual(["side"]);
+  });
+
+  it("remembers a legacy side chat its tab holds, so a rename keeps it out of the sessions", () => {
+    const folder = "/repo/side-chat-legacy-tab";
+    dispatch({ type: "ADD_CHAT", chat: thread("source-legacy", folder) });
+    // Made by the old ⋯ New side chat: no marker, a child link, then renamed.
+    dispatch({ type: "OPEN_SIDE_CHAT", chat: thread("legacy-tab", folder, { parentChatId: "source-legacy", rootChatId: "source-legacy", title: "Notes" }) });
+    dispatch({ type: "UPDATE_CHAT_TITLE", id: "legacy-tab", title: "Token lifetime" });
+    const chat = useWorkspaceStore.getState().chats.find((row) => row.id === "legacy-tab")!;
+    expect(chat.kind).toBeUndefined();
+    expect(isSideChat(chat)).toBe(true);
+  });
+
+  it("remembers a legacy blank side chat found by its title, so a later rename keeps it", () => {
+    const folder = "/repo/side-chat-legacy-title";
+    dispatch({ type: "ADD_CHAT", chat: thread("source-title", folder) });
+    dispatch({ type: "ADD_CHAT", chat: thread("legacy-title", folder, { parentChatId: "source-title", rootChatId: "source-title", title: "Side chat" }) });
+    dispatch({ type: "UPDATE_CHAT_TITLE", id: "legacy-title", title: "Renamed later" });
+    expect(isSideChat(useWorkspaceStore.getState().chats.find((row) => row.id === "legacy-title")!)).toBe(true);
+    expect(isSideChat(useWorkspaceStore.getState().chats.find((row) => row.id === "source-title")!)).toBe(false);
   });
 
   it("reuses one tab per side chat", () => {

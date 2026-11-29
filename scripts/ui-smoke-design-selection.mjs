@@ -171,10 +171,10 @@ export async function runDesignDescentHoverSmoke({ page, check }) {
     JSON.stringify(overParent),
   );
 
-  // The radius dot sits inside the selected layer's corner, over its content;
-  // a double-click on it still enters the layer.
+  // Each corner has a radius dot inside the selected layer, over its content;
+  // a double-click on one still enters the layer.
   await page.locator('[data-design-sidebar-panel] [data-design-layer-id="home-hero"]').click();
-  const dot = page.locator("[data-design-radius-handle]");
+  const dot = page.locator('[data-design-radius-handle="top-left"]');
   await dot.waitFor();
   const dotBox = await dot.boundingBox();
   await page.mouse.dblclick(dotBox.x + dotBox.width / 2, dotBox.y + dotBox.height / 2);

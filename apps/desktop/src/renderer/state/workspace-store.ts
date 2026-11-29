@@ -57,7 +57,7 @@ import { onAttachmentSourceConfirmed, startAttachmentSourceMaintenance } from ".
 import "./create-composer-drafts";
 import { forgetFreshLocalChat, markFreshLocalChat } from "../features/agent/fresh-local-chats";
 import { forgetFreshCloudChat, markFreshCloudChat } from "../features/agent/fresh-cloud-chats";
-import { forgetSideChatSeed } from "../features/agent/side-chat-seeds";
+import { forgetSideChatSeed, hasLegacySideChatTitle, rememberSideChatIds } from "../features/agent/side-chat-seeds";
 import { localTranscriptCache, cloudTranscriptCache } from "./local-transcript-cache";
 import { retainCloudTranscriptSummaries } from "../features/agent/chat-transcript-summaries-cache";
 import { loadProjects } from "./projects-store";
@@ -2394,7 +2394,23 @@ const stopDraftQuitPreparation = onNativeBeforeQuit(async () => {
 });
 if (import.meta.hot) import.meta.hot.dispose(stopDraftQuitPreparation);
 
+/** Remember side chats made before the `kind: "side"` marker: any chat a
+ *  Workbench tab holds (only side chats ever had one) and any unmarked chat
+ *  still titled "Side chat", so a later rename or closed tab keeps it out of
+ *  the sessions. Runs on the restored state before the first render, and
+ *  ahead of React's own store listeners afterwards. */
+function rememberLegacySideChats(state: Pick<WorkspaceState, "chats" | "workbenchByScope">): void {
+  const ids: string[] = [];
+  for (const scope of Object.values(state.workbenchByScope)) {
+    for (const tab of scope?.tabs ?? []) if (tab.type === "chat" && tab.chatId) ids.push(tab.chatId);
+  }
+  for (const chat of state.chats) if (hasLegacySideChatTitle(chat)) ids.push(chat.id);
+  if (ids.length) rememberSideChatIds(ids);
+}
+rememberLegacySideChats(useWorkspaceStore.getState());
+
 useWorkspaceStore.subscribe((s, prev) => {
+  if (s.chats !== prev.chats || s.workbenchByScope !== prev.workbenchByScope) rememberLegacySideChats(s);
   if (s.chats !== prev.chats) pruneLiveEditDrafts(new Set(s.chats.map(chat => chat.id)));
   if (
     s.activePage !== prev.activePage ||

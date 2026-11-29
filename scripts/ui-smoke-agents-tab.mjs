@@ -13,8 +13,9 @@ export async function runAgentsTabSmoke({ page, check, harnessBase }) {
 
   await expect(tab.locator('[data-agents-row="side"]')).toHaveCount(0);
   await expect(tab.locator('[data-agents-row="side-legacy"]')).toHaveCount(0);
+  await expect(tab.locator('[data-agents-row="side-blank"]')).toHaveCount(0);
   await expect(tab.getByText("Side chat", { exact: true })).toHaveCount(0);
-  check("a side chat never appears in the Agents tab, nor one branched before the marker", true);
+  check("a side chat never appears in the Agents tab, nor one made before the marker, branched or blank", true);
 
   const archived = tab.locator('[data-agents-group="archived"]');
   await expect(archived.locator("[data-agents-row]")).toHaveCount(0);

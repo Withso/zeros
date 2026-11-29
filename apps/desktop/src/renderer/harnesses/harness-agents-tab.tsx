@@ -38,6 +38,8 @@ const chats: ChatThread[] = [
   chat("side", "Side chat", { kind: "side", sourceChatId: "p1" }),
   // Branched before the side-chat kind existed: a Local child known by its seed.
   child("side-legacy", "Side chat", { sourceChatId: "p1" }),
+  // A blank side chat from the old ⋯ New side chat: a child link, no seed, no marker.
+  child("side-blank", "Side chat"),
   chat("term", "Claude Code · Terminal 2", { kind: "terminal" }),
 ];
 

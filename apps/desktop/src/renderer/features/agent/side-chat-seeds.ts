@@ -101,14 +101,69 @@ export function markSideChatSeedSent(chatId: string): void {
 }
 
 export function forgetSideChatSeed(chatId: string): void {
+  forgetKnownSideChat(chatId);
   const map = current();
   if (!(chatId in map)) return;
   const { [chatId]: _forgotten, ...kept } = map;
   commit(kept);
 }
 
+// Side chats made before the `kind: "side"` marker carry no seed when they were
+// opened blank (the old ⋯ New side chat). They are known instead by a Workbench
+// tab holding them (only side chats ever had one) or by their unchanged
+// "Side chat" title; once seen, the id is remembered here so a later rename or
+// a closed tab doesn't turn one back into a session.
+export const KNOWN_SIDE_CHAT_LIMIT = 1000;
+const KNOWN_KEY = "zeros.side-chat-ids.v1";
+let known: string[] | null = null;
+let knownSet: Set<string> | null = null;
+
+function knownIds(): Set<string> {
+  if (knownSet) return knownSet;
+  try {
+    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(KNOWN_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    known = Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
+  } catch {
+    known = [];
+  }
+  knownSet = new Set(known);
+  return knownSet;
+}
+
+function commitKnown(next: string[]): void {
+  known = next.slice(-KNOWN_SIDE_CHAT_LIMIT);
+  knownSet = new Set(known);
+  try {
+    localStorage.setItem(KNOWN_KEY, JSON.stringify(known));
+  } catch {
+    /* Storage full or unavailable: remembered for this run. */
+  }
+  for (const listener of listeners) listener();
+}
+
+/** Remember chats known to be side chats; the newest ids are kept. */
+export function rememberSideChatIds(ids: Iterable<string>): void {
+  const have = knownIds();
+  const added = [...new Set(ids)].filter((id) => id && !have.has(id));
+  if (added.length) commitKnown([...(known ?? []), ...added]);
+}
+
+function forgetKnownSideChat(chatId: string): void {
+  if (knownIds().has(chatId)) commitKnown((known ?? []).filter((id) => id !== chatId));
+}
+
+/** An unmarked chat with the title every side chat was made with. Auto-titling
+ *  only renames "Untitled" and "New chat", so the title stays until a person
+ *  changes it. */
+export function hasLegacySideChatTitle(chat: { kind?: string | null; title?: string | null }): boolean {
+  return chat.kind !== "terminal" && chat.kind !== "side" && chat.title === SIDE_CHAT_TITLE;
+}
+
 export function resetSideChatSeedsForTesting(): void {
   seeds = null;
+  known = null;
+  knownSet = null;
   listeners.clear();
 }
 
@@ -118,9 +173,12 @@ function subscribe(listener: () => void): () => void {
 }
 
 /** A side chat is a Workbench tab, never a session. Marked `kind: "side"`;
- *  one branched before that marker existed is known by its seed. */
-export function isSideChat(chat: { id: string; kind?: string | null }): boolean {
-  return chat.kind === "side" || (chat.kind !== "terminal" && getSideChatSeed(chat.id) !== null);
+ *  one made before that marker existed is known by its seed, by a remembered
+ *  id, or by its unchanged "Side chat" title. */
+export function isSideChat(chat: { id: string; kind?: string | null; title?: string | null }): boolean {
+  if (chat.kind === "side") return true;
+  if (chat.kind === "terminal") return false;
+  return getSideChatSeed(chat.id) !== null || knownIds().has(chat.id) || hasLegacySideChatTitle(chat);
 }
 
 export function useSideChatSeed(chatId: string | null | undefined): SideChatSeed | null {
