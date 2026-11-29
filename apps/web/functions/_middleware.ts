@@ -48,9 +48,10 @@ async function fetchMarketingAsset(
   url: URL,
 ): Promise<Response> {
   const path = normalizeMarketingPath(url.pathname);
-  // Known client routes → always serve index.html (the SPA resolver takes over).
+  // Known client routes → serve the empty SPA shell (spa.html; the resolver
+  // takes over). index.html is the prerendered homepage and stays on `/`.
   if (MARKETING_SPA_PATHS.has(path)) {
-    return env.ASSETS.fetch(new URL("/index.html", url.origin).toString());
+    return env.ASSETS.fetch(new URL("/spa", url.origin).toString());
   }
   return env.ASSETS.fetch(request);
 }

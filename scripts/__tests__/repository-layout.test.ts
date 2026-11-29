@@ -480,7 +480,7 @@ describe("repository layout contracts", () => {
     const uiGuard = read("scripts/check-ui-consistency.mjs");
     const notices = read("THIRD-PARTY-NOTICES.md");
     const packaging = read("electron-builder.yml");
-    const marketingLogos = read("apps/marketing/src/components/AgentLogos.tsx");
+    const marketingHome = read("apps/marketing/src/home/markup.ts");
 
     expect(compatibilityButton).not.toMatch(/\bV0(?:Button|Variant|Size)/);
     expect(uiGuard).not.toContain("--v0-brand");
@@ -492,7 +492,13 @@ describe("repository layout contracts", () => {
     expect(existsSync("third_party/README.md")).toBe(true);
     expect(existsSync("apps/marketing/public/agents/README.md")).toBe(true);
     expect(notices).toContain("Cursor's brand guidance");
-    expect(marketingLogos).not.toContain("<svg");
+    // The homepage inlines the agent marks; each must be the tracked file's exact path.
+    for (const mark of ["claude", "codex", "cursor"]) {
+      const source = read(`apps/marketing/public/agents/${mark}.svg`).match(/ d="([^"]+)"/)?.[1];
+      const symbol = marketingHome.match(new RegExp(`<symbol id="a-${mark}"[^>]*>(.*?)</symbol>`))?.[1] ?? "";
+      expect(source, mark).toBeTruthy();
+      expect(symbol.match(/ d="([^"]+)"/)?.[1], mark).toBe(source);
+    }
     expect(packaging).toContain("from: third_party");
   });
 
