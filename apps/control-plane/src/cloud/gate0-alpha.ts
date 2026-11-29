@@ -12,7 +12,7 @@ import { z } from "zod";
 import { BoatApiClient } from "./boat-client.js";
 import { BoatCloudV2Compute } from "./boat.js";
 import { GATE0_AGENTS, Gate0Failure, runCloudV2Gate0, type CloudV2Gate0Result, type Gate0Metric } from "./gate0.js";
-import { gate0ModelsFromEnv, gate0SignIn } from "./gate0-cli.js";
+import { gate0FanoutSamples, gate0ModelsFromEnv, gate0SignIn } from "./gate0-cli.js";
 import { createGate0TimingReader, type Gate0Timing } from "./gate0-transport.js";
 
 export const ALPHA_PROBE_ORIGIN = "https://api-alpha.zeros.build";
@@ -62,7 +62,7 @@ export function alphaProbeReport(input: {
   };
 }
 
-export async function runAlphaProbe(values: { profile?: string; "agent-env"?: string; organization?: string; repository?: string; agents?: string; keep?: boolean; report?: string }) {
+export async function runAlphaProbe(values: { profile?: string; "agent-env"?: string; organization?: string; repository?: string; agents?: string; keep?: boolean; report?: string; fanout?: string }) {
   const root = resolve(import.meta.dirname, "../../../..");
   // `pnpm --dir` runs here; a relative path belongs to the caller's directory.
   const callerPath = (path: string) => resolve(process.env.INIT_CWD ?? process.cwd(), path);
@@ -120,6 +120,7 @@ export async function runAlphaProbe(values: { profile?: string; "agent-env"?: st
     try {
       result = await runCloudV2Gate0({ apiOrigin: ALPHA_PROBE_ORIGIN, organizationId: organization.id, repository, accessToken: session.accessToken,
         agents, models: gate0ModelsFromEnv(env), timingsOptional: true, ...(values.keep ? { keep: true } : {}),
+        ...(values.fanout ? { fanoutSamples: gate0FanoutSamples(values.fanout) } : {}),
         // Alpha's VMs may belong to a Boat account this operator key cannot read.
         readTimings: async workspace => {
           try { workerTimings.push(...await readTimings(workspace)); } catch { console.log("[alpha-probe] worker timings unavailable with this Boat key"); }

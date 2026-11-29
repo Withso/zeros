@@ -19,6 +19,7 @@ import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSu
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
+import { HotPathMetrics } from "./hot-path-metrics.js";
 import { HttpError } from "../authz.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 import { CLOUD_CLIENT_ROLLOVER_PROTOCOL, CloudConnectionRenewSchema, clientAuthenticationSchedule } from "./client-auth-contract.js";
@@ -133,8 +134,11 @@ export class CloudV2Relay {
   private readonly unanswered = new WeakSet<WebSocket>();
   private closed = false;
   private promptNotificationsHealthy = false;
+  private readonly clock = () => this.deps.now?.() ?? Date.now();
+  private readonly metrics: HotPathMetrics;
 
   constructor(private readonly deps: CloudV2RelayDeps) {
+    this.metrics = new HotPathMetrics("relay_window", record => this.deps.timing?.(record), this.clock);
     this.ping.unref();
     // A pooled LISTEN socket can carry the async context of an earlier WorkOS
     // operation whose provider lock has ended. These reads belong to the relay.
@@ -154,7 +158,7 @@ export class CloudV2Relay {
   close(): void {
     this.closed = true; clearInterval(this.ping); this.unsubscribeSecurity?.();
     for (const room of this.rooms.values()) this.revoke(room, 1013, "relay_restarting");
-    this.rooms.clear(); this.server.close();
+    this.rooms.clear(); this.server.close(); this.metrics.close();
   }
 
   /** Best-effort latency hint only. Explicit enqueue owns wake; no app, room
@@ -628,12 +632,19 @@ export class CloudV2Relay {
         if (!client.contextId && !await this.openClient(room, worker, clientId)) return;
         const read = cloudClientReadFrame(frame);
         if (read && !this.currentRead(room, clientId, worker)) {
-          if (await this.authorized(room) !== "allowed" || room.clients.get(clientId) !== client || room.worker !== worker || room.revoked) return;
+          const waited = this.clock();
+          const allowed = await this.authorized(room);
+          this.metrics.duration(room.workspace.id, "readAuthority", this.clock() - waited);
+          if (allowed !== "allowed" || room.clients.get(clientId) !== client || room.worker !== worker || room.revoked) return;
         }
         if (read) {
           // A slow check must not extend the window or take a mutation lock for a read.
           if (!this.currentRead(room, clientId, worker)) { client.ws.close(1013, "workspace_verification_unavailable"); return; }
-        } else await this.deps.execution.clients.forward(room.workspace.id, client.contextId!, frame);
+        } else {
+          const forwarded = this.clock();
+          try { await this.deps.execution.clients.forward(room.workspace.id, client.contextId!, frame); }
+          finally { this.metrics.duration(room.workspace.id, "executionForward", this.clock() - forwarded); }
+        }
       } catch (error) {
         const request = frame as { id?: string; type?: string; op?: string };
         if (error instanceof HttpError && request.id) send(client.ws, { id: randomUUID(), source: "engine", timestamp: Date.now(),
@@ -812,6 +823,7 @@ export class CloudV2Relay {
       const client: Room["clients"] extends Map<string, infer C> ? C : never = { ws, sessionId, ...(grant ? { grant } : {}),
         rollover: rollover && !!grant?.execution?.clientInstanceId };
       room.clients.set(clientId, client);
+      this.metrics.count(workspace.id, "attaches"); this.metrics.max(workspace.id, "clients", room.clients.size);
       if (grant?.execution) {
         await this.deps.execution!.clients.validateGrant(workspace.id, grant);
         if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
@@ -843,9 +855,17 @@ export class CloudV2Relay {
       inboundFrames++; inboundBytes += bytes;
       const queued = write ? { sessionId: write.sessionId, frame: write, bytes } : undefined;
       typing = queued;
-      inbound = inbound.then(() => {
+      const arrived = this.clock();
+      inbound = inbound.then(async () => {
         if (typing === queued) typing = undefined;
-        return ws.readyState === WebSocket.OPEN ? this.fromApp(room, clientId, ws, frame) : undefined;
+        if (ws.readyState !== WebSocket.OPEN) return;
+        const started = this.clock();
+        await this.fromApp(room, clientId, ws, frame);
+        if ((frame as { type?: unknown } | null)?.type === "HEARTBEAT") return;
+        // Queue wait is head-of-line blocking behind this client's earlier frames.
+        this.metrics.count(room.workspace.id, "frames");
+        this.metrics.duration(room.workspace.id, "queueWait", started - arrived);
+        this.metrics.duration(room.workspace.id, "frame", this.clock() - started);
       }).catch(() => ws.close(1011, "relay_unavailable")).finally(() => { inboundFrames--; inboundBytes -= queued?.bytes ?? bytes; });
     });
     ws.on("close", (code, reason) => {
@@ -854,6 +874,7 @@ export class CloudV2Relay {
       this.deps.logger?.warn("[cloud-v2] client closed", { workspaceId: room.workspace.id.slice(0, 8), code,
         reason: /^[a-z_]{1,48}$/.test(text) ? text : text ? "other" : "", heartbeat: this.unanswered.has(ws),
         attached: room.clients.has(clientId), workerReady: room.ready, openMs: Date.now() - openedAt });
+      this.metrics.count(room.workspace.id, "closes");
       this.detachApp(room, clientId);
     });
   }
@@ -965,7 +986,10 @@ export class CloudV2Relay {
     if (room.ready && room.worker && room.clients.has(clientId) && this.fresh(room)) {
       await this.forward(room, room.worker, clientId, frame); return;
     }
-    if (await this.authorized(room) !== "allowed" || !room.clients.has(clientId)) return;
+    const waited = this.clock();
+    const allowed = await this.authorized(room);
+    this.metrics.duration(room.workspace.id, "authority", this.clock() - waited);
+    if (allowed !== "allowed" || !room.clients.has(clientId)) return;
     if (room.ready && room.worker) { await this.forward(room, room.worker, clientId, frame); return; }
     // Connection housekeeping is not explicit workspace activity. Bridge
     // payload validation still belongs to the worker when it is online.

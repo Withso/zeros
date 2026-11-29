@@ -667,3 +667,24 @@ it("marks a starting workspace whose worker runtime is refused, so its next step
   expect((await f.request("hello", body, { "x-zeros-worker-features": "prompt-outbox-v1" })).status).toBe(200);
   expect(f.deps.store.refuseWorkerRuntime).toHaveBeenCalledTimes(2);
 });
+it("summarizes history writes per boot minute under an opaque key", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+  try {
+    const f = fixture(), timing = vi.fn();
+    f.deps.timing = timing;
+    const routes = new Hono();
+    routes.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: { code: "internal" } }, 500));
+    routes.route("/", createCloudV2WorkerRoutes(f.deps));
+    const post = (body: unknown) => routes.request("/v2/cloud/worker/history", { method: "POST",
+      headers: { authorization: `Bearer ${f.token}`, "x-zeros-worker-boot": f.bootId, "content-type": "application/json" }, body: JSON.stringify(body) });
+    expect((await post({ t: "history", bootId: f.bootId, sequence: 1, chats: [{ id: "a" }] })).status).toBe(200);
+    expect((await post({ t: "history", bootId: f.bootId, sequence: 2, messages: { chatId: "a", rows: [] } })).status).toBe(200);
+    vi.mocked(f.deps.store.writeWorkerHistory).mockRejectedValueOnce(new HttpError(409, "history_sequence_gap", "gap"));
+    expect((await post({ t: "history", bootId: f.bootId, sequence: 4, chats: [{ id: "a" }] })).status).toBe(409);
+    vi.advanceTimersByTime(60_000);
+    const records = timing.mock.calls.map(([record]) => record).filter(record => record.phase === "history_window");
+    expect(records).toEqual([expect.objectContaining({ counters: expect.objectContaining({ requests: 3, frames: 3, chatOnlyFrames: 2, failures: 1, writeCount: 3 }) })]);
+    expect(records[0].workspaceId).toMatch(/^b:[0-9a-f]{6}$/);
+    expect(JSON.stringify(records)).not.toContain(f.bootId.slice(0, 6));
+  } finally { vi.useRealTimers(); }
+});

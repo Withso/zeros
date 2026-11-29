@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { gate0DevTarget, gate0LocalTarget, gate0LocalIdentity, gate0ModelsFromEnv, gate0SignIn } from "./gate0-cli.js";
+import { gate0DevTarget, gate0FanoutSamples, gate0LocalTarget, gate0LocalIdentity, gate0ModelsFromEnv, gate0SignIn } from "./gate0-cli.js";
 
 const owner = "a".repeat(24);
 describe("gate0 Dev identity and sign-in", () => {
@@ -130,4 +130,10 @@ describe("gate0 Dev identity and sign-in", () => {
     await expect(gate0SignIn({ ...input, organizationId: "org_fixture" }, switched)).rejects.toThrow("sign_in_identity");
     expect(String(switched.mock.calls[2]![0])).toContain("sessions/revoke");
   });
+});
+
+it("accepts --fanout only as a whole number of samples from 1 to 50", () => {
+  expect(gate0FanoutSamples("1")).toBe(1);
+  expect(gate0FanoutSamples("50")).toBe(50);
+  for (const value of ["0", "51", "-1", "2.5", "1e1", " 5", "", "100"]) expect(() => gate0FanoutSamples(value)).toThrow("fanout_configuration");
 });

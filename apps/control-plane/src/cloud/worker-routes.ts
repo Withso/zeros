@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -7,6 +8,7 @@ import type { Tx } from "../db.js";
 import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
 import type { AuthorityPull } from "./execution/authority-pull.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
+import { HotPathMetrics } from "./hot-path-metrics.js";
 import type { CloudV2Store, CloudV2WorkerSession, CloudV2Workspace } from "./store.js";
 import { isCloudV2Token, hashCloudV2Token } from "./tokens.js";
 import type { LiveRecoveryProofBinding } from "./live-recovery-signals.js";
@@ -262,6 +264,18 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   // The VM can read its bearer token. Do not trust its client-side diagnostic
   // throttle; bound both log volume per boot and retained admission state.
   const timingBoots = new Map<string, Set<string>>();
+  const historyMetrics = new HotPathMetrics("history_window", deps.timing);
+  /** History writes verify the workspace inside their transaction, so the route only has the boot: an opaque "b:" key. */
+  const historyKey = (bootId: string) => `b:${createHash("sha256").update(bootId).digest("hex").slice(0, 6)}`;
+  const measureHistory = async <T>(bootId: string, frames: ReadonlyArray<{ chats?: unknown[] | undefined; messages?: unknown; chatDeletions?: unknown[] | undefined }>,
+    write: () => Promise<T>): Promise<T> => {
+    const key = historyKey(bootId), started = performance.now();
+    historyMetrics.count(key, "requests"); historyMetrics.count(key, "frames", frames.length);
+    historyMetrics.count(key, "chatOnlyFrames", frames.filter(frame => frame.chats?.length && !frame.messages && !frame.chatDeletions?.length).length);
+    try { return await write(); }
+    catch (error) { historyMetrics.count(key, "failures"); throw error; }
+    finally { historyMetrics.duration(key, "write", performance.now() - started); }
+  };
   app.use(`${CLOUD_V2_WORKER_API}/*`, bodyLimit({ maxSize: CLOUD_V2_MAX_FRAME_BYTES, onError: c => c.json({ error: { code: "payload_too_large" } }, 413) }));
   app.use(`${CLOUD_V2_WORKER_API}/*`, async (c, next) => { bearer(c); c.header("Cache-Control", "no-store"); await next(); });
   if (deps.execution) {
@@ -539,8 +553,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (input.messages?.digest !== undefined && (!workerFeatures(c).has(HISTORY_DIGEST_FEATURE) || !workerFeatures(c).has("history-replace-v1")))
       throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
     const { t: _t, bootId, sequence, ...history } = input;
-    await deps.store.writeWorkerHistory(auth.token, bootId, sequence, history,
-      workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1"));
+    await measureHistory(bootId, [history], () => deps.store.writeWorkerHistory(auth.token, bootId, sequence, history,
+      workerFeatures(c).has(HISTORY_DIGEST_FEATURE) && workerFeatures(c).has("history-replace-v1")));
     return c.json({ sequence });
   });
   app.post(`${CLOUD_V2_WORKER_API}/history/batch`, async c => {
@@ -556,8 +570,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     }
     const events = input.events ?? [];
     if (events.length && !turnEventsOffered(deps, features)) throw new HttpError(400, "invalid_request", "Unsupported worker history fields");
-    const results = await deps.store.writeWorkerHistoryBatch(auth.token, input.bootId, input.sequence, input.frames, digests,
-      events.length ? tx => applyTurnEvents(deps, tx, auth, events, features) : undefined);
+    const results = await measureHistory(input.bootId, input.frames, () => deps.store.writeWorkerHistoryBatch!(auth.token, input.bootId, input.sequence, input.frames, digests,
+      events.length ? tx => applyTurnEvents(deps, tx, auth, events, features) : undefined));
     return c.json({ sequence: input.sequence + input.frames.length - 1, ...(results ? { events: results } : {}) });
   });
   app.post(`${CLOUD_V2_WORKER_API}/history/digests`, async c => {

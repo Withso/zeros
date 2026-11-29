@@ -713,6 +713,25 @@ describe("cloud v2 relay", () => {
     expect(deps.store.appAccessSnapshot).not.toHaveBeenCalled();
   });
 
+  it("summarizes app frames, authority waits and attached clients per workspace minute", async () => {
+    const timing = vi.fn(); deps.timing = timing;
+    const w = await worker(), second = await app();
+    await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+    const received: unknown[] = [];
+    w.on("message", data => received.push(JSON.parse(String(data))));
+    const first = sockets[0]!;
+    first.send(JSON.stringify({ type: "HEARTBEAT" }));
+    for (let i = 0; i < 3; i++) first.send(JSON.stringify({ id: `a${i}`, type: "WORKSPACE_REQUEST", op: "chats.list" }));
+    second.send(JSON.stringify({ id: "b0", type: "WORKSPACE_REQUEST", op: "chats.list" }));
+    await vi.waitFor(() => expect(received.filter(frame => (frame as { t?: string }).t === "frame")).toHaveLength(4));
+    timing.mockClear();
+    relay.close();
+    const windows = timing.mock.calls.map(([record]) => record).filter(record => record.phase === "relay_window");
+    expect(windows).toEqual([expect.objectContaining({ workspaceId: workspaceId.slice(0, 8), phase: "relay_window",
+      counters: expect.objectContaining({ attaches: 2, clientsMax: 2, frames: 4, frameCount: 4, queueWaitCount: 4 }) })]);
+    expect(JSON.stringify(windows)).not.toMatch(/chats\.list|a0|b0/);
+  });
+
   it("ignores app transport heartbeats without permission or database reads", async () => {
     const w = await worker(), a = sockets[0]!;
     await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));

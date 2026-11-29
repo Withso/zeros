@@ -3,6 +3,7 @@ import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_MAX_HISTORY_BATCH_FRAMES, CLOUD_V2_M
 import type { Transport } from "../transport";
 import type { ChatRow } from "./chat-history";
 import type { SessionChange, SessionStore } from "./session-store";
+import type { HistoryMirrorMetrics } from "./history-mirror-metrics";
 
 interface Pending { chat?: ChatRow; deleted?: true; replace?: true; revision: number; historyState?: CloudV2HistoryState; rows: Map<string, CloudV2MessageRow>; due: number;
   /** chat-edit-v1: acknowledged only in the frame that carries this chat's row. */
@@ -36,7 +37,8 @@ export class HistoryMirror {
      * older than the control plane's rows) replaces every remaining live chat. */
     private readonly digests?: { enabled(): boolean; restored(): boolean; delivered?(): void },
     /** history-batch-v1 negotiated: every ready chat's frames go in one request per drain. */
-    private readonly batching: () => boolean = () => false) {
+    private readonly batching: () => boolean = () => false,
+    private readonly metrics?: HistoryMirrorMetrics) {
     this.unsubscribe = store.onChange((change) => this.change(change));
   }
 
@@ -184,7 +186,7 @@ export class HistoryMirror {
     } while (this.sending || (this.online && this.pending.size));
     return this.online;
   }
-  async dispose(): Promise<void> { this.unsubscribe(); await this.flush(); this.disconnect(); }
+  async dispose(): Promise<void> { this.unsubscribe(); await this.flush(); this.disconnect(); this.metrics?.flush(); }
 
   private change(change: SessionChange): void {
     if (!this.online) return;
@@ -254,7 +256,10 @@ export class HistoryMirror {
           // in-flight chunk precedes its replacement on the ordered carrier.
           if (!pending.deleted && (this.store.historyRevision(chatId) !== pending.revision || !this.store.metadata(chatId)?.chat)) break;
           if (frame.t === "history" && frame.messages?.replace && !this.replacement()) { this.disconnect(); break; }
-          if (!await this.transport.send(frame)) { if (epoch === this.epoch) this.disconnect(); break; }
+          const settle = this.metrics?.sending([frame]);
+          const sent = await this.transport.send(frame).catch((error: unknown) => { settle?.(false); throw error; });
+          settle?.(sent);
+          if (!sent) { if (epoch === this.epoch) this.disconnect(); break; }
         }
       }
     }).catch(() => { if (epoch === this.epoch) this.disconnect(); })
@@ -334,7 +339,10 @@ export class HistoryMirror {
   }
   private async sendBatch(epoch: number, frames: Array<Extract<CloudV2WorkerFrame, { t: "history" }>>): Promise<boolean> {
     if (!this.online || epoch !== this.epoch) return false;
-    if (await this.transport.sendHistoryBatch!(frames)) return true;
+    const settle = this.metrics?.sending(frames);
+    const sent = await this.transport.sendHistoryBatch!(frames).catch((error: unknown) => { settle?.(false); throw error; });
+    settle?.(sent);
+    if (sent) return true;
     if (epoch === this.epoch) this.disconnect();
     return false;
   }
