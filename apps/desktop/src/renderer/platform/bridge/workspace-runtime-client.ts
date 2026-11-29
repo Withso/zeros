@@ -95,6 +95,8 @@ interface PeerEntry extends CloudPeer {
   epoch: number;
   identity: string;
   snapshotRevision: number;
+  /** The revision of the read `snapshot` came from. */
+  appliedSnapshotRevision?: number;
   /** performance.now() when the read behind `snapshot` started; diagnostics only. */
   snapshotReadAt?: number;
   /** The wake that opened this peer. Its worker is the one that wake started. */
@@ -975,7 +977,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       snapshot = record(cloudIncoming(entry.scope, response as unknown as WireRecord).result);
     }
     this.assertCurrent(entry);
-    if (revision === entry.snapshotRevision) {
+    // A read that started later than the one shown is at least as new. Apply
+    // it even when a still newer read is in flight: under continuous changes a
+    // newer read always exists, and waiting for the newest would never refresh.
+    if (revision > (entry.appliedSnapshotRevision ?? 0)) {
+      entry.appliedSnapshotRevision = revision;
       if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) entry.snapshot = snapshot;
       entry.hasChatSnapshot = true;
       entry.snapshotReadAt = readAt;

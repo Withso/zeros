@@ -30,6 +30,8 @@ export class HistoryMirror {
   /** Per chat, the row a turn is streaming into, since when it has been held, and its release timer. */
   private readonly held = new Map<string, { row: CloudV2MessageRow; since: number; last: number; timer?: ReturnType<typeof setTimeout> }>();
   private unsubscribe: () => void;
+  /** Chats the store already had or this mirror has seen created; bounded by the store's chats. */
+  private readonly knownChats = new Set<string>();
 
   constructor(private readonly store: SessionStore, private readonly transport: Transport, private readonly replacement = () => false,
     private readonly sanitize: <T>(value: T) => T = value => value,
@@ -39,11 +41,13 @@ export class HistoryMirror {
     /** history-batch-v1 negotiated: every ready chat's frames go in one request per drain. */
     private readonly batching: () => boolean = () => false,
     private readonly metrics?: HistoryMirrorMetrics) {
+    for (const chat of store.list().chats) this.knownChats.add(chat.id);
     this.unsubscribe = store.onChange((change) => this.change(change));
   }
 
   connect(): void {
     const { chats, chatDeletions } = this.store.list();
+    for (const chat of chats) this.knownChats.add(chat.id);
     if (!this.replacement() && chats.some(chat => this.store.historyRevision(chat.id) > 0)) { this.disconnect(); return; }
     // Replica attaches and login pushes do not reconnect the HTTPS mirror.
     // Backfill only after an actual loss of its durable delivery channel.
@@ -215,7 +219,13 @@ export class HistoryMirror {
       clearTimeout(tail?.timer); this.held.delete(chatId);
       if (tail && !rows.some(row => row.msgId === tail.row.msgId)) rows = [tail.row, ...rows];
     }
-    const boundary = !!(change.flush || change.chat || change.deleted || change.replace);
+    // A known chat's row with nothing else (a rename, a picker or binding change) gathers like settled rows: one durable
+    // write per chat per gather window, however fast the row changes. Live clients already have it from the bridge; a
+    // new chat still goes at once.
+    const known = this.knownChats.has(chatId);
+    if (change.deleted) this.knownChats.delete(chatId); else if (change.chat) this.knownChats.add(chatId);
+    const chatOnly = known && !!change.chat && !rows.length && !change.deleted && !change.replace;
+    const boundary = !chatOnly && !!(change.flush || change.chat || change.deleted || change.replace);
     const pending: Pending = this.pending.get(chatId) ?? { rows: new Map(), revision: this.store.historyRevision(chatId), due: boundary ? 0 : Date.now() + SETTLED_GATHER_MS };
     if (boundary) pending.due = 0;
     if (change.deleted) { pending.deleted = true; pending.chat = undefined; pending.rows.clear(); }
