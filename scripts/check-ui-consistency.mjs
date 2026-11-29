@@ -49,6 +49,10 @@ const ALLOWLIST = new Set([
   // its host — so the palette lives with the sprite, not in zeros-tokens.css
   // (see file header).
   "apps/desktop/src/renderer/shared/theme/file-icons.ts",
+  // The Zeros Default syntax theme: Shiki theme data like the bundled themes
+  // it extends. The highlighter, its worker and xterm need concrete colours,
+  // not custom properties.
+  "apps/desktop/src/renderer/shared/theme/default-code-theme.ts",
   // Portable design-document boundary. This module emits an authored
   // `Zeros Design/tokens.css` seed whose palette cannot consume app-chrome
   // custom properties (the resulting files also render outside Zeros).

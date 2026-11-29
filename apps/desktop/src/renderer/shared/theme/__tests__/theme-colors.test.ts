@@ -82,6 +82,18 @@ describe("ensureThemeColors (real bundled themes)", () => {
     expect(c?.ansi?.brightBlue).toMatch(/^#/);
   }, 30_000);
 
+  it.each(["zeros-default-dark", "zeros-default-light"] as const)(
+    "loads the Zeros Default %s through the shared highlighter",
+    async (theme) => {
+      const c = await ensureThemeColors(theme);
+      expect(c).not.toBeNull();
+      expect(c?.type).toBe(theme.endsWith("dark") ? "dark" : "light");
+      expect(c?.fg).toMatch(/^#/);
+      expect(c?.ansi?.brightWhite).toMatch(/^#/);
+    },
+    30_000,
+  );
+
   it("loads catppuccin-latte → reported as light with a full ANSI palette", async () => {
     const c = await ensureThemeColors("catppuccin-latte");
     expect(c).not.toBeNull();

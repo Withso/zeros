@@ -28,9 +28,19 @@
 // Mirrors files-tab.tsx's TREE_THEME_VARS / TREE_SHADOW_CSS pattern.
 
 import type { CodeViewOptions, ThemesType } from "@pierre/diffs";
-import { DEFAULT_CODE_VIEW_LAYOUT } from "@pierre/diffs";
+import { DEFAULT_CODE_VIEW_LAYOUT, registerCustomTheme } from "@pierre/diffs";
 import { getPrefs } from "./store";
 import { resolveCodeTheme } from "./code-themes";
+import { DEFAULT_CODE_THEME_NAMES, loadDefaultCodeTheme } from "./default-code-theme";
+
+// @pierre/diffs resolves themes on the main thread (and hands its workers the
+// resolved theme), so registering the Defaults here covers every diff surface:
+// each one builds its options through this module.
+for (const variant of ["dark", "light"] as const) {
+  registerCustomTheme(DEFAULT_CODE_THEME_NAMES[variant], async () =>
+    loadDefaultCodeTheme(variant, (await import("shiki")).bundledThemes),
+  );
+}
 
 const HUNK_CARD_HEIGHT = 28;
 const HUNK_CARD_GAP = 8;
