@@ -72,7 +72,7 @@ it("never lets an older read's late reply replace a newer one", async () => {
   expect(titles(await client.chatSnapshot([folder]))).toEqual(["Newer read"]);
 });
 
-it("applies the chat row a change notification carries without waiting for a list read", async () => {
+it("shows the chat row a change notification carries before any list read completes", async () => {
   vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
   const fixture = peerWithHeldReads();
   const handlers = new Map<string, (message: unknown) => void>();
@@ -101,4 +101,35 @@ it("applies the chat row a change notification carries without waiting for a lis
   const snapshot = await client.chatSnapshot([folder]);
   expect(titles(snapshot)).toEqual([]);
   expect(snapshot.chatDeletions).toEqual([expect.stringContaining("chat")]);
+});
+
+it("keeps a missed change from an in-flight catch-up read when a delta for another chat lands first", async () => {
+  vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+  const held: Array<(chats: unknown[]) => void> = [];
+  let immediate = true;
+  const handlers = new Map<string, (message: unknown) => void>();
+  const row = (id: string, title: string, updatedAt: number) => ({ id, folder: scope.root, title, updatedAt });
+  const request = vi.fn(async (message: Record<string, unknown>) => {
+    if (message.op !== "chats.list") return { type: "WORKSPACE_RESPONSE", op: message.op, result: {} };
+    const reply = (chats: unknown[]) => ({ type: "WORKSPACE_RESPONSE", op: "chats.list", result: { chats, chatDeletions: [] } });
+    if (immediate) return reply([row("a", "A before", 1), row("b", "B before", 1)]);
+    return new Promise(resolve => held.push(chats => resolve(reply(chats))));
+  });
+  const peer = { client: { request, status: "connected", onStatusChange: () => () => {},
+    on: (type: string, handler: (message: unknown) => void) => { handlers.set(type, handler); return () => handlers.delete(type); } },
+  scope, release: () => {} } as unknown as CloudPeer;
+  const client = new WorkspaceRuntimeClient({ open: async () => peer, workspaces: () => [] });
+  clients.push(client);
+  client.on("DB_CHANGED", () => {});
+  await client.warmWorkspace(scope);
+  immediate = false;
+  // The catch-up read is in flight (as after a reconnect) when a delta for A arrives.
+  await client.chatSnapshot([folder]);
+  await vi.waitFor(() => expect(held).toHaveLength(1));
+  handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats"], chats: [row("a", "A from the delta", 3)] });
+  // Its reply carries B's change missed while offline, and an older A.
+  held[0]!([row("a", "A before", 1), row("b", "B missed offline", 2)]);
+  await settle();
+  const byId = Object.fromEntries(((await client.chatSnapshot([folder])).chats as Array<{ id: string; title: string }>).map(chat => [chat.id.split(":").at(-1), chat.title]));
+  expect(byId).toEqual({ a: "A from the delta", b: "B missed offline" });
 });

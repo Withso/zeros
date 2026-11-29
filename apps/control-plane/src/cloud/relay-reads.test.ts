@@ -131,6 +131,30 @@ describe("activated relay read admission", () => {
     } finally { second.terminate(); }
   });
 
+  it("does not let a read that started before a device attached cover that device", async () => {
+    await read("warm");
+    const pending: Array<() => void> = [];
+    const original = clients.current.getMockImplementation()!;
+    clients.current.mockImplementation(() => new Promise(resolve => pending.push(() => resolve(original()))));
+    notify();
+    await expect.poll(() => pending.length).toBe(1);
+    const second = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v2/cloud/workspaces/${workspaceId}/bridge`,
+      [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`]);
+    try {
+      await new Promise<void>((resolve, reject) => { second.once("open", resolve); second.once("error", reject); });
+      const room = () => (relay as unknown as { rooms: Map<string, { clients: Map<string, unknown>; authorizedUntil?: number }> }).rooms.get(workspaceId)!;
+      // The second device's own admission check finishes first and attaches it while the older read is still out.
+      await expect.poll(() => pending.length).toBe(2);
+      clients.current.mockImplementation(original);
+      pending[1]!();
+      await expect.poll(() => room().clients.size).toBe(2);
+      pending[0]!();
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(room().authorizedUntil).toBeUndefined();
+    } finally { second.terminate(); }
+  });
+
   it("serves an admitted burst of history, file and Git reads without per-frame execution admission", async () => {
     for (const [id, op] of [["history", "messages.windowOlder"], ["file", "file.read"], ["git", "git.status"], ["blame", "git.blame"]]) await read(id!, op);
     expect(clients.forward).not.toHaveBeenCalled();

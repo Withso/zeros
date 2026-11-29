@@ -1,0 +1,9 @@
+{
+  "id": "cloud-chat-row-write-back-loop",
+  "kind": "replay",
+  "area": "cloud-worker",
+  "fixedBy": "pr:1389",
+  "symptom": "Two Macs on one cloud chat pushed it about 2,000 times a minute each for six minutes; the alpha database hit 100% CPU and the relay closed a bridge with 1013.",
+  "rule": "A device's pushed chat row must never replace a newer stored one, and a finished read must update the cached copy even when a newer read is in flight. See playbooks/bug-fix.md.",
+  "check": "pnpm --dir apps/cloud-worker exec vitest run --config vitest.config.ts src/sessions/__tests__/session-store.test.ts"
+}

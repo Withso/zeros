@@ -1185,19 +1185,21 @@ describe("cloud v2 relay", () => {
   });
 
   it("backs off its runtime admission retries instead of locking the workspace every 250 ms", async () => {
-    const attempts: number[] = [];
     let open = false;
-    deps.runtimeAdmission = { admitClient: vi.fn(async () => { attempts.push(Date.now()); return open; }),
-      renewClient: vi.fn(async () => true), releaseClient: vi.fn(async () => {}) };
+    const waits: number[] = [];
+    let wake: (() => void) | undefined;
+    deps.admissionWait = ms => new Promise<void>(resolve => { waits.push(ms); wake = resolve; });
+    deps.runtimeAdmission = { admitClient: vi.fn(async () => open), renewClient: vi.fn(async () => true), releaseClient: vi.fn(async () => {}) };
     const ws = await app();
-    await new Promise(resolve => setTimeout(resolve, 1_600));
-    // 0, 250, 750 ms; a fixed 250 ms retry would already have made seven attempts.
-    expect(attempts.length).toBeGreaterThanOrEqual(2);
-    expect(attempts.length).toBeLessThanOrEqual(4);
-    open = true;
-    await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1), { timeout: 3_000 });
+    for (const expected of [[250], [250, 500], [250, 500, 1_000], [250, 500, 1_000, 2_000], [250, 500, 1_000, 2_000, 2_000]]) {
+      await vi.waitFor(() => expect(waits).toEqual(expected));
+      wake!();
+    }
+    await vi.waitFor(() => expect(deps.runtimeAdmission!.admitClient).toHaveBeenCalledTimes(6));
+    open = true; wake!();
+    await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
     ws.terminate();
-  }, 8_000);
+  });
 
   it("bounds inbound frames while runtime admission is waiting", async () => {
     let finish!: (allowed: boolean) => void;
