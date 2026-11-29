@@ -33,6 +33,22 @@ const runningTurn = (): TurnInfo => ({ chatId: "chat", turnId: "user-one", folde
   startedAt: 100, endedAt: null, status: "running", stopReason: null, preSnapshot: "before", postSnapshot: null, files: [] });
 
 describe("durable per-chat sessions", () => {
+  it("keeps the newer chat row when two devices push their own copies (no write-back ping-pong)", async () => {
+    const { store } = await setup();
+    const changes: unknown[] = [];
+    store.onChange(change => { if (change.chat) changes.push(change.chat); });
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac B title", effort: "low", updatedAt: 2_000 });
+    // Mac A compared against a stale copy and pushes its older row: it must not replace the newer one.
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac A title", effort: "medium", updatedAt: 1_000 });
+    expect(store.metadata("chat")?.chat).toMatchObject({ title: "Mac B title", effort: "low", updatedAt: 2_000 });
+    expect(changes).toHaveLength(1);
+    // A newer row still applies, and a same-time row still applies (older builds changed pickers without touching time).
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac A title", effort: "medium", updatedAt: 3_000 });
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac A title", effort: "high", updatedAt: 3_000 });
+    expect(store.metadata("chat")?.chat).toMatchObject({ title: "Mac A title", effort: "high", updatedAt: 3_000 });
+    expect(changes).toHaveLength(3);
+  });
+
   it("mirrors wake-up status as a compatible text row and retains it through restart and repeated delivery", async () => {
     const { store, directory } = await setup();
     const notification = { sessionId: "exec", update: { sessionUpdate: "wakeup_notice" as const, noticeId: "native-wake", source: "schedule_wakeup" as const, reason: "Check deployment", scheduledFor: 1_800_000_017_000 } };

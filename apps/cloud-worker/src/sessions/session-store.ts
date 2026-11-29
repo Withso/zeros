@@ -474,6 +474,11 @@ export class SessionStore {
     await this.change(chat.id, (draft) => {
       const previous = draft.chat;
       if (previous) {
+        // Devices push whole rows. An older one comes from a copy compared
+        // against stale data; accepting it lets two devices overwrite each
+        // other forever. Equal times still apply: older builds changed pickers
+        // without touching updatedAt.
+        if (chat.updatedAt < previous.updatedAt) return;
         if (established(draft) && chat.agentId !== previous.agentId) throw new Error("This chat belongs to a different agent.");
         draft.chat = { ...chat, createdAt: previous.createdAt, composerModeRevision: previous.composerModeRevision,
           sessionId: previous.sessionId, providerBinding: previous.providerBinding, providerMetadata: previous.providerMetadata };
