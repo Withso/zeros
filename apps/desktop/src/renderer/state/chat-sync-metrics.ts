@@ -69,10 +69,10 @@ export class ChatSyncMetrics {
     private readonly random: () => number = Math.random,
   ) {}
 
-  change(owners: readonly string[]): void {
+  /** `at` is when the change reached this client, when that came earlier than this call (a delta already applied). */
+  change(owners: readonly string[], at = this.now()): void {
     this.tick();
     this.changes++;
-    const at = this.now();
     for (const owner of owners) {
       if (this.pending.has(owner)) continue;
       if (this.pending.size >= MAX_PENDING_OWNERS) { this.untrackedChanges++; continue; }

@@ -24,6 +24,8 @@ import { HttpError } from "../authz.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 import { CLOUD_CLIENT_ROLLOVER_PROTOCOL, CloudConnectionRenewSchema, clientAuthenticationSchedule } from "./client-auth-contract.js";
 
+const ADMISSION_RETRY_MIN_MS = 250, ADMISSION_RETRY_MAX_MS = 2_000;
+const OUTPUT_AUTHORITY_ATTEMPTS = 3;
 /** Older connections have no execution proof carrying their authority expiry. */
 const LEGACY_AUTHORITY_WINDOW_MS = 5_000;
 export const CLOUD_V2_BRIDGE_PROTOCOL = "zeros.cloud.v2";
@@ -76,6 +78,8 @@ export type CloudV2RelayDeps = {
   logger?: Pick<Console, "warn">;
   timing?: (record: CloudV2TimingRecord) => void;
   now?: () => number;
+  /** Waits between runtime-admission retries (tests drive it). */
+  admissionWait?: (ms: number, signal: AbortSignal) => Promise<void>;
   retryBaseMs?: number; retryMaxMs?: number; idleMs?: number;
 };
 type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; promise: Promise<boolean> };
@@ -308,13 +312,17 @@ export class CloudV2Relay {
     if (!room.acting && admittingSessionId && !live.has(admittingSessionId)) return "revoked";
     const proof = snapshot.loginRevision !== undefined ? { accessEpoch: snapshot.accessEpoch, loginRevision: snapshot.loginRevision } : undefined;
     let clientsUntil: number | undefined;
+    // An acting room's window covers only the clients whose authority this read checked.
+    const checked = new Set(room.clients.values()), acting = !!(room.acting && this.deps.execution);
     if (room.acting && this.deps.execution) {
-      for (const [id, client] of room.clients) {
+      const execution = this.deps.execution;
+      // Each client's check is independent, so a second device does not wait behind the first's reads.
+      await Promise.all([...room.clients].map(async ([id, client]) => {
         try {
           if (!client.grant?.execution) throw new HttpError(409, "actor_changed", "Client authority is no longer current");
           let until: number;
           if (client.contextId) {
-            const worker = room.worker, { context, proof } = await this.deps.execution.clients.current(room.workspace.id, client.contextId);
+            const worker = room.worker, { context, proof } = await execution.clients.current(room.workspace.id, client.contextId);
             until = Math.min(context.expires_at.getTime(), context.client_token_expires_at?.getTime() ?? Infinity,
               proof.until, client.grant.execution.tokenEnd);
             if (worker && context.kind === "client" && !context.operation && !context.sync_device_id)
@@ -322,12 +330,12 @@ export class CloudV2Relay {
             else delete client.readProof;
           }
           else {
-            const proof = await this.deps.execution.clients.validateGrant(room.workspace.id, client.grant);
+            const proof = await execution.clients.validateGrant(room.workspace.id, client.grant);
             until = Math.min(proof.until, client.grant.execution.tokenEnd);
           }
           clientsUntil = Math.min(clientsUntil ?? Infinity, until);
         } catch (error) { this.refuseExecutionClient(room, id, error); }
-      }
+      }));
     }
     room.authorityCheckAt = clientsUntil ?? readStartedAt + LEGACY_AUTHORITY_WINDOW_MS;
     if (room.revoked) return "revoked";
@@ -345,7 +353,7 @@ export class CloudV2Relay {
     }
     if (!admission && revision === this.securityRevision && !room.revoked) {
       // A client admitted during this read is not in its expiry; the next frame re-reads.
-      if ([...room.clients.values()].every(client => !client.sessionId || sessions.has(client.sessionId))) {
+      if ([...room.clients.values()].every(client => (!acting || checked.has(client)) && (!client.sessionId || sessions.has(client.sessionId)))) {
         room.authorizedUntil = Math.min(room.authorityCheckAt, snapshot.validUntil ?? Infinity);
         room.authorizedRevision = revision;
         if (snapshot.loginRevision !== undefined) room.authorizedProof = { accessEpoch: snapshot.accessEpoch, loginRevision: snapshot.loginRevision };
@@ -583,10 +591,15 @@ export class CloudV2Relay {
         queuedBytes += bytes;
         if (pending) { pending.push(frame); return; }
         pending = [frame];
-        void this.authorized(room).then(allowed => {
-          if (allowed === "allowed" && this.fresh(room)) for (const output of pending ?? []) forward(output);
-          else if (allowed === "allowed") ws.close(1013, "workspace_verification_unavailable");
-        }).catch(() => ws.close(1013, "workspace_verification_unavailable")).finally(() => { pending = undefined; queuedBytes = 0; });
+        void (async () => {
+          // An allowed read can still leave no window when a device attached during it: check the new
+          // roster again (bounded) instead of treating that as failed verification.
+          for (let attempt = 0; attempt < OUTPUT_AUTHORITY_ATTEMPTS; attempt++) {
+            if (await this.authorized(room) !== "allowed") return;
+            if (this.fresh(room)) { for (const output of pending ?? []) forward(output); return; }
+          }
+          ws.close(1013, "workspace_verification_unavailable");
+        })().catch(() => ws.close(1013, "workspace_verification_unavailable")).finally(() => { pending = undefined; queuedBytes = 0; });
       } catch { ws.close(4003, "invalid_frame"); }
     });
     ws.on("close", code => {
@@ -807,9 +820,11 @@ export class CloudV2Relay {
       }
       if (this.deps.runtimeAdmission) {
         const deadline = Date.now() + 120_000;
-        while (!await this.deps.runtimeAdmission.admitClient(workspace.id, clientId)) {
+        // Each attempt locks the workspace row; back off while a runtime handoff holds admission.
+        for (let wait = ADMISSION_RETRY_MIN_MS; !await this.deps.runtimeAdmission.admitClient(workspace.id, clientId);
+          wait = Math.min(wait * 2, ADMISSION_RETRY_MAX_MS)) {
           if (room.revoked || this.closed || ws.readyState !== WebSocket.OPEN || Date.now() >= deadline) { ws.close(1013); return; }
-          await delay(250, undefined, { signal: room.abort.signal }).catch(() => {});
+          await (this.deps.admissionWait ?? ((ms, signal) => delay(ms, undefined, { signal })))(wait, room.abort.signal).catch(() => {});
         }
         const current = room.revoked || this.closed || ws.readyState !== WebSocket.OPEN ? "unavailable" : await this.authorized(room, sessionId, true);
         if (current !== "allowed") {

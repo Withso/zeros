@@ -62,7 +62,7 @@ export function subscribeChatSnapshots(options: {
     }
   };
   const offChanged = options.bridge.on("DB_CHANGED", (raw) => {
-    const { kinds, cloudWorkspace, workspaceId, workspaceIds, snapshotPublication } = raw as unknown as Record<string, unknown>;
+    const { kinds, cloudWorkspace, workspaceId, workspaceIds, snapshotPublication, chatDeltaAt } = raw as unknown as Record<string, unknown>;
     if (!Array.isArray(kinds) || !kinds.includes("chats")) return;
     if (snapshotPublication === true) { void reconcile("retained"); return; }
     const ids = [cloudWorkspace, workspaceId, ...(Array.isArray(workspaceIds) ? workspaceIds : [])];
@@ -70,7 +70,7 @@ export function subscribeChatSnapshots(options: {
     // A malformed cloud owner must not turn into a Local/global refresh.
     if (cloudWorkspace !== undefined && !owners.length) return;
     if (!owners.length) options.onLocalReadinessChange();
-    metrics.change(owners.length ? owners : [LOCAL_CHAT_OWNER]);
+    metrics.change(owners.length ? owners : [LOCAL_CHAT_OWNER], typeof chatDeltaAt === "number" ? chatDeltaAt : undefined);
     void reconcile(owners.length ? owners : "local");
   });
   const offStatus = options.bridge.onStatusChange((status) => {

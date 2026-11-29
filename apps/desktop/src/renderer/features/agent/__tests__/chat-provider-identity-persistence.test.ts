@@ -114,6 +114,17 @@ describe("liveProviderBindingUpdate", () => {
       .toBeNull();
   });
 
+  it("never writes a cloud chat's binding, which its worker owns", () => {
+    // The worker keeps its own binding on every upsert. Writing one here only
+    // bumped updatedAt; the worker's row then replaced it and the effect ran
+    // again, about once a second while the chat was open.
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    expect(liveProviderBindingUpdate({ id: "c", agentId: "codex", folder, providerBinding: null }, binding, null))
+      .toBeNull();
+    expect(liveProviderBindingUpdate({ id: "c", agentId: "codex", folder: "/Users/me/repo", providerBinding: null }, binding, null))
+      .toEqual({ providerBinding: binding, sessionId: "thread-1" });
+  });
+
   it("skips the previous agent's binding left on the slot by an in-place switch", () => {
     // UPDATE_CHAT_SETTINGS drops a binding for another provider, so writing it
     // would only bump updatedAt and re-run the persisting effect forever.

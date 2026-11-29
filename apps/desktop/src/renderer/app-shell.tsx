@@ -32,8 +32,8 @@ import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
 import {
   canMirrorChat,
   reconcileChatSnapshot,
+  chatsAheadOfEngine,
   persistedChatDiff,
-  samePersistedChat,
 } from "./state/chat-reconciliation";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
@@ -614,13 +614,7 @@ function ChatsPersistence() {
     // forget; the LS write above is the renderer's instant ack, the engine catches
     // up next tick. On failure the next mutation retries the full list.
     if (engineRevalidated.current) {
-      const rowsToPush = chats.filter((chat) => {
-        const engineChat = engineChatsRef.current.get(chat.id);
-        if (!engineChat) return true;
-        if (chat.updatedAt < engineChat.updatedAt) return false;
-        return !samePersistedChat(chat, engineChat);
-      });
-      pushRowsToEngine(rowsToPush);
+      pushRowsToEngine(chatsAheadOfEngine(chats, engineChatsRef.current));
     }
     if (chats.length > 0) {
       persistWorkspaceChatCache(CHATS_BACKUP_KEY, chats, cacheGeneration, activeChatId);

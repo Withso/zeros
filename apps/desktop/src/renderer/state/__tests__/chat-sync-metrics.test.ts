@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatSyncMetrics, CHAT_SYNC_MAX_PUSHED_IDS, CHAT_SYNC_PENDING_EXPIRY_MS, CHAT_SYNC_WINDOW_MS, type ChatSyncWindow } from "../chat-sync-metrics";
 import { subscribeChatSnapshots } from "../chat-snapshot-subscription";
-import { persistedChatDiff, samePersistedChat } from "../chat-reconciliation";
+import { chatsAheadOfEngine, persistedChatDiff, sameMirroredChat, samePersistedChat } from "../chat-reconciliation";
 import { RuntimeClient } from "../../platform/bridge/ws-client";
 import type { ChatThread } from "../store";
 
@@ -143,4 +143,42 @@ it("names exactly the fields samePersistedChat compares", () => {
     expect(samePersistedChat(base, other)).toBe(false);
     expect(persistedChatDiff(base, other)).toEqual([field]);
   }
+});
+
+it("does not count worker-owned fields as a reason to push a cloud chat", () => {
+  const cloud = { id: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/c",
+    folder: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", title: "T", createdAt: 1, updatedAt: 2 } as ChatThread;
+  const binding = { version: 1 as const, providerId: "codex", kind: "native" as const, resumeId: "r" };
+  const workerOnly = { ...cloud, sessionId: "s", providerBinding: binding, createdAt: 9, composerModeRevision: 3 };
+  expect(sameMirroredChat(cloud, workerOnly)).toBe(true);
+  expect(sameMirroredChat(cloud, { ...cloud, title: "U" })).toBe(false);
+  expect(sameMirroredChat(cloud, { ...cloud, providerBinding: binding })).toBe(true);
+  const local = { ...cloud, id: "c", folder: "/repo" };
+  expect(sameMirroredChat(local, { ...local, sessionId: "s" })).toBe(false);
+  expect(sameMirroredChat(local, { ...local, providerBinding: binding })).toBe(false);
+});
+
+it("times a change already applied from a delta from when it arrived", () => {
+  const { metrics, windows, advance } = clocked();
+  advance(100);
+  const arrived = 100;
+  advance(3);
+  metrics.change(["cloud:a"], arrived);
+  const pull = metrics.pullStarted();
+  advance(7);
+  metrics.pullSettled(pull, "applied", new Map([["cloud:a", arrived]]));
+  metrics.flush();
+  expect(windows[0]?.changeToApplyMsMax).toBe(10);
+});
+
+it("writes back a cloud chat only for fields its worker stores, and a Local chat for any field", () => {
+  const binding = { version: 1 as const, providerId: "codex", kind: "native" as const, resumeId: "r" };
+  const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  const cloud = { id: `${folder}/c`, folder, title: "T", createdAt: 1, updatedAt: 2 } as ChatThread;
+  const local = { id: "l", folder: "/repo", title: "T", createdAt: 1, updatedAt: 2 } as ChatThread;
+  const engine = new Map([[cloud.id, cloud], [local.id, local]]);
+  const bound = [{ ...cloud, sessionId: "s", providerBinding: binding }, { ...local, sessionId: "s", providerBinding: binding }];
+  expect(chatsAheadOfEngine(bound, engine).map(chat => chat.id)).toEqual([local.id]);
+  expect(chatsAheadOfEngine([{ ...cloud, title: "Renamed", updatedAt: 3 }], engine).map(chat => chat.title)).toEqual(["Renamed"]);
+  expect(chatsAheadOfEngine([{ ...cloud, title: "Older", updatedAt: 1 }], engine)).toEqual([]);
 });

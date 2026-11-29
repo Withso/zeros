@@ -910,7 +910,9 @@ export class CloudWorker {
         if (!change.chat && !change.deleted && !change.rows.length && !change.replace) return;
         void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: [...(change.chat || change.deleted ? ["chats"] : []), ...(change.rows.length || change.replace ? ["messages"] : []), ...(change.replace ? ["conversationContext"] : []), ...(change.deleted ? ["workspaces"] : [])],
           ...(change.deleted ? { workspaceIds: [scope.workspace.id] } : {}),
-          ...(change.rows.length || change.replace ? { chatIds: [change.chatId] } : {}) }));
+          ...(change.rows.length || change.replace ? { chatIds: [change.chatId] } : {}),
+          // The changed row itself, exactly as chats.list returns it, so clients apply it without re-reading the list.
+          ...(change.chat ? { chats: [change.chat] } : {}), ...(change.deleted ? { chatDeletions: [change.chatId] } : {}) }));
       }), store.onError((chatId) => {
         this.options.onError?.("storage"); void agents!.closeChat(chatId).catch(() => {});
       }));

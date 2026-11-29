@@ -84,6 +84,22 @@ function cloudHistoryReadError(response: BridgeMessage, invalidResponseMessage: 
     ...(response.remediation !== undefined ? { remediation: response.remediation } : {}),
   });
 }
+interface ChatDelta { after: number; chats: WireRecord[]; chatDeletions: unknown[] }
+const MAX_CHAT_DELTAS = 256;
+
+/** A chats.list snapshot with change-notification rows applied over it, in arrival order. */
+function overlayChatDeltas(snapshot: WireRecord, deltas: readonly ChatDelta[]): WireRecord {
+  if (!deltas.length) return snapshot;
+  const byId = new Map<unknown, WireRecord>((Array.isArray(snapshot.chats) ? snapshot.chats : []).map(row => [record(row).id, record(row)]));
+  const deleted = new Set<unknown>(Array.isArray(snapshot.chatDeletions) ? snapshot.chatDeletions : []);
+  for (const delta of deltas) {
+    for (const row of delta.chats) { byId.set(row.id, row); deleted.delete(row.id); }
+    for (const id of delta.chatDeletions) { byId.delete(id); deleted.add(id); }
+  }
+  return { ...snapshot, chats: [...byId.values()].sort((a, b) => Number(b.updatedAt ?? 0) - Number(a.updatedAt ?? 0)),
+    chatDeletions: [...deleted] };
+}
+
 interface PeerEntry extends CloudPeer {
   unsubscribers: Map<string, () => void>;
   stopStatus: () => void;
@@ -97,6 +113,11 @@ interface PeerEntry extends CloudPeer {
   snapshotRevision: number;
   /** The revision of the read `snapshot` came from. */
   appliedSnapshotRevision?: number;
+  /** Rows from change notifications, tagged with the newest read revision started before each
+   * arrived; a read reply re-applies the ones it may predate. */
+  chatDeltas?: ChatDelta[];
+  /** The newest `after` among deltas dropped past MAX_CHAT_DELTAS: a read at or below it may predate rows it can no longer re-apply. */
+  droppedChatDeltaAfter?: number;
   /** performance.now() when the read behind `snapshot` started; diagnostics only. */
   snapshotReadAt?: number;
   /** The wake that opened this peer. Its worker is the one that wake started. */
@@ -770,9 +791,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           return;
         if (this.routing.canAccess && !this.routing.canAccess(entry.scope))
           return;
-        const wire = message as unknown as WireRecord;
+        let wire = message as unknown as WireRecord;
         if (type === "DB_CHANGED") {
           this.invalidateHistory(entry.scope);
+          const { chats, chatDeletions, ...rest } = wire;
+          const appliedAt = this.applyChatDelta(entry, chats, chatDeletions);
+          // Native rows stay inside this client; listeners re-read the scoped snapshot.
+          wire = appliedAt === null ? rest : { ...rest, chatDeltaAt: appliedAt };
+          // The delta paints at once; the full read still repairs anything it does not cover.
           if (this.routing.readHistory && Array.isArray(wire.kinds) && wire.kinds.includes("chats"))
             void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
         }
@@ -786,6 +812,33 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         this.emit(type, cloudIncoming(entry.scope, wire));
       }),
     );
+  }
+
+  /** A worker change notification can carry the changed rows exactly as
+   * chats.list returns them. Patch the confirmed copy at once so the list does
+   * not wait for a re-read; reads still in flight keep their other rows and get
+   * these rows re-applied over their reply. Returns when it was applied, or null
+   * when there was nothing to apply. */
+  private applyChatDelta(entry: PeerEntry, chats: unknown, chatDeletions: unknown): number | null {
+    const rows = Array.isArray(chats) ? chats : [], deletions = Array.isArray(chatDeletions) ? chatDeletions : [];
+    if (!entry.hasChatSnapshot || (!rows.length && !deletions.length)) return null;
+    let delta: WireRecord;
+    try {
+      delta = record(cloudIncoming(entry.scope, { type: "WORKSPACE_RESPONSE", op: "chats.list",
+        result: { chats: rows, chatDeletions: deletions } } as WireRecord).result);
+    } catch { return null; }
+    const mapped: ChatDelta = { after: entry.snapshotRevision,
+      chats: Array.isArray(delta.chats) ? delta.chats.map(record) : [],
+      chatDeletions: Array.isArray(delta.chatDeletions) ? delta.chatDeletions : [] };
+    if (mapped.chats.some(row => typeof row.id !== "string")) return null;
+    const deltas = entry.chatDeltas ??= [];
+    deltas.push(mapped);
+    if (deltas.length > MAX_CHAT_DELTAS) for (const dropped of deltas.splice(0, deltas.length - MAX_CHAT_DELTAS))
+      entry.droppedChatDeltaAfter = Math.max(entry.droppedChatDeltaAfter ?? -1, dropped.after);
+    const appliedAt = performance.now();
+    entry.snapshot = overlayChatDeltas(entry.snapshot, [mapped]);
+    entry.snapshotReadAt = appliedAt;
+    return appliedAt;
   }
 
   private peer(target: CloudWorkspaceTarget, wake = false, reason?: "interaction", intentOwner?: WakeOwner, wakeIntent?: CloudWorkspaceWakeIntent): Promise<PeerEntry> {
@@ -980,8 +1033,17 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     // A read that started later than the one shown is at least as new. Apply
     // it even when a still newer read is in flight: under continuous changes a
     // newer read always exists, and waiting for the newest would never refresh.
+    if (revision <= (entry.droppedChatDeltaAfter ?? -1) && revision > (entry.appliedSnapshotRevision ?? 0)) {
+      // This reply may be older than a delta no longer kept to re-apply over it: read again instead.
+      void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
+      return entry.snapshot;
+    }
     if (revision > (entry.appliedSnapshotRevision ?? 0)) {
       entry.appliedSnapshotRevision = revision;
+      // Rows a notification delivered after this read started may be newer than the reply's.
+      const later = (entry.chatDeltas ?? []).filter(delta => delta.after >= revision);
+      entry.chatDeltas = later;
+      snapshot = overlayChatDeltas(snapshot, later);
       if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) entry.snapshot = snapshot;
       entry.hasChatSnapshot = true;
       entry.snapshotReadAt = readAt;

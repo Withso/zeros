@@ -46,6 +46,7 @@ describe("activated relay read admission", () => {
   let now: number, contextEnd: number, tokenEnd: number, allowed: boolean;
   let notify: () => void, frames: any[], replies: any[];
   let clients: { current: ReturnType<typeof vi.fn>; forward: ReturnType<typeof vi.fn> };
+  let ticket: string;
   const workspaceId = randomUUID(), contextId = randomUUID(), bootId = randomUUID();
   const workspace = { id: workspaceId, organizationId: workspaceId, creatorUserId: workspaceId, name: "fixture", repository: "o/r",
     branch: "main", baseBranch: "main", state: "running", boatSandboxId: "bx_fixture", computerBuildId: null, errorCode: null,
@@ -65,7 +66,7 @@ describe("activated relay read admission", () => {
     worker.on("headers", headers => headers.push("X-Zeros-Worker-Features: acting-user-v1"));
     worker.on("connection", socket => socket.on("message", raw => frames.push(JSON.parse(String(raw)))));
     await new Promise<void>(resolve => worker.once("listening", resolve));
-    const ticket = newCloudV2Token("connect").token;
+    ticket = newCloudV2Token("connect").token;
     const deps: CloudV2RelayDeps = {
       now: () => now,
       store: {
@@ -110,6 +111,49 @@ describe("activated relay read admission", () => {
     const socket = [...room.clients.values()][0]!.ws;
     return new Promise<void>(resolve => socket.once("message", () => resolve()));
   };
+
+  it("re-reads each attached device's authority at the same time, not one after another", async () => {
+    const second = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v2/cloud/workspaces/${workspaceId}/bridge`,
+      [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`]);
+    try {
+      await new Promise<void>((resolve, reject) => { second.once("open", resolve); second.once("error", reject); });
+      await expect.poll(() => frames.filter(frame => frame.t === "open").length).toBe(2);
+      await read("warm");
+      const pending: Array<() => void> = [];
+      const original = clients.current.getMockImplementation()!;
+      clients.current.mockClear();
+      clients.current.mockImplementation(() => new Promise(resolve => pending.push(() => resolve(original()))));
+      notify();
+      // Sequential checks would leave the second device's read unstarted until the first returned.
+      await expect.poll(() => pending.length).toBe(2);
+      for (const release of pending) release();
+      clients.current.mockImplementation(original);
+    } finally { second.terminate(); }
+  });
+
+  it("does not let a read that started before a device attached cover that device", async () => {
+    await read("warm");
+    const pending: Array<() => void> = [];
+    const original = clients.current.getMockImplementation()!;
+    clients.current.mockImplementation(() => new Promise(resolve => pending.push(() => resolve(original()))));
+    notify();
+    await expect.poll(() => pending.length).toBe(1);
+    const second = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v2/cloud/workspaces/${workspaceId}/bridge`,
+      [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`]);
+    try {
+      await new Promise<void>((resolve, reject) => { second.once("open", resolve); second.once("error", reject); });
+      const room = () => (relay as unknown as { rooms: Map<string, { clients: Map<string, unknown>; authorizedUntil?: number }> }).rooms.get(workspaceId)!;
+      // The second device's own admission check finishes first and attaches it while the older read is still out.
+      await expect.poll(() => pending.length).toBe(2);
+      clients.current.mockImplementation(original);
+      pending[1]!();
+      await expect.poll(() => room().clients.size).toBe(2);
+      pending[0]!();
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+      expect(room().authorizedUntil).toBeUndefined();
+    } finally { second.terminate(); }
+  });
 
   it("serves an admitted burst of history, file and Git reads without per-frame execution admission", async () => {
     for (const [id, op] of [["history", "messages.windowOlder"], ["file", "file.read"], ["git", "git.status"], ["blame", "git.blame"]]) await read(id!, op);
@@ -173,6 +217,32 @@ describe("activated relay read admission", () => {
     resume();
     await expect.poll(() => app.readyState).toBe(WebSocket.CLOSED);
     expect(forwarded("after-hint")).toBe(false);
+  });
+
+  it("delivers output held behind an authority read when another device attaches during it", async () => {
+    await read("warm");
+    const pending: Array<() => void> = [];
+    const original = clients.current.getMockImplementation()!;
+    clients.current.mockImplementation(() => new Promise(resolve => pending.push(() => resolve(original()))));
+    notify();
+    await expect.poll(() => pending.length).toBe(1);
+    const clientId = frames.find(frame => frame.t === "open").clientId;
+    const carrier = [...worker.clients][0]!;
+    carrier.send(JSON.stringify({ t: "frame", clientId, frame: { requestId: "output-during-attach" } }));
+    const second = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v2/cloud/workspaces/${workspaceId}/bridge`,
+      [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`]);
+    try {
+      await new Promise<void>((resolve, reject) => { second.once("open", resolve); second.once("error", reject); });
+      const room = () => (relay as unknown as { rooms: Map<string, { clients: Map<string, unknown> }> }).rooms.get(workspaceId)!;
+      await expect.poll(() => pending.length).toBe(2);
+      clients.current.mockImplementation(original);
+      pending[1]!();
+      await expect.poll(() => room().clients.size).toBe(2);
+      pending[0]!();
+      // A changed roster is not a failed verification: re-check it rather than drop the shared carrier.
+      await expect.poll(() => replies.some(reply => reply.requestId === "output-during-attach")).toBe(true);
+      expect(carrier.readyState).toBe(WebSocket.OPEN);
+    } finally { second.terminate(); }
   });
 
   it("parks worker output immediately behind a received removal notice", async () => {

@@ -138,6 +138,14 @@ describe("cloud runtime wire routing", () => {
       chatDeletions: [cloudScopedId(scope, "deleted")],
     });
   });
+  it("gives a deleted chat the same scoped identity as its row", () => {
+    const native = `${runSessionId(scope.root)}-chat`;
+    const mapped = cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op: "chats.list",
+      result: { chats: [{ id: native, folder: scope.root }], chatDeletions: [native], messageResets: [native] } });
+    const result = mapped.result as { chats: Array<{ id: string }>; chatDeletions: string[]; messageResets: string[] };
+    expect(result.chatDeletions).toEqual([result.chats[0]!.id]);
+    expect(result.messageResets).toEqual([cloudScopedId(scope, native)]);
+  });
   it("rejects mixed workspace requests before dispatch", () => {
     const other = {
       ...scope,

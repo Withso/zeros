@@ -280,9 +280,11 @@ export function cloudIncoming(
         result[key] = result[key].map((row) =>
           mapFields(scope, record(row), "in", true),
         );
-    for (const key of ["chatDeletions", "messageResets"])
-      if (Array.isArray(result[key]))
-        result[key] = result[key].map((id) => cloudScopedId(scope, String(id)));
+    // A deletion names the same chat as its row, so it takes the row's id mapping.
+    if (Array.isArray(result.chatDeletions))
+      result.chatDeletions = result.chatDeletions.map((id) => mapFields(scope, { id: String(id) }, "in", true).id);
+    if (Array.isArray(result.messageResets))
+      result.messageResets = result.messageResets.map((id) => cloudScopedId(scope, String(id)));
     if (message.type === "WORKSPACE_RESPONSE" && message.op === "messages.search" && Array.isArray(result.hits))
       result.hits = result.hits.map((value) => {
         const hit = record(value);
