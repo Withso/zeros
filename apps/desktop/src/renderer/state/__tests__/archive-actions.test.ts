@@ -652,7 +652,9 @@ describe("an archive the user undoes before it finishes", () => {
     vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise).mockResolvedValueOnce(result());
     vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
     const live = deferred<Workspace>();
-    vi.mocked(workspaceGet).mockReturnValueOnce(live.promise).mockResolvedValue({ ...target, lastActiveAt: 300 });
+    // Only the watch's own read succeeds: the renewed Archive must not hang
+    // on a further read after the watch has confirmed the restore.
+    vi.mocked(workspaceGet).mockReturnValueOnce(live.promise).mockRejectedValue(new Error("engine unavailable"));
     const archive = archiveWorkspaceWithFeedback(target, dispatch);
     undoArchiveInFlight(target);
     flight.resolve(result());

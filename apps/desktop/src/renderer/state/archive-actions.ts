@@ -782,26 +782,21 @@ async function restoreUndoneArchive(
     // navigate again; a restore that stops short leaves the archive standing,
     // published (child workspaces too) as if the Unarchive never happened.
     if (isWorkspaceOpStillRunning(err)) {
-      watchTimedOutWorkspaceRestore(archived, label, undefined, () => {
-        void workspaceGet(original.id).then(
-          (current) => {
-            if (current.archivedAt != null) {
-              archiveFlights.delete(original.id);
-              commitConfirmedArchive(original, current, flight.dispatch, flight.opts, false);
-            } else if (flight.desired === "archived" && current.present !== false) {
-              // Archived again while the watch ran: archive the restored row.
-              flight.phase = "archive";
-              void runArchive(current, flight.dispatch);
-            } else {
-              archiveFlights.delete(original.id);
-              clearWorkspaceArchiving(original.id);
-            }
-          },
-          () => {
-            archiveFlights.delete(original.id);
-            clearWorkspaceArchiving(original.id);
-          },
-        ).finally(() => notifyWorkspacesChanged(original.repoSlug));
+      watchTimedOutWorkspaceRestore(archived, label, undefined, (latest) => {
+        // The watch hands over the row it settled on, so a renewed Archive
+        // never depends on one more read succeeding.
+        if (latest && latest.archivedAt != null) {
+          archiveFlights.delete(original.id);
+          commitConfirmedArchive(original, latest, flight.dispatch, flight.opts, false);
+        } else if (latest && latest.present !== false && flight.desired === "archived") {
+          // Archived again while the watch ran: archive the restored row.
+          flight.phase = "archive";
+          void runArchive(latest, flight.dispatch);
+        } else {
+          archiveFlights.delete(original.id);
+          clearWorkspaceArchiving(original.id);
+        }
+        notifyWorkspacesChanged(original.repoSlug);
       });
       return;
     }
@@ -984,7 +979,9 @@ function watchTimedOutWorkspaceRestore(
   workspace: Workspace,
   label: string,
   opts: RestoreFeedbackOptions | undefined,
-  settle: () => void,
+  /** Receives the exact row the watch settled on: live, still archived or
+   *  missing, null once deleted, or undefined when no row was read. */
+  settle: (latest?: Workspace | null) => void,
 ): void {
   let settled = false;
   let timer: number | null = null;
@@ -992,13 +989,13 @@ function watchTimedOutWorkspaceRestore(
     if (settled) return;
     timer = window.setTimeout(() => void check(), 3_000);
   };
-  const finish = () => {
+  const finish = (latest?: Workspace | null) => {
     if (settled) return;
     settled = true;
     if (timer !== null) window.clearTimeout(timer);
-    settle();
+    settle(latest);
   };
-  const fail = (description: string) => {
+  const fail = (description: string, latest?: Workspace | null) => {
     trackGitOp({
       op: "workspace_restore",
       outcome: "error",
@@ -1006,7 +1003,7 @@ function watchTimedOutWorkspaceRestore(
     });
     toast.error(`Couldn't finish restoring "${label}"`, { description });
     notifyWorkspacesChanged(workspace.repoSlug);
-    finish();
+    finish(latest);
   };
   const readExact = async (): Promise<Workspace | null | undefined> => {
     try {
@@ -1037,7 +1034,7 @@ function watchTimedOutWorkspaceRestore(
         description: result.adaptations.join(" ") || undefined,
       });
     }
-    finish();
+    finish(current);
     return true;
   };
   const check = async () => {
@@ -1045,7 +1042,7 @@ function watchTimedOutWorkspaceRestore(
     const current = await readExact();
     if (current === null) {
       commitWorkspaceDeleted(workspace);
-      fail("The workspace was deleted while restore was finishing.");
+      fail("The workspace was deleted while restore was finishing.", null);
       return;
     }
     if (current === undefined) {
@@ -1067,7 +1064,7 @@ function watchTimedOutWorkspaceRestore(
     const latest = await readExact();
     if (latest === null) {
       commitWorkspaceDeleted(workspace);
-      fail("The workspace was deleted while restore was finishing.");
+      fail("The workspace was deleted while restore was finishing.", null);
       return;
     }
     if (latest === undefined) {
@@ -1079,6 +1076,7 @@ function watchTimedOutWorkspaceRestore(
       status.operation === "restore"
         ? "Restore stopped in a recoverable phase. Restart Zeros to finish recovery."
         : "The engine stopped before restoring the workspace. It remains archived; try again.",
+      latest,
     );
   };
   void check();
