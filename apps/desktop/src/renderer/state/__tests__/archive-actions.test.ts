@@ -9,7 +9,7 @@ import {
 } from "../archive-actions";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { manageCloudWorkspace } from "../cloud-workspace-catalog";
+import { cloudWorkspaceLifecycleTask, manageCloudWorkspace } from "../cloud-workspace-catalog";
 import { loadProjects } from "../projects-store";
 import { selectLiveVisible } from "../live-workspace-selectors";
 import {
@@ -624,6 +624,24 @@ describe("an archive the user undoes before it finishes", () => {
     expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Couldn't unarchive"), expect.anything());
   });
 
+  // A lost restore reply is followed through the engine's exact row, not
+  // reported as a failed Unarchive.
+  it("follows a timed-out restore after an undone archive until the row is live", async () => {
+    const flight = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(workspaceRestore).mockRejectedValueOnce(new Error("Request timeout: WORKSPACE_REQUEST"));
+    vi.mocked(workspaceGet).mockResolvedValue({ ...target, lastActiveAt: 300 });
+    const archive = archiveWorkspaceWithFeedback(target, dispatch);
+    undoArchiveInFlight(target);
+    flight.resolve(result());
+    await archive;
+    await vi.waitFor(() => expect(pending().archivingIds).toEqual({}));
+
+    expect(workspaceGet).toHaveBeenCalledWith(target.id);
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(peekWorkspacesFor(target.repoSlug)?.some((row) => row.id === "target" && row.archivedAt == null)).toBe(true);
+  });
+
   // Cloud: starting a workspace while it stops clears its archive mark and
   // leaves the machine stopped, so Unarchive never waits for the archive.
   it("unarchives a cloud workspace while its machine stops, without waking it or an error", async () => {
@@ -638,10 +656,17 @@ describe("an archive the user undoes before it finishes", () => {
     };
     setWorkspaceRowsForTesting(target.repoSlug, [left, target, right, cloud]);
     const flight = deferred<ArchiveResult>();
+    const accepted = deferred<never>();
     vi.mocked(workspaceArchive).mockReturnValueOnce(flight.promise);
+    vi.mocked(cloudWorkspaceLifecycleTask).mockReturnValueOnce(accepted.promise);
     vi.mocked(manageCloudWorkspace).mockResolvedValueOnce({} as never);
     const archive = archiveWorkspaceWithFeedback(cloud, dispatch);
     undoArchiveInFlight(cloud);
+    await settle();
+    // The start never overtakes the archive request it undoes.
+    expect(cloudWorkspaceLifecycleTask).toHaveBeenCalledWith(expect.objectContaining({ organizationId, workspaceId }), "archive");
+    expect(manageCloudWorkspace).not.toHaveBeenCalled();
+    accepted.resolve({} as never);
     await settle();
 
     expect(manageCloudWorkspace).toHaveBeenCalledWith(expect.objectContaining({ organizationId, workspaceId }), "wake");

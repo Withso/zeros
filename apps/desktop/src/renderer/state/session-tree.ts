@@ -31,19 +31,25 @@ const byCreated = (a: SessionNode, b: SessionNode) =>
 export function buildSessionTree(
   chats: readonly ChatThread[],
   folder: string,
-  { includeArchived = false }: { includeArchived?: boolean } = {},
+  { includeArchived = false, owns }: {
+    includeArchived?: boolean;
+    /** Folders beyond `folder` whose parent sessions also count: an archived
+     *  workspace's history lists sessions rooted in its subfolders. */
+    owns?: (folder: string) => boolean;
+  } = {},
 ): SessionTree {
+  const inScope = (candidate: string) => candidate === folder || owns?.(candidate) === true;
   const byId = new Map<string, SessionNode>();
   for (const chat of chats) if (isSession(chat, includeArchived)) byId.set(chat.id, { chat, children: [] });
   const roots: SessionNode[] = [];
   for (const node of byId.values()) {
     const parent = node.chat.parentChatId ? byId.get(node.chat.parentChatId) : undefined;
     if (parent && parent !== node) parent.children.push(node);
-    else if (node.chat.folder === folder) roots.push(node);
+    else if (inScope(node.chat.folder)) roots.push(node);
   }
   for (const node of byId.values()) {
     const parent = node.chat.parentChatId ? byId.get(node.chat.parentChatId) : undefined;
-    if (node.chat.folder === folder && parent && parent.chat.folder !== folder && !roots.includes(node)) roots.push(node);
+    if (inScope(node.chat.folder) && parent && !inScope(parent.chat.folder) && !roots.includes(node)) roots.push(node);
   }
   for (const node of byId.values()) node.children.sort(byCreated);
   roots.sort(byCreated);

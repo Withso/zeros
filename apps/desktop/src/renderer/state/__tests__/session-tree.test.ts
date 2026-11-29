@@ -31,6 +31,22 @@ describe("buildSessionTree", () => {
     expect(buildSessionTree(chats, "/ws/a", { includeArchived: true }).roots.map((n) => n.chat.id)).toEqual(["p1", "p2", "a7", "o8"]);
   });
 
+  // An archived workspace's history lists every session it owns, including
+  // closed ones rooted in a subfolder, but never a separately owned folder.
+  it("lists sessions rooted in the folders a read-only workspace owns", () => {
+    const history = [
+      chat("p1"),
+      chat("s2", { folder: "/ws/a/packages/api", archived: true }),
+      chat("c3", { folder: "/ws/a/packages/api", parentChatId: "s2", rootChatId: "s2" }),
+      chat("n4", { folder: "/ws/a/vendor/other" }),
+    ];
+    const owns = (folder: string) => folder.startsWith("/ws/a/packages/");
+    expect(buildSessionTree(history, "/ws/a", { includeArchived: true }).roots.map((n) => n.chat.id)).toEqual(["p1"]);
+    const tree = buildSessionTree(history, "/ws/a", { includeArchived: true, owns });
+    expect(tree.roots.map((n) => n.chat.id)).toEqual(["p1", "s2"]);
+    expect(tree.byId.get("s2")!.children.map((n) => n.chat.id)).toEqual(["c3"]);
+  });
+
   it("makes a child-workspace session a parent there", () => {
     const tree = buildSessionTree(chats, "/ws/b");
     expect(tree.roots.map((n) => n.chat.id)).toEqual(["x5"]);

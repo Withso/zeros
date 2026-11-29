@@ -79,8 +79,7 @@ import {
 } from "./store";
 import {
   findProjectForFolder,
-  folderIsOwnedByProject,
-  folderIsWithinRoot,
+  folderIsOwnedByWorkspace,
 } from "./workspace-resolution";
 import { getActiveOrganizationSnapshot, getActiveOrganizationIdSnapshot, getTeamStoreState } from "../features/team/team-store";
 import { filterRowsForOrganization, filterProjectsForOrganization, localWorkShowsEverywhere } from "../features/team/organization-capabilities";
@@ -103,20 +102,15 @@ import { forgetWorkspaceVisibility } from "../features/dashboard/workspace-visib
 
 type Dispatch = ReturnType<typeof useWorkspaceDispatch>;
 
-/** Does `folder` belong to this workspace's semantic path owner? Descendant
- * chat cwd values count, but a separately registered nested repository wins
- * over the outer worktree and must not be repointed or scrubbed with it. */
+/** folderIsOwnedByWorkspace with the saved project list: a separately
+ * registered nested repository must not be repointed or scrubbed with the
+ * outer worktree. */
 export function workspaceOwnsFolder(
   workspace: Workspace,
   folder: string,
   projects: Project[] = loadProjects(),
 ): boolean {
-  if (!folderIsWithinRoot(folder, workspace.path)) return false;
-  const project = findProjectForFolder(workspace.repoRoot, projects);
-  return (
-    !project ||
-    folderIsOwnedByProject(folder, project.id, projects, [workspace.path])
-  );
+  return folderIsOwnedByWorkspace(workspace, folder, projects);
 }
 
 /** Where should the view land after `leaving` goes away (archive / delete)?
@@ -493,6 +487,9 @@ function commitConfirmedArchive(
   archived: Workspace,
   dispatch: Dispatch,
   opts?: ArchiveFeedbackOptions,
+  /** False when the Archive click already moved the view: a workspace open
+   *  now was opened again as history, on purpose, and stays open. */
+  repoint = true,
 ): void {
   trackGitOp({ op: "workspace_archive", outcome: "ok" });
   // Child workspaces an agent created from this one archive with it, including
@@ -506,7 +503,7 @@ function commitConfirmedArchive(
     // Resolve the destination while the live cache still contains `original`;
     // commitWorkspaceArchived removes it synchronously. React batching prevents
     // that ordering from producing an intermediate visual frame.
-    repointViewIfActive(original, dispatch);
+    if (repoint) repointViewIfActive(original, dispatch);
     // Preserve the visible pre-detach activity order for the left-neighbor
     // decision; the whole renderer transition remains one React batch.
     detachWorkspaceRuntimeState(original, dispatch);
@@ -716,7 +713,7 @@ function settleArchived(original: Workspace, archived: Workspace): void {
     return;
   }
   archiveFlights.delete(original.id);
-  if (flight) commitConfirmedArchive(original, archived, flight.dispatch, flight.opts);
+  if (flight) commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, false);
   else commitConfirmedArchive(original, archived, useWorkspaceStore.getState().dispatch);
 }
 
@@ -779,10 +776,20 @@ async function restoreUndoneArchive(
       });
     }
   } catch (err) {
+    // A lost reply is not a failed restore: follow the engine's exact row,
+    // as restoreWorkspaceWithFeedback does, until it is live or settled.
+    if (isWorkspaceOpStillRunning(err)) {
+      watchTimedOutWorkspaceRestore(archived, label, flight.restoreOpts, () => {
+        archiveFlights.delete(original.id);
+        clearWorkspaceArchiving(original.id);
+        notifyWorkspacesChanged(original.repoSlug);
+      });
+      return;
+    }
     // The archive stands: publish it, as if the Unarchive never happened.
     archiveFlights.delete(original.id);
     trackGitOp({ op: "workspace_restore", outcome: "error", error: err });
-    commitConfirmedArchive(original, archived, flight.dispatch, flight.opts);
+    commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, false);
     toast.error(`Couldn't unarchive "${label}"`, {
       description: err instanceof Error ? err.message : String(err),
     });

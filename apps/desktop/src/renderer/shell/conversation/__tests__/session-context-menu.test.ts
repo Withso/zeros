@@ -10,6 +10,7 @@ import type { ChatThread } from "../../../state/store";
 const fixture = vi.hoisted(() => ({
   live: [] as Workspace[],
   archived: [] as Workspace[],
+  projects: [] as unknown[],
   localLink: true,
   cloudLink: true,
   cloudChat: true,
@@ -22,6 +23,7 @@ const copies = vi.hoisted(() => ({
 vi.mock("../../../state/use-projects", () => ({
   useLiveWorkspaces: () => ({ workspaces: fixture.live }),
   useArchivedWorkspaces: () => ({ workspaces: fixture.archived }),
+  useProjects: () => ({ projects: fixture.projects }),
 }));
 vi.mock("../../copy-chat-transcript", () => ({ copyChatTranscript: copies.transcript }));
 vi.mock("../../../state/local-link-actions", () => ({
@@ -54,7 +56,7 @@ let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
   vi.clearAllMocks();
-  Object.assign(fixture, { live: [], archived: [], localLink: true, cloudLink: true, cloudChat: true });
+  Object.assign(fixture, { live: [], archived: [], projects: [], localLink: true, cloudLink: true, cloudChat: true });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -90,6 +92,15 @@ describe("a session's right-click menu", () => {
     choose("Copy link");
     expect(copies.local).toHaveBeenCalledWith(fixture.live[0], "chat-1");
     expect(copies.cloud).not.toHaveBeenCalled();
+  });
+
+  // A registered plain folder has no managed workspace row; its session links
+  // through the folder's own workspace, as the open view resolves it.
+  it("copies a Local link for a session in a registered plain folder", () => {
+    fixture.projects = [{ id: "plain", name: "Notes", repoRoot: "/plain", repoSlug: "plain", originUrl: null, addedAt: 1, isGitRepository: false }];
+    openOn(chat("/plain/docs"));
+    choose("Copy link");
+    expect(copies.local).toHaveBeenCalledWith(expect.objectContaining({ repoRoot: "/plain" }), "chat-1");
   });
 
   it("copies a cloud session's web link", () => {

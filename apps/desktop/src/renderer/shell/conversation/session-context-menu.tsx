@@ -4,6 +4,7 @@
 // and cloud workspaces, live or archived; the transcript is read from saved
 // history, so a session never shown on this device still copies in full.
 import type { ReactElement } from "react";
+import type { Workspace } from "../../platform/git";
 import { ClipboardList, Copy, Link } from "lucide-react";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import type { TranscriptMode } from "../../features/agent/transcript-format";
@@ -20,8 +21,10 @@ import {
 } from "../../state/cloud-workspace-link-actions";
 import { copyLocalLink, useCanCopyLocalLink } from "../../state/local-link-actions";
 import type { ChatThread } from "../../state/store";
-import { useArchivedWorkspaces, useLiveWorkspaces } from "../../state/use-projects";
-import { findWorkspaceForFolder, folderIsWithinRoot } from "../../state/workspace-resolution";
+import { buildLocalMainWorkspace, canRestoreFolderWorkspace } from "../../state/local-main-workspace";
+import type { Project } from "../../state/projects-store";
+import { useArchivedWorkspaces, useLiveWorkspaces, useProjects } from "../../state/use-projects";
+import { findProjectForFolder, findWorkspaceForFolder, folderIsWithinRoot } from "../../state/workspace-resolution";
 import { copyChatTranscript } from "../copy-chat-transcript";
 
 export function SessionContextMenu({ chat, children }: { chat: ChatThread; children: ReactElement }) {
@@ -39,8 +42,11 @@ export function SessionContextMenu({ chat, children }: { chat: ChatThread; child
 function SessionCopyItems({ chat }: { chat: ChatThread }) {
   const { workspaces: live } = useLiveWorkspaces();
   const { workspaces: archived } = useArchivedWorkspaces();
-  // The session's own workspace: a child session can live in a child workspace.
-  const workspace = findWorkspaceForFolder(chat.folder, live) ?? findWorkspaceForFolder(chat.folder, archived) ?? null;
+  const { projects } = useProjects();
+  // The session's own workspace (a child session can live in a child
+  // workspace), else its registered plain folder, as useActiveWorkspace resolves it.
+  const workspace = findWorkspaceForFolder(chat.folder, live) ?? findWorkspaceForFolder(chat.folder, archived) ??
+    plainFolderWorkspace(chat.folder, projects);
   const canCopyLocalLink = useCanCopyLocalLink(workspace);
   const canCopyCloudLink = useCanCopyCloudChatLink(workspace);
   const cloud = !!workspace && isCloudWorkspace(workspace.path);
@@ -74,4 +80,11 @@ function SessionCopyItems({ chat }: { chat: ChatThread }) {
       )}
     </>
   );
+}
+
+function plainFolderWorkspace(folder: string, projects: Project[]): Workspace | null {
+  const project = findProjectForFolder(folder, projects);
+  if (!project || !canRestoreFolderWorkspace(project)) return null;
+  const workspace = buildLocalMainWorkspace(project);
+  return findWorkspaceForFolder(folder, [workspace]) ?? null;
 }

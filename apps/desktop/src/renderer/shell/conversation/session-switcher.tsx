@@ -29,9 +29,9 @@ import type { ChatThread } from "../../state/store";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../state/store";
 import { buildSessionTree, sessionDescendantIds, sessionLineage, type SessionNode, type SessionTree } from "../../state/session-tree";
 import { useActiveChatId, useChats } from "../../state/workspace-store";
-import { useArchivedWorkspaces, useLiveWorkspaces } from "../../state/use-projects";
+import { useArchivedWorkspaces, useLiveWorkspaces, useProjects } from "../../state/use-projects";
 import type { Workspace } from "../../platform/git";
-import { findWorkspaceForFolder } from "../../state/workspace-resolution";
+import { findWorkspaceForFolder, folderIsOwnedByWorkspace } from "../../state/workspace-resolution";
 import { workspaceLabel } from "../workspace-tabs";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useNativeRuntime } from "../../platform/runtime";
@@ -72,10 +72,16 @@ export function workspaceBadgeLabel(
 }
 
 /** Names the workspace a child session lives in, as the sidebar does. Archived
- *  child workspaces leave the sidebar but their sessions stay listed. */
-export function WorkspaceBadge({ folder }: { folder: string }) {
+ *  child workspaces leave the sidebar but their sessions stay listed. A session
+ *  in a subfolder of the menu's own workspace needs no badge. */
+export function WorkspaceBadge({ folder, home }: { folder: string; home?: string }) {
   const { workspaces } = useLiveWorkspaces();
   const { workspaces: archived } = useArchivedWorkspaces();
+  if (home !== undefined) {
+    const owner = (path: string) => findWorkspaceForFolder(path, workspaces) ?? findWorkspaceForFolder(path, archived);
+    const own = owner(folder);
+    if (own && own === owner(home)) return null;
+  }
   return (
     <span className="text-fg3 border-border1 shrink-0 rounded-sm border px-1 text-3xxs leading-4" data-session-workspace="">
       {workspaceBadgeLabel(folder, workspaces, archived)}
@@ -129,7 +135,7 @@ function SessionRow({ node, depth, folder, activeId, expanded, onToggle, onSelec
         ) : null}
         <AgentIcon agentId={node.chat.agentId ?? ""} iconUrl={null} size={14} />
         <span className="min-w-0 flex-1 truncate">{sessionName(node.chat)}</span>
-        {node.chat.folder !== folder && <WorkspaceBadge folder={node.chat.folder} />}
+        {node.chat.folder !== folder && <WorkspaceBadge folder={node.chat.folder} home={folder} />}
         <SessionStatus ids={ids} />
       </DropdownMenuItem>
     </SessionContextMenu>
@@ -329,7 +335,7 @@ function Crumb({ chat, leading, identity, rename, children }: {
 
 /** The header's Parent › Child › Grandchild path. The parent opens every
  * parent session; a child opens only its own line and descendants. */
-export function SessionSwitcher({ folder, placement, showPlacement = true, fallback, readOnly = false }: {
+export function SessionSwitcher({ folder, placement, showPlacement = true, fallback, readOnly = false, owner = null }: {
   folder: string;
   placement: WorkspacePlacement;
   /** Cloud shows its placement on the workspace details beside it. */
@@ -337,7 +343,10 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
   /** Shown while the folder has no session yet. */
   fallback: React.ReactNode;
   readOnly?: boolean;
+  /** A read-only workspace's history lists the sessions of every folder it owns. */
+  owner?: Workspace | null;
 }) {
+  const { projects } = useProjects();
   const chats = useChats();
   const focusedId = useActiveChatId();
   // A focused side chat is a Workbench tab, not a session: the crumbs keep
@@ -345,7 +354,11 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
   const activeId = sessionViewChatId(chats, focusedId, folder);
   const dispatch = useWorkspaceDispatch();
   const sessions = useOptionalAgentSessions();
-  const tree = useMemo(() => buildSessionTree(chats, folder, { includeArchived: true }), [chats, folder]);
+  const historyOwner = readOnly ? owner : null;
+  const tree = useMemo(() => buildSessionTree(chats, folder, {
+    includeArchived: true,
+    owns: historyOwner ? (candidate) => folderIsOwnedByWorkspace(historyOwner, candidate, projects) : undefined,
+  }), [chats, folder, historyOwner, projects]);
   const lineage = useMemo(() => {
     const path = activeId ? sessionLineage(tree, activeId) : [];
     return path.length ? path : tree.roots[0] ? [tree.roots[0].chat] : [];

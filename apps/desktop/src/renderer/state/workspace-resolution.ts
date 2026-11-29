@@ -364,3 +364,19 @@ export function folderIsOwnedByProject(
   if (owner) return owner.id === projectId;
   return fallbackRoots.some((root) => folderIsWithinRoot(folder, root));
 }
+
+/** Does `folder` belong to this workspace's semantic path owner? Descendant
+ * chat cwd values count, but a separately registered nested repository wins
+ * over the outer worktree. */
+export function folderIsOwnedByWorkspace(
+  workspace: { path: string; repoRoot: string },
+  folder: string,
+  projects: Project[],
+): boolean {
+  if (!folderIsWithinRoot(folder, workspace.path)) return false;
+  const project = findProjectForFolder(workspace.repoRoot, projects);
+  return (
+    !project ||
+    folderIsOwnedByProject(folder, project.id, projects, [workspace.path])
+  );
+}
