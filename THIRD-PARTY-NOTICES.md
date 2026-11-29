@@ -179,6 +179,13 @@ NOTICE also records code derived from Ratatui under MIT.
   Phosphor Icons, under MIT. The license is preserved at
   [`third_party/phosphor-icons/LICENSE`](third_party/phosphor-icons/LICENSE).
 
+### Lucide icon paths
+
+- **Marketing path:** `apps/marketing/src/home/markup.ts` inlines SVG path
+  data from [Lucide](https://lucide.dev) icons for the homepage product
+  previews. Lucide is ISC licensed (with portions MIT, from Feather); the
+  `lucide-react` license text is reproduced in the generated bundle.
+
 ### Agent integration marks
 
 - **Desktop path:** `apps/desktop/src/assets/agents/*.svg`

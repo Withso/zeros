@@ -188,7 +188,7 @@ export const HOME_HTML = `<svg width="0" height="0" style="position:absolute" ar
 
           <div class="tx pv" data-pv="done">
             <div class="msg-u">Add dark mode tokens and switch the settings page over to them.</div>
-            <div class="tool worked"><svg class="i"><use href="#i-chev-r"/></svg>Worked for 6m 40s<span class="icons"><svg class="i"><use href="#i-file"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-term"/></svg><svg class="i"><use href="#i-globe"/></svg></span></div>
+            <div class="tool worked"><svg class="i"><use href="#i-chev-r"/></svg>Worked for 6m 40s<span class="icons"><svg class="i"><use href="#i-file"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-term"/></svg></span></div>
             <p class="say">Dark mode tokens are in, and the settings page uses them in both themes. All checks pass and the pull request is open.</p>
             <div class="notif"><svg class="i"><use href="#i-bell"/></svg>Notified you: <b>Ready for review</b></div>
             <div class="turn">6m 40s<span class="ib"><svg class="i"><use href="#i-copy"/></svg></span><span class="ib"><svg class="i"><use href="#i-dots"/></svg></span></div>
@@ -217,7 +217,7 @@ export const HOME_HTML = `<svg width="0" height="0" style="position:absolute" ar
             <div class="agc">
               <div class="agc-h">Working <small>2</small><svg class="i"><use href="#i-chev"/></svg></div>
               <button class="agr" type="button" data-pick="work" data-title="Checkout redesign" data-logo="a-claude" data-model="Opus 5.5" data-effort="Medium"><span class="agr-lead"><span class="ld"><i></i><i></i><i></i><i></i></span></span><span class="agr-b"><b>Checkout redesign</b><span class="shimmer" style="align-self:flex-start">Working</span></span><span class="open"></span></button>
-              <div class="agr"><span class="agr-lead"><span class="ld"><i></i><i></i><i></i><i></i></span></span><span class="agr-b"><b>Onboarding screens</b><span><svg class="i"><use href="#i-cloud"/></svg><span class="shimmer">Working</span></span></span><span class="open"></span></div>
+              <div class="agr"><span class="agr-lead"><span class="ld"><i></i><i></i><i></i><i></i></span></span><span class="agr-b"><b>Onboarding screens</b><span><svg class="i"><use href="#i-laptop"/></svg><span class="shimmer">Working</span></span></span><span class="open"></span></div>
             </div>
             <div class="agc">
               <div class="agc-h">Idle <small>2</small><svg class="i"><use href="#i-chev"/></svg></div>
@@ -354,30 +354,30 @@ export const HOME_HTML = `<svg width="0" height="0" style="position:absolute" ar
           <div class="sb-list">
             <div class="sb-sec">My workspaces <small>4</small><span class="grow"></span><svg class="i"><use href="#i-filter"/></svg><svg class="i" style="margin-left:8px"><use href="#i-chev"/></svg></div>
             <div class="sb-grp"><span class="av">A</span>acme-web <small>3</small><span class="grow"></span><svg class="i"><use href="#i-chev"/></svg></div>
-            <div class="ws on" data-cw="4:done"><span class="ws-lead"></span><span class="ws-b"><span class="ws-n">onboarding-screens</span><span class="ws-m"><svg class="i"><use href="#i-cloud"/></svg><span class="st"></span></span></span></div>
+            <div class="ws on" data-cw="4:done"><span class="ws-lead"></span><span class="ws-b"><span class="ws-n">migrate-billing-webhooks</span><span class="ws-m"><svg class="i"><use href="#i-cloud"/></svg><span class="st"></span></span></span></div>
             <div class="ws" data-cw="2:done"><span class="ws-lead"></span><span class="ws-b"><span class="ws-n">dark-mode-tokens</span><span class="ws-m"><svg class="i"><use href="#i-cloud"/></svg><span class="st"></span><span class="prm t-open" data-show="2-99"><svg class="i"><use href="#i-pr"/></svg></span></span></span></div>
-            <div class="ws" data-cw="3:attn"><span class="ws-lead"></span><span class="ws-b"><span class="ws-n">migrate-billing-webhooks</span><span class="ws-m"><svg class="i"><use href="#i-cloud"/></svg><span class="st"></span></span></span></div>
+            <div class="ws" data-cw="3:attn"><span class="ws-lead"></span><span class="ws-b"><span class="ws-n">retry-failed-exports</span><span class="ws-m"><svg class="i"><use href="#i-cloud"/></svg><span class="st"></span></span></span></div>
             <div class="sb-grp"><span class="av">A</span>acme-api <small>1</small><span class="grow"></span><svg class="i"><use href="#i-chev"/></svg></div>
             <div class="ws" data-cw="5:done"><span class="ws-lead"></span><span class="ws-b"><span class="ws-n">rate-limit-middleware</span><span class="ws-m"><svg class="i"><use href="#i-cloud"/></svg><span class="st"></span><span class="prm t-open" data-show="5-99"><svg class="i"><use href="#i-pr"/></svg></span></span></span></div>
           </div>
           <div class="sb-foot"><span class="who">M</span>Maya Chen<span class="grow"></span><span class="ib"><svg class="i"><use href="#i-gear"/></svg></span></div>
         </aside>
         <section class="ch">
-          <div class="ch-h"><svg class="i"><use href="#i-cloud"/></svg><span class="ch-t">Onboarding screens</span><span class="grow"></span><span class="ib"><svg class="i"><use href="#i-dots"/></svg></span><span class="ib"><svg class="i"><use href="#i-activity"/></svg></span></div>
+          <div class="ch-h"><svg class="i"><use href="#i-cloud"/></svg><span class="ch-t">Migrate billing webhooks</span><span class="grow"></span><span class="ib"><svg class="i"><use href="#i-dots"/></svg></span><span class="ib"><svg class="i"><use href="#i-activity"/></svg></span></div>
           <div class="tx" style="padding-right:348px">
-            <div class="msg-u" style="max-width:100%">Design the three onboarding screens, then build them. Open a pull request when the tests pass.</div>
-            <div class="tool worked" data-at="4"><svg class="i"><use href="#i-chev-r"/></svg>Worked for 4h 18m<span class="icons"><svg class="i"><use href="#i-frame"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-term"/></svg><svg class="i"><use href="#i-globe"/></svg><svg class="i"><use href="#i-pr"/></svg></span></div>
-            <div class="tool" data-at="0" data-show="0-3"><svg class="i"><use href="#i-frame"/></svg>Design<span class="tchip">onboarding/welcome.html</span></div>
-            <div class="tool" data-at="1" data-show="0-3"><svg class="i"><use href="#i-edit"/></svg>Edit<span class="tchip">OnboardingFlow.tsx</span><small class="num"><span class="add">+212</span> <span class="del">−9</span></small></div>
-            <div class="tool" data-at="2" data-show="0-3"><svg class="i"><use href="#i-term"/></svg>Bash<span class="tchip">pnpm test onboarding</span></div>
-            <div class="tool" data-at="3" data-show="0-3"><svg class="i"><use href="#i-globe"/></svg>Browser<span class="tchip">localhost:3000/welcome</span></div>
+            <div class="msg-u" style="max-width:100%">Move the billing webhooks onto the job queue with retries. Open a pull request when the tests pass.</div>
+            <div class="tool worked" data-at="4"><svg class="i"><use href="#i-chev-r"/></svg>Worked for 4h 18m<span class="icons"><svg class="i"><use href="#i-file"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-term"/></svg><svg class="i"><use href="#i-pr"/></svg></span></div>
+            <div class="tool" data-at="0" data-show="0-3"><svg class="i"><use href="#i-file"/></svg>Read<span class="tchip">webhooks/billing.ts</span></div>
+            <div class="tool" data-at="1" data-show="0-3"><svg class="i"><use href="#i-edit"/></svg>Edit<span class="tchip">billing.ts</span><small class="num"><span class="add">+212</span> <span class="del">−9</span></small></div>
+            <div class="tool" data-at="2" data-show="0-3"><svg class="i"><use href="#i-term"/></svg>Bash<span class="tchip">pnpm test webhooks</span></div>
+            <div class="tool" data-at="3" data-show="0-3"><svg class="i"><use href="#i-term"/></svg>Bash<span class="tchip">git push -u origin migrate-billing-webhooks</span></div>
             <div class="live" data-show="0-3"><span class="ld"><i></i><i></i><i></i><i></i></span><span class="num" id="cloudElapsed">12m 04s</span></div>
-            <p class="say" data-at="4">The three onboarding screens are designed and built. Tests pass, and pull request #231 is open.</p>
+            <p class="say" data-at="4">The billing webhooks now run on the job queue and retry on failure. Tests pass, and pull request #231 is open.</p>
             <div class="notif" data-at="4"><svg class="i"><use href="#i-bell"/></svg>Notified you: <b>Ready for review</b></div>
             <div class="turn" data-at="4">4h 18m<span class="ib"><svg class="i"><use href="#i-copy"/></svg></span><span class="ib"><svg class="i"><use href="#i-dots"/></svg></span></div>
           </div>
           <div class="pop" style="top:56px;right:16px">
-            <div class="pop-t">Onboarding screens</div>
+            <div class="pop-t">Migrate billing webhooks</div>
             <div class="pop-r"><svg class="i"><use href="#i-cloud"/></svg>Environment<b>Zeros Cloud</b></div>
             <div class="pop-r"><svg class="i"><use href="#i-folder"/></svg>Repository<b>acme/web</b></div>
             <div class="pop-r"><svg class="i"><use href="#i-pulse"/></svg>Status<b id="cwStatus">Running</b></div>
@@ -397,7 +397,7 @@ export const HOME_HTML = `<svg width="0" height="0" style="position:absolute" ar
     </div>
     <div class="points rv">
       <div><h3>A machine for every workspace</h3><p>Each cloud workspace runs on its own machine, so long tasks keep going after you close the lid.</p></div>
-      <div><h3>The same Zeros</h3><p>Cloud workspaces use the same agents, canvas and review. Choose Local or Cloud when you create one.</p></div>
+      <div><h3>The same Zeros</h3><p>Cloud workspaces use the same agents, chat, files, Git and terminals. Choose Local or Cloud when you create one.</p></div>
       <div><h3>Wake up to finished work</h3><p>Agents tell you when a task is ready for review or needs an answer, so the morning starts with pull requests.</p></div>
     </div>
   </div>

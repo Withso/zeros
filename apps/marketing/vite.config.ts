@@ -86,7 +86,8 @@ function marketingPreviewBust(): Plugin {
  *  prerendered homepage and its structured data; `spa.html` keeps the empty
  *  shell for the other client routes (see public/_redirects and the web
  *  middleware), so they never serve the homepage's copy. Without JavaScript
- *  the scroll reveals stay visible. */
+ *  the scroll reveals stay visible and the desktop-sized previews are clipped
+ *  to their column instead of widening the page. */
 function prerenderHome(): Plugin {
   let outDir = "dist";
   return {
@@ -102,7 +103,7 @@ function prerenderHome(): Plugin {
       writeFileSync(path.join(outDir, "spa.html"), shell);
       const head = [
         ...HOME_JSON_LD.map((json) => `<script type="application/ld+json" data-home-ld>${json}</script>`),
-        "<noscript><style>.zh .rv{opacity:1;transform:none}</style></noscript>",
+        "<noscript><style>.zh .rv{opacity:1;transform:none}.zh .fit{overflow:hidden}</style></noscript>",
       ].join("\n    ");
       writeFileSync(
         file,

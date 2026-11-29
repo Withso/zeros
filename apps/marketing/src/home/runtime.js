@@ -21,6 +21,7 @@ export function startHome(host) {
   var observer = function (cb, opts) { var o = new window.IntersectionObserver(cb, opts); observers.push(o); return o; };
   var listen = function (target, type, fn, opts) { target.addEventListener(type, fn, opts); unlisten.push(function () { target.removeEventListener(type, fn, opts); }); };
   var $ = function (id) { return host.querySelector('#' + id); };
+  var dsPlace = null;
 
   var root = document.documentElement, nav = $('nav');
   var reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -38,7 +39,7 @@ export function startHome(host) {
       box.style.height = el.offsetHeight * s + 'px';
       box.classList.toggle('crop', native * s > w + 1);
     });
-    if (window._dsPlace) window._dsPlace();
+    if (dsPlace) dsPlace();
   }
   fit();
   listen(window, 'resize', fit);
@@ -138,13 +139,15 @@ export function startHome(host) {
     var GEN = { 'acme-web': [[' ', 5, 'export function CheckoutPage() {'], ['+', 6, '  const { status } = useOrder()'], ['+', 7, "  if (status === 'loading') return <Spinner />"], [' ', 8, '  const order = useOrder()']], 'acme-api': [[' ', 4, 'export const routes = Router()'], ['+', 5, "routes.get('/v1/health', (req, res) => res.send('ok'))"], [' ', 6, "routes.get('/v1/orders', listOrders)"]] };
 
     function mk(o) {
-      var api = o.repo === 'acme-api';
-      var ws = Object.assign({ state: '', attn: 'Needs input', age: 'now', tab: api ? 'files' : 'design', nodesign: api, frames: [], items: {}, sel: null, layer: null, tool: 'move', paths: (api ? API : WEB).slice(), changed: {}, diff: null, term: [], pr: null, ctx: 10, model: 0, plan: false, atts: [], queue: [], draft: '', t: T + (++seq) }, o);
+      var api = o.repo === 'acme-api', cloud = o.place === 'cloud';
+      var ws = Object.assign({ state: '', attn: 'Needs input', age: 'now', tab: api || cloud ? 'files' : 'design', nodesign: api || cloud, src: {}, pin: true, frames: [], items: {}, sel: null, layer: null, tool: 'move', paths: (api ? API : WEB).slice(), changed: {}, diff: null, term: [], pr: null, ctx: 10, model: 0, plan: false, atts: [], queue: [], draft: '', t: T + (++seq) }, o);
       ws.file = ws.file || (api ? 'src/routes.ts' : 'src/pages/CheckoutPage.tsx');
-      if (!api && o.canvas !== false) { put(ws, 'checkout'); put(ws, 'button'); ws.sel = ws.fresh = null; }
+      if (!api && !cloud && o.canvas !== false) { put(ws, 'checkout'); put(ws, 'button'); ws.sel = ws.fresh = null; }
       ws.mods = {}; ws.sim = { ios: 0, android: 0 }; ws.web = { url: api ? 'localhost:8787/v1/orders' : 'localhost:3000/checkout', card: '', exp: '', cvc: '', paid: false, hits: 0, load: -1e9 };
-      ws.flow = api ? [] : [ck(true, 8.6), '<div class="paid">' + ob(3, 'Payment complete', 'Order #1042 is confirmed.', 'Done') + '</div>'];
+      ws.flow = api || cloud ? [] : [ck(true, 8.6), '<div class="paid">' + ob(3, 'Payment complete', 'Order #1042 is confirmed.', 'Done') + '</div>'];
       ws.tx = document.createElement('div'); ws.tx.className = 'tx gone'; chats.appendChild(ws.tx);
+      // Follow new messages only while the reader is at the bottom.
+      ws.tx.addEventListener('scroll', function () { ws.pin = ws.tx.scrollHeight - ws.tx.scrollTop - ws.tx.clientHeight < 48; });
       W[ws.id] = ws; return ws;
     }
     function edit(ws, path, a, d, rows, isNew) {
@@ -157,7 +160,7 @@ export function startHome(host) {
     function tests(ws, cmd, n) { return ['<span class="p">❯</span> ' + cmd, '', ' <span class="ok">✓</span> tests/' + (ws.repo === 'acme-api' ? 'routes' : 'checkout') + '.test.ts <span class="p">(' + n + ' tests) ' + (90 + n * 7) + 'ms</span>', '', ' Test Files  <span class="ok">1 passed</span> (1)', '      Tests  <span class="ok">' + n + ' passed</span> (' + n + ')', '']; }
 
     /* Transcript */
-    function scroll(ws) { ws.tx.scrollTop = ws.tx.scrollHeight; }
+    function scroll(ws, force) { if (force) ws.pin = true; if (ws.pin) ws.tx.scrollTop = ws.tx.scrollHeight; }
     function add(ws, h, before) { var t = document.createElement('div'); t.innerHTML = h; var el = t.firstElementChild; el.classList.add('enter'); if (before && before.parentNode === ws.tx) ws.tx.insertBefore(el, before); else ws.tx.appendChild(el); scroll(ws); return el; }
     function user(ws, text, atts, queued) { return add(ws, '<div class="msg-u' + (queued ? ' queued' : '') + '">' + (atts && atts.length ? atts.map(function (a) { return '<span class="attach">' + I(a[0]) + esc(a[1]) + '</span> '; }).join('') + '<br />' : '') + esc(text) + '</div>'); }
     function tool(t) { return '<div class="tool">' + LD + I(t[0]) + t[1] + '<span class="tchip">' + t[2] + '</span>' + (t[3] ? '<small class="num">' + t[3] + '</small>' : '') + '</div>'; }
@@ -174,20 +177,23 @@ export function startHome(host) {
       var turn = [], spent = 0, span = steps.reduce(function (a, s) { return a + (s.ms || 0); }, 0) || 1, last = null;
       ws.stop = false; setState(ws, 'work');
       var tail = add(ws, '<div class="live">' + LD + '<span class="num">0s</span></div>');
+      var end = function (s) {
+        tail.remove(); if (last) last.classList.remove('run');
+        if (turn.length) worked(ws, fmt(ws.stop ? secs * spent / span : secs), turn, turn[0]);
+        var f = !ws.stop && (typeof s.done === 'function' ? s.done(ws) : s.done);
+        add(ws, '<div class="turn">' + (ws.stop ? 'Stopped' : fmt(secs)) + '<span class="ib">' + I('copy') + '</span><span class="ib">' + I('dots') + '</span></div>');
+        if (f && f.length) files(ws, f);
+        setState(ws, ws.stop ? '' : 'done');
+      };
       for (var k = 0; k < steps.length; k++) {
         var s = steps[k];
         if (last) { last.classList.remove('run'); last = null; }
+        // A stopped turn dispatches nothing more: no tool row, no edit.
+        if (ws.stop) return end(s);
         if (s.t) { last = add(ws, tool(s.t), tail); last.classList.add('run'); turn.push(last); }
         if (s.fx) s.fx(ws);
         if (s.say) await say(ws, typeof s.say === 'function' ? s.say(ws) : s.say, tail);
-        if (s.done || ws.stop) {
-          tail.remove(); if (last) last.classList.remove('run');
-          if (turn.length) worked(ws, fmt(ws.stop ? secs * spent / span : secs), turn, turn[0]);
-          var f = !ws.stop && (typeof s.done === 'function' ? s.done(ws) : s.done);
-          add(ws, '<div class="turn">' + (ws.stop ? 'Stopped' : fmt(secs)) + '<span class="ib">' + I('copy') + '</span><span class="ib">' + I('dots') + '</span></div>');
-          if (f && f.length) files(ws, f);
-          setState(ws, ws.stop ? '' : 'done'); return;
-        }
+        if (s.done || ws.stop) return end(s);
         await wait(s.ms || 0);
         spent += s.ms || 0; tail.lastChild.textContent = fmt(secs * spent / span);
       }
@@ -204,13 +210,13 @@ export function startHome(host) {
         { t: ['term', 'Bash', 'pnpm test'], ms: 6000, fx: function () { stream(ws, tests(ws, 'pnpm test', 12 + text.length % 9)); } },
         { say: 'Done. I made that change in ' + f + ' and the tests pass.' },
         { done: [[f, '+' + a, '−' + d]] }] };
-      if (ws.repo !== 'acme-api' && text.length % 2 === 0) r.steps.splice(4, 0, { t: ['globe', 'Browser', ws.web.url], ms: 9800, fx: drive });
+      if (!ws.nodesign && text.length % 2 === 0) r.steps.splice(4, 0, { t: ['globe', 'Browser', ws.web.url], ms: 9800, fx: drive });
       return r;
     }
     function design(ws, text) {
       var title = cap(text.replace(/^(please\s+)?(design|draw|make|create|add|mock up|build)\s+(an?\s+|the\s+)?/i, '').replace(/[.!?]+$/, '')).slice(0, 28) || 'New frame', file = slug(title) + '.html';
       return { secs: 48, steps: [
-        { t: ['frame', 'Design', file], ms: 6000, fx: function () { var at = slot(ws, 150, 170); put(ws, 'g' + (++seq), { n: title, k: 390 / 150, x: at[0], y: at[1], w: 150, h: 170, html: gf(title) }); edit(ws, 'design/' + file, 30 + title.length, 0, html(title, 'A first pass at the layout.').split('\n').map(function (l, i) { return ['+', i + 1, l]; }), true); CODE[file] = html(title, 'A first pass at the layout.'); setTab(ws, 'design'); } },
+        { t: ['frame', 'Design', file], ms: 6000, fx: function () { var at = slot(ws, 150, 170); put(ws, 'g' + (++seq), { n: title, k: 390 / 150, x: at[0], y: at[1], w: 150, h: 170, html: gf(title) }); edit(ws, 'design/' + file, 30 + title.length, 0, html(title, 'A first pass at the layout.').split('\n').map(function (l, i) { return ['+', i + 1, l]; }), true); ws.src['design/' + file] = html(title, 'A first pass at the layout.'); setTab(ws, 'design'); } },
         { t: ['globe', 'Browser', 'Capture frame'], ms: 4200 },
         { say: 'The “' + title + '” frame is on the canvas. Select it to adjust it, or attach it to a task to have it built.' },
         { done: [[file, '+' + (30 + title.length), '−0']] }] };
@@ -224,6 +230,7 @@ export function startHome(host) {
     }
     function intent(ws, text) {
       var one = function (s) { return { secs: 3, steps: [{ say: s }, { done: [] }] }; };
+      if (ws.place === 'cloud' && /\b(design|draw|mock|sketch|wireframe|frame|canvas|simulator|iphone|android|ios|device|phone|browser|preview|click|localhost)\b/i.test(text)) return one('Cloud workspaces run chat, files, Git and terminals. Design, the browser and simulators need a Local workspace.');
       if (/^\s*(hi|hello|hey|yo)\b/i.test(text)) return one('Hi. Tell me what to build, design or fix in this workspace.');
       if (/\bmerge\b/i.test(text)) return ws.pr && ws.pr.state === 'ready' ? { merge: true } : one(ws.pr ? 'Pull request #' + ws.pr.num + ' is not ready to merge yet.' : 'There is no pull request to merge yet. Ask me to open one.');
       if (/\b(pr|pull request)\b/i.test(text)) return ws.pr ? one('Pull request #' + ws.pr.num + ' is already open.') : prSteps(ws);
@@ -334,13 +341,14 @@ export function startHome(host) {
 
     /* Workbench */
     var TABS = [['files', 'Files'], ['design', 'Design'], ['changes', 'Changes'], ['browser', 'Browser'], ['sim', 'Simulator'], ['agents', 'Agents'], ['terminal', 'Terminal']];
+    function tabsFor(ws) { return ws.place === 'cloud' ? TABS.filter(function (t) { return t[0] !== 'design' && t[0] !== 'browser' && t[0] !== 'sim'; }) : TABS; }
     function renderTabs() {
       var ws = S.cur;
-      tabsEl.innerHTML = TABS.map(function (t) { return '<button type="button" role="tab" class="wt' + (ws.tab === t[0] ? ' on' : '') + '" data-a="tab" data-v="' + t[0] + '">' + t[1] + (t[0] === 'changes' && ws.diff ? ' <small>' + ws.diff.length + '</small>' : '') + '</button>'; }).join('') + '<span class="grow"></span><button type="button" class="ib" data-a="wb" aria-label="Hide panel">' + I('panel-r') + '</button>';
+      tabsEl.innerHTML = tabsFor(ws).map(function (t) { return '<button type="button" role="tab" class="wt' + (ws.tab === t[0] ? ' on' : '') + '" data-a="tab" data-v="' + t[0] + '">' + t[1] + (t[0] === 'changes' && ws.diff ? ' <small>' + ws.diff.length + '</small>' : '') + '</button>'; }).join('') + '<span class="grow"></span><button type="button" class="ib" data-a="wb" aria-label="Hide panel">' + I('panel-r') + '</button>';
     }
     function setTab(ws, name) { var ch = ws.tab !== name; ws.tab = name; if (ws === S.cur && S.view === 'ws') { renderTabs(); renderPane(ch); } }
     function paint(ws, name) { if (ws === S.cur && S.view === 'ws' && ws.tab === name) renderPane(false); }
-    function code(name, ws, path) { var c = CODE[name] || ''; if (typeof c !== 'string') c = c[ws.changed[path] ? 1 : 0]; if (ws.choice) c = c.replace('mockIdentityProvider', 'localProvider'); return c.split('\n').map(function (l, i) { return '<div><u>' + (i + 1) + '</u><span>' + hl(l) + '</span></div>'; }).join(''); }
+    function code(name, ws, path) { var c = ws.src[path] != null ? ws.src[path] : CODE[name] || ''; if (typeof c !== 'string') c = c[ws.changed[path] ? 1 : 0]; if (ws.choice) c = c.replace('mockIdentityProvider', 'localProvider'); return c.split('\n').map(function (l, i) { return '<div><u>' + (i + 1) + '</u><span>' + hl(l) + '</span></div>'; }).join(''); }
     function tree(ws) {
       var paths = ws.paths.slice().sort(function (a, b) { var ka = (a.indexOf('/') < 0 ? '1' : '0') + a, kb = (b.indexOf('/') < 0 ? '1' : '0') + b; return ka < kb ? -1 : 1; }), seen = {}, h = '';
       paths.forEach(function (p) {
@@ -440,9 +448,9 @@ export function startHome(host) {
       var t = selTarget(ws), dz = t && t.cv.querySelector('.dz'); if (!dz) return;
       var s = win._s || 1, c = t.cv.getBoundingClientRect(), k = t.f.k || 1, m = ws.mods[t.key] || {}, px = function (v) { return Math.round(v * k); };
       var R = function (n) { var r = n.getBoundingClientRect(); return { x: (r.left - c.left) / s, y: (r.top - c.top) / s, w: r.width / s, h: r.height / s }; };
-      var b = R(t.box), cs = getComputedStyle(t.edit), bs = getComputedStyle(t.box), h = '', frame = t.box === t.el, sep = '<span class="sep"></span>';
+      var b = R(t.box), cs = getComputedStyle(t.edit), bs = getComputedStyle(t.box), h = '', frame = t.box === t.el, sep = '<span class="sep"></span>', frozen = locked(ws, ws.sel);
       var btn = function (v, inner, on, title) { return '<button type="button" data-a="dt" data-v="' + v + '"' + (on ? ' class="on"' : '') + ' aria-label="' + title + '" title="' + title + '">' + inner + '</button>'; };
-      var H = function (id, sx, sy, x, y, cls) { return '<i class="hd ' + cls + '" data-h="' + id + '" data-sx="' + sx + '" data-sy="' + sy + '" style="left:' + x + 'px;top:' + y + 'px"></i>'; };
+      var H = function (id, sx, sy, x, y, cls) { return frozen ? '' : '<i class="hd ' + cls + '" data-h="' + id + '" data-sx="' + sx + '" data-sy="' + sy + '" style="left:' + x + 'px;top:' + y + 'px"></i>'; };
       var tail = sep + btn('lock', I('lock'), m.lock, 'Lock') + sep + btn('chat', I('msg'), false, 'Add to chat') + sep + btn('more', I('dots'), false, 'More');
       if (t.text) h = '<div class="dtb">' + btn('fs', I('type') + 'Geist · <em>' + px(parseFloat(bs.fontSize)) + '</em>' + I('chev'), false, 'Font') + sep + btn('c', '<span class="swt" style="background:' + bs.color + '"></span>', false, 'Colour') + btn('b', '<b>B</b>', m.b, 'Bold') + btn('i', '<i style="font-style:italic;font-family:Georgia,serif">I</i>', m.i, 'Italic') + btn('u', '<u>U</u>', m.u, 'Underline') + btn('link', I('link'), false, 'Link') + sep + btn('list', I('list'), false, 'List') + btn('align', I('align'), false, 'Align') + tail + '</div>';
       else {
@@ -470,6 +478,7 @@ export function startHome(host) {
       if (dz._key !== t.key && !drag) tb.classList.add('in');
       dz._key = t.key;
     }
+    function locked(ws, id) { var m = ws.mods[id + ':f']; return !!(m && m.lock); }
     function dtAct(v) {
       var ws = S.cur, t = selTarget(ws); if (!t) return;
       var m = ws.mods[t.key] = ws.mods[t.key] || {}, k = t.f.k || 1, cs = getComputedStyle(t.edit), PAL = ['#1f1f1f', '#2F6FEB', '#8B5CF6', '#EC4899', '#F59E0B', '#f1efeb'];
@@ -544,8 +553,8 @@ export function startHome(host) {
       var row = function (tab, ic, label, right) { return '<button type="button" class="isl-r" data-a="isl" data-v="' + tab + '">' + I(ic) + label + (right ? '<small>' + right + '</small>' : '') + '</button>'; };
       var git = !p ? (ws.diff ? '<button type="button" class="bsm" data-a="pr"' + (ws.state === 'done' ? '' : ' disabled') + '>' + I('pr') + 'Create PR</button><small>' + ws.diff.length + (ws.diff.length > 1 ? ' changed files' : ' changed file') + '</small>' : '<small>No changes yet</small>')
         : p.state === 'ready' ? '<button type="button" class="prb ready" data-a="merge">' + I('merge') + 'Merge</button><small>#' + p.num + ' · checks passed</small>' : '<small>#' + p.num + ' · ' + (p.state === 'merged' ? 'merged' : p.state === 'merging' ? 'merging' : 'checks running') + '</small>';
-      el.innerHTML = '<div class="isl-h">' + I('branch') + '<b>' + esc(ws.name) + '</b></div><div class="isl-l">Environment</div>' + row('browser', 'globe', 'Dev server', '<i class="pulse"></i>' + ws.web.url.split('/')[0]) + row('terminal', 'term', 'Test suite', ts ? '<span class="' + (ts[1] === 'ok' ? 't-open' : 't-fail') + '">' + ts[2] + ' ' + ts[3] + '</span>' : 'Not run') +
-        '<div class="isl-sep"></div>' + row('changes', 'code', 'Changes', ws.diff ? '<span class="add">+' + a + '</span> <span class="del">−' + d + '</span>' : '') + row('design', 'frame', 'Design', ws.nodesign ? '' : ws.frames.length + ' frames') + row('sim', 'phone', 'Simulator', ws.flow.length ? '2 devices' : '') + row('files', 'file', 'Files') +
+      el.innerHTML = '<div class="isl-h">' + I('branch') + '<b>' + esc(ws.name) + '</b></div><div class="isl-l">Environment</div>' + (ws.place === 'cloud' ? row('files', 'cloud', 'Zeros Cloud', '<i class="pulse"></i>Running') : row('browser', 'globe', 'Dev server', '<i class="pulse"></i>' + ws.web.url.split('/')[0])) + row('terminal', 'term', 'Test suite', ts ? '<span class="' + (ts[1] === 'ok' ? 't-open' : 't-fail') + '">' + ts[2] + ' ' + ts[3] + '</span>' : 'Not run') +
+        '<div class="isl-sep"></div>' + row('changes', 'code', 'Changes', ws.diff ? '<span class="add">+' + a + '</span> <span class="del">−' + d + '</span>' : '') + (ws.place === 'cloud' ? '' : row('design', 'frame', 'Design', ws.nodesign ? '' : ws.frames.length + ' frames') + row('sim', 'phone', 'Simulator', ws.flow.length ? '2 devices' : '')) + row('files', 'file', 'Files') +
         '<div class="isl-sep"></div><div class="isl-l">Git status</div><div class="isl-g">' + git + '</div>';
       if (enter) { el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter'); }
     }
@@ -557,6 +566,7 @@ export function startHome(host) {
       if (e.target.closest('.dtb')) return;
       var hd = e.target.closest('[data-h]');
       if (hd) {
+        if (locked(ws, ws.sel)) { e.preventDefault(); return; }
         var st = selTarget(ws), m = ws.mods[st.key] = ws.mods[st.key] || {}, hs = getComputedStyle(st.edit), h = hd.dataset.h, br = st.box.getBoundingClientRect();
         if (h[0] === 'p' && m.ph == null) { m.ph = parseFloat(hs.paddingLeft) || 0; m.pv = parseFloat(hs.paddingTop) || 0; }
         if (h === 'g' && m.g == null) m.g = parseFloat(hs.columnGap) || parseFloat(hs.rowGap) || 0;
@@ -572,7 +582,7 @@ export function startHome(host) {
         if (!el) { ws.sel = null; ws.layer = null; return placeSel(false); }
         var id = el.dataset.f, f = ws.items[id], lay = e.target.closest('[data-l]'), deep = ws.sel === id && lay ? [].indexOf.call(el.querySelectorAll('[data-l]'), lay) : null;
         if (ws.sel !== id) { ws.sel = id; ws.layer = null; placeSel(false); }
-        drag = { id: id, el: el, ox: x - f.x, oy: y - f.y, cv: cv, deep: deep, moved: false, x: x, y: y };
+        drag = { id: id, el: el, ox: x - f.x, oy: y - f.y, cv: cv, deep: deep, moved: false, x: x, y: y, lock: locked(ws, id) };
       }
       e.preventDefault();
     });
@@ -586,7 +596,7 @@ export function startHome(host) {
         applyMods(ws); return placeSel(false);
       }
       if (drag.draw) { drag.draw.style.cssText = 'left:' + Math.min(x, drag.x) + 'px;top:' + Math.min(y, drag.y) + 'px;width:' + Math.abs(x - drag.x) + 'px;height:' + Math.abs(y - drag.y) + 'px'; drag.x2 = x; drag.y2 = y; return; }
-      if (!drag.moved && Math.abs(x - drag.x) + Math.abs(y - drag.y) < 4) return;
+      if (drag.lock || (!drag.moved && Math.abs(x - drag.x) + Math.abs(y - drag.y) < 4)) return;
       drag.moved = true; ws.layer = null;
       var f = ws.items[drag.id]; f.x = Math.round(x - drag.ox); f.y = Math.round(y - drag.oy);
       drag.el.style.left = f.x + 'px'; drag.el.style.top = f.y + 'px'; placeSel(false);
@@ -663,7 +673,7 @@ export function startHome(host) {
       var tg = function (k, label, ic, on) { return '<button type="button" class="mi" data-a="m" data-v="' + k + '">' + I(ic) + label + '<span class="tg' + (on ? ' on' : '') + '"></span></button>'; };
       var cy = function (k, label, ic, val) { return '<button type="button" class="mi" data-a="m" data-v="' + k + '">' + I(ic) + label + '<small>' + val + I('chev-r') + '</small></button>'; };
       if (kind === 'view') return '<div class="ml">View</div>' + cy('sort', 'Sort', 'sort', S.sort) + cy('filter', 'Filter', 'filter', S.filter) + cy('group', 'Group', 'rows', S.group) + '<div class="msep"></div>' + tg('compact', 'Compact view', 'rows', S.compact) + tg('expand', 'Expand child workspaces', 'list', S.expand) + tg('archived', 'Show archived', 'archive', S.archived);
-      if (kind === 'attach') return '<button type="button" class="mi" data-a="m" data-v="aframe">' + I('frame') + 'Attach a frame</button><button type="button" class="mi" data-a="m" data-v="afile">' + I('file') + 'Attach a file</button><button type="button" class="mi" data-a="m" data-v="aws">' + I('branch') + 'Link a workspace</button>';
+      if (kind === 'attach') return '<button type="button" class="mi" data-a="m" data-v="aframe"' + (frameToAttach(S.cur) ? '' : ' disabled title="This workspace has no frames yet"') + '>' + I('frame') + 'Attach a frame</button><button type="button" class="mi" data-a="m" data-v="afile">' + I('file') + 'Attach a file</button><button type="button" class="mi" data-a="m" data-v="aws">' + I('branch') + 'Link a workspace</button>';
       return '<div class="ml">Tools</div>' + Object.keys(S.tools).map(function (k) { return tg('t:' + k, k, k === 'Browser' ? 'globe' : 'pointer', S.tools[k]); }).join('');
     }
     function closeMenu() { if (menuEl) { menuEl.remove(); menuEl = null; } }
@@ -675,12 +685,13 @@ export function startHome(host) {
       m.style.top = (kind === 'view' ? (a.top - w.top) / s - 6 : (a.top - w.top) / s - m.offsetHeight - 8) + 'px';
       menuEl = m;
     }
+    function frameToAttach(ws) { var id = ws.items[ws.sel] ? ws.sel : ws.frames.filter(function (f) { return ws.items[f]; })[0]; return !ws.nodesign && id ? ws.items[id] : null; }
     function menuAct(v) {
       var ws = S.cur, cyc = function (k, o) { S[k] = o[(o.indexOf(S[k]) + 1) % o.length]; };
       if (v === 'sort') cyc('sort', ['Last updated', 'Name']); else if (v === 'filter') cyc('filter', ['All', 'Needs you', 'Working']); else if (v === 'group') cyc('group', ['Repository', 'None']);
       else if (v === 'compact' || v === 'expand' || v === 'archived') S[v] = !S[v];
       else if (v.slice(0, 2) === 't:') S.tools[v.slice(2)] = !S.tools[v.slice(2)];
-      else { var o = live().filter(function (w) { return w !== ws; })[0]; ws.atts.push(v === 'aframe' ? ['frame', ws.nodesign ? 'Checkout' : ws.items[ws.sel || ws.frames[0]].n] : v === 'afile' ? ['file', ws.file.split('/').pop()] : ['branch', o ? o.name : 'main']); closeMenu(); renderCmp(); return input.focus({ preventScroll: true }); }
+      else { var o = live().filter(function (w) { return w !== ws; })[0], fr = frameToAttach(ws); if (v === 'aframe' && !fr) return; ws.atts.push(v === 'aframe' ? ['frame', fr.n] : v === 'afile' ? ['file', ws.file.split('/').pop()] : ['branch', o ? o.name : 'main']); closeMenu(); renderCmp(); return input.focus({ preventScroll: true }); }
       if (menuEl) menuEl.innerHTML = menuHtml(menuEl._kind); renderList();
     }
 
@@ -695,7 +706,7 @@ export function startHome(host) {
       clearInterval(ditherOn); ditherOn = null;
       all().forEach(function (w) { w.tx.classList.toggle('gone', w !== ws); });
       if (swap) { ws.tx.classList.remove('enter'); void ws.tx.offsetWidth; ws.tx.classList.add('enter'); }
-      scroll(ws); input.value = ws.draft; grow(input);
+      scroll(ws, true); input.value = ws.draft; grow(input);
       renderHead(); renderCmp(); renderTabs(); renderPane(swap); renderIsl();
     }
     function go(view, id, keep) {
@@ -706,7 +717,13 @@ export function startHome(host) {
       show(!same);
     }
     function step(d) { var h = hist[hi + d]; if (!h) return; hi += d; go(h[0], h[1], true); }
-    function toggleWb() { win.classList.toggle('wb-shut'); renderIsl(true); }
+    function collapse(cls, panel, toggle) {
+      var shut = win.classList.toggle(cls), el = win.querySelector(panel);
+      if (shut && el.contains(document.activeElement)) { var t = win.querySelector(toggle); if (t) t.focus({ preventScroll: true }); }
+      el.inert = shut;
+    }
+    function toggleWb() { collapse('wb-shut', '.wb', '.ch-h [data-a="wb"]'); renderIsl(true); }
+    function toggleSb() { collapse('sb-shut', '.sb', '.hp-chrome [data-a="sb"]'); }
 
     win.addEventListener('click', function (e) {
       if (menuEl && !menuEl.contains(e.target) && !e.target.closest('[data-a="viewmenu"],[data-a="attach"],[data-a="tools"]')) closeMenu();
@@ -718,7 +735,7 @@ export function startHome(host) {
       else if (a === 'home' || a === 'customize' || a === 'create') go(a);
       else if (a === 'newin') { S.create.repo = v; go('create'); }
       else if (a === 'back') step(-1); else if (a === 'fwd') step(1);
-      else if (a === 'sb') win.classList.toggle('sb-shut'); else if (a === 'wb') toggleWb();
+      else if (a === 'sb') toggleSb(); else if (a === 'wb') toggleWb();
       else if (a === 'viewmenu' || a === 'attach' || a === 'tools') openMenu(a === 'viewmenu' ? 'view' : a, t);
       else if (a === 'm') menuAct(v);
       else if (a === 'tab') setTab(ws, v);
@@ -758,6 +775,7 @@ export function startHome(host) {
     win.addEventListener('keydown', function (e) {
       var t = e.target;
       if (e.key === 'Escape') { closeMenu(); return; }
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter' && !e.shiftKey && (t === input || t.id === 'hpNew')) { e.preventDefault(); if (t === input) submit(); else submitCreate(); }
       else if (e.key === 'Enter' && t.id === 'hpTerm') { var c = t.value; t.value = ''; shell(S.cur, c); }
       else if ((e.key === 'Enter' || e.key === ' ') && t.dataset && t.dataset.a === 'ws') { e.preventDefault(); go('ws', t.dataset.v); }
@@ -766,14 +784,14 @@ export function startHome(host) {
       var ws = S.cur; if (!hover || !ws || S.view !== 'ws' || ws.tab !== 'design' || /INPUT|TEXTAREA/.test(document.activeElement.tagName) || e.metaKey || e.ctrlKey) return;
       var tools = { v: 'move', f: 'frame', r: 'rect', t: 'text' };
       if (tools[e.key]) { ws.tool = tools[e.key]; renderPane(false); }
-      else if ((e.key === 'Backspace' || e.key === 'Delete') && ws.sel) { e.preventDefault(); ws.frames = ws.frames.filter(function (id) { return id !== ws.sel; }); delete ws.items[ws.sel]; ws.sel = null; renderPane(false); }
+      else if ((e.key === 'Backspace' || e.key === 'Delete') && ws.sel) { e.preventDefault(); if (locked(ws, ws.sel)) return; ws.frames = ws.frames.filter(function (id) { return id !== ws.sel; }); delete ws.items[ws.sel]; ws.sel = null; renderPane(false); }
     });
     ['pointerdown', 'keydown', 'input'].forEach(function (n) { win.addEventListener(n, function () { lastTouch = T; }, true); });
     win.addEventListener('pointerenter', function () { hover = true; });
     win.addEventListener('pointerleave', function () { hover = false; });
 
     /* The world: what happens by itself, at human speed */
-    var POOL = [['Add CSV export to orders', 'acme-web', false, 2], ['Design a pricing page', 'acme-web', true, 1], ['Speed up the search endpoint', 'acme-api', true, 4], ['Polish the settings page', 'acme-web', false, 0], ['Add retries to webhooks', 'acme-api', true, 3], ['Design the invite flow', 'acme-web', true, 0]];
+    var POOL = [['Add CSV export to orders', 'acme-web', false, 2], ['Design a pricing page', 'acme-web', false, 1], ['Speed up the search endpoint', 'acme-api', true, 4], ['Polish the settings page', 'acme-web', false, 0], ['Add retries to webhooks', 'acme-api', true, 3], ['Design the invite flow', 'acme-web', false, 0]];
     var hopN = 0, pi = 0, nextWorld = 12000, nextView = 30000, nextSpawn = 48000, vi = 0, ghost = false;
     function mine(ws) { return ws === S.cur && S.view === 'ws' && !idle(20000); }
     async function press(sel, fn) { var el = win.querySelector(sel); if (!el || !idle(22000)) return false; el.classList.add('press'); await wait(360); el.classList.remove('press'); if (!idle(22000)) return false; if (fn) fn(el); return true; }
@@ -794,7 +812,7 @@ export function startHome(host) {
     }
     var VIEW = [
       async function watch() { if (S.view !== 'ws') return go('ws', S.cur.id); var c = live().filter(function (w) { return w !== S.cur && (w.state === 'work' || w.state === 'attn'); })[0]; if (c) await press('[data-a="ws"][data-v="' + c.id + '"]', function () { go('ws', c.id); }); },
-      async function hop() { var ws = S.cur; if (S.view !== 'ws' || win.classList.contains('wb-shut')) return; var l = ['browser', 'changes', 'sim', 'design', 'terminal', 'files', 'agents'].filter(function (t) { return t !== ws.tab && (t !== 'changes' || ws.diff) && (t !== 'terminal' || ws.term.length) && (t !== 'design' || !ws.nodesign) && (t !== 'sim' || ws.flow.length); }), t = l[hopN++ % l.length]; if (t) await press('[data-a="tab"][data-v="' + t + '"]', function () { setTab(ws, t); }); },
+      async function hop() { var ws = S.cur; if (S.view !== 'ws' || win.classList.contains('wb-shut')) return; var l = ['browser', 'changes', 'sim', 'design', 'terminal', 'files', 'agents'].filter(function (t) { return t !== ws.tab && (t !== 'changes' || ws.diff) && (t !== 'terminal' || ws.term.length) && (t !== 'design' || !ws.nodesign) && (t !== 'sim' || ws.flow.length) && tabsFor(ws).some(function (x) { return x[0] === t; }); }), t = l[hopN++ % l.length]; if (t) await press('[data-a="tab"][data-v="' + t + '"]', function () { setTab(ws, t); }); },
       async function view() { if (!(await press('[data-a="viewmenu"]', function (el) { openMenu('view', el); }))) return; await wait(1500); await press('.hp-menu [data-v="compact"]', function () { menuAct('compact'); }); await wait(1700); if (idle(22000)) closeMenu(); },
       async function make() {
         if (live().length >= 6) return; var p = POOL[pi++ % POOL.length];
@@ -830,7 +848,7 @@ export function startHome(host) {
       edit(rate, 'src/routes.ts', 3, 0, [[' ', 1, "import { Router } from 'express'"], ['+', 2, "import { rateLimit } from './middleware/rateLimit'"], [' ', 3, ''], [' ', 4, 'export const routes = Router()'], ['+', 5, 'routes.use(rateLimit)']]);
       rate.term = tests(rate, 'pnpm test api', 17); rate.state = 'done'; rate.doneAt = 0; rate.pr = { num: 230, state: 'ready', t: 0 };
 
-      var onboard = mk({ id: 'onboard', repo: 'acme-web', name: 'onboarding-screens', title: 'Onboarding screens', place: 'cloud', model: 0, canvas: false, ctx: 22 });
+      var onboard = mk({ id: 'onboard', repo: 'acme-web', name: 'onboarding-screens', title: 'Onboarding screens', place: 'laptop', model: 0, canvas: false, ctx: 22 });
       var auth = mk({ id: 'auth', repo: 'acme-web', name: 'fix-auth-flake', title: 'Fix flaky auth test', place: 'laptop', model: 2, tab: 'terminal', file: 'tests/auth.test.ts', ctx: 31 });
       auth.term = ['<span class="p">❯</span> pnpm test auth --repeat 20', '', ' <span class="bad">✗</span> tests/auth.test.ts <span class="p">&gt; keeps the session after refresh</span>', '   <span class="bad">AssertionError</span>: expected session.user to be defined', '', ' Test Files  <span class="bad">1 failed</span> (1)', '      Tests  <span class="bad">1 failed</span> | 79 passed (80)', ''];
       user(auth, 'The auth test fails about one run in five. Find out why and fix it.');
@@ -862,7 +880,7 @@ export function startHome(host) {
 
       user(onboard, 'Design three onboarding screens for new teams.');
       onboard.busy = true; onboard.flow = [FR.welcome.html, FR.invite.html, FR.finish.html];
-      var fr = function (id) { return function (ws) { put(ws, id); edit(ws, 'design/onboarding/' + id + '.html', 40 + id.length, 0, html(FR[id].n, 'Onboarding step.').split('\n').map(function (l, i) { return ['+', i + 1, l]; }), true); CODE[id + '.html'] = html(FR[id].n, 'Onboarding step.'); setTab(ws, 'design'); }; };
+      var fr = function (id) { return function (ws) { put(ws, id); edit(ws, 'design/onboarding/' + id + '.html', 40 + id.length, 0, html(FR[id].n, 'Onboarding step.').split('\n').map(function (l, i) { return ['+', i + 1, l]; }), true); ws.src['design/onboarding/' + id + '.html'] = html(FR[id].n, 'Onboarding step.'); setTab(ws, 'design'); }; };
       run(onboard, [
         { t: ['file', 'Read', 'checkout.html'], ms: 7000 },
         { t: ['frame', 'Design', 'welcome.html'], ms: 9000, fx: fr('welcome') },
@@ -920,7 +938,7 @@ export function startHome(host) {
     dsSel.style.left = (r.left - c.left) / s - 1 + 'px'; dsSel.style.top = (r.top - c.top) / s - 1 + 'px';
     dsSel.style.width = r.width / s + 2 + 'px'; dsSel.style.height = r.height / s + 2 + 'px'; dsSel.style.opacity = 1;
   }
-  window._dsPlace = place;
+  dsPlace = place;
   function css() {
     var t = T[dsCur];
     $('dsCss').innerHTML = '<span class="s">.' + t.name.toLowerCase().replace(/ /g, '-') + '</span> {\n' + t.css.map(function (p) {
