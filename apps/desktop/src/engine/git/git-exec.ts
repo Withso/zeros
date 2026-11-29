@@ -670,6 +670,7 @@ function isGitObservation(args: string[]): boolean {
 const ENGINE_GIT_BUILTINS = new Set([
   "add",
   "apply",
+  "blame",
   "branch",
   "cat-file",
   "check-attr",

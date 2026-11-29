@@ -30,7 +30,9 @@ import React, {
 import { createPortal } from "react-dom";
 import {
   AlignJustify,
+  Code,
   Columns2,
+  Eye,
   FileQuestion,
   FileX2,
   ImageOff,
@@ -108,6 +110,7 @@ import {
   useWorkspaceFileDiffSnapshot,
   useWorkspaceFileReadSnapshot,
   workspaceFileReadKey,
+  type WorkspaceFileBlameQuery,
   type WorkspaceFileDiffQuery,
   type WorkspaceFileReadQuery,
 } from "../../workspace-file-data-cache";
@@ -197,6 +200,8 @@ interface FileViewerProps {
   headerContainer?: HTMLElement | null;
   /** Separate the Files/Changes toolbar from the viewer body with a border. */
   headerBorder?: boolean;
+  /** The Files tab header: 24px icon actions a pixel apart. */
+  denseHeader?: boolean;
   /** Rendered beside the file content but below the full-width header. The
    *  Files tab injects its resize seam and right-side tree body here. */
   bodyTrailing?: React.ReactNode;
@@ -292,6 +297,7 @@ export function FileViewer({
   headerTrailing,
   headerContainer,
   headerBorder,
+  denseHeader = false,
   bodyTrailing,
   onOpenPath,
   reviewExternal,
@@ -383,6 +389,13 @@ export function FileViewer({
   // the selection render. There is no component-local "loading reset" paint.
   const readSnapshot = useWorkspaceFileReadSnapshot(readQuery);
   const visible = useDocumentActive(active);
+  const blameQuery = useMemo<WorkspaceFileBlameQuery | undefined>(
+    () =>
+      fileEditor && editorPreferences.gitBlame && workspaceId
+        ? { workspaceId, path: gitPath }
+        : undefined,
+    [fileEditor, editorPreferences.gitBlame, workspaceId, gitPath],
+  );
   const pendingPreview = usePendingFilePreview(cwd, path, active);
   const hasPendingPreview = pendingPreview !== null;
   const diffSnapshot = useWorkspaceFileDiffSnapshot(diffQuery);
@@ -716,6 +729,9 @@ export function FileViewer({
       ? ["diff", "edit"]
       : ["edit"];
   const showToggle = showModeToggle && isText && modeOptions.length > 1;
+  // Preview and source alone are one button that shows the other view.
+  const previewToggle = showToggle && !modeOptions.includes("diff");
+  const headerIconSize = denseHeader ? "dense" : "standard";
 
   // Changes hosts this row above its retained viewer deck and stable sidebar.
   const header = (
@@ -754,7 +770,7 @@ export function FileViewer({
           )}
         </div>
       </Inline>
-      <Inline gap={1} align="center" className="ml-auto shrink-0">
+      <div className={cn("ml-auto flex shrink-0 items-center", denseHeader ? "gap-px" : "gap-1")}>
         {/* Viewed — only while a diff is on screen, the one place a file is
           reviewed. Dims its Changes-list row; the Changes host then moves on
           to the next change, a File tab stays on the file. */}
@@ -773,7 +789,7 @@ export function FileViewer({
             label={isNewFile ? "Delete file" : "Discard changes"}
           >
             <IconButton
-              size="standard"
+              size={headerIconSize}
               label={isNewFile ? "Delete file" : "Discard changes"}
               onClick={() => setDiscardTarget(path)}
               disabled={discardingPath === path}
@@ -805,7 +821,20 @@ export function FileViewer({
             </TabsList>
           </Tabs>
         )}
-        {showToggle && (
+        {previewToggle && (
+          <Tooltip label={mode === "preview" ? "Show code" : "Show preview"}>
+            <IconButton
+              size={headerIconSize}
+              label={mode === "preview" ? "Show code" : "Show preview"}
+              onClick={() =>
+                onViewerModeChange?.(mode === "preview" ? "edit" : "preview")
+              }
+            >
+              {mode === "preview" ? <Code /> : <Eye />}
+            </IconButton>
+          </Tooltip>
+        )}
+        {showToggle && !previewToggle && (
           <Tabs
             value={mode}
             onValueChange={(value) => onViewerModeChange?.(value as ViewerMode)}
@@ -829,7 +858,7 @@ export function FileViewer({
             onDiffViewChange={() => onViewerModeChange?.("edit")} />
         )}
         {headerTrailing}
-      </Inline>
+      </div>
     </div>
   );
 
@@ -967,6 +996,10 @@ export function FileViewer({
                   offscreen={!sourceShown || !active}
                   active={active}
                   autoSave={fileEditor && editorPreferences.autoSave}
+                  lineNumbers={!fileEditor || editorPreferences.lineNumbers}
+                  wordWrap={!fileEditor || editorPreferences.wordWrap}
+                  keybindings={fileEditor ? editorPreferences.keybindings : "default"}
+                  gitBlameQuery={blameQuery}
                   editableDiffQuery={fileEditor && editorPreferences.diffView && workspaceId ? diffQuery : undefined}
                   isNewFile={liveNewFile}
                   refreshKey={refreshKey}

@@ -16,6 +16,10 @@ describe("relay read classification", () => {
     expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op, params: { fetch: true } })).toBe(false);
   });
 
+  it("admits a file's blame as a read", () => {
+    expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "git.blame", params: { filePath: "src/a.ts" } })).toBe(true);
+  });
+
   it("distinguishes the branch catalog's cached read from its fetch", () => {
     const frame = { type: "WORKSPACE_REQUEST", id: "request", op: "git.repoBranchCatalog" };
     expect(cloudClientReadFrame(frame)).toBe(true);
@@ -108,7 +112,7 @@ describe("activated relay read admission", () => {
   };
 
   it("serves an admitted burst of history, file and Git reads without per-frame execution admission", async () => {
-    for (const [id, op] of [["history", "messages.windowOlder"], ["file", "file.read"], ["git", "git.status"]]) await read(id!, op);
+    for (const [id, op] of [["history", "messages.windowOlder"], ["file", "file.read"], ["git", "git.status"], ["blame", "git.blame"]]) await read(id!, op);
     expect(clients.forward).not.toHaveBeenCalled();
   });
 

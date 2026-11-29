@@ -3,7 +3,7 @@ import { Slot } from "@radix-ui/react-slot";
 
 import { cn } from "@/renderer/shared/ui/cn";
 
-export type IconButtonSize = "inline" | "compact" | "standard";
+export type IconButtonSize = "inline" | "compact" | "dense" | "standard";
 
 /** The size icon buttons take when they name none: Toolbar and PanelHeader
  *  provide the 28px tool size. */
@@ -20,12 +20,14 @@ export interface IconButtonProps extends Omit<
   "aria-label"?: never;
   /** inline = 20px action embedded in rows and tabs (12px glyph, 4px corners);
    * compact = 24px action in a dense toolbar or section header (12px glyph);
+   * dense = 24px action in a file header that keeps the 14px glyph;
    * standard = 28px chrome and toolbar action (14px glyph). Defaults to
    * standard inside a Toolbar or PanelHeader and inline elsewhere. */
   size?: IconButtonSize;
   /** What `aria-pressed` looks like: the neutral selected fill with no edge,
-   * or the active tool of a toolbar in the selection blue. */
-  pressedTone?: "toggle" | "tool";
+   * the active tool of a toolbar in the selection blue, or quiet: the
+   * emphasised glyph alone, for a toggle whose open panel already shows it. */
+  pressedTone?: "toggle" | "tool" | "quiet";
   asChild?: boolean;
 }
 
@@ -38,6 +40,7 @@ const BASE =
 const SIZE_CLASSES = {
   inline: "size-5 rounded-sm [&_svg]:size-3",
   compact: "size-6 rounded-md [&_svg]:size-3",
+  dense: "size-6 rounded-md [&_svg]:size-3.5",
   standard: "size-7 rounded-md [&_svg]:size-3.5",
 } as const;
 
@@ -46,6 +49,7 @@ const PRESSED_CLASSES = {
   toggle:
     "aria-pressed:bg-selected-bg aria-pressed:text-fg1 aria-pressed:hover:bg-selected-bg aria-pressed:hover:text-fg1",
   tool: "aria-pressed:bg-(--design-selection-label-bg) aria-pressed:text-(--design-selection-label-fg) aria-pressed:hover:bg-(--design-selection-label-bg) aria-pressed:hover:text-(--design-selection-label-fg)",
+  quiet: "aria-pressed:text-fg1",
 } as const;
 
 /** Icon-only action with a required accessible name. asChild preserves link

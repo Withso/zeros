@@ -4,8 +4,12 @@
 and diff editors, and explicit or automatic saves through the active runtime.
 
 **Reach.** Select the owner/workspace, open Files and a disposable text file.
-**File options** contains **Auto save**, **Diff view**, **Save file** and
-**Discard changes**. Saving changes the workspace file; it does not commit it.
+**File options** contains **Save file**, **Discard changes**, **Diff view**,
+**Line numbers**, **Word wrap**, **Git blame** (source view only; the row is
+absent in Diff view), **Auto save** and **Keybindings** (Default or Vim;
+disabled in Diff view). A Markdown file's header has one
+button that shows the other view: **Show preview** or **Show code**. Saving
+changes the workspace file; it does not commit it.
 
 **Drive.** With Auto save on, prepend a unique line and wait for the saved state.
 Turn Auto save off, edit again and observe **Unsaved changes**. Switch tabs and

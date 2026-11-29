@@ -22,6 +22,7 @@ import { CodeView, EditProvider, type CodeViewHandle } from "@pierre/diffs/react
 import { isNativeEditHistoryTarget, registerEditHistory } from "@/renderer/shared/ui/edit-history";
 import { useCodeTheme } from "@/renderer/shared/theme/use-code-theme";
 import {
+  FILES_DIFF_GUTTER_CSS,
   NEW_FILE_DIFF_CSS,
   zerosCodeViewOptions,
 } from "@/renderer/shared/theme/diff-theme";
@@ -75,6 +76,8 @@ interface EditableDiffEditorProps {
   onChange: (value: string) => void;
   onSave: (value: string) => void;
   scrollMemoryKey: string;
+  lineNumbers?: boolean;
+  wordWrap?: boolean;
 }
 
 export function EditableDiffEditor(props: EditableDiffEditorProps) {
@@ -172,6 +175,8 @@ function EditableDiffSession({
   onChange,
   onSave,
   scrollMemoryKey,
+  lineNumbers = true,
+  wordWrap = true,
 }: EditableDiffEditorProps & { oldFile: FileContents | null }) {
   const sessionKey = useId();
   const historyRoot = useRef<HTMLDivElement>(null);
@@ -218,7 +223,9 @@ function EditableDiffSession({
     // selected inside one; blocking selection there would lose the latter.
     return {
       ...base,
-      unsafeCSS: `${base.unsafeCSS}${newFile ? NEW_FILE_DIFF_CSS : ""}`,
+      unsafeCSS: `${base.unsafeCSS}${FILES_DIFF_GUTTER_CSS}${newFile ? NEW_FILE_DIFF_CSS : ""}`,
+      disableLineNumbers: !lineNumbers,
+      overflow: wordWrap ? ("wrap" as const) : ("scroll" as const),
       // The plain editor's 12px above the first line and below the last.
       layout: {
         ...DEFAULT_CODE_VIEW_LAYOUT,
@@ -228,7 +235,7 @@ function EditableDiffSession({
       },
       expandUnchanged: true,
     };
-  }, [theme, newFile]);
+  }, [theme, newFile, lineNumbers, wordWrap]);
   useEffect(
     () => () => {
       EditStateManager.clear("file-diff", sessionKey);

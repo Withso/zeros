@@ -165,6 +165,7 @@
     "@radix-ui/react-tabs": "^1.1.13",
     "@radix-ui/react-tooltip": "^1.2.8",
     "@replit/codemirror-indentation-markers": "^6.5.3",
+    "@replit/codemirror-vim": "^6.4.0",
     "@tailwindcss/forms": "^0.5.11",
     "@tailwindcss/typography": "^0.5.20",
     "@tanstack/react-virtual": "3.14.20",

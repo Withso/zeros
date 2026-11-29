@@ -64,6 +64,17 @@ primary-button selection inside a removed line replaces the previous one
 removed-text mode so Cut edits the file. Browser regression tests cover each
 change.
 
+## Editor Vim keybindings
+
+- **Components:** [`@replit/codemirror-vim`](https://github.com/replit/codemirror-vim)
+  `6.4.0` and its `@replit/codemirror-vim-core` `0.1.0`, in the root
+  production dependency graph.
+- **License:** MIT, Copyright Marijn Haverbeke and others (a port of the
+  CodeMirror 5 Vim mode). Their license is retained in
+  `THIRD-PARTY-LICENSES.txt`.
+- **Use:** the Files tab source editor's optional Vim keybindings, loaded only
+  when a person chooses Vim in File options. Unmodified.
+
 ## Generated and vendored code
 
 ### Recorded Design canvas (CanvasKit)

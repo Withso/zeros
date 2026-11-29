@@ -19,6 +19,7 @@ describe("IconButton sizes", () => {
   it.each([
     ["inline", "size-5", "rounded-sm", "[&_svg]:size-3"],
     ["compact", "size-6", "rounded-md", "[&_svg]:size-3"],
+    ["dense", "size-6", "rounded-md", "[&_svg]:size-3.5"],
     ["standard", "size-7", "rounded-md", "[&_svg]:size-3.5"],
   ] as const)("draws %s at %s with its own glyph size", (size, box, radius, glyph) => {
     const set = classes(render({ size }));
@@ -32,7 +33,7 @@ describe("IconButton sizes", () => {
 
 describe("IconButton states", () => {
   it("uses one hover on every surface and every size", () => {
-    for (const size of ["inline", "compact", "standard"] as const) {
+    for (const size of ["inline", "compact", "dense", "standard"] as const) {
       const set = classes(render({ size }));
       expect(set, size).toContain("hover:bg-selected-bg");
       expect(set, size).toContain("hover:text-fg1");
@@ -41,7 +42,7 @@ describe("IconButton states", () => {
   });
 
   it("shows the accent keyboard border at every size, including inline", () => {
-    for (const size of ["inline", "compact", "standard"] as const) {
+    for (const size of ["inline", "compact", "dense", "standard"] as const) {
       const set = classes(render({ size }));
       expect(set, size).toContain("focus-visible:border-accent");
       expect(set, size).not.toContain("focus-visible:ring-[3px]");
@@ -61,6 +62,13 @@ describe("IconButton states", () => {
     expect(tool).toContain("aria-pressed:bg-(--design-selection-label-bg)");
     expect(tool).toContain("aria-pressed:text-(--design-selection-label-fg)");
     expect(tool).not.toContain("aria-pressed:bg-selected-bg");
+  });
+
+  it("presses quietly as the emphasised glyph with no fill, keeping its hover", () => {
+    const quiet = classes(render({ pressedTone: "quiet" }));
+    expect(quiet).toContain("aria-pressed:text-fg1");
+    expect(quiet).toContain("hover:bg-selected-bg");
+    expect([...quiet].some((cls) => /^aria-pressed:(?:hover:)?(?:bg|border|ring|shadow|outline)/.test(cls))).toBe(false);
   });
 
   it("holds the hover look while its menu is open", () => {

@@ -9,6 +9,7 @@ import type { RuntimeClient } from "./ws-client";
 import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./cloud-workspace-key";
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
+import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
 import { requestCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrRoute } from "../cloud-github-pr";
 import { cloudRepositoryRoute } from "./cloud-repository-routing";
@@ -1231,6 +1232,19 @@ export async function bridgeGitShow(
     },
     GIT_READ_TIMEOUT_MS,
   )) as ShowCommitResult;
+}
+
+/** Who last changed each line of a working-tree file; lines without a range are uncommitted. */
+export async function bridgeGitBlame(
+  bridge: RuntimeClient,
+  args: { workspaceId: string; filePath: string },
+): Promise<GitBlameResult> {
+  return (await workspaceOp(
+    bridge,
+    "git.blame",
+    { workspaceId: args.workspaceId, filePath: args.filePath },
+    GIT_READ_TIMEOUT_MS,
+  )) as GitBlameResult;
 }
 
 export async function bridgeGitLog(

@@ -6,7 +6,7 @@ import { bucketPorcelain, parseNameStatus, parseNumstat, parseUnifiedDiff, type 
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
-import { validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees } from "@zeros/protocol/git-review-actions";
+import { validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
 interface GitOptions {
@@ -247,6 +247,12 @@ export class GitService {
           this.git(["diff-tree", "--root", "--no-commit-id", "-r", "--name-status", "-z", sha, "--"], { readOnly: true }),
           this.git(["-c", "core.quotePath=false", "show", "--format=", "--no-ext-diff", "--no-textconv", "--no-color", sha, "--"], { readOnly: true, maxBuffer: 6 * 1024 * 1024 }),
         ]); return { files: parseNameStatus(names), patch };
+      }
+      case "git.blame": {
+        const path = this.scope.relative(params.filePath);
+        // A file HEAD has never held has no history; stderr stays in the runner, so ask first.
+        if (!(await this.probe(["rev-parse", "--verify", "--quiet", `HEAD:${path}`]))) return EMPTY_GIT_BLAME;
+        return parseGitBlame(await this.git([...GIT_BLAME_ARGS, path], { readOnly: true, timeout: 20_000 }));
       }
       case "git.log": {
         const ref = safeRef(params.ref ?? "HEAD"), base = params.base === undefined ? undefined : safeRef(params.base);

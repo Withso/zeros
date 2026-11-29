@@ -1,4 +1,5 @@
 import type { ChangesHistory } from "@zeros/protocol/changes-history";
+import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
 
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 import type {
@@ -26,6 +27,7 @@ import {
   bridgeGitHasChanges,
   bridgeGitDiff,
   bridgeGitShow,
+  bridgeGitBlame,
   bridgeGitBranches,
   bridgeGitRemoteBranches,
   bridgeGitStage,
@@ -1538,6 +1540,13 @@ export async function gitDiff(args: {
 export interface ShowCommitResult {
   files: FileChange[];
   patch: string;
+}
+
+export async function gitBlame(args: {
+  workspaceId: string;
+  filePath: string;
+}): Promise<GitBlameResult> {
+  return bridgeGitBlame(requireBridge("read the file's blame"), args);
 }
 
 export async function gitShowCommit(args: {

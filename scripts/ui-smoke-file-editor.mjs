@@ -39,6 +39,12 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
     await menu().getByRole("switch", { name }).click();
     await fixture.keyboard.press("Escape");
   };
+  const keybindings = async (name) => {
+    await options().click();
+    await menu().getByRole("combobox", { name: "Keybindings" }).click();
+    await fixture.getByRole("option", { name, exact: true }).click();
+    await fixture.keyboard.press("Escape");
+  };
   const act = async (name) => {
     await options().click();
     await menu()
@@ -79,6 +85,113 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
         fixture.getByRole("button", { name: "Save", exact: true }),
       ).toHaveCount(0);
 
+      // View options act on the source editor and reach the owner's own runtime.
+      await toggle("Line numbers");
+      await expect(fixture.locator(".cm-lineNumbers:visible")).toHaveCount(0);
+      await expect(fixture.locator(".cm-foldGutter:visible")).toHaveCount(1);
+      await toggle("Line numbers");
+      await expect(fixture.locator(".cm-lineNumbers:visible")).toHaveCount(1);
+      const wrapped = fixture.locator(".cm-content.cm-lineWrapping:visible");
+      await expect(wrapped).toHaveCount(1);
+      await toggle("Word wrap");
+      await expect(wrapped).toHaveCount(0);
+      await toggle("Word wrap");
+      await expect(wrapped).toHaveCount(1);
+      const blameLabels = fixture.locator(".cm-gitBlame-author:visible");
+      await expect(fixture.locator(".cm-gitBlame")).toHaveCount(0);
+      await toggle("Git blame");
+      await expect(blameLabels.first()).toHaveText("Ada Lovelace");
+      // The line autosave just added is labelled as not committed yet;
+      // Ada's run starts beside the second line.
+      expect(
+        await fixture.evaluate(() => {
+          const lines = [...document.querySelectorAll(".cm-line")].filter((line) => line.offsetParent);
+          return [...document.querySelectorAll(".cm-gitBlame .cm-gutterElement")]
+            .filter((row) => row.offsetParent && row.textContent)
+            .slice(0, 2)
+            .map((row) => [
+              row.textContent,
+              lines.findIndex(
+                (line) => Math.abs(line.getBoundingClientRect().top - row.getBoundingClientRect().top) < 1,
+              ),
+            ]);
+        }),
+      ).toEqual([
+        ["Uncommitted", 0],
+        ["Ada LovelaceJan 5, 2026", 1],
+      ]);
+      expect(
+        await fixture.evaluate(() => {
+          const sent = window.__fileEditor.requests();
+          const read = sent.find((request) => request.op === "file.read");
+          const blame = sent.filter((request) => request.op === "git.blame");
+          return blame.length > 0 && blame.every(
+            (request) =>
+              request.params.workspaceId === read.params.workspaceId &&
+              request.params.filePath === "sample.ts",
+          );
+        }),
+      ).toBe(true);
+      if (owner === "personal") {
+        // Each header action is 24px around a 14px glyph, a pixel from the
+        // next, and the open column's toggle brightens without a fill.
+        const boxes = [];
+        for (const name of ["File options", "Search files", "Hide file tree"]) {
+          const button = fixture.getByRole("button", { name, exact: true });
+          const box = await button.boundingBox();
+          const glyph = await button.locator("svg").boundingBox();
+          expect([box.width, box.height, glyph.width, glyph.height]).toEqual([24, 24, 14, 14]);
+          boxes.push(box);
+        }
+        expect(boxes[1].x - (boxes[0].x + boxes[0].width)).toBeCloseTo(1, 1);
+        expect(boxes[2].x - (boxes[1].x + boxes[1].width)).toBeCloseTo(1, 1);
+        const tree = fixture.getByRole("button", { name: "Hide file tree", exact: true });
+        await expect(tree).toHaveAttribute("aria-pressed", "true");
+        await source().hover();
+        await expect(tree).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+        await options().click();
+        for (const name of [/^Save file/, /^Discard changes$/])
+          await expect(menu().getByRole("button", { name }).locator("> svg")).toHaveCount(0);
+        await fixture.screenshot({ path: ".context/files-editor/blame-dark.png" });
+        await fixture.keyboard.press("Escape");
+        check("Files header actions are 24px with 14px glyphs a pixel apart; menu rows carry no icons", true);
+        // Vim keys edit the same draft and saves; the default keys come back.
+        await keybindings("Vim");
+        await expect(fixture.locator(".cm-vimMode")).toHaveCount(1);
+        await source().click();
+        for (const key of ["g", "g", "d", "d"]) await fixture.keyboard.press(key);
+        await expect.poll(disk).toBe(original);
+        await fixture.keyboard.press("u");
+        await expect.poll(disk).toBe("// automatic\n" + original);
+        await keybindings("Default");
+        await expect(fixture.locator(".cm-vimMode")).toHaveCount(0);
+        check("Vim keybindings edit and undo the source draft through the ordinary save", true);
+      }
+      // Discard brings back the saved file, and with it each line's commit.
+      await toggle("Auto save");
+      // The hover title names a line's commit even when it does not open a run.
+      const commitBeside = (index) =>
+        fixture.evaluate((index) => {
+          const line = [...document.querySelectorAll(".cm-line")].filter((row) => row.offsetParent)[index];
+          const row = [...document.querySelectorAll(".cm-gitBlame .cm-gutterElement")].find(
+            (row) => row.offsetParent && Math.abs(row.getBoundingClientRect().top - line.getBoundingClientRect().top) < 1,
+          );
+          return row?.querySelector(".cm-gitBlame-line")?.title ?? "";
+        }, index);
+      await expect.poll(() => commitBeside(1)).toContain("Ada Lovelace");
+      await source().click();
+      await source().press("ControlOrMeta+Home");
+      await source().press("ArrowDown");
+      await source().press("End");
+      await fixture.keyboard.insertText(" // edited");
+      await expect.poll(() => commitBeside(1)).toBe("");
+      await act("Discard changes");
+      await expect(dirty()).toHaveCount(0);
+      await expect.poll(() => commitBeside(1)).toContain("Ada Lovelace");
+      await toggle("Auto save");
+      await toggle("Git blame");
+      await expect(fixture.locator(".cm-gitBlame")).toHaveCount(0);
+
       await toggle("Auto save");
       await prepend(source(), "// draft\n");
       await expect(dirty()).toHaveCount(1);
@@ -87,6 +200,35 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
       await act("Discard changes");
       await expect(dirty()).toHaveCount(0);
       await expect(source()).not.toContainText("// draft");
+      await toggle("Git blame");
+      await expect(blameLabels.first()).toBeVisible();
+      await toggle("Diff view");
+      await expect(diff()).toBeVisible();
+      // Diff view has no blame: the row leaves the menu and the choice is kept.
+      await options().click();
+      await expect(menu().getByRole("switch", { name: "Git blame" })).toHaveCount(0);
+      await expect(menu().getByRole("switch", { name: "Line numbers" })).toBeChecked();
+      // Keybindings stay listed, disabled: Diff view has only its own keys.
+      await expect(menu().getByRole("combobox", { name: "Keybindings" })).toBeDisabled();
+      await expect(menu()).toContainText("Source view only");
+      await fixture.keyboard.press("Escape");
+      await expect(fixture.locator(".cm-gitBlame:visible")).toHaveCount(0);
+      const diffNumbers = fixture.locator("[data-editable-diff] [data-disable-line-numbers]");
+      await expect(diffNumbers).toHaveCount(0);
+      await toggle("Line numbers");
+      await expect(diffNumbers).not.toHaveCount(0);
+      await toggle("Line numbers");
+      await expect(diffNumbers).toHaveCount(0);
+      const diffRows = (overflow) => fixture.locator(`[data-editable-diff] pre[data-overflow="${overflow}"]`);
+      await expect(diffRows("wrap")).not.toHaveCount(0);
+      await toggle("Word wrap");
+      await expect(diffRows("scroll")).not.toHaveCount(0);
+      await expect(diffRows("wrap")).toHaveCount(0);
+      await toggle("Word wrap");
+      await expect(diffRows("wrap")).not.toHaveCount(0);
+      await toggle("Diff view");
+      await expect(blameLabels.first()).toBeVisible();
+      await toggle("Git blame");
       await toggle("Diff view");
       await expect(diff()).toBeVisible();
       await expect(
@@ -271,14 +413,23 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
         )
         .toBe("replacement\n");
       await fixture.evaluate(() => window.__fileEditor.open("notes.md"));
-      await fixture.getByRole("tab", { name: "Edit", exact: true }).click();
+      // Preview and source are one button showing the other view's glyph,
+      // never a pressed fill.
+      const showCode = fixture.getByRole("button", { name: "Show code", exact: true });
+      const showPreview = fixture.getByRole("button", { name: "Show preview", exact: true });
+      await expect(fixture.getByRole("tab", { name: /^(Edit|Preview)$/ })).toHaveCount(0);
+      await expect(showCode.locator("svg.lucide-code")).toHaveCount(1);
+      await showCode.click();
       await expect(diff()).toBeVisible();
+      await expect(showCode).toHaveCount(0);
+      await expect(showPreview.locator("svg.lucide-eye")).toHaveCount(1);
+      expect(await showPreview.getAttribute("aria-pressed")).toBeNull();
+      await diff().hover();
+      await expect(showPreview).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
       await prepend(diff(), "Draft notes\n");
-      await fixture
-        .getByRole("tab", { name: "Preview", exact: true })
-        .click();
+      await showPreview.click();
       await expect(diff()).toHaveCount(0);
-      await fixture.getByRole("tab", { name: "Edit", exact: true }).click();
+      await showCode.click();
       await expect(diff()).toContainText("Draft notes");
       await toggle("Diff view");
       await expect(source()).toContainText("Draft notes");
@@ -340,8 +491,26 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
         `${owner}: native editable diff, autosave/manual save, undo, full-context and CRLF writes, status letters and preferences`,
         true,
       );
+      check(
+        `${owner}: Line numbers and Word wrap apply to source and Diff view; Git blame annotates source through the owner's runtime and leaves the menu in Diff view`,
+        true,
+      );
       expect(errors).toEqual([]);
     }
+    // A cloud workspace on a runtime from before git.blame: one notice, an
+    // empty column, and the editor keeps working.
+    await fixture.goto(`${url}?owner=cloud&blame=unsupported&reset`);
+    await expect(source()).toBeVisible();
+    await toggle("Git blame");
+    await expect(fixture.getByText("Couldn't load Git blame", { exact: true })).toHaveCount(1);
+    await expect(fixture.locator(".cm-gitBlame")).toHaveCount(1);
+    await expect(fixture.locator(".cm-gitBlame-author, .cm-gitBlame-uncommitted")).toHaveCount(0);
+    const beforeRefusal = await disk();
+    await prepend(source(), "// after refusal\n");
+    await expect.poll(disk).toBe("// after refusal\n" + beforeRefusal);
+    await toggle("Git blame");
+    check("A runtime that refuses git.blame leaves an empty column, one notice and a working editor", true);
+    expect(errors).toEqual([]);
     await fixture.goto(`${url}?owner=plain`);
     await expect(source()).toBeVisible();
     await expect(diff()).toHaveCount(0);
@@ -349,6 +518,12 @@ export async function runFileEditorSmoke({ page, check = () => {} }) {
     await expect(
       menu().getByRole("switch", { name: "Diff view" }),
     ).toBeDisabled();
+    await expect(
+      menu().getByRole("switch", { name: "Git blame" }),
+    ).toBeDisabled();
+    await expect(
+      menu().getByRole("switch", { name: "Line numbers" }),
+    ).toBeEnabled();
     await fixture.keyboard.press("Escape");
     await prepend(source(), "// plain folder\n");
     await source().press("ControlOrMeta+s");

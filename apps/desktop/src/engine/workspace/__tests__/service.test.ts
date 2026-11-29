@@ -4740,6 +4740,45 @@ describe("WorkspaceService", () => {
     expect(local.files.map((f) => f.path)).toContain(".env"); // local keeps full visibility
   });
 
+  it("blames a file for both clients and refuses a secret file for a remote one", async () => {
+    execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Tess"], { cwd: dir });
+    execFileSync(
+      "git",
+      ["remote", "add", "origin", "https://example.com/r.git"],
+      { cwd: dir },
+    );
+    execFileSync("git", ["add", "."], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
+    const ws = await createWorkspace({ repoRoot: dir });
+    fs.writeFileSync(path.join(ws.path, ".env"), "SECRET=blame\n", "utf-8");
+    fs.writeFileSync(path.join(ws.path, "note.txt"), "hello\n", "utf-8");
+    execFileSync("git", ["add", "-f", "."], { cwd: ws.path });
+    execFileSync("git", ["commit", "-q", "-m", "add files"], { cwd: ws.path });
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: ws.path })
+      .toString()
+      .trim();
+    const expected = {
+      commits: { [sha]: { author: "Tess", authorTime: expect.any(Number), summary: "add files" } },
+      ranges: [{ sha, start: 1, count: 1 }],
+      lines: 1,
+    };
+
+    for (const context of [undefined, { remote: true }])
+      expect(
+        await svc.handle("git.blame", { workspaceId: ws.workspaceId, filePath: "note.txt" }, context),
+      ).toEqual(expected);
+    expect(
+      await svc.handle("git.blame", { workspaceId: ws.workspaceId, filePath: ".env" }),
+    ).toEqual(expected);
+    await expect(
+      svc.handle("git.blame", { workspaceId: ws.workspaceId, filePath: ".env" }, { remote: true }),
+    ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    await expect(
+      svc.handle("git.blame", { workspaceId: ws.workspaceId }),
+    ).rejects.toThrow();
+  });
+
   it("filters secret files out of a remote rawPatch (mode:base) git.diff", async () => {
     execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
     execFileSync("git", ["config", "user.name", "t"], { cwd: dir });
@@ -5550,6 +5589,7 @@ describe("WorkspaceService", () => {
       "git.changeLineCounts",
       "git.diff",
       "git.show",
+      "git.blame",
       "git.log",
       "git.branches",
       "git.remoteBranches",
