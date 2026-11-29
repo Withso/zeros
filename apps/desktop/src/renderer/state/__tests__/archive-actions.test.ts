@@ -29,6 +29,7 @@ import {
   workspaceRestore,
   type ArchiveResult,
   type RestoreResult,
+  type WorkspaceLifecycleStatus,
   type Workspace,
 } from "../../platform/git";
 import { toast } from "../../shared/ui/primitives/elements";
