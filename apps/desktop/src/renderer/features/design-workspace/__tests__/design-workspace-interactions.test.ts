@@ -733,6 +733,27 @@ describe("design workspace interaction wiring", () => {
     expect(source).toContain('"--design-radius-nesw-cursor": DESIGN_RADIUS_NESW_CURSOR');
     expect(radiusHandle).toContain("background: var(--design-selection-handle-fill)");
     expect(radiusHandle).not.toContain("var(--bg1)");
+    expect(radiusHandle).toContain("var(--design-radius-inset)");
+    expect(radiusHandle).toContain("opacity: 0");
+    expect(radiusHandle).toContain("pointer-events: none");
+    // A dot that lands in a layout gap still takes the drag, not the gap handle.
+    const overlaySource = readFileSync(
+      resolve(process.cwd(), "apps/desktop/src/renderer/features/design-workspace/design-layout-tools-overlay.tsx"),
+      "utf8",
+    );
+    const gapZ = Number(/zd-design-inline-gap-handle[^"]*z-\[(\d+)\]/.exec(overlaySource)?.[1]);
+    const radiusZToken = /z-index: var\((--z-[a-z]+)\);/.exec(radiusHandle)?.[1];
+    const platformSource = readFileSync(resolve(process.cwd(), "styles/global/platform.css"), "utf8");
+    const radiusZ = Number(new RegExp(`${radiusZToken}: (\\d+);`).exec(platformSource)?.[1]);
+    expect(gapZ).toBeGreaterThan(0);
+    expect(radiusZ).toBeGreaterThan(gapZ);
+    expect(uiSource).toMatch(/\.zd-design-radius-handle:is\(\[data-near\], \[data-value\], :focus-visible\) \{[^}]*pointer-events: auto/);
+    expect(source).toContain("target.dataset.value = String(value)");
+    // Cmd/Ctrl-drag from a corner marquees inside the layer instead of grabbing the hidden dot.
+    expect(source).toContain("const near = !event.metaKey && !event.ctrlKey && Math.hypot(");
+    // Releasing Cmd/Ctrl over a corner shows the dot again without a pointer move.
+    expect(source).toMatch(/function DesignRadiusDot[\s\S]*?window\.addEventListener\("keyup", update\)/);
+    expect(source).not.toContain("`Radius ${value}`");
     const componentSelection = /\[data-design-frame-component\]\[data-design-frame-root-selected\] \{([^}]*)\}/
       .exec(uiSource)?.[1] ?? "";
     expect(componentSelection).toContain("--design-selection-stroke:");

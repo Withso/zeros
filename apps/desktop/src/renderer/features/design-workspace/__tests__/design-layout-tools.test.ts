@@ -23,6 +23,7 @@ import {
   designRadiusDragStyles,
   designRadiusDragValue,
   designRadiusHandleFits,
+  designRadiusHandleInset,
   designPaddingCrowdsMoveTarget,
   designSizeBadgeText,
   designSpacingDragValue,
@@ -66,6 +67,13 @@ it("never shrinks a corner already past half the short side when dragged inward"
   expect(designRadiusDragValue(50, { x: -4, y: -4 }, 100, 60)).toBe(46);
 });
 
+it("sets the radius dot in by the radius, at least 12 screen px and short of the middle", () => {
+  expect(designRadiusHandleInset(37, 220, 120, 1)).toBe(37);
+  expect(designRadiusHandleInset(0, 220, 120, 1)).toBe(12);
+  expect(designRadiusHandleInset(0, 220, 120, 2)).toBe(6);
+  expect(designRadiusHandleInset(500, 220, 120, 1)).toBe(48);
+  expect(designRadiusHandleInset(500, 220, 120, 2)).toBe(54);
+});
 it("starts the radius handle at a percentage corner's drawn size", () => {
   expect(designRadiusBase("50%", 220, 120)).toBe(60);
   expect(designRadiusBase("10%", 220, 120)).toBe(12);

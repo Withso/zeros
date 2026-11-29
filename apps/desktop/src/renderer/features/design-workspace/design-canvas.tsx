@@ -223,6 +223,7 @@ import {
   DESIGN_RADIUS_CORNERS,
   type DesignRadiusCorner,
   designRadiusHandleFits,
+  designRadiusHandleInset,
 } from "./design-layout-tools";
 import {
   designCanvasFrameAt,
@@ -545,6 +546,44 @@ function measureDesignCanvasInsets(
     right: panel ? Math.max(0, bounds.right - panel.left) : 0,
     bottom: timeline ? Math.max(0, bounds.bottom - timeline.top) : 0,
   };
+}
+
+const RADIUS_DOT_REVEAL_PX = 24;
+
+/** The radius dot shows only while the pointer is near it, as in Figma, so at
+ * rest it never paints over the layer's content. */
+function DesignRadiusDot({ active, inset, style, ...props }: React.ComponentProps<"span"> & { active: boolean; inset: number }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const dot = ref.current;
+    if (!dot || !active) return;
+    let pointer: { clientX: number; clientY: number } | null = null;
+    const update = (event: PointerEvent | KeyboardEvent) => {
+      if ("clientX" in event) {
+        // A press elsewhere is a gesture that reflows the canvas every frame.
+        if (event.buttons) return;
+        pointer = event;
+      }
+      if (!pointer) return;
+      const rect = dot.getBoundingClientRect();
+      // Cmd/Ctrl reaches past selection chrome to the layer's contents.
+      const near = !event.metaKey && !event.ctrlKey && Math.hypot(
+        pointer.clientX - (rect.left + rect.width / 2),
+        pointer.clientY - (rect.top + rect.height / 2),
+      ) <= RADIUS_DOT_REVEAL_PX;
+      if (near !== dot.hasAttribute("data-near")) dot.toggleAttribute("data-near", near);
+    };
+    window.addEventListener("pointermove", update, { passive: true });
+    window.addEventListener("keydown", update);
+    window.addEventListener("keyup", update);
+    return () => {
+      window.removeEventListener("pointermove", update);
+      window.removeEventListener("keydown", update);
+      window.removeEventListener("keyup", update);
+    };
+  }, [active]);
+  return <span ref={ref} {...props}
+    style={{ ...style, "--design-radius-inset": `${inset}px` } as React.CSSProperties} />;
 }
 
 function blocksDesignCanvasDoubleClick(target: EventTarget | null): boolean {
@@ -4994,12 +5033,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       [corner, designRadiusBase(computed[corner], box.width, box.height)])) as Record<DesignRadiusCorner, number>;
     const max = Math.floor(Math.min(box.width, box.height) / 2);
     const mixed = new Set(Object.values(computed)).size > 1;
+    // The dots sit in the overlay, which carries the layer's scale.
+    const scale = Math.min(overlay.width / Math.max(box.width, 1), overlay.height / Math.max(box.height, 1));
+    const inset = (radius: number, zoom: number) =>
+      designRadiusHandleInset(radius * scale, overlay.width, overlay.height, zoom);
     // As in Figma: a corner's handle sets every corner, Option-drag only its own.
     return DESIGN_RADIUS_CORNERS.map(corner => {
       const base = bases[corner];
       const commit = (value: number, single: boolean) => commitInlineSpacing(frame, details, designRadiusDragStyles(corner, value, single, mixed));
       const cursor = corner === "top-left" || corner === "bottom-right" ? DESIGN_RADIUS_CURSOR : DESIGN_RADIUS_NESW_CURSOR;
-      return <span key={corner} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
+      return <DesignRadiusDot key={corner} active={active} inset={inset(base, view.zoom)} role="slider" tabIndex={0} aria-label={`${corner === "top-left" ? "Top left" :
         corner === "top-right" ? "Top right" : corner === "bottom-right" ? "Bottom right" : "Bottom left"} corner radius`}
         aria-valuenow={base} aria-valuemin={0} aria-valuemax={Math.max(base, max)}
         data-design-controls="" data-design-radius-handle={corner} className="zd-design-radius-handle"
@@ -5028,14 +5071,16 @@ export const DesignCanvas = React.memo(function DesignCanvas({
               if (latest === value) return;
               releaseDesignNodeStateOn(workspaceId, frame.file, details.oid);
               latest = value;
-              target.dataset.value = `Radius ${value}`;
+              target.dataset.value = String(value);
+              target.style.setProperty("--design-radius-inset", `${inset(value, z)}px`);
               const preview = designRadiusDragStyles(corner, value, single, mixed);
               publishDesignGestureLivePreview(workspaceId, frame.file, details.oid, preview);
               loop.author(preview);
             },
             onFinish: () => { loop.finish(); clean(); if (latest !== base) void commit(latest, single);
               else { clearDesignLivePreview(workspaceId, frame.file, details.oid); void clearDesignNodeStylePreviewTransient(args).catch(() => {}); } },
-            onCancel: () => { loop.stop(); clean(); clearDesignLivePreview(workspaceId, frame.file, details.oid);
+            onCancel: () => { loop.stop(); clean(); target.style.setProperty("--design-radius-inset", `${inset(base, liveDesignZoom())}px`);
+              clearDesignLivePreview(workspaceId, frame.file, details.oid);
               void clearDesignNodeStylePreviewTransient(args).catch(() => {}); },
           });
         }} />;
