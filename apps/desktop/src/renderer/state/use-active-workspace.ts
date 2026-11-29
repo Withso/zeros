@@ -29,6 +29,7 @@ import {
 } from "./local-main-workspace";
 import { normalizeProjectRoot, type Project } from "./projects-store";
 import { selectActiveFolder, useWorkspaceStore } from "./store";
+import { usePresentedWorkspace } from "./pending-workspaces";
 import {
   useProjectForFolder,
   useWorkspacesFor,
@@ -80,7 +81,7 @@ export function useActiveWorkspace(): ActiveWorkspaceResolution {
 
   const { workspaces, resolved } = useWorkspacesFor(project?.repoSlug ?? null);
 
-  const workspace = useMemo<Workspace | null>(() => {
+  const resolvedWorkspace = useMemo<Workspace | null>(() => {
     if (!folder || !project) return null;
     const managed = findWorkspaceForFolder(folder, workspaces);
     if (managed) return managed;
@@ -101,6 +102,8 @@ export function useActiveWorkspace(): ActiveWorkspaceResolution {
     if (findWorkspaceForFolder(folder, [main])) return main;
     return null;
   }, [folder, project, workspaces, archived, resolved, archives.resolved, linked]);
+  // An archive in flight already reads as archived: history only, no wake.
+  const workspace = usePresentedWorkspace(resolvedWorkspace);
 
   const saved = useWorkspaceStore(state => workspace ? state.currentRepositoryByWorkspace[workspace.id] : undefined);
   const repository = workspace ? selectedRepository(workspace, saved) : null;

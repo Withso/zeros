@@ -565,6 +565,21 @@ export function clearCloudWorkspaceCatalog(): void {
   rebuild(true, { pruneRepositoryFilters: false });
 }
 
+const ARCHIVE_UNDONE = "CloudWorkspaceArchiveUndone";
+
+/** An archive whose workspace stopped without its archive mark: a start (an
+ * Unarchive, here or on another device) cleared it while the machine stopped. */
+function undone(operation: string, doc: CloudWorkspaceDocument): Error | null {
+  if (operation !== "archive" || doc.status !== "stopped") return null;
+  const error = new Error("The cloud workspace was unarchived before its archive finished");
+  error.name = ARCHIVE_UNDONE;
+  return error;
+}
+
+export function isCloudWorkspaceArchiveUndone(error: unknown): boolean {
+  return error instanceof Error && error.name === ARCHIVE_UNDONE;
+}
+
 type LifecycleIntent = { id: string; task?: Promise<CloudWorkspaceDocument>; owner?: number; generation?: number; version?: number; reason?: "interaction" };
 const lifecycleIntents = new Map<string, LifecycleIntent>();
 export function cloudWorkspaceLifecycleTask(
@@ -593,7 +608,7 @@ export async function waitForCloudWorkspaceLifecycle(
       (current.error.code !== earlier?.code || current.error.message !== earlier.message))
       ? new Error(current.error?.message ?? "The cloud workspace operation failed")
       : null;
-  const refused = failure(initial);
+  const refused = failure(initial) ?? undone(operation, initial);
   if (refused) throw refused;
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -623,7 +638,7 @@ export async function waitForCloudWorkspaceLifecycle(
           cleanup();
           resolve(current);
         } else {
-          const error = failure(current);
+          const error = failure(current) ?? undone(operation, current);
           if (error) throw error;
         }
       } catch (error) { fail(error); }

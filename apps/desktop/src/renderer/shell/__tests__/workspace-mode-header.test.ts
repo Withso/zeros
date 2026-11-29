@@ -290,9 +290,10 @@ describe("Code seats its column controls above the chat strips", () => {
     expect(chatTabsSource).not.toContain("<ConversationSummaryTrigger");
   });
 
+  // Archived history reads like a live workspace: the header's session row,
+  // never a tab strip.
   it("names each split pane's session instead of mounting a tab strip", () => {
-    expect(paneLayoutSource.match(/<ChatTabs/g)).toHaveLength(1);
-    expect(paneLayoutSource).toContain("{ctx.readOnly && (\n        <ChatTabs");
+    expect(paneLayoutSource).not.toContain("<ChatTabs");
     expect(paneLayoutSource).toContain("{split && !ctx.readOnly && (\n        <PaneSessionBar");
   });
 

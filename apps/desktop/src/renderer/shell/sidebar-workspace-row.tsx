@@ -115,39 +115,39 @@ import { pullRequestTarget } from "../state/workspace-repositories";
 // an inset ring, so the row keeps no layout border and its lead lands on the
 // 16px icon column. `transition-none` keeps a switch from cross-fading the old
 // and new selection.
-const SIDEBAR_WORKSPACE_ROW_CLS =
+export const SIDEBAR_WORKSPACE_ROW_CLS =
   "group/workspace relative flex w-full min-w-0 shrink-0 select-none items-center overflow-hidden rounded-md pr-2 text-left text-xs font-normal text-fg2 transition-none [--row-fill:var(--surface-hover)] hover:bg-(--surface-hover) focus-within:bg-(--surface-hover) data-[active=true]:bg-(--surface-hover) data-[active=true]:text-fg1 has-[>button:focus-visible]:inset-ring has-[>button:focus-visible]:inset-ring-accent";
 // Compact rows keep the one 32px line; the default row is two lines (name,
 // then placement · status · PRs · time) and an optional third for the project.
-const SIDEBAR_WORKSPACE_COMPACT_ROW_CLS = "h-8";
-const SIDEBAR_WORKSPACE_TWO_LINE_ROW_CLS = "items-start py-1.5";
+export const SIDEBAR_WORKSPACE_COMPACT_ROW_CLS = "h-8";
+export const SIDEBAR_WORKSPACE_TWO_LINE_ROW_CLS = "items-start py-1.5";
 // Archive covers line 1 only, so line 2 never changes on hover.
-const SIDEBAR_WORKSPACE_TWO_LINE_ACTION_CLS = "inset-y-auto top-0 h-[30px]";
+export const SIDEBAR_WORKSPACE_TWO_LINE_ACTION_CLS = "inset-y-auto top-0 h-[30px]";
 // Grouped rows sit under their repository header: the lead starts on the
 // header's 40px name column. Ungrouped rows and standalone folder rows align
 // with the headers' own 16px icon column.
-const SIDEBAR_WORKSPACE_GROUPED_INSET_CLS = "pl-8";
-const SIDEBAR_WORKSPACE_FLAT_INSET_CLS = "pl-2";
-const SIDEBAR_WORKSPACE_OPEN_BUTTON_CLS =
+export const SIDEBAR_WORKSPACE_GROUPED_INSET_CLS = "pl-8";
+export const SIDEBAR_WORKSPACE_FLAT_INSET_CLS = "pl-2";
+export const SIDEBAR_WORKSPACE_OPEN_BUTTON_CLS =
   "absolute inset-0 size-full rounded-md border-0 bg-transparent p-0 text-inherit shadow-none transition-none hover:bg-transparent hover:text-inherit focus-visible:ring-0";
-const SIDEBAR_WORKSPACE_CONTENT_CLS =
+export const SIDEBAR_WORKSPACE_CONTENT_CLS =
   "pointer-events-none relative flex h-full min-w-0 flex-1 items-center gap-2 whitespace-nowrap text-inherit [&_svg]:shrink-0 [&_svg:not([data-draft-icon])]:size-3.5";
-const SIDEBAR_WORKSPACE_TRAILING_CLS = "flex shrink-0 items-center gap-1.5";
+export const SIDEBAR_WORKSPACE_TRAILING_CLS = "flex shrink-0 items-center gap-1.5";
 // The loader and the status dot share one 16px slot, so the name's truncation
 // point never moves with the state.
 const TRAILING_SLOT_CLS =
   "relative inline-flex size-4 shrink-0 items-center justify-center";
 // Hover and focus reveal Archive at the row's end over a fade of the same
 // hover fill, so the right end's marks slide under it instead of reflowing. The 24px button ends 12px in, like the headers' row actions.
-const SIDEBAR_WORKSPACE_ACTION_OVERLAY_CLS =
+export const SIDEBAR_WORKSPACE_ACTION_OVERLAY_CLS =
   "pointer-events-none absolute inset-y-0 right-0 z-10 flex w-12 items-center justify-end rounded-r-md bg-gradient-to-l from-(--row-fill) from-50% to-transparent pr-1 opacity-0 transition-none group-hover/workspace:opacity-100 focus-within:opacity-100";
 // The lead stays on fg2 in every state; the name is fg1 on every row.
-const GLYPH_BOX_CLS =
+export const GLYPH_BOX_CLS =
   "inline-flex size-4 shrink-0 items-center justify-center text-fg2";
 const STATUS_DOT_BASE_CLS = "size-1.5 rounded-full";
 // Archive's 24px button ends 4px from the row's edge; trailing content ends
 // 8px in. A 20px end slot (plus the 6px gap) keeps the last PR control clear.
-const COMPACT_PR_END_CLS = "inline-flex min-w-5 shrink-0 items-center justify-end";
+export const COMPACT_PR_END_CLS = "inline-flex min-w-5 shrink-0 items-center justify-end";
 // Idle under a repository header or a same-project parent: deliberately faint,
 // so "nothing to report" never reads as a status.
 const IDLE_DOT_CLS = "size-1.5 rounded-full bg-(--sidebar-idle-dot)";

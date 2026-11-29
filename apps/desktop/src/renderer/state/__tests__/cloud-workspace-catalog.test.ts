@@ -35,6 +35,7 @@ import {
   cloudProjectForFolder,
   manageCloudWorkspace,
   waitForCloudWorkspaceLifecycle,
+  isCloudWorkspaceArchiveUndone,
   cloudWorkspaceStopVersion,
   cloudWorkspaceOperation,
   refreshCloudWorkspaceCatalog,
@@ -359,6 +360,32 @@ describe("cloud lifecycle observation", () => {
   afterEach(() => {
     clearCloudWorkspaceCatalog();
     vi.useRealTimers();
+  });
+
+  // Starting a stopping workspace (Unarchive) clears its archive mark, so it
+  // ends stopped rather than archived: the archive's wait ends at once.
+  it("ends an archive's wait when the workspace stops unarchived", async () => {
+    const settled = vi.fn(), failed = vi.fn();
+    const pending = waitForCloudWorkspaceLifecycle(target, "archive", doc(2, "stopping")).then(settled, failed);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failed).not.toHaveBeenCalled();
+    acceptCloudWorkspaceDocument(doc(3, "stopped"));
+    await vi.advanceTimersByTimeAsync(0);
+    await pending;
+    expect(settled).not.toHaveBeenCalled();
+    expect(isCloudWorkspaceArchiveUndone(failed.mock.calls[0]?.[0])).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("still settles an archive that ends archived", async () => {
+    const settled = vi.fn(), failed = vi.fn();
+    const pending = waitForCloudWorkspaceLifecycle(target, "archive", doc(2, "stopping")).then(settled, failed);
+    const archived = doc(3, "archived");
+    acceptCloudWorkspaceDocument(archived);
+    await vi.advanceTimersByTimeAsync(0);
+    await pending;
+    expect(settled).toHaveBeenCalledWith(archived);
+    expect(failed).not.toHaveBeenCalled();
   });
 
   it("settles a Stop event published before the older operation receipt", async () => {

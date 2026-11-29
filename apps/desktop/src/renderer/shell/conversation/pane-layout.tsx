@@ -80,7 +80,6 @@ import {
   CHAT_STRIP_LEADING_CLS,
   CHAT_STRIP_SHELL_CLS,
   CHAT_STRIP_TRAILING_CLS,
-  ChatTabs,
 } from "./chat-tabs";
 import {
   chatCloseConfirmation,
@@ -195,14 +194,11 @@ interface PaneCtx {
   chatsByPane: Map<string, ChatThread[]>;
   focusedPaneId: string;
   globalActiveChatId: string | null;
-  historyChats: ChatThread[];
   workspaceHasChats: boolean;
   paneCount: number;
   onSelectChat: (chatId: string) => void;
   onPrefetchChat: (chatId: string) => void;
-  onSelectUntitled: () => void;
   onCloseTab: (paneId: string, chat: ChatThread, e?: React.MouseEvent) => void;
-  onRestoreChat: (paneId: string, chat: ChatThread) => void;
   onSplit: (paneId: string, dir: "right" | "down") => void;
   onDropOnPane: (paneId: string, zone: DropZone, chatId: string) => void;
 }
@@ -338,13 +334,6 @@ export function ConversationPaneLayout({
     [allChats, readOnly, selectedChatId],
   );
 
-  const historyChats = useMemo(() => {
-    const visibleIds = new Set(visibleChats.map((c) => c.id));
-    return allChats
-      .filter((c) => !visibleIds.has(c.id))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  }, [allChats, visibleChats]);
-
   // A workspace in view must always have an active chat; a null selection renders
   // a dead pane.
   useEffect(() => {
@@ -469,11 +458,6 @@ export function ConversationPaneLayout({
     },
     [dispatch, readOnly],
   );
-
-  const handleSelectUntitled = useCallback(() => {
-    if (readOnly || !activeWorkspacePath) return;
-    dispatch({ type: "SET_NEW_AGENT_FOLDER", folder: activeWorkspacePath });
-  }, [activeWorkspacePath, dispatch, readOnly]);
 
   const handlePrefetchChat = useCallback(
     (chatId: string) => {
@@ -650,24 +634,6 @@ export function ConversationPaneLayout({
     if (live) closeTabNow(pending.paneId, live);
   }, [closeTabNow, pendingChatClose]);
 
-  /** Restore a chat from History into the pane whose menu was used. */
-  const handleRestoreChat = useCallback(
-    (paneId: string, chat: ChatThread) => {
-      if (readOnly) {
-        handleSelectChat(chat.id);
-        return;
-      }
-      if (chat.archived) {
-        editChat(dispatch, chat.id, { archived: false });
-      }
-      if (activeWorkspacePath) {
-        moveChatToPane(activeWorkspacePath, chat.id, paneId);
-      }
-      dispatch({ type: "SET_ACTIVE_CHAT", id: chat.id });
-    },
-    [dispatch, activeWorkspacePath, moveChatToPane, readOnly, handleSelectChat],
-  );
-
   const handleSplit = useCallback(
     (paneId: string, dir: "right" | "down") => {
       if (readOnly || !activeWorkspacePath) return;
@@ -809,14 +775,11 @@ export function ConversationPaneLayout({
       chatsByPane,
       focusedPaneId,
       globalActiveChatId: selectedChatId,
-      historyChats,
       workspaceHasChats: visibleChats.length > 0,
       paneCount: paneCountValue,
       onSelectChat: handleSelectChat,
       onPrefetchChat: handlePrefetchChat,
-      onSelectUntitled: handleSelectUntitled,
       onCloseTab: handleCloseTab,
-      onRestoreChat: handleRestoreChat,
       onSplit: handleSplit,
       onDropOnPane: handleDropOnPane,
     }),
@@ -831,14 +794,11 @@ export function ConversationPaneLayout({
       chatsByPane,
       focusedPaneId,
       selectedChatId,
-      historyChats,
       visibleChats.length,
       paneCountValue,
       handleSelectChat,
       handlePrefetchChat,
-      handleSelectUntitled,
       handleCloseTab,
-      handleRestoreChat,
       handleSplit,
       handleDropOnPane,
     ],
@@ -1402,29 +1362,6 @@ function ChatPane({ paneId, ctx }: { paneId: string; ctx: PaneCtx }) {
         <PaneSessionBar
           chat={paneChats.find((chat) => chat.id === paneActiveChatId) ?? null}
           focused={isFocused}
-        />
-      )}
-      {/* An archived workspace's read-only history keeps its tab strip for
-          browsing saved and closed chats without reopening them. */}
-      {ctx.readOnly && (
-        <ChatTabs
-          readOnly
-          workspaceFolder={ctx.folder}
-          paneId={paneId}
-          chats={paneChats}
-          activeChatId={paneActiveChatId}
-          historyChats={ctx.historyChats}
-          showSyntheticUntitled={false}
-          onSelectUntitled={ctx.onSelectUntitled}
-          onSelectChat={ctx.onSelectChat}
-          onPrefetchChat={ctx.onPrefetchChat}
-          onCloseTab={(chat, e) => ctx.onCloseTab(paneId, chat, e)}
-          onRestoreChat={(chat) => ctx.onRestoreChat(paneId, chat)}
-          onSplit={(dir) => ctx.onSplit(paneId, dir)}
-          canSplitRight={false}
-          canSplitDown={false}
-          leading={null}
-          trailing={null}
         />
       )}
       <div className={cn("relative flex min-h-0 min-w-0 flex-1", CHAT_ASIDE_INSET_HOST_CLS)}>

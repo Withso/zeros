@@ -53,8 +53,10 @@ vi.mock("../../shell/prefetch-workspace-surface", () => ({
 vi.mock("../../shell/conversation/chat-intent", () => ({
   prepareChatView: (...args: unknown[]) => prepareChatView(...args),
 }));
+const archiveIntents = vi.hoisted(() => ({ value: {} as Record<string, number> }));
 vi.mock("../pending-workspaces", () => ({
   pendingWorkspaceMode: (...args: unknown[]) => pendingWorkspaceMode(...args),
+  usePendingWorkspacesStore: { getState: () => ({ archiveIntents: archiveIntents.value }) },
 }));
 const { useOpenWorkspace } = await import("../use-open-workspace");
 
@@ -63,6 +65,7 @@ beforeEach(() => {
   pendingWorkspaceMode.mockReturnValue(null);
   newestUnreadChatInFolder.mockReturnValue(null);
   wake.enabled = true; wake.signedIn = true; wake.entitled = true;
+  archiveIntents.value = {};
 });
 
 describe("useOpenWorkspace", () => {
@@ -95,6 +98,17 @@ describe("useOpenWorkspace", () => {
     useOpenWorkspace()({ id: folder, path: folder, repoRoot: folder, kind: "code" });
     expect(wake.request).toHaveBeenCalledExactlyOnceWith(folder);
   });
+  // Archive shows as archived from the click; opening it then reads history
+  // and never wakes the cloud machine that is stopping.
+  it("opens a cloud workspace whose archive is in flight as history, without compute or a new chat", () => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    archiveIntents.value = { [folder]: 1 };
+    useOpenWorkspace()({ id: folder, path: folder, repoRoot: folder, kind: "code" });
+    expect(wake.request).not.toHaveBeenCalled();
+    expect(prefetchWorkspaceSurface).not.toHaveBeenCalled();
+    expect(spawnDefaultChatForWorkspace).not.toHaveBeenCalled();
+  });
+
   it("publishes the exact destination before requesting a wake on explicit cloud open", () => {
     const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
     selectChatToRestoreForFolder.mockReturnValue("saved-chat");
