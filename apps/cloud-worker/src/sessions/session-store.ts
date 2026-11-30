@@ -483,8 +483,8 @@ export class SessionStore {
   /** What the latest window of `limit` rows (as `messages.window` reads it now) looks like to a reader whose window
    * holds every change up to `after`: unchanged, or the window's row IDs in order with only the rows inside it
    * changed since, and its turn opening's ID (its body only if that changed). `reset` when rows were removed since,
-   * the chat is gone, the number is from another epoch or a change after it is no longer remembered, or the reply
-   * would not be smaller than the full window. */
+   * the chat is gone, the number is from another epoch or a change after it is no longer remembered, or the encoded
+   * reply would not fit a bridge frame less MESSAGE_CHANGES_FRAME_RESERVE. */
   messageChangesSince(chatId: string, epoch: string, after: number, limit?: number):
     { messageFeed: ChatFeed; reset: true } | { messageFeed: ChatFeed; unchanged: true } |
     { messageFeed: ChatFeed; ids: string[]; messages: CloudV2MessageRow[]; turnOpeningId?: string; turnOpening?: CloudV2MessageRow } {
