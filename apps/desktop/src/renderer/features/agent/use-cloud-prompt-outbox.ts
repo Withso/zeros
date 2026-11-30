@@ -161,7 +161,8 @@ export class CloudPromptRuntime {
       bubbleAttachments: input.bubbleAttachments, segments: input.segments });
     const savedId = await channel.enqueue(async () => {
       const pendingReview = options.planReview && channel.snapshot.entries.find(entry =>
-        entry.payload.planReview?.id === options.planReview?.id && !promptTerminal(entry.state));
+        entry.payload.planReview?.id === options.planReview?.id &&
+        entry.phase !== "refused" && !promptTerminal(entry.state));
       if (pendingReview) {
         if (pendingReview.payload.planReview?.decision !== options.planReview?.decision)
           throw new Error("Another answer for this plan is awaiting confirmation.");

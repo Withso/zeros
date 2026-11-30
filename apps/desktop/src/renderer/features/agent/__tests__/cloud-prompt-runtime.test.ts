@@ -99,6 +99,59 @@ it("freezes Plan on the first durable send before a live execution or metadata m
   expect(saved.entries[0]?.payload).toMatchObject({ userMessageId: "plan-first", permissionMode: "plan" });
   expect(f.api.enqueue).not.toHaveBeenCalled();
 });
+it.each(["approve", "reject"] as const)("allows %s after a definitive plan admission refusal", async decision => {
+  const reviewId = "33333333-3333-4333-8333-333333333333";
+  f.workspace.chats[0].agentId = "claude";
+  f.api.enqueue.mockRejectedValueOnce(Object.assign(new Error("Decision refused"), { status: 400 }));
+  const runtime = new CloudPromptRuntime();
+  cleanup = runtime.start();
+  const refused = vi.fn();
+  await runtime.send(chatId, { text: "Reject plan" }, {
+    id: "refused", planReview: { id: reviewId, decision: "reject" }, accepted: refused,
+  });
+  expect(refused).not.toHaveBeenCalled();
+  expect((await f.journal.read(owner)).entries[0]).toMatchObject({ phase: "refused" });
+
+  runtime.observe({ type: "ENGINE_READY", instanceId: "replacement-worker" } as any);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.api.enqueue).toHaveBeenCalledOnce();
+
+  const accepted = vi.fn();
+  await runtime.send(chatId, { text: "Review plan" }, {
+    id: "second", planReview: { id: reviewId, decision }, accepted,
+  });
+  expect(accepted).toHaveBeenCalledOnce();
+  expect(f.api.enqueue).toHaveBeenCalledTimes(2);
+  expect(f.api.enqueue.mock.calls[1][0]).toMatchObject({
+    userMessageId: "second", planReview: { id: reviewId, decision },
+  });
+  expect((await f.journal.read(owner)).entries.map(entry => entry.phase)).toEqual(["refused", "saved"]);
+});
+
+it.each(["uncertain", "queued"] as const)("protects a %s plan decision from a conflicting send", async status => {
+  const reviewId = "33333333-3333-4333-8333-333333333333";
+  f.workspace.chats[0].agentId = "claude";
+  if (status === "uncertain") f.api.enqueue.mockRejectedValueOnce(new Error("Response lost"));
+  const runtime = new CloudPromptRuntime();
+  await runtime.send(chatId, { text: "Reject plan" }, {
+    id: "first", planReview: { id: reviewId, decision: "reject" },
+  });
+  const [entry] = (await f.journal.read(owner)).entries;
+  if (status === "uncertain") expect(entry?.phase).toBe("uncertain");
+  else expect(entry?.state).toBe("queued");
+  await expect(runtime.send(chatId, { text: "Approve plan" }, {
+    id: "conflict", planReview: { id: reviewId, decision: "approve" },
+  })).rejects.toThrow("Another answer for this plan is awaiting confirmation.");
+  expect(f.api.enqueue).toHaveBeenCalledOnce();
+
+  if (status === "uncertain") {
+    await runtime.send(chatId, { text: "Reject again" }, {
+      id: "retry", planReview: { id: reviewId, decision: "reject" },
+    });
+    expect(f.api.enqueue.mock.calls[1][0]).toEqual(f.api.enqueue.mock.calls[0][0]);
+  }
+});
+
 it.each(["visible", "different-review", "background", "different-account"])("reports a new plan delivery failure once for the exact visible review (%s)", async scenario => {
   const reviewId = "33333333-3333-4333-8333-333333333333";
   f.workspace.chats[0].agentId = "claude";
