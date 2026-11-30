@@ -65,6 +65,22 @@ const BRANCH_ROW_HEIGHT = 32;
 const BRANCH_VIEWPORT_ROWS = 9; // 300px viewport, including list padding.
 type Tab = "local" | "remote" | "prs";
 
+function localPullRequestSource(
+  pr: PR,
+  remote: string,
+): NonNullable<DispatcherBase["localPullRequest"]> {
+  const sameRepository =
+    pr.headRepository &&
+    pr.url.toLowerCase() ===
+      `https://github.com/${pr.headRepository}/pull/${pr.number}`.toLowerCase();
+  return {
+    number: pr.number,
+    remote,
+    headSha: pr.headSha ?? "",
+    targetBranch: sameRepository ? pr.headBranch : pr.baseBranch,
+  };
+}
+
 function sourceReadError(error: unknown): Error {
   return error instanceof Error
     ? error
@@ -204,20 +220,21 @@ export function CreateFromSource({
   }, [active, disabled]);
 
   const selectedPr = value?.localPullRequest;
-  const refreshedHead =
+  const refreshedPr =
     selectedPr && selectedPr.remote === remote?.name
       ? prsRead.data?.find(
           (pr) => pr.number === selectedPr.number && pr.url === value?.prUrl,
-        )?.headSha
+        )
       : undefined;
   useEffect(() => {
-    if (!active || !value || !selectedPr || !refreshedHead || refreshedHead === selectedPr.headSha)
-      return;
-    onChange({
-      ...value,
-      localPullRequest: { ...selectedPr, headSha: refreshedHead },
-    });
-  }, [active, onChange, refreshedHead, selectedPr, value]);
+    if (!active || !value || !selectedPr || !refreshedPr) return;
+    const source = localPullRequestSource(refreshedPr, selectedPr.remote);
+    if (
+      source.headSha === selectedPr.headSha &&
+      source.targetBranch === selectedPr.targetBranch
+    ) return;
+    onChange({ ...value, localPullRequest: source });
+  }, [active, onChange, refreshedPr, selectedPr, value]);
 
   const warm = () => {
     if (!active || !connected || disabled || !catalogKey || !localKey) return;
@@ -496,9 +513,6 @@ export function CreateFromSource({
               >
                 <BaseList
                   rows={remote ? prs.map((p) => {
-                    const sameRepository = p.headRepository &&
-                      p.url.toLowerCase() ===
-                        `https://github.com/${p.headRepository}/pull/${p.number}`.toLowerCase();
                     const base: DispatcherBase = {
                       kind: "pr",
                       branch: `refs/pull/${p.number}/head`,
@@ -506,12 +520,7 @@ export function CreateFromSource({
                       source: "github",
                       prNumber: p.number,
                       prUrl: p.url,
-                      localPullRequest: {
-                        number: p.number,
-                        remote: remote.name,
-                        headSha: p.headSha ?? "",
-                        targetBranch: sameRepository ? p.headBranch : p.baseBranch,
-                      },
+                      localPullRequest: localPullRequestSource(p, remote.name),
                     };
                     return {
                       base,

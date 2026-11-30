@@ -218,7 +218,7 @@ it("selects the exact Local fork PR source with a same-named base branch", async
   );
 });
 
-it("updates the selected Local pull request head after its PR list refreshes", async () => {
+it("updates the selected Local pull request head and target after its PR list refreshes", async () => {
   const onChange = vi.fn();
   const props = {
     onChange,
@@ -246,13 +246,14 @@ it("updates the selected Local pull request head after its PR list refreshes", a
   };
   await act(async () => root.render(createElement(CreateFromSource, props)));
   expect(onChange).not.toHaveBeenCalled();
-  listedPr = { ...forkPr, headSha: "c".repeat(40) };
+  listedPr = { ...forkPr, headSha: "c".repeat(40), baseBranch: "release" };
   await act(async () => root.render(createElement(CreateFromSource, props)));
   expect(onChange).toHaveBeenCalledExactlyOnceWith({
     ...props.value,
     localPullRequest: {
       ...props.value.localPullRequest,
       headSha: listedPr.headSha,
+      targetBranch: "release",
     },
   });
 });
