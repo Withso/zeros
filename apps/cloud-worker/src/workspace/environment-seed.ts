@@ -333,7 +333,8 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
             if (!parent) { if (content !== undefined) kept++; continue; }
             const name = basename(entry.path);
             releaseFile = await tryFilePublication(parent, name);
-            if (!releaseFile) { kept++; continue; }
+            // Recheck the saved bytes on the next poll before deciding to keep the file.
+            if (!releaseFile) throw new Error("A file save is in progress.");
             const target = `${descriptorPath(parent)}/${name}`;
             const current = await noEntry(target);
             const captured = await noEntry(staged);

@@ -109,6 +109,40 @@ describe("durable cloud environment seeds", () => {
       vi.mocked(rename).mockImplementation(realRename);
     }
   });
+  it("retries refresh after a concurrent editor save leaves the seeded bytes intact", async () => {
+    const f = await fixture(); await f.seed();
+    const [file, other] = f.environment.files;
+    const updated = { ...file!, content: "VALUE=synthetic-cloud-update\n" };
+    const environment = { ...f.environment, files: [updated, other!] };
+    const signal = new AbortController().signal;
+    const realRename = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).rename;
+    let editorPublishing!: () => void, resume!: () => void;
+    const started = new Promise<void>(resolve => { editorPublishing = resolve; });
+    const allowed = new Promise<void>(resolve => { resume = resolve; });
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (String(from).includes("/.zeros-write-") && String(to).endsWith(`/${updated.path}`)) {
+        editorPublishing();
+        await allowed;
+      }
+      await realRename(from, to);
+    });
+    const save = new FileService(f.scope).handle("file.write", {
+      workspaceId: f.scope.workspace.id, path: updated.path, content: file!.content, expectedContent: file!.content,
+    });
+    try {
+      await Promise.race([started, save]);
+      await expect(reloadSeededEnvironment(f.scope, f.state, environment, signal)).rejects.toThrow("A file save is in progress");
+      resume();
+      await expect(save).resolves.toMatchObject({ kind: "success" });
+      await expect(reloadSeededEnvironment(f.scope, f.state, environment, signal)).resolves.toBe(0);
+      expect(await readFile(join(f.root, updated.path), "utf8")).toBe(updated.content);
+    } finally {
+      resume();
+      await save.catch(() => {});
+      vi.mocked(rename).mockImplementation(realRename);
+    }
+  });
+
   it("preserves an existing managed file's mode during refresh", async () => {
     const f = await fixture(); await f.seed();
     const [file, other] = f.environment.files;
