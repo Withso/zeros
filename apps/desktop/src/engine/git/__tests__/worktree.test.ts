@@ -29,6 +29,7 @@ import {
 import { existsSync, promises as fs } from "node:fs";
 import * as setupHooks from "../setup-hooks";
 import * as gitCommands from "../git-exec";
+import * as github from "../github";
 import { GitError } from "../errors";
 import * as contextArchive from "../../files/archived-contexts";
 import { opSettingsWrite } from "../../settings/ops";
@@ -2377,6 +2378,30 @@ printf ran > '${sentinel}'
     await execFileAsync("git", ["remote", "add", "origin", path.join(workdir, "missing.git")], { cwd: root });
     await expect(prepareWorkspaceCreate({ repoRoot: root, repoSlug: "unavailable-source" }))
       .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  });
+
+  it("asks the user to connect GitHub before creating from an empty GitHub repository", async () => {
+    const root = path.join(workdir, "empty-github");
+    await execFileAsync("git", ["init", root]);
+    const url = "https://github.com/example/empty.git";
+    await execFileAsync("git", ["remote", "add", "origin", url], { cwd: root });
+    const runGit = gitCommands.runGit;
+    const remote = vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+      if (args[0] === "remote" && args[1] === "get-url") return { stdout: url, stderr: "" };
+      if (args[0] === "ls-remote" || args[0] === "fetch") return { stdout: "", stderr: "" };
+      return runGit(cwd, args, options);
+    });
+    const defaultBranch = vi.spyOn(github, "repositoryDefaultBranch").mockRejectedValue(
+      new GitError({ code: "NOT_AUTHENTICATED", message: "Not signed in to GitHub" }));
+    try {
+      await expect(prepareWorkspaceCreate({ repoRoot: root, repoSlug: "empty-github" })).rejects.toMatchObject({
+        code: "NOT_AUTHENTICATED",
+        message: expect.stringContaining("Connect GitHub in Settings → Integrations"),
+      });
+    } finally {
+      defaultBranch.mockRestore();
+      remote.mockRestore();
+    }
   });
 
   it.each([false, true])("restores an archived unborn worktree without creating a commit (draft=%s)", async (draft) => {

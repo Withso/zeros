@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { isAbsolute, resolve } from "node:path";
 import { assertSafeGitRef, runGit } from "./git-exec";
+import { GitError, isGitError } from "./errors";
 
 type PushDestination = { url: string; empty: boolean; branch: string | null };
 
@@ -58,7 +59,13 @@ export async function probePushDestination(
         if (!branch || branch.startsWith("-")) return empty;
         await read(["check-ref-format", `refs/heads/${branch}`]);
         return { ...empty, branch };
-      } catch {
+      } catch (error) {
+        if (direction === "fetch" && isGitError(error) && error.code === "NOT_AUTHENTICATED") {
+          throw new GitError({
+            code: "NOT_AUTHENTICATED",
+            message: "Connect GitHub in Settings → Integrations to create a workspace from this empty repository.",
+          });
+        }
         return empty;
       }
     };
@@ -70,7 +77,8 @@ export async function probePushDestination(
     if (required?.status === "fulfilled") return required.value;
     return results.every(result => result.status === "fulfilled" && result.value)
       ? { url, empty: false, branch: null } : null;
-  } catch {
+  } catch (error) {
+    if (direction === "fetch" && isGitError(error) && error.code === "NOT_AUTHENTICATED") throw error;
     return null;
   }
 }
