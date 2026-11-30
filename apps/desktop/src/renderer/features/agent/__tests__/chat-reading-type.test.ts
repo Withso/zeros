@@ -80,7 +80,7 @@ describe("chat reading type", () => {
       '"text-fg2 px-3 py-2 text-xs">No lines returned.',
     ]) expect(renderer).toContain(pin);
     expect(source(`${R}/features/agent/composer-tools.tsx`)).toContain('className="text-fg1 text-xs leading-4.5 font-medium"');
-    expect(source(`${R}/shell/conversation/cloud-workspace-details.tsx`)).toContain('"text-fg1 mb-3 truncate text-xs leading-4.5 font-medium"');
+    expect(source(`${R}/shell/conversation/workspace-title.tsx`)).toContain('"text-fg1 mb-3 truncate text-xs leading-4.5 font-medium"');
   });
 
   it("writes and shows sent messages in the reading size", () => {

@@ -1,9 +1,10 @@
 import { useCallback, useSyncExternalStore, type ReactNode } from "react";
-import type { Workspace } from "../../platform/git";
+import { workspaceRename, type Workspace } from "../../platform/git";
 import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { getOrganizationStoreGeneration } from "../../features/team/team-store";
 import { cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
+import { selectedRepository } from "../../state/workspace-repositories";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { selectActiveFolder, useWorkspaceStore } from "../../state/workspace-store";
 import { PanelHeader } from "../../shared/ui/primitives";
@@ -58,11 +59,16 @@ export function WorkspaceHeader({ folder, owner = null, ...props }: {
   onRevealWorkbench?: () => void;
 }) {
   const sessionFolder = useSessionFolder(folder, props.readOnly);
+  const managedLocalId = owner && !isLocalMainWorkspace(owner) ? owner.id : undefined;
   return folder && parseCloudWorkspaceKey(folder)
     ? <CloudHeader key={`${getOrganizationStoreGeneration()}:${cloudCatalogGeneration()}:${folder}`} {...props} folder={folder} owner={owner} />
     : <WorkspaceHeaderView {...props} sessionFolder={sessionFolder} identity={folder && sessionFolder
-      ? <SessionSwitcher folder={sessionFolder} placement="local" readOnly={props.readOnly} owner={owner}
-          fallback={<LocalWorkspaceDetails key={folder} folder={folder} name={props.name} title={props.title} branch={props.branch} />} />
+      ? <div className="flex min-w-0 items-center gap-1">
+          <LocalWorkspaceDetails key={managedLocalId ?? folder} folder={folder} name={props.name} title={props.title} branch={props.branch}
+            workspaceId={managedLocalId} readOnly={props.readOnly}
+            onRename={!props.readOnly && managedLocalId ? name => workspaceRename(managedLocalId, name) : undefined} />
+          <SessionSwitcher folder={sessionFolder} placement="local" showPlacement={false} readOnly={props.readOnly} owner={owner} fallback={null} />
+        </div>
       : <WorkspaceIdentityLabel name={props.name} title={props.title} placement="local" />} />;
 }
 
@@ -80,11 +86,15 @@ function CloudHeader({ folder, owner, ...props }: Parameters<typeof WorkspaceHea
   const subscribe = useCallback((listener: () => void) => active ? subscribeCloudWorkspaces(listener) : () => {}, [active]);
   const read = () => cloudWorkspaceDocument(target);
   const workspace = useSyncExternalStore(subscribe, read, read);
+  const repository = useWorkspaceStore(state => owner ? state.currentRepositoryByWorkspace?.[owner.id] : undefined);
+  const selected = owner ? selectedRepository(owner, repository) : undefined;
+  const checkout = selected ? { id: selected.target, branch: selected.branch } : undefined;
   const number = workspaceNumberName(workspace);
   const title = workspace ? cloudWorkspaceDocumentTitle(workspace) : props.title;
   return <WorkspaceHeaderView {...props} sessionFolder={folder} identity={
     <div className="flex min-w-0 items-center gap-1">
-      <CloudWorkspaceDetails folder={folder} name={number ?? workspace?.name ?? props.name} title={title} workspace={workspace} />
+      <CloudWorkspaceDetails folder={folder} name={number ?? workspace?.name ?? props.name} title={title} workspace={workspace}
+        checkout={checkout} readOnly={props.readOnly} />
       <SessionSwitcher folder={folder} placement="cloud" showPlacement={false} readOnly={props.readOnly} owner={owner} fallback={null} />
     </div>
   } sharing={workspace?.sharing && <TeamSharingHeaderControls target={target} workspace={workspace} active={active} />} />;

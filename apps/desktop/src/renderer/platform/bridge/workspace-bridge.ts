@@ -1958,6 +1958,10 @@ export async function bridgeWorkspaceGet(
   })) as Workspace;
 }
 
+export async function bridgeWorkspaceRename(bridge: RuntimeClient, workspaceId: string, title: string): Promise<void> {
+  await workspaceOp(bridge, "workspace.rename", { workspaceId, title });
+}
+
 export async function bridgeWorkspaceLifecycleStatus(
   bridge: RuntimeClient,
   workspaceId: string,

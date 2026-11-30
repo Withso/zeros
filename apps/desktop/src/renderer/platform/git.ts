@@ -75,6 +75,7 @@ import {
   bridgeGhBranchList,
   bridgeWorkspaceCreate,
   bridgeWorkspaceGet,
+  bridgeWorkspaceRename,
   bridgeWorkspaceLifecycleStatus,
   bridgeWorkspaceCreateFromBranchStatus,
   bridgeWorkspacePrepareCreate,
@@ -953,6 +954,10 @@ export async function workspaceListSnapshot(
 /** See create-journal rows hidden from lists to distinguish provisioning from rollback. */
 export async function workspaceGet(workspaceId: string): Promise<Workspace> {
   return bridgeWorkspaceGet(requireBridge("read the workspace"), workspaceId);
+}
+
+export async function workspaceRename(workspaceId: string, title: string): Promise<void> {
+  await bridgeWorkspaceRename(requireBridge("rename the workspace"), workspaceId, title);
 }
 
 export type WorkspaceLifecycleOperation =
