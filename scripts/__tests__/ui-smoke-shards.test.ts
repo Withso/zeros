@@ -31,6 +31,7 @@ const originalOrder = [
   "code-review-retention",
   "create-composer",
   "create-source-immediate-escape",
+  "cloud-create-failure",
   "create-source-tooltip-escape",
   "workbench-status",
   "simulator-tab",

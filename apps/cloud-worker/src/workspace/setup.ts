@@ -66,6 +66,20 @@ const GIT_LFS_SETUP_STEP = [
   "fi",
 ].join("\n");
 
+// The installers normally update an interactive startup file. Setup runs in a
+// fresh noninteractive login shell, so load just the tools installed in HOME.
+const SETUP_INSTALL_PATHS = [
+  'if [[ -n "$HOME" ]]; then',
+  '  if ! command -v node >/dev/null && [[ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]]; then',
+  '    export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
+  '    source "$NVM_DIR/nvm.sh"',
+  '  fi',
+  '  if ! command -v bun >/dev/null && [[ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]]; then',
+  '    export PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"',
+  '  fi',
+  'fi',
+].join("\n");
+
 /** Only a small regular root `.gitattributes` is read, so a planted symlink or
  * device cannot redirect or stall setup admission. */
 function usesGitLfs(checkoutPath: string): boolean {
@@ -291,7 +305,7 @@ export class WorkspaceSetup {
           }
           const command = source ? "source /dev/fd/3" : this.selection?.kind === "command" ? this.selection.command : "";
           const script = this.lfs ? `${GIT_LFS_SETUP_STEP}${command ? `\n${command}` : ""}` : command;
-          const args = ["-lc", script, ...(source ? [join(workspace.checkoutPath, source.path)] : [])];
+          const args = ["-lc", `${SETUP_INSTALL_PATHS}\n${script}`, ...(source ? [join(workspace.checkoutPath, source.path)] : [])];
           if (this.controller.signal.aborted) throw new RepositorySetupError();
           source?.assertCurrent();
           code = await (this.options.runner ?? runSetup)("bash", args, {

@@ -9,9 +9,21 @@ const identifiers = new Set(["id", "type", "kind", "role", "status", "state", "s
 const protocolFields = new Set(["code", "severity", "failureKind", "phase", "costKind", "approvalKind", "availability", "scope", "axis", "permissionMode", "outcome", "mimeType", "audience",
   "inputType", "presentation", "autoResolution", "queuedDelivery", "queuedPresentation", "marker", "textMode", "delivery", "event"]);
 const rawFields = new Set(["rawInput", "rawOutput"]);
+const MIN_REDACTED_LINE_LENGTH = 16;
 
 function redactionVariants(values: readonly (string | undefined)[]): string[] {
-  const variants = [...new Set(values.filter((value): value is string => !!value).flatMap(value => {
+  const raw = new Set<string>();
+  for (const value of values) {
+    if (!value) continue;
+    raw.add(value);
+    const lines = value.split(/\r\n?|\n/);
+    if (lines.length < 2) continue;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (trimmed.length >= MIN_REDACTED_LINE_LENGTH) raw.add(trimmed);
+    }
+  }
+  const variants = [...new Set([...raw].flatMap(value => {
     const json = JSON.stringify(value).slice(1, -1);
     let uri = value;
     try { uri = encodeURIComponent(value); } catch { /* JSON also permits unpaired UTF-16 surrogates. */ }
