@@ -76,14 +76,14 @@ describe("team sharing in the desktop's documents", () => {
 
   it("renames through the control plane with the opt-in header and a bounded name, and reads the reply's sharing fields", async () => {
     const id = "22222222-2222-4222-8222-222222222222";
-    respond({ workspace: ws(id, { ...shared, viewerRole: "admin", canManage: true, name: "Release notes" }), teamSharing: 1 });
+    respond({ workspace: ws(id, { ...shared, viewerRole: "admin", canManage: true, title: "Release notes" }), teamSharing: 1 });
     const renamed = await renameCloudV2Workspace({ organizationId: org, workspaceId: id }, "  Release notes ");
     expect(fetches[0]!.url).toBe(`https://api.example.test/v1/cloud-v2/workspaces/${id}/rename`);
     expect(JSON.parse(String(fetches[0]!.init.body))).toEqual({ name: "Release notes" });
     expect(header(0)).toBe("1");
-    expect(cloudV2Document(renamed).sharing?.viewerRole).toBe("admin");
-    await expect(renameCloudV2Workspace({ organizationId: org, workspaceId: id }, " ")).rejects.toThrow(/1 to 120/);
-    await expect(renameCloudV2Workspace({ organizationId: org, workspaceId: id }, "x".repeat(121))).rejects.toThrow(/1 to 120/);
+    expect(cloudV2Document(renamed)).toMatchObject({ name: "w", title: "Release notes", sharing: { viewerRole: "admin" } });
+    await expect(renameCloudV2Workspace({ organizationId: org, workspaceId: id }, " ")).rejects.toThrow("Names can't contain line breaks or invisible characters.");
+    await expect(renameCloudV2Workspace({ organizationId: org, workspaceId: id }, "x".repeat(201))).rejects.toThrow(/1 to 200/);
     expect(fetches).toHaveLength(1);
   });
 });

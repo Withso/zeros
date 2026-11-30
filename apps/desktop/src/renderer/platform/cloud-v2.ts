@@ -207,7 +207,7 @@ export function cloudV2CheckoutPath(document: Pick<CloudWorkspaceDocument, "repo
 
 export const CloudV2WorkspaceReplySchema = z.object({ workspace: CloudV2WorkspaceSchema });
 const one = CloudV2WorkspaceReplySchema;
-const workspaceTitleFeatures = { clientFeatures: [WORKSPACE_TITLE_CODE_POINTS_FEATURE] };
+export const workspaceTitleFeatures = { clientFeatures: [WORKSPACE_TITLE_CODE_POINTS_FEATURE] };
 const key = () => crypto.randomUUID();
 export const CloudV2WorkspaceListReplySchema = z.object({ workspaces: z.array(CloudV2WorkspaceSchema).max(200), teamSharing: z.unknown().optional(),
   nextCursor: z.unknown().optional() }).passthrough();

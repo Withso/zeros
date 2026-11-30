@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
 import { cloudAccountRequest } from "./cloud-workspaces";
-import { cloudV2Document, CloudV2WorkspaceSchema } from "./cloud-v2";
+import { cloudV2Document, CloudV2WorkspaceSchema, workspaceTitleFeatures } from "./cloud-v2";
 import type { CloudWorkspaceDocument } from "./cloud-workspace-contract";
 import { ControlPlaneError } from "../features/team/control-plane";
 export { CloudWorkspaceSharingSchema, sharingOf, type CloudWorkspaceSharing } from "./team-sharing-schema";
@@ -87,7 +87,7 @@ export async function reassignCloudWorkspace(target: CloudWorkspaceTarget, reque
     reassignment: z.object({ requestId: uuid, fromUserId: uuid.nullable(), toUserId: uuid, creatorRevision: revision }).strict(),
   }).passthrough(), { body: { requestId: uuid.parse(request.requestId), toUserId: uuid.parse(request.toUserId),
     expectedCreatorUserId: request.expectedCreatorUserId === null ? null : uuid.parse(request.expectedCreatorUserId),
-    expectedCreatorRevision: revision.parse(request.expectedCreatorRevision) }, idempotencyKey: request.requestId }, { teamSharing: true });
+    expectedCreatorRevision: revision.parse(request.expectedCreatorRevision) }, idempotencyKey: request.requestId }, { teamSharing: true, ...workspaceTitleFeatures });
   // The server puts negotiation flags on the envelope, not inside the workspace.
   const flags = reply as { teamSharing?: unknown; teamOwnership?: unknown };
   const workspace = cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply.workspace, ...(flags.teamSharing === 1 ? { teamSharing: 1 } : {}), ...(flags.teamOwnership === 1 ? { teamOwnership: 1 } : {}) }));
