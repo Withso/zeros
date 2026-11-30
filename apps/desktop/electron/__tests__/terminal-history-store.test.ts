@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -37,7 +37,7 @@ describe("native Local terminal history file", () => {
     const key = { folder, id: "one" };
     store.save(key, { text: "private fixture output", prefixLength: 0, pid: 1, hasInput: false });
     const file = join(directory, "terminal-history");
-    const fd = openSync(file, "r");
+    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       expect(fstatSync(fd).mode & 0o777).toBe(0o600);
       expect(readFileSync(fd).includes("private fixture output")).toBe(!encrypt);
