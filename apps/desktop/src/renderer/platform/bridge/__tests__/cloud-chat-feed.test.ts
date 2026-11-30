@@ -234,3 +234,23 @@ it("keeps catching up while each round still leaves a newer gap", async () => {
   await settle();
   expect(Object.keys(await titles()).sort()).toEqual(worker.ids());
 });
+
+it("bounds whole-list retries when every reply predates a dropped change", async () => {
+  const { worker } = await open();
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+  // A list that always answers from before the flood, as no real worker would.
+  request.mockImplementation(async (message: Record<string, unknown>) => {
+    const reply = await numbered(message) as { result?: { chatFeed?: { epoch: string; sequence: number } } };
+    if (message.op === "chats.list" && reply.result?.chatFeed) reply.result.chatFeed = { ...reply.result.chatFeed, sequence: 1 };
+    return reply;
+  });
+  worker.change("b", "B1");
+  for (let index = 0; index < 258; index++) worker.deliver(worker.change(`other-${index}`, "Other"));
+  for (let wait = 0; wait < 20; wait++) await settle();
+  const reads = worker.ops.filter(op => op === "chats.list").length;
+  expect(reads).toBeGreaterThan(0);
+  expect(reads).toBeLessThanOrEqual(10);
+  for (let wait = 0; wait < 20; wait++) await settle();
+  expect(worker.ops.filter(op => op === "chats.list").length).toBe(reads);
+});

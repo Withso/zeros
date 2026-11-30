@@ -928,8 +928,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const key = cloudWorkspaceKey(entry.scope);
     const flight = (async () => {
       // Changes can keep arriving past a new gap while one catch-up runs; each round must move the number
-      // forward, and a stalled or long one ends in a whole-list read, which is complete as of its reply.
-      for (let round = 0; ; round++) {
+      // forward, and a stalled or long one ends in whole-list reads, complete as of a reply it can trust.
+      for (let round = 0; round < 10; round++) {
         const before = entry.snapshot, feed = round < 8 ? entry.chatFeed : undefined;
         let full = !feed;
         if (!feed) await this.readChats(entry);
@@ -959,7 +959,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           }
         }
         if (!reconnect && entry.snapshot !== before) this.changed(key);
-        if (full || this.chatFeedCurrent(entry)) return;
+        if (this.chatFeedCurrent(entry) || full && !entry.chatFeedDropped) return;
       }
     })().finally(() => { if (entry.chatCatchUp === flight) entry.chatCatchUp = undefined; });
     entry.chatCatchUp = flight;
@@ -1171,8 +1171,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       const current = entry.chatFeed;
       if (entry.hasChatSnapshot && current?.epoch === feed.epoch && feed.sequence <= current.sequence) return entry.snapshot;
       if (!this.chatReplyTrusted(entry, feed)) {
-        // It may predate a change no longer kept to re-apply over it: read again instead.
-        void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
+        // It may predate a change no longer kept to re-apply over it: the shared, bounded catch-up reads again.
+        void this.catchUpChats(entry);
         return entry.snapshot;
       }
       const newer = this.chatFeedNewer(entry, feed);
