@@ -902,6 +902,7 @@ export class CloudWorker {
       const chats = new ChatService(store, rootScope, (chatId) => agents!.closeChat(chatId), agents.turns, {
         historyReplacement: () => this.historyReplacementEnabled,
         mutate: agents.mutateChat.bind(agents),
+        switchIdleAgent: agents.switchIdleChatAgent.bind(agents),
         files: action => workspace!.git.mutate(action),
       });
       history = new HistoryMirror(store, this.options.transport, () => this.historyReplacementEnabled, value => application.value(value),

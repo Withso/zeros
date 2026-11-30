@@ -6452,11 +6452,16 @@ export function AgentSessionsProvider({
   );
 
   const getCloseActivity = useCallback<SessionsActions["getCloseActivity"]>(
-    (chatId) =>
-      closeActivityForSession(getStore().sessions[chatId], {
-        localSendInFlight: sendingChatsRef.current.has(chatId) || cloudSendPreparationRef.current.has(chatId),
-        queuedCount: (sendQueueRef.current.get(chatId)?.length ?? 0) + (getStore().sessions[chatId]?.cloudOutbox?.pendingCount ?? 0),
-      }),
+    (chatId) => {
+      const store = getStore(), slot = store.sessions[chatId];
+      return closeActivityForSession(slot, {
+        localSendInFlight: sendingChatsRef.current.has(chatId) || cloudSendPreparationRef.current.has(chatId) ||
+          !!store.pendingLocalTurns[chatId] || slot?.activeTurnStartedAt != null || !!slot?.cloudStop ||
+          !!slot?.cloudPromptPending || !!slot?.pendingPermission || !!slot?.pendingPermissions.length ||
+          !!slot?.pendingQuestions.length,
+        queuedCount: (sendQueueRef.current.get(chatId)?.length ?? 0) + (slot?.cloudOutbox?.pendingCount ?? 0),
+      });
+    },
     [getStore],
   );
   const getSendGeneration = useCallback((chatId: string) =>
@@ -6486,11 +6491,16 @@ export function AgentSessionsProvider({
       if (existing) return existing;
       const slot = getStore().sessions[chatId];
       const chat = useWorkspaceStore.getState().chats.find((row) => row.id === chatId);
-      const switchingCloudAgent = options?.reason === "agent-switch" && isCloudWorkspace(slot?.cwd ?? chat?.folder);
+      const cloud = isCloudWorkspace(slot?.cwd ?? chat?.folder);
+      const switchingCloudAgent = options?.reason === "agent-switch" && cloud;
       if (switchingCloudAgent) {
-        const activity = closeActivityForSession(slot, { localSendInFlight: sendingChatsRef.current.has(chatId),
-          queuedCount: sendQueueRef.current.get(chatId)?.length ?? 0 });
+        const activity = getCloseActivity(chatId);
         if (!canSwitchPristineChat(chat, slot) || activity.running || activity.queuedCount > 0) return Promise.resolve(false);
+      }
+      const closingIdleCloudTab = options?.reason === "idle-tab" && cloud;
+      if (closingIdleCloudTab) {
+        const activity = getCloseActivity(chatId);
+        if (activity.running || activity.queuedCount > 0) return Promise.resolve(false);
       }
       // Closing a tab has the same cancellation boundary as Stop. Record it
       // before any bridge/route guard so a prompt still awaiting create/load
@@ -6524,13 +6534,11 @@ export function AgentSessionsProvider({
       };
       const requestClose = () => bridge!.request({ type: "AGENT_CLOSE_SESSION", agentId: agentId!, chatId,
         ...closeRouteForSession(getStore().sessions[chatId]) }, { timeoutMs: 15_000 });
-      if (switchingCloudAgent) {
-        // The worker's next open with this same chatId owns rebinding. Retiring
-        // an unused view is not a user Stop and needs no network round trip.
-        // A late old open is fenced by the cancellation generation above.
+      if (switchingCloudAgent || closingIdleCloudTab) {
+        // Worker execution is shared. A view close must never issue durable Stop.
         if (bridge && agentId && (slot?.executionId ?? slot?.sessionId)) void requestClose().catch(() => {});
         release();
-        getStore().setSession(chatId, { ...BLANK, cwd: slot?.cwd ?? chat!.folder, transcriptState: "resident" });
+        if (switchingCloudAgent) getStore().setSession(chatId, { ...BLANK, cwd: slot?.cwd ?? chat!.folder, transcriptState: "resident" });
         return;
       }
       if (cloudPrompts.available(chatId)) {
@@ -6624,7 +6632,7 @@ export function AgentSessionsProvider({
       // the scroll anchor and policies; only explicit reset/delete removes those.
       release();
     },
-    [bridge, cancel, getStore, cloudPrompts, migrateCloudSends],
+    [bridge, cancel, getStore, cloudPrompts, migrateCloudSends, getCloseActivity],
   );
 
   // Stable across renders; consumers read sessions from the store directly.

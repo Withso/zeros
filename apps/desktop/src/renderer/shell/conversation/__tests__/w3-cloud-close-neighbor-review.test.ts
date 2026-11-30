@@ -8,6 +8,7 @@ import { useWorkspaceStore, type Action } from "../../../state/workspace-store";
 import { openSession } from "../../../state/open-session";
 import { buildSessionTree } from "../../../state/session-tree";
 import type { ChatThread } from "../../../state/store";
+import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 
 // Pair the real tab-close callback with the real reducer/navigation epoch.
 // Hold only the session-close acknowledgement so sibling edits can interleave.
@@ -63,12 +64,12 @@ function harness(folder = cloud, activity = { running: false, queuedCount: 0 }, 
     // chatEdits workspace) sends it to the control plane in the background.
     editChat: (send: (action: { type: string; id: string; title?: string }) => void, id: string, change: { title: string } | { archived: boolean }) =>
       send("title" in change ? { type: "UPDATE_CHAT_TITLE", id, title: change.title } : { type: change.archived ? "ARCHIVE_CHAT" : "UNARCHIVE_CHAT", id }),
-    ...closeHelpers, readOnly: false, EMPTY_CHATS: [], useWorkspaceStore,
+    ...closeHelpers, isCloudWorkspace, readOnly: false, EMPTY_CHATS: [], useWorkspaceStore,
     useSessionsStore: { getState: () => ({ sessions: { [a.id]: { ...BLANK,
       messages: [{ kind: "text", role: "user", text: "saved history", id: "message-a", createdAt: 1 }] } } }) },
     chatsByPane: new Map([["pane", chats]]), visibleChats: chats, getLiveChatDraft: () => null,
     ptyKill: vi.fn(), closeSession, dispatch, spawnDefaultChatForWorkspace: spawn,
-    sessions: { getCloseActivity: () => activity }, setPendingChatClose, toast: { error: vi.fn() }, activeWorkspacePath: folder, setPaneActiveChat: vi.fn(),
+    sessions: { getCloseActivity: () => activity, closeSession }, setPendingChatClose, toast: { error: vi.fn() }, activeWorkspacePath: folder, setPaneActiveChat: vi.fn(),
     resolvePaneActiveChatId: () => a.id, layout: {},
   });
   vm.runInContext(code, context);
@@ -96,6 +97,7 @@ describe("cloud close selects the pane neighbor at once, like Local", () => {
     const armedAt = h.state().pendingAutoSend[h.a.id];
     expect(armedAt).toBeDefined();
     h.close();
+    expect(h.closeSession).not.toHaveBeenCalled();
     expect(h.state().pendingAutoSend[h.a.id]).toBe(armedAt);
     openSession(h.dispatch, h.a.id);
     expect(h.state().pendingAutoSend[h.a.id]).toBe(armedAt);

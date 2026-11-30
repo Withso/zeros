@@ -249,6 +249,31 @@ export class Agents {
     for (const admission of this.waitingOpens.get(chatId) ?? []) admission.cancelled = true;
   }
 
+  switchIdleChatAgent(chatId: string, action: () => Promise<boolean>): Promise<boolean> {
+    const route = this.chats.get(chatId);
+    if (this.chatMutations.has(chatId) || this.outboxOpenings.has(chatId) || (route && (
+      route.admitting || route.active || route.pumping || route.settling || route.stopInFlight ||
+      route.preparing || route.opening || route.cancelling || route.outboxSteering || route.steers.size ||
+      route.interactions?.runtimeBusy || route.workflowRunning || this.hasBackground(route)
+    ))) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before switching agent.");
+
+    // Fence new admissions before retiring the idle provider without a Stop.
+    const operation = Promise.resolve().then(async () => {
+      if (route) {
+        try { await this.retire(route); }
+        finally { if (this.chats.get(chatId) === route) this.chats.delete(chatId); }
+      }
+      this.assertAdmission();
+      return action();
+    });
+    this.chatMutations.set(chatId, operation);
+    void operation.finally(() => {
+      if (this.chatMutations.get(chatId) === operation) this.chatMutations.delete(chatId);
+      this.activity();
+    }).catch(() => {});
+    return operation;
+  }
+
   mutateChat<T>(chatId: string, _resetContext: boolean, action: () => Promise<T>): Promise<T> {
     if (this.disposed || !this.store.metadata(chatId)?.chat)
       return Promise.reject(new WorkspaceError("WORKSPACE_NOT_FOUND", "This conversation is unavailable."));

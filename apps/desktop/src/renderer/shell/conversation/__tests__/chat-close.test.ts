@@ -5,14 +5,12 @@
 import { describe, it, expect } from "vitest";
 
 import {
-  canDiscardUnboundChat,
   draftHasContent,
   isChatDiscardableOnClose,
   messageCountForChatClose,
   type ChatCloseInputs,
 } from "../chat-close";
-import type { ChatThread, ComposerDraft } from "../../../state/store";
-import { BLANK } from "../../../features/agent/sessions-store";
+import type { ComposerDraft } from "../../../state/store";
 
 /** Build a ComposerDraft. Only `.text` and `.attachments.length` are read by
  *  the code under test, so the attachment shape is intentionally loose. */
@@ -144,14 +142,4 @@ describe("messageCountForChatClose", () => {
       messageCountForChatClose({ messages: [], hasTranscript: false }),
     ).toBe(0);
   });
-});
-
-it("only considers unbound Local parent chats eligible for discard", () => {
-  const local = { folder: "/repo", id: "empty" } as ChatThread;
-  const cloud = { ...local, folder: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" };
-  expect(canDiscardUnboundChat(local, undefined)).toBe(true);
-  expect(canDiscardUnboundChat(local, { ...BLANK, executionId: "live" })).toBe(false);
-  expect(canDiscardUnboundChat(local, { ...BLANK, status: "warming" })).toBe(false);
-  expect(canDiscardUnboundChat({ ...local, parentChatId: "parent" }, undefined)).toBe(false);
-  expect(canDiscardUnboundChat(cloud, undefined)).toBe(false);
 });

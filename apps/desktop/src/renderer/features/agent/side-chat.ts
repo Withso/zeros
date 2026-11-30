@@ -6,6 +6,8 @@ import type { Action, ChatThread } from "../../state/store";
 import { requestWorkbenchReveal } from "../../shell/workbench/workbench-visibility-controller";
 import { useWorkspaceStore } from "../../state/store";
 import { editChat } from "../../state/cloud-chat-edits";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import type { SessionsActions } from "./sessions-context";
 import { loadTranscriptSnapshot, transcriptPillLabel, type TranscriptSnapshot } from "./chat-transcript-attach";
 import { createForkedChat } from "./fork-chat";
 import { HANDOFF_CONTEXT_OPEN } from "./harness-switch";
@@ -174,7 +176,7 @@ export function sessionViewChatId(
  *  and hands focus back to the chat column. */
 export function closeSideChat(
   dispatch: (action: Action) => void,
-  sessions: { getCloseActivity(chatId: string): { running: boolean; queuedCount: number } },
+  sessions: Pick<SessionsActions, "getCloseActivity" | "closeSession">,
   tabId: string,
   chatId: string,
 ): void {
@@ -184,7 +186,9 @@ export function closeSideChat(
   dispatch({ type: "REMOVE_WORKBENCH_TAB", id: tabId });
   if (!chat || chat.archived) return;
   const activity = sessions.getCloseActivity(chatId);
-  const busy = activity.running || activity.queuedCount > 0;
+  const busy = activity.running || activity.queuedCount > 0 || state.pendingAutoSend[chatId] !== undefined;
+  if (!busy && isCloudWorkspace(chat.folder)) void sessions.closeSession(chatId, { reason: "idle-tab" });
+  else if (!busy) void sessions.closeSession(chatId);
   editChat(dispatch, chatId, { archived: true }, { busy });
   if (!wasActive) return;
   const live = useWorkspaceStore.getState().chats;

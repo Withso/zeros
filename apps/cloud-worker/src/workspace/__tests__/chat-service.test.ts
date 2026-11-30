@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { ChatService } from "../chat-service";
 import { SessionStore } from "../../sessions/session-store";
 import { repositoryFixture } from "./repository-fixture";
@@ -68,7 +68,10 @@ it("switches an established chat to another agent in place and clears the old pr
   const closed: string[] = [];
   const { state, scope, root } = await repositoryFixture();
   const store = await SessionStore.open(state, scope.key);
-  const service = new ChatService(store, scope, async (id) => { closed.push(id); });
+  const close = vi.fn(async () => {});
+  const service = new ChatService(store, scope, close, undefined, {
+    switchIdleAgent: async (id, commit) => { closed.push(id); return commit(); },
+  });
   await store.upsert({ id: "chat", folder: root, createdAt: 100, agentId: "claude", model: "opus" });
   await store.importMessages("chat", [row("prompt", "user", "Build the feature")]);
   await store.bind("chat", "claude", "native-claude");
@@ -95,6 +98,7 @@ it("switches an established chat to another agent in place and clears the old pr
   await store.bind("chat", "codex", "native-codex");
   expect(store.metadata("chat")?.chat).toMatchObject({ agentId: "codex", sessionId: "native-codex" });
   expect(await switchAgent()).toEqual({ ok: false });
+  expect(close).not.toHaveBeenCalled();
 });
 
 it("refuses an agent switch while input is still queued for the old agent", async () => {

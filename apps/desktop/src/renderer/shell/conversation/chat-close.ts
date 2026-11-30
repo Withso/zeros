@@ -32,8 +32,6 @@
 
 import type { ChatThread, ComposerDraft } from "../../state/store";
 import { composerDraftHasPayload } from "../../state/composer-draft-payload";
-import type { AgentSessionState } from "../../features/agent/use-agent-session";
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 
 /** The seeded title every fresh chat is born with (spawn-default-chat's
  *  bornChatThread) and the CAS expectation the AI auto-title races against.
@@ -95,14 +93,4 @@ export function isChatDiscardableOnClose(inputs: ChatCloseInputs): boolean {
   if (draftHasContent(inputs.liveDraft)) return false;
   if (draftHasContent(inputs.storedDraft)) return false;
   return true;
-}
-
-/** A shared chat can be running on another device while its local view is cold. */
-export function canDiscardUnboundChat(
-  chat: ChatThread,
-  slot: AgentSessionState | undefined,
-): boolean {
-  return !isCloudWorkspace(chat.folder) && !chat.parentChatId && !chat.sessionId && !chat.providerBinding &&
-    !slot?.executionId && !slot?.sessionId && !slot?.providerBinding &&
-    (!slot || slot.status === "idle" || slot.status === "failed");
 }

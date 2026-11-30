@@ -181,7 +181,7 @@ describe("OPEN_SIDE_CHAT", () => {
     const state = useWorkspaceStore.getState();
     expect(state.workbenchByScope[scopeKey]!.tabs.some((item) => item.chatId === "side-close")).toBe(false);
     expect(state.chats.find((chat) => chat.id === "side-close")?.archived).toBe(true);
-    expect(closed).toEqual([]);
+    expect(closed).toEqual(["side-close"]);
     expect(state.activeChatId).toBe("source-close");
   });
 

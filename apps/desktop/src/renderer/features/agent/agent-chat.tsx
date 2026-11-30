@@ -61,7 +61,6 @@ import {
   usePendingComposerAppend,
   type ChatThread,
   type ChatEffort,
-  type ComposerDraft,
 } from "../../state/store";
 import { newChatId } from "../../state/chat-id";
 import { retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
@@ -155,7 +154,6 @@ import {
 } from "@/renderer/shared/ui/primitives/elements";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import {
-  getLiveChatDraft,
   registerLiveChatDraftRestorer,
   setLiveChatDraft,
 } from "./composer-live-drafts";
@@ -324,6 +322,7 @@ import {
   cachedWindowOlderMessages as ipcCachedWindowOlderMessages,
   truncateMessagesFrom as ipcTruncateMessagesFrom,
   persistTranscriptRow,
+  switchCloudChatAgent,
 } from "./agent-history-client";
 import {
   buildHarnessSwitchMessage,
@@ -335,6 +334,8 @@ import {
   type PendingHandoff,
   isHarnessChange,
   isPendingPick,
+  commitHarnessSwitch,
+  type HarnessSwitchCommit,
   pickLabel,
   type AgentModelPick,
 } from "./harness-switch";
@@ -1253,39 +1254,40 @@ function AgentChatBody({
     [chatId, hasSessionMessages, session.cwd, chatThread?.folder],
   );
 
-  const agentSwitchRef = useRef(0);
+  // A started chat stages agent/model picks; the next send applies them, so a
+  // pick never interrupts the running turn.
+  const [stagedPickState, setStagedPickState] = useState<{ chatId: string; pick: AgentModelPick } | null>(null);
+  const stagedPick = stagedPickState && stagedPickState.chatId === chatId && chatThread &&
+    isPendingPick(stagedPickState.pick, chatThread) ? stagedPickState.pick : null;
+  const stagePick = useCallback(
+    (pick: AgentModelPick) => {
+      if (!chatId) return;
+      setStagedPickState({ chatId, pick });
+    },
+    [chatId],
+  );
+
   const switchAgentModel = useCallback(
-    function selectAgentModel(sel: AgentModelPick, submittedDraft?: ComposerDraft) {
-      if (!chatThread || !chatId) return;
-      const selection = ++agentSwitchRef.current;
-      const born = newChatBornDefaults(sel.agentId);
-      // Exact-key restoration: a model always gets its own last effort/Fast
-      // pair. Never carry the source model's configuration across this switch.
-      const { effort, fast } = sel.configuration ?? resolveModelConfiguration(
-        sel.agentId,
-        sel.model,
-        null,
-      );
-      // Pristine needs both: no in-memory messages and the never-promoted title,
-      // because after a respawn the slot is empty while history hydrates.
-      const currentSlot = useSessionsStore.getState().sessions[chatId];
+    function selectAgentModel(sel: AgentModelPick): boolean | Promise<boolean> {
+      if (!chatThread || !chatId || sendInFlightRef.current) return false;
+      const { effort, fast } = sel.configuration ?? resolveModelConfiguration(sel.agentId, sel.model, null);
       if (!isHarnessChange(chatThread.agentId, sel.agentId)) {
         updateChatSettings({ model: sel.model, effort, fast });
-        return;
+        return true;
       }
-      const activity = agentSessions.getCloseActivity(chatId);
-      // The Cloud worker's in-place switch retires the previous route. Even an
-      // idle renderer can be behind a send accepted on another device.
-      const pristine = !isCloudWorkspace(chatThread.folder) && !submittedDraft &&
-        useWorkspaceStore.getState().pendingAutoSend[chatId] === undefined &&
-        !activity.running && activity.queuedCount === 0 &&
-        !currentSlot?.pendingPermission && !currentSlot?.pendingPermissions.length &&
-        !currentSlot?.pendingQuestions.length && currentSlot?.activeTurnStartedAt == null &&
-        currentSlot?.status !== "warming" && currentSlot?.status !== "reconnecting" &&
-        canSwitchPristineChat(chatThread, currentSlot);
-      if (pristine) {
-        const { navigationVersion, activeChatId } = useWorkspaceStore.getState();
-        const apply = () => updateChatSettings({
+
+      const { navigationVersion, activeChatId } = useWorkspaceStore.getState();
+      const isCurrent = () => {
+        const state = useWorkspaceStore.getState();
+        const current = state.chats.find((row) => row.id === chatId);
+        return current && !current.archived && current.folder === chatThread.folder &&
+          current.agentId === chatThread.agentId && current.updatedAt === chatThread.updatedAt &&
+          state.navigationVersion === navigationVersion && state.activeChatId === activeChatId;
+      };
+      const apply = () => {
+        if (!isCurrent()) return false;
+        const born = newChatBornDefaults(sel.agentId);
+        updateChatSettings({
           agentId: sel.agentId,
           agentName: sel.agentName || null,
           model: sel.model,
@@ -1296,49 +1298,36 @@ function AgentChatBody({
           prePlanModeId: undefined,
           sessionId: undefined,
         });
-        const closing = agentSessions.closeSession(chatId);
-        if (closing) {
-          void closing.then((confirmed) => {
-            const state = useWorkspaceStore.getState(), current = state.chats.find((row) => row.id === chatId);
-            if (confirmed && agentSwitchRef.current === selection && current?.folder === chatThread.folder && current.agentId === chatThread.agentId &&
-                current.updatedAt === chatThread.updatedAt && state.navigationVersion === navigationVersion &&
-                state.activeChatId === activeChatId) apply();
-          }).catch(() => {});
-        } else apply();
-        return;
-      }
-      const fresh: ChatThread = {
-        id: newChatId(chatThread.folder),
-        folder: chatThread.folder,
-        kind: chatThread.kind,
-        agentId: sel.agentId,
-        agentName: sel.agentName || null,
-        model: sel.model,
-        effort,
-        permissionMode: born.permissionMode,
-        ...(born.lastModeId ? { lastModeId: born.lastModeId } : {}),
-        ...(fast ? { fast: true } : {}),
-        additionalDirectories: chatThread.additionalDirectories,
-        parentChatId: chatThread.parentChatId,
-        rootChatId: chatThread.rootChatId,
-        title: "Untitled",
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
+        return true;
       };
-      // Carry the typed prompt across: the keystroke-fresh live draft first,
-      // else the store copy. Written under the fresh id BEFORE ADD_CHAT so
-      // the new composer's mount-time draft read finds it.
-      const draft =
-        submittedDraft ?? getLiveChatDraft(chatId) ??
-        useWorkspaceStore.getState().chatComposerDrafts[chatId] ??
-        null;
-      if (draft) {
-        dispatch({ type: "SET_CHAT_DRAFT", chatId: fresh.id, draft });
-      }
-      publishReplacementChat(dispatch, chatThread, fresh);
-      if (submittedDraft) dispatch({ type: "REQUEST_AUTO_SEND", chatId: fresh.id });
+      const cloud = isCloudWorkspace(chatThread.folder);
+      const select = () => {
+        if (!isCurrent()) return false;
+        const slot = useSessionsStore.getState().sessions[chatId];
+        const activity = agentSessions.getCloseActivity(chatId);
+        if (!canSwitchPristineChat(chatThread, slot) || activity.running || activity.queuedCount > 0) {
+          stagePick(sel);
+          return false;
+        }
+        const closing = cloud
+          ? agentSessions.closeSession(chatId, { reason: "agent-switch" })
+          : agentSessions.closeSession(chatId);
+        return closing ? closing.then((confirmed) => confirmed && apply()) : apply();
+      };
+      const slot = useSessionsStore.getState().sessions[chatId];
+      const selection = cloud && slot && slot.transcriptState !== "resident"
+        ? agentSessions.hydrateChat(chatId).then(() => select())
+        : select();
+      if (typeof selection === "boolean") return selection;
+      // A held first send can become ready during the history read.
+      sendInFlightRef.current = true;
+      setSendPreparing(true);
+      return selection.catch(() => false).finally(() => {
+        sendInFlightRef.current = false;
+        setSendPreparing(false);
+      });
     },
-    [chatThread, chatId, dispatch, agentSessions, updateChatSettings],
+    [chatThread, chatId, agentSessions, stagePick, updateChatSettings],
   );
 
   const applyModelInPlace = useCallback(
@@ -1368,11 +1357,6 @@ function AgentChatBody({
     [chatThread, chatId, session.initialize, session.setModel, session.updateConfig, updateChatSettings, maybeShowCostBumpToast],
   );
 
-  // A started chat stages agent/model picks; the next send applies them, so a
-  // pick never interrupts the running turn.
-  const [stagedPickState, setStagedPickState] = useState<{ chatId: string; pick: AgentModelPick } | null>(null);
-  const stagedPick = stagedPickState && stagedPickState.chatId === chatId && chatThread &&
-    isPendingPick(stagedPickState.pick, chatThread) ? stagedPickState.pick : null;
   const cloudChat = isCloudWorkspace(chatThread?.folder);
   // A send that waits for the running turn before it changes harness, then the
   // send the new harness receives with its handoff once the chat names it.
@@ -1398,7 +1382,7 @@ function AgentChatBody({
   );
 
   const switchHarness = useCallback(async (pick: AgentModelPick): Promise<string | null> => {
-    if (!chatThread || !chatId || cloudChat) return null;
+    if (!chatThread || !chatId) return null;
     const from = { agentId: chatThread.agentId, model: chatThread.model };
     const row = buildHarnessSwitchMessage({
       id: `harness-switch-${crypto.randomUUID()}`,
@@ -1423,45 +1407,54 @@ function AgentChatBody({
       toast.error("Couldn't read the conversation for the new agent.");
       return null;
     }
-    const workspace = useWorkspaceStore.getState();
-    const current = workspace.chats.find((candidate) => candidate.id === chatId);
+    const stillCurrent = () => {
+      const current = useWorkspaceStore.getState().chats.find((candidate) => candidate.id === chatId);
+      return !!current && !current.archived && current.folder === chatThread.folder &&
+        (current.agentId === from.agentId && current.model === from.model ||
+          cloudChat && current.agentId === pick.agentId);
+    };
     const activity = agentSessions.getCloseActivity(chatId);
-    const slot = useSessionsStore.getState().sessions[chatId];
-    if (!current || current.archived || current.folder !== chatThread.folder ||
-        current.agentId !== chatThread.agentId || current.model !== chatThread.model ||
-        activity.running || activity.queuedCount > 0 ||
-        slot?.pendingPermission || slot?.pendingPermissions.length ||
-        slot?.pendingQuestions.length || slot?.activeTurnStartedAt != null ||
-        slot?.status === "warming" || slot?.status === "reconnecting" ||
-        workspace.pendingAutoSend[chatId] !== undefined) return null;
+    if (!stillCurrent() || activity.running || activity.queuedCount > 0) return null;
+    let committed: HarnessSwitchCommit;
     try {
-      // Local retirement and settings publication are synchronous. Awaiting
-      // the transcript write here would let the old agent acquire new work.
-      agentSessions.closeSession(chatId);
-      updateChatSettings({
-        agentId: pick.agentId,
-        agentName: pick.agentName || null,
-        model: pick.model,
-        effort,
-        fast,
-        permissionMode: born.permissionMode,
-        lastModeId: born.lastModeId,
-        prePlanModeId: undefined,
-        sessionId: undefined,
+      committed = await commitHarnessSwitch({
+        cloud: cloudChat,
+        switchCloudAgent: () => capabilitiesBridge
+          ? switchCloudChatAgent(capabilitiesBridge, {
+            chatId, fromAgentId: from.agentId ?? "", agentId: pick.agentId, model: pick.model, effort, fast, message: row,
+          })
+          : Promise.reject(new Error("Not connected to the cloud workspace yet.")),
+        recordRow: () => recordSwitchRow(chatId, row, !cloudChat),
+        closeSession: () => cloudChat
+          ? agentSessions.closeSession(chatId, { reason: "idle-tab" })
+          : agentSessions.closeSession(chatId),
+        stillCurrent,
+        updateSettings: () => updateChatSettings({
+          agentId: pick.agentId,
+          agentName: pick.agentName || null,
+          model: pick.model,
+          effort,
+          fast,
+          permissionMode: born.permissionMode,
+          lastModeId: born.lastModeId,
+          prePlanModeId: undefined,
+          sessionId: undefined,
+        }),
       });
-      await recordSwitchRow(chatId, row, true);
     } catch (error) {
       console.error("[Zeros] agent switch failed:", error);
       toast.error(error instanceof Error && error.message ? error.message : "Couldn't switch agent.");
       return null;
     }
+    if (committed === "unsupported") toast.error("This cloud workspace does not support switching agents in this chat.");
+    if (committed !== "switched") return null;
     if (snapshot.count === 0) return "";
     return handoffContextPrefix({
       fromLabel: pickLabel({ agentId: from.agentId ?? "", agentName: chatThread.agentName, model: from.model }),
       text: snapshot.text,
       complete: snapshot.complete,
     });
-  }, [chatThread, chatId, cloudChat, agentSessions, recordSwitchRow, updateChatSettings]);
+  }, [chatThread, chatId, cloudChat, agentSessions, recordSwitchRow, updateChatSettings, capabilitiesBridge]);
 
   /** A same-harness pick changes the model in place, mid-turn included. */
   const applyModelPick = useCallback((pick: AgentModelPick) => {
@@ -1475,14 +1468,6 @@ function AgentChatBody({
     applyModelInPlace(pick.model, pick.configuration);
     void recordSwitchRow(chatId, row, true);
   }, [chatThread, chatId, applyModelInPlace, recordSwitchRow]);
-
-  const stagePick = useCallback(
-    (pick: AgentModelPick) => {
-      if (!chatId) return;
-      setStagedPickState({ chatId, pick });
-    },
-    [chatId],
-  );
 
   // Shared with TurnPromptHeader's edit mode so editing a past prompt has the
   // same pills.
@@ -3960,34 +3945,14 @@ function AgentChatBody({
       const pick = stagedPick;
       const composer = serializeComposerState();
       const activity = agentSessions.getCloseActivity(chatId);
-      const slot = useSessionsStore.getState().sessions[chatId];
-      const oldSendPending = useWorkspaceStore.getState().pendingAutoSend[chatId] !== undefined;
+      const pending = useWorkspaceStore.getState().pendingAutoSend[chatId];
       const hasDraft = designFrameContext.hasContext ||
         (!!composer && (!!composer.displayText.trim() || composer.attachments.length > 0));
-      const working = oldSendPending || composerStreaming || activity.running || activity.queuedCount > 0 ||
-        !!slot?.pendingPermission || !!slot?.pendingPermissions.length ||
-        !!slot?.pendingQuestions.length || slot?.activeTurnStartedAt != null ||
-        slot?.status === "warming" || slot?.status === "reconnecting";
-      if (hasDraft && (cloudChat || working) && isHarnessChange(chatThread?.agentId, pick.agentId)) {
-        switchAgentModel(pick, {
-          text: composer?.displayText ?? "",
-          attachments: composer?.attachments ?? [],
-          json: composer?.json ?? null,
-          designFrame: composerLiveRef.current.designFrame,
-        });
-        if (!oldSendPending) {
-          clearComposer();
-          dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
-        }
-        setStagedPickState(null);
-        return true;
-      }
       const action = stagedPickOnSend({
         harnessChanged: isHarnessChange(chatThread?.agentId, pick.agentId),
         hasDraft,
-        queuedCount: queuedMessages.length,
-        running: composerStreaming,
-        behavior: extras?.followUpBehavior ?? getFollowUpBehavior(),
+        queuedCount: Math.max(activity.queuedCount, queuedMessages.length),
+        running: composerStreaming || activity.running,
       });
       if (action === "model") applyModelPick(pick);
       if (action === "blocked") {
@@ -4000,15 +3965,23 @@ function AgentChatBody({
         toast.info(`Sends to ${pickLabel(pick)} when this turn finishes.`, { id: `switch-held-${chatId}` });
         return false;
       }
-      if (action === "switch" || action === "restart") {
+      if (action === "switch") {
+        if (pending !== undefined && canSwitchPristineChat(chatThread, useSessionsStore.getState().sessions[chatId])) {
+          return switchAgentModel(pick);
+        }
         sendInFlightRef.current = true;
+        setSendPreparing(true);
         try {
           const handoff = await switchHarness(pick);
           if (handoff === null) return false;
+          if (pending !== undefined && useWorkspaceStore.getState().pendingAutoSend[chatId] === pending) {
+            dispatch({ type: "CONSUME_AUTO_SEND", chatId });
+          }
           switchedSendRef.current = { chatId, agentId: pick.agentId, handoff, auto: true };
           setSwitchSendTick((n) => n + 1);
         } finally {
           sendInFlightRef.current = false;
+          setSendPreparing(false);
         }
         return true;
       }
@@ -4032,13 +4005,13 @@ function AgentChatBody({
     const held = heldSwitchSendRef.current;
     if (!chatId || !held) return;
     const step = heldSwitchSend(held, {
-      chatId, running: composerStreaming, generation: agentSessions.getSendGeneration(chatId),
+      chatId, running: composerStreaming || agentSessions.getCloseActivity(chatId).running, generation: agentSessions.getSendGeneration(chatId),
     });
     if (step === "wait") return;
     heldSwitchSendRef.current = null;
     if (step === "send") void submitComposer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatId, composerStreaming, switchSendTick]);
+  }, [chatId, composerStreaming, session, sendPreparing, switchSendTick]);
 
   // The new harness's first prompt goes once the chat row names it, carrying
   // the conversation hidden in the prompt.

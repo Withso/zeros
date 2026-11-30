@@ -7,7 +7,7 @@ import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "../pristine-chat";
 import { publishReplacementChat } from "../side-chat";
 import {
-  buildHarnessSwitchMessage, handoffAppliesTo, handoffContextPrefix,
+  buildHarnessSwitchMessage, commitHarnessSwitch, handoffAppliesTo, handoffContextPrefix,
   harnessSwitchTranscriptMode, isHarnessChange, pickLabel, stagedPickOnSend,
 } from "../harness-switch";
 
@@ -42,13 +42,16 @@ function harness(local = false, title = "Untitled", kind = "chat") {
   const chat = { id: "chat-a", folder: local ? "/personal/project" :
     "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222",
   title, agentId: "codex", kind, sourceChatId: kind === "side" ? "source" : undefined, updatedAt: 1 };
-  const state = { chats: [chat], activeChatId: chat.id, navigationVersion: 0, chatComposerDrafts: {}, pendingAutoSend: {} };
+  const state = { chats: [chat], activeChatId: chat.id, navigationVersion: 0, chatComposerDrafts: {}, pendingAutoSend: {} as Record<string, number> };
   const slot = { ...BLANK };
   const getCloseActivity = vi.fn(() => ({ running: false, queuedCount: 0 }));
   let confirm!: (closed: boolean) => void;
   const pending = new Promise<boolean>(resolve => { confirm = resolve; });
-  const closeSession = vi.fn((_id: string, options?: { reason: string }) => local || options?.reason === "agent-switch" ? undefined : pending);
-  const dispatch = vi.fn(), update = vi.fn((updates: object) => {
+  const closeSession = vi.fn((_id: string, options?: { reason: string }) => local || (options?.reason === "agent-switch" || options?.reason === "idle-tab") ? undefined : pending);
+  const dispatch = vi.fn((action: { type: string; chatId?: string }) => {
+    if (action.type === "CONSUME_AUTO_SEND" && action.chatId) delete state.pendingAutoSend[action.chatId];
+  });
+  const update = vi.fn((updates: object) => {
     const current = state.chats.find(row => row.id === chat.id)!;
     state.chats = state.chats.map(row => row.id === chat.id ? { ...row, ...updates, updatedAt: row.updatedAt + 1 } : row);
     context.chatThread = { ...current, ...updates, updatedAt: current.updatedAt + 1 };
@@ -59,12 +62,16 @@ function harness(local = false, title = "Untitled", kind = "chat") {
   const snapshot = { count: 1, text: "Previous conversation", complete: true };
   const loadTranscriptSnapshot = vi.fn(async () => snapshot);
   const recordSwitchRow = vi.fn(async () => {});
+  const switchCloudChatAgent = vi.fn(async (): Promise<"switched" | "unsupported"> => "switched");
+  const heldSwitchSendRef = { current: null };
+  const setStagedPickState = vi.fn();
+  const toast = { error: vi.fn(), warning: vi.fn(), info: vi.fn() };
   const context = vm.createContext({
     // The real editChat dispatches this same action synchronously, then (for a
     // chatEdits workspace) sends it to the control plane in the background.
     editChat: (send: (action: { type: string; id: string; title?: string }) => void, id: string, change: { title: string } | { archived: boolean }) =>
       send("title" in change ? { type: "UPDATE_CHAT_TITLE", id, title: change.title } : { type: change.archived ? "ARCHIVE_CHAT" : "UNARCHIVE_CHAT", id }),
-    chatId: chat.id, chatThread: chat, session: {}, agentSessions: { closeSession, hydrateChat, getCloseActivity, cancel }, agentSwitchRef: { current: 0 },
+    chatId: chat.id, chatThread: chat, session: {}, agentSessions: { closeSession, hydrateChat, getCloseActivity, cancel, getSendGeneration: () => 1 },
     useSessionsStore: { getState: () => ({ sessions: { [chat.id]: slot } }) },
     useWorkspaceStore: { getState: () => state }, dispatch, updateChatSettings: update,
     newChatBornDefaults: () => ({ permissionMode: "auto" }),
@@ -74,30 +81,73 @@ function harness(local = false, title = "Untitled", kind = "chat") {
     handoffAppliesTo, switchedSendRef: { current: null }, readOnly: false, sendInFlightRef: { current: false },
     stagedPick: { agentId: "claude", agentName: "Claude", model: "model" },
     serializeComposerState: () => editor, designFrameContext: { hasContext: false }, composerStreaming: false,
-    cloudChat: !local, composerLiveRef: { current: { designFrame: null } }, setStagedPickState: vi.fn(),
+    cloudChat: !local, setStagedPickState, heldSwitchSendRef, setSendPreparing: vi.fn(),
+    stagePick: setStagedPickState, capabilitiesBridge: {}, switchCloudChatAgent, commitHarnessSwitch,
     clearComposer, getFollowUpBehavior: () => "steer", queuedMessages: [],
     crypto: globalThis.crypto, buildHarnessSwitchMessage, transcriptPillLabel: () => title,
     loadTranscriptSnapshot, harnessSwitchTranscriptMode, recordSwitchRow,
     handoffContextPrefix, pickLabel, stagedPickOnSend, setSwitchSendTick: vi.fn(),
-    console: { error: vi.fn() }, toast: { error: vi.fn() },
+    console: { error: vi.fn() }, toast,
   });
   vm.runInContext(code, context);
   return { state, chat, slot, confirm, closeSession, dispatch, update, hydrateChat, getCloseActivity,
-    cancel, clearComposer, loadTranscriptSnapshot, recordSwitchRow, snapshot,
+    cancel, clearComposer, loadTranscriptSnapshot, recordSwitchRow, snapshot, switchCloudChatAgent, heldSwitchSendRef, setStagedPickState, toast,
     switchedSendRef: context.switchedSendRef as { current: { handoff: string } | null },
     submit: () => (context.submitComposer as () => Promise<boolean>)(),
     clear: () => (context.runInlineSlashCommand as (name: string) => boolean)("clear"),
-    switch: (agentId = "claude", draft?: object) =>
-      (context.switchAgentModel as (selection: unknown, draft?: object) => void)({ agentId, model: "model" }, draft) };
+    switch: (agentId = "claude") =>
+      (context.switchAgentModel as (selection: unknown) => boolean | Promise<boolean>)({ agentId, model: "model" }) };
 }
 
 describe("cloud session close callers", () => {
-  it("opens a different Cloud chat even while the original history is unresolved", () => {
-    const h = harness(); h.slot.transcriptState = "loading";
-    expect(() => h.switch()).not.toThrow();
-    expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "ADD_CHAT" }));
+  it.each([true, false])("applies a pick to the same held first send (Local: %s)", local => {
+    const h = harness(local);
+    Object.assign(h.state.pendingAutoSend, { [h.chat.id]: 123 });
+    h.switch();
+    expect(h.state.chats).toMatchObject([{ id: h.chat.id, agentId: "claude" }]);
+    expect(h.state.pendingAutoSend).toEqual({ [h.chat.id]: 123 });
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("keeps one held first send when applying a staged pick (Local: %s)", async local => {
+    const h = harness(local);
+    Object.assign(h.state.pendingAutoSend, { [h.chat.id]: 123 });
+    await expect(h.submit()).resolves.toBe(true);
+    expect(h.switchedSendRef.current).toBeNull();
+    expect(h.state.pendingAutoSend).toEqual({ [h.chat.id]: 123 });
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(h.state.chats).toMatchObject([{ id: h.chat.id, agentId: "claude" }]);
+  });
+
+  it.each([true, false])("holds a steering switch while the current turn is running (Local: %s)", async local => {
+    const h = harness(local, "Started conversation");
+    h.getCloseActivity.mockReturnValue({ running: true, queuedCount: 0 });
+    Object.assign(h.slot, { status: "streaming" });
+    await expect(h.submit()).resolves.toBe(false);
     expect(h.closeSession).not.toHaveBeenCalled();
-    expect(h.hydrateChat).not.toHaveBeenCalled();
+    expect(h.cancel).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(h.heldSwitchSendRef.current).toEqual({ chatId: h.chat.id, generation: 1 });
+  });
+
+  it("checks Cloud history before switching a held first send in place", async () => {
+    const h = harness(); h.slot.transcriptState = "loading";
+    Object.assign(h.state.pendingAutoSend, { [h.chat.id]: 123 });
+    const ready = deferred<void>();
+    h.hydrateChat.mockImplementation(async () => {
+      await ready.promise;
+      h.slot.transcriptState = "resident";
+    });
+    const selecting = h.switch();
+    expect(h.hydrateChat).toHaveBeenCalledWith(h.chat.id);
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.state.chats[0].agentId).toBe("codex");
+    ready.resolve();
+    await expect(selecting).resolves.toBe(true);
+    expect(h.closeSession).toHaveBeenCalledExactlyOnceWith(h.chat.id, { reason: "agent-switch" });
+    expect(h.state.chats[0].agentId).toBe("claude");
+    expect(h.state.pendingAutoSend).toEqual({ [h.chat.id]: 123 });
+    expect(h.dispatch).not.toHaveBeenCalled();
   });
 
   it("keeps every idle Local agent hop on the same empty tab", () => {
@@ -109,12 +159,12 @@ describe("cloud session close callers", () => {
     }
     expect(h.dispatch).not.toHaveBeenCalled();
   });
-  it.each(["Untitled", ""])("uses a fresh Cloud chat even when the old title looks untouched (%j)", title => {
+  it.each(["Untitled", ""])("switches an unused Cloud chat in place (%j)", title => {
     const h = harness(false, title);
-    expect(() => h.switch()).not.toThrow();
-    expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "ADD_CHAT" }));
-    expect(h.closeSession).not.toHaveBeenCalled();
-    expect(h.update).not.toHaveBeenCalled();
+    expect(h.switch()).toBe(true);
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(h.closeSession).toHaveBeenCalledExactlyOnceWith(h.chat.id, { reason: "agent-switch" });
+    expect(h.state.chats).toMatchObject([{ id: h.chat.id, agentId: "claude" }]);
   });
 
   it("changes models in an active Cloud chat without retiring it", () => {
@@ -135,25 +185,25 @@ describe("cloud session close callers", () => {
     expect(h.update).toHaveBeenCalledOnce(); expect(h.dispatch).not.toHaveBeenCalled();
   });
 
-  it("still opens a different chat when the failure followed a sent message", () => {
+  it("stages the pick when the failure followed a sent message", () => {
     const h = harness();
     Object.assign(h.slot, { status: "failed", error: "Turn failed", hasTranscript: true,
       messages: [{ id: "sent", kind: "text", role: "user", text: "hello", createdAt: 1 }] });
     h.switch();
     expect(h.closeSession).not.toHaveBeenCalled(); expect(h.update).not.toHaveBeenCalled();
-    expect(h.dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: "ADD_CHAT",
-      chat: expect.objectContaining({ id: "chat-new", agentId: "claude" }) }));
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(h.setStagedPickState).toHaveBeenCalledWith(expect.objectContaining({ agentId: "claude" }));
     expect(h.state.chats[0].agentId).toBe("codex");
   });
   it.each([{ running: true, queuedCount: 0 }, { running: false, queuedCount: 1 }])(
-    "switches away without retiring Local work before the first transcript row (%j)", activity => {
+    "stages a pick without retiring Local work before the first transcript row (%j)", activity => {
       const h = harness(true);
       h.getCloseActivity.mockReturnValue(activity);
       h.switch();
       expect(h.closeSession).not.toHaveBeenCalled();
       expect(h.update).not.toHaveBeenCalled();
-      expect(h.dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "ADD_CHAT",
-        chat: expect.objectContaining({ id: "chat-new", agentId: "claude" }) }));
+      expect(h.dispatch).not.toHaveBeenCalled();
+      expect(h.setStagedPickState).toHaveBeenCalledOnce();
     },
   );
   it("does not publish a fresh chat or archive until clear confirms", async () => {
@@ -176,45 +226,44 @@ describe("cloud session close callers", () => {
     expect(h.dispatch).toHaveBeenCalledOnce();
   });
 
-  it.each([true, false])("moves the explicit child send and leaves the original execution alone (Local: %s)", local => {
+  it.each([true, false])("keeps queued child work and the composer intact (Local: %s)", async local => {
     const h = harness(local, "Working child");
     Object.assign(h.chat, { parentChatId: "parent", rootChatId: "root" });
     Object.assign(h.slot, { status: "streaming", executionId: "child-execution" });
     h.getCloseActivity.mockReturnValue({ running: true, queuedCount: 1 });
-    const draft = { text: "New agent prompt", attachments: [], json: null };
-    h.switch("claude", draft);
-    expect(h.dispatch.mock.calls.map(([action]) => action)).toEqual([
-      { type: "SET_CHAT_DRAFT", chatId: "chat-new", draft },
-      expect.objectContaining({ type: "ADD_CHAT", chat: expect.objectContaining({
-        id: "chat-new", parentChatId: "parent", rootChatId: "root",
-      }) }),
-      { type: "REQUEST_AUTO_SEND", chatId: "chat-new" },
-    ]);
+    await expect(h.submit()).resolves.toBe(false);
+    expect(h.toast.warning).toHaveBeenCalledOnce();
+    expect(h.dispatch).not.toHaveBeenCalled();
     expect(h.closeSession).not.toHaveBeenCalled();
     expect(h.slot.executionId).toBe("child-execution");
+    expect(h.clearComposer).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { local: true, running: true, queuedCount: 0 },
-    { local: true, running: false, queuedCount: 2 },
-    { local: false, running: false, queuedCount: 0 },
-  ])("puts the staged switch send on a fresh chat (%j)", async ({ local, running, queuedCount }) => {
-    const h = harness(local, "Started conversation");
-    h.getCloseActivity.mockReturnValue({ running, queuedCount });
+  it("applies an idle Cloud handoff on the same chat and consumes any old auto-send", async () => {
+    const h = harness(false, "Started conversation");
+    h.state.pendingAutoSend[h.chat.id] = 123;
     await expect(h.submit()).resolves.toBe(true);
-    expect(h.loadTranscriptSnapshot).not.toHaveBeenCalled();
-    expect(h.recordSwitchRow).not.toHaveBeenCalled();
-    expect(h.switchedSendRef.current).toBeNull();
-    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.switchCloudChatAgent).toHaveBeenCalledExactlyOnceWith({}, expect.objectContaining({
+      chatId: h.chat.id, fromAgentId: "codex", agentId: "claude",
+    }));
+    expect(h.switchedSendRef.current).toMatchObject({
+      chatId: h.chat.id, agentId: "claude", handoff: expect.stringContaining(h.snapshot.text), auto: true,
+    });
+    expect(h.closeSession).toHaveBeenCalledExactlyOnceWith(h.chat.id, { reason: "idle-tab" });
     expect(h.cancel).not.toHaveBeenCalled();
-    expect(h.dispatch.mock.calls.map(([action]) => action)).toEqual([
-      { type: "SET_CHAT_DRAFT", chatId: "chat-new", draft: {
-        text: "New agent prompt", attachments: [], json: { type: "doc" }, designFrame: null,
-      } },
-      expect.objectContaining({ type: "ADD_CHAT", chat: expect.objectContaining({ id: "chat-new", agentId: "claude" }) }),
-      { type: "REQUEST_AUTO_SEND", chatId: "chat-new" },
-      { type: "CLEAR_CHAT_DRAFT", chatId: h.chat.id },
-    ]);
+    expect(h.state.pendingAutoSend).toEqual({});
+    expect(h.dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "CONSUME_AUTO_SEND", chatId: h.chat.id }]);
+  });
+
+  it("keeps the draft when a pinned Cloud worker cannot switch an existing chat", async () => {
+    const h = harness(false, "Started conversation");
+    h.switchCloudChatAgent.mockResolvedValue("unsupported");
+    await expect(h.submit()).resolves.toBe(false);
+    expect(h.toast.error).toHaveBeenCalledOnce();
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(h.clearComposer).not.toHaveBeenCalled();
+    expect(h.state.chats[0].agentId).toBe("codex");
   });
 
   it("keeps the Local execution and draft if work arrives during the handoff read", async () => {
