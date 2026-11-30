@@ -5,7 +5,7 @@ describe("resolveSettings — precedence", () => {
   it("returns defaults when no layers are given", () => {
     const r = resolveSettings({});
     expect(r.effective.git).toEqual({ remote: "origin", base_branch: "main" });
-    expect(r.effective.scripts).toBeUndefined();
+    expect(r.effective.scripts).toEqual({});
     expect(r.effective.browser).toEqual({
       enabled: true,
       claude_enabled: false,
@@ -401,7 +401,7 @@ describe("resolveSettings — layer hygiene", () => {
     const r = resolveSettings({
       repoLocal: { scripts: "pnpm dev", git: { base_branch: "dev" } },
     });
-    expect(r.effective.scripts).toBeUndefined();
+    expect(r.effective.scripts).toEqual({});
     expect((r.effective.git as Record<string, unknown>).base_branch).toBe(
       "dev",
     );

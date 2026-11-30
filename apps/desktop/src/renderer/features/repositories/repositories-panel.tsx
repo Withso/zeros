@@ -32,7 +32,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { Button, Input, Textarea } from "../../shared/ui";
+import { Button, Textarea } from "../../shared/ui";
 import { CodeTextarea, Tooltip } from "@/renderer/shared/ui/primitives";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { HighlightedCode } from "../agent/renderers/highlighted-code";
