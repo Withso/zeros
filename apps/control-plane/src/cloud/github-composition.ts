@@ -249,7 +249,7 @@ export function createCloudGithubServices(
     );
   };
   const checkedBranchHead = async (access: Awaited<ReturnType<CloudGithubConnections["access"]>>,
-    repositoryId: string, branch: string, emptyDefaultBranch?: string): Promise<RemoteBranchHead> => {
+    repositoryId: string, branch: string, getDefaultBranch?: () => string | Promise<string>): Promise<RemoteBranchHead> => {
     try {
       const result = await access.api.http.json(
         `/repositories/${repositoryId}/branches/${encodeURIComponent(branch)}`,
@@ -258,11 +258,11 @@ export function createCloudGithubServices(
       return result.commit.sha;
     } catch (error) {
       if (!(error instanceof HttpError) || error.status !== 404) throw error;
-      if (branch !== emptyDefaultBranch) return null;
+      if (!getDefaultBranch) return null;
       // A missing ref also occurs in repositories that already have commits.
       const branches = await access.api.http.json(`/repositories/${repositoryId}/branches?per_page=1`, z.array(z.unknown()).max(1));
       await access.assertCurrent();
-      return branches.length === 0 ? EMPTY_REPOSITORY_HEAD : null;
+      return branches.length === 0 && branch === await getDefaultBranch() ? EMPTY_REPOSITORY_HEAD : null;
     }
   };
   function remoteHead(organizationId: string, userId: string, repository: string, branch: string, repositoryId?: string): Promise<string | null>;
@@ -280,7 +280,8 @@ export function createCloudGithubServices(
       repository,
       ...(repositoryId ? { repositoryId } : {}),
     });
-    const head = await checkedBranchHead(access, identity.repositoryId, branch, detectEmpty ? identity.defaultBranch : undefined);
+    const head = await checkedBranchHead(access, identity.repositoryId, branch,
+      detectEmpty && branch === identity.defaultBranch ? () => identity.defaultBranch : undefined);
     await access.assertCurrent();
     return head;
   }
@@ -297,9 +298,12 @@ export function createCloudGithubServices(
         true, { nameDenied: true, parallel: true });
       const access = await connections.access({ organizationId, userId });
       const checked = await mapBounded(repositories, CLOUD_SOURCE_PARALLEL, async (entry) => {
-        const identity = await access.api.repository({ repository: entry.repository, repositoryId: entry.repositoryId });
-        const baseBranch = entry.baseBranch ?? identity.defaultBranch;
-        const head = await checkedBranchHead(access, entry.repositoryId, baseBranch, identity.defaultBranch);
+        let defaultBranch: string | undefined;
+        const getDefaultBranch = async () => defaultBranch ??= (await access.api.repository({
+          repository: entry.repository, repositoryId: entry.repositoryId,
+        })).defaultBranch;
+        const baseBranch = entry.baseBranch ?? await getDefaultBranch();
+        const head = await checkedBranchHead(access, entry.repositoryId, baseBranch, getDefaultBranch);
         if (head === null)
           throw new HttpError(404, "repository_branch_not_found", `Branch ${baseBranch} does not exist in ${entry.repository}.`);
         return { repository: entry.repository, repositoryId: entry.repositoryId, baseBranch, baseCommit: head === EMPTY_REPOSITORY_HEAD ? null : head };
