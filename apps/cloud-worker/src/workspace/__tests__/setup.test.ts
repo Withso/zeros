@@ -16,7 +16,7 @@ async function fixture(script: string, runner?: SetupRunner, unborn?: boolean) {
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const activity = vi.fn();
   const setup = new WorkspaceSetup({ directory, workspace: { ...config.workspace, checkoutPath: directory, setup: script },
-    gitEnvironment: {}, runner, activity, unborn });
+    gitEnvironment: {}, runner, activity, unborn, recordNoop: unborn });
   cleanups.push(() => setup.dispose());
   return { directory, setup, activity, statusPath: join(directory, "workspace-setup", `${config.workspace.id}.json`) };
 }
@@ -28,6 +28,7 @@ it("records a setup no-op for an unborn checkout even when a setup command is se
   await f.setup.done();
   expect(f.setup.selected()).toBe(false);
   expect(await f.setup.outcome()).toBe("noop");
+  expect(JSON.parse(await readFile(f.statusPath, "utf8"))).toMatchObject({ state: "succeeded", exitCode: 0 });
   expect(runner).not.toHaveBeenCalled();
 });
 
