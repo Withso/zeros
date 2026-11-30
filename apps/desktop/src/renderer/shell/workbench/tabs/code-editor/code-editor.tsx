@@ -215,11 +215,12 @@ function applyEditorChanges(
     }
     return offset + extra;
   };
-  let result = "";
+  const parts: string[] = [];
   const append = (part: string) => {
+    if (!part) return;
     // Adjacent bare CR and LF would otherwise become a single separator.
-    if (result.endsWith("\r") && part.startsWith("\n")) result += "\n";
-    result += part;
+    if (parts.at(-1)?.endsWith("\r") && part.startsWith("\n")) parts.push("\n");
+    parts.push(part);
   };
   let end = 0;
   changes.iterChanges((from, to, _fromB, _toB, inserted) => {
@@ -228,7 +229,7 @@ function applyEditorChanges(
     end = rawOffset(to);
   });
   append(value.slice(end));
-  return result;
+  return parts.join("");
 }
 
 export function CodeEditor({
