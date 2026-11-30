@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { CloudV2Agent } from "@zeros/protocol/cloud-v2-relay";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse, SessionNotification } from "@zeros/protocol/agent-events";
 import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
 import { CLOUD_INPUT_TIMEOUT_MS } from "./drivers/shared/native-input";
 import type { SessionStore } from "./sessions/session-store";
-import { cancelledInteraction, INPUT_CANCELLED, INPUT_TIMEOUT, interactionSettled, interactionStarted, type InteractionResponse, type SavedInteraction } from "./sessions/interaction-history";
+import { cancelledInteraction, INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT, interactionSettled, interactionStarted, type InteractionResponse, type SavedInteraction } from "./sessions/interaction-history";
 import { WorkspaceError } from "./workspace/scope";
 
 interface Pending {
@@ -29,7 +29,7 @@ interface Owner {
 /** Native resolvers belong to this execution, never to an attached app socket. */
 export class AgentInteractions {
   private readonly pending = new Map<string, Pending>();
-  private readonly settled = new Map<string, BridgeMessage>();
+  private readonly settled = new Map<string, { frame: BridgeMessage; answer?: string; nativeRequestId?: string }>();
   constructor(private readonly store: SessionStore, private readonly owner: Owner) {}
 
   get blocking(): boolean { return [...this.pending.values()].some(({ value }) => value.kind === "permission" || value.request.blocking); }
@@ -89,15 +89,17 @@ export class AgentInteractions {
   }
 
   async reply(kind: SavedInteraction["kind"], id: string, response: InteractionResponse, nativeRequestId?: string): Promise<void> {
+    const key = `${kind}:${id}`;
     const pending = this.pending.get(id);
-    if (!pending || pending.value.kind !== kind) {
-      const previous = this.settled.get(`${kind}:${id}`);
-      if (previous) await this.owner.publish(previous);
-      return;
+    const matchesRequest = (native: string | undefined) => nativeRequestId === undefined || nativeRequestId === native;
+    if (pending?.value.kind === kind && matchesRequest(pending.value.request.nativeRequestId)) {
+      if (!validResponse(pending.value, response)) throw new WorkspaceError("invalid-params", "This answer is not one of the requested choices.");
+      await this.finish(pending, response);
     }
-    if (nativeRequestId !== undefined && nativeRequestId !== pending.value.request.nativeRequestId) return;
-    if (!validResponse(pending.value, response)) throw new WorkspaceError("invalid-params", "This answer is not one of the requested choices.");
-    await this.finish(pending, response);
+    const receipt = this.settled.get(key);
+    if (!receipt || !matchesRequest(receipt.nativeRequestId) || receipt.answer !== answerDigest(response))
+      throw new WorkspaceError("session-expired", "This request is no longer waiting for that answer.");
+    if (!pending) await this.owner.publish(receipt.frame);
   }
 
   async allowPending(): Promise<void> {
@@ -109,25 +111,34 @@ export class AgentInteractions {
   }
 
   async dismiss(reason: string): Promise<void> {
-    await Promise.all([...this.pending.values()].map(pending => this.finish(pending, cancelledInteraction(pending.value), reason)));
+    const parkPlan = this.owner.agentId === "claude" && (reason === INPUT_STOPPED || reason === INPUT_TIMEOUT);
+    await Promise.all([...this.pending.values()].map(pending => this.finish(pending, cancelledInteraction(pending.value), reason, parkPlan)));
   }
 
-  private finish(pending: Pending, response: InteractionResponse, reason?: string): Promise<void> {
+  private finish(pending: Pending, response: InteractionResponse, reason?: string, parkPlan = false): Promise<void> {
     if (pending.finishing) return pending.finishing;
     clearTimeout(pending.timer); pending.detach?.();
     const value = pending.value;
     let committed = false;
     pending.finishing = this.owner.enqueue(async () => {
+      if (parkPlan) {
+        const parked = await this.store.parkInteraction(this.owner.chatId, value);
+        if (parked) {
+          await this.owner.update(parked);
+          return;
+        }
+      }
       const notification = interactionSettled(value, response, reason);
       await this.store.finishInteraction(this.owner.chatId, value, notification);
       committed = true;
-      await this.owner.update(notification);
       const frame = value.kind === "question" ? createMessage({ type: "AGENT_QUESTION_SETTLED", source: "engine", agentId: this.owner.agentId,
         chatId: this.owner.chatId, questionId: value.id, outcome: publicQuestionResponse(value.request, response as QuestionResponse).outcome })
         : createMessage({ type: "AGENT_PERMISSION_SETTLED", source: "engine", agentId: this.owner.agentId, chatId: this.owner.chatId,
             permissionId: value.id, sessionId: this.owner.executionId, executionId: this.owner.executionId });
-      this.settled.set(`${value.kind}:${value.id}`, frame);
+      this.settled.set(`${value.kind}:${value.id}`, { frame, nativeRequestId: value.request.nativeRequestId,
+        ...(reason ? {} : { answer: answerDigest(response) }) });
       if (this.settled.size > 256) this.settled.delete(this.settled.keys().next().value!);
+      await this.owner.update(notification);
       await this.owner.publish(frame);
     }).catch(error => { this.owner.timeout(INPUT_CANCELLED); throw error; }).finally(() => {
       this.pending.delete(value.id); pending.resolve(committed ? response : cancelledInteraction(value)); this.owner.activity();
@@ -140,6 +151,10 @@ export class AgentInteractions {
       chatId: this.owner.chatId, questionId: value.id, request: value.request }) : createMessage({ type: "AGENT_PERMISSION_REQUEST", source: "engine",
       agentId: this.owner.agentId, chatId: this.owner.chatId, permissionId: value.id, request: value.request });
   }
+}
+
+function answerDigest(response: InteractionResponse): string {
+  return createHash("sha256").update(JSON.stringify(response)).digest("hex");
 }
 
 function validResponse(value: SavedInteraction, response: InteractionResponse): boolean {

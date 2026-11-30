@@ -130,16 +130,26 @@ export class CloudPromptRuntime {
     // survive unknown support and be refused rather than silently broadened.
     return exact && permissionModesAvailable(slot.cwd, slot.availableModes) ? "bypass" : undefined;
   }
-  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: () => void; committed?: () => void; deferDelivery?: boolean } = {}): Promise<void> {
+  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: () => void; committed?: () => void; deferDelivery?: boolean; planReview?: CloudV2Prompt["planReview"] } = {}): Promise<void> {
     const owner = this.context(chatId); if (!owner) throw new Error("Cloud message delivery is unavailable for this conversation.");
     const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId), state = useSessionsStore.getState();
     const slot = state.sessions[chatId], agentId = chat?.agentId ?? slot?.agentId;
     if (agentId !== "codex" && agentId !== "claude" && agentId !== "cursor") throw new Error("Choose an agent before sending.");
     if (!slot) state.setSession(chatId, { ...BLANK, cwd: cloudWorkspaceKey(owner), agentId, transcriptState: "resident" });
     const channel = this.channel(owner), id = options.id ?? crypto.randomUUID(), startedAt = Date.now();
+    const pendingReview = options.planReview && channel.snapshot.entries.find(entry =>
+      entry.payload.planReview?.id === options.planReview?.id && !promptTerminal(entry.state));
+    if (pendingReview) {
+      if (pendingReview.payload.planReview?.decision !== options.planReview?.decision)
+        throw new Error("Another answer for this plan is awaiting confirmation.");
+      await this.coordinator.flush(channel);
+      if (channel.snapshot.entries.find(entry => entry.payload.userMessageId === pendingReview.payload.userMessageId)?.receipt) options.accepted?.();
+      return;
+    }
     // Freeze selection and rich input before any attachment read or network yield.
     const permissionMode = this.permissionMode(chatId, owner);
-    const selection = { agentId, ...(permissionMode ? { permissionMode } : {}), ...(chat?.model ? { model: chat.model } : {}), ...(chat?.effort ? { effort: chat.effort } : {}) };
+    const selection = options.planReview ? { agentId, planReview: options.planReview } :
+      { agentId, ...(permissionMode ? { permissionMode } : {}), ...(chat?.model ? { model: chat.model } : {}), ...(chat?.effort ? { effort: chat.effort } : {}) };
     const frozen = structuredClone({ text: input.text, displayText: input.displayText, attachments: input.attachments,
       bubbleAttachments: input.bubbleAttachments, segments: input.segments });
     await channel.enqueue(async () => {
@@ -149,7 +159,7 @@ export class CloudPromptRuntime {
         prompt: [{ type: "text", text: prepared.text }, ...(prepared.attachments ?? [])],
         bubble: { retryText: prepared.text, displayText: prepared.displayText ?? prepared.text, attachments: prepared.bubbleAttachments,
           segments: prepared.segments, ...(options.autoAction ? { autoAction: options.autoAction } : {}) } });
-    }, { cancelOnStop: !!input.cloudQueue });
+    }, { cancelOnStop: !!input.cloudQueue || !!options.planReview });
     if (this.coordinator.owns(channel)) {
       const saved = channel.snapshot.entries.find(entry => entry.payload.userMessageId === id)?.payload;
       if (saved && getAccountPresentationOwner() === accountPresentationOwner(owner.backend, owner.accountId))
@@ -234,8 +244,8 @@ export class CloudPromptRuntime {
     if (entry.state === "completed") return true;
     if (!retry) return false;
     const { permissionMode: _previousMode, ...payload } = entry.payload;
-    await channel.enqueue(async () => ({ ...payload, ...selection, userMessageId: crypto.randomUUID(), startedAt: Date.now(), mode: "prompt",
-      model: selection.model ?? payload.model }));
+    const retrySelection = payload.planReview ? {} : { ...selection, model: selection.model ?? payload.model };
+    await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: crypto.randomUUID(), startedAt: Date.now(), mode: "prompt" }));
     this.coordinator.wake(channel); return true;
   }
   refresh(chatId: string): void { const owner = this.context(chatId); if (owner) this.coordinator.wake(this.channel(owner), true); }

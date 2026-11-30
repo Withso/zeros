@@ -597,6 +597,25 @@ it.each([false, true])("keeps durable mode payloads compatible with interaction 
   }
 });
 
+it.each([false, true])("keeps review actions away from unsupported workers (%s)", async supported => {
+  const f = fixture(true);
+  const payload = { chatId: "plan", userMessageId: "review", agentId: "claude" as const, startedAt: 1,
+    prompt: [{ type: "text" as const, text: "Approved the plan" }],
+    planReview: { id: randomUUID(), decision: "approve" as const } };
+  const prompt = { payload, deliveryId: randomUUID(), receipt: {
+    workspaceId: randomUUID(), chatId: payload.chatId, userMessageId: payload.userMessageId,
+    epoch: "0", sequence: "1", acceptedAt: new Date(1).toISOString(), workspaceState: "running" as const,
+  } };
+  f.pull.mockResolvedValueOnce({ prompts: [prompt], stops: [] });
+  const features = ["prompt-outbox-v1", "agent-interactions-v1", ...(supported ? ["plan-review-v1"] : [])].join(",");
+  const reply = await f.request("prompts/pull", { waitMs: 0 }, { "x-zeros-worker-features": features });
+  expect((await reply.json()).prompts).toEqual(supported ? [prompt] : []);
+  if (supported) expect(f.outcome).not.toHaveBeenCalled();
+  else expect(f.outcome).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+    { userMessageId: payload.userMessageId, deliveryId: prompt.deliveryId, state: "failed" });
+  expect(CloudV2PromptSchema.omit({ planReview: true }).safeParse(payload).success).toBe(false);
+});
+
 it("negotiates history replacement only with supporting workers on both config carriers", async () => {
   const f = fixture();
   for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {

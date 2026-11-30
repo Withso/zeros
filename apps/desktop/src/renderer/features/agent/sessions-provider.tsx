@@ -58,6 +58,7 @@ import { TranscriptHydrationRetries } from "./transcript-hydration-retries";
 import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { cloudReplyOwnership } from "../../platform/bridge/cloud-runtime-wire";
+import { readParkedCloudPlan } from "./cloud-plan-review";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
 import { hasCloudWorkspaceAccountAccess, useCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
 import { cloudCatalogGeneration, cloudWorkspaceDocument, cloudWorkspaceStopVersion, canBackgroundSyncCloudWorkspace, canReadCloudWorkspace, isCloudWorkspaceLifecyclePending, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
@@ -4474,47 +4475,119 @@ export function AgentSessionsProvider({
     return true;
   }, [bridge, getStore, cloudPrompts]);
 
+  const cloudAnswersRef = useRef(new Set<string>());
+  const resolveCloudPlanReview = useCallback<SessionsActions["resolveCloudPlanReview"]>((chatId, id, decision) => {
+    const generation = cloudCatalogGeneration();
+    const current = () => {
+      const slot = getStore().sessions[chatId];
+      return cloudCatalogGeneration() === generation && slot && !slot.cloudStop &&
+        slot.transcriptState === "resident" && readParkedCloudPlan(slot.cwd, slot.messages)?.id === id;
+    };
+    const key = JSON.stringify([generation, chatId, id]);
+    if (!current() || cloudAnswersRef.current.has(key)) return;
+    cloudAnswersRef.current.add(key);
+    const text = decision === "approve" ? "Approved the plan" : "Rejected the plan";
+    let accepted = false;
+    void cloudPrompts.send(chatId, { text }, { planReview: { id, decision }, accepted: () => { accepted = true; } })
+      .catch(() => {})
+      .finally(() => {
+        cloudAnswersRef.current.delete(key);
+        if (!accepted && current()) toast.error("Couldn't send your answer", {
+          description: "The workspace couldn't confirm your answer. Try again.",
+          id: `cloud-answer-${key}`,
+        });
+      });
+  }, [cloudPrompts, getStore]);
+
+  const answerCloudInteraction = useCallback((
+    chatId: string,
+    slot: AgentSessionState,
+    reply: Parameters<NonNullable<typeof bridge>["request"]>[0] & { chatId?: string; executionId?: string },
+    answerId: string,
+    isPending: (slot: AgentSessionState) => boolean,
+    accepted: () => void,
+  ) => {
+    const generation = cloudCatalogGeneration();
+    const key = JSON.stringify([generation, chatId, reply.executionId, answerId]);
+    if (cloudAnswersRef.current.has(key)) return;
+    const current = () => {
+      const latest = getStore().sessions[chatId];
+      return latest && latest.cwd === slot.cwd && latest.sessionId === slot.sessionId &&
+        latest.executionId === slot.executionId && cloudCatalogGeneration() === generation ? latest : undefined;
+    };
+    cloudAnswersRef.current.add(key);
+    void (async () => {
+      try {
+        if (!bridge || !reply.chatId || !reply.executionId) throw new Error("Cloud answer route is unavailable");
+        const receipt = await bridge.request(reply, ANSWER_ACK_TIMEOUT_MS);
+        if (receipt.type !== "WORKSPACE_RESPONSE" || receipt.op !== reply.type ||
+            (receipt.result as { accepted?: boolean } | null)?.accepted !== true)
+          throw new Error("Cloud answer was not accepted");
+      } catch {
+        const latest = current();
+        if (!latest || !(isPending(latest) || readParkedCloudPlan(latest.cwd, latest.messages)?.id === answerId)) return;
+        toast.error("Couldn't send your answer", {
+          description: "The workspace couldn't confirm your answer. Try again.",
+          id: `cloud-answer-${key}`,
+        });
+        return;
+      } finally {
+        cloudAnswersRef.current.delete(key);
+      }
+      if (current()) accepted();
+    })();
+  }, [bridge, getStore]);
+
   const respondToPermission = useCallback<
     SessionsActions["respondToPermission"]
   >(
-    (chatId, response) => {
-      if (!bridge) return;
+    (chatId, response, onAccepted) => {
       const current = getStore().sessions[chatId];
-      if (!current?.pendingPermission) return;
-      bridge.send({
+      const pending = current?.pendingPermission;
+      if (!pending) return;
+      const reply = {
         type: "AGENT_PERMISSION_RESPONSE",
-        ...cloudReplyOwnership(current.cwd, chatId, current.pendingPermission.request),
-        permissionId: current.pendingPermission.permissionId,
+        ...cloudReplyOwnership(current.cwd, chatId, pending.request),
+        permissionId: pending.permissionId,
         response,
-      });
-      const permissionOutcome = response.outcome;
-      trackAgentPermissionDecided({
-        chatId,
-        agentId: current.agentId ?? "unknown",
-        decision:
-          permissionOutcome.outcome === "selected"
-            ? (current.pendingPermission.request.options.find(
-                (option) => option.optionId === permissionOutcome.optionId,
-              )?.kind ?? "selected_unknown")
-            : permissionOutcome.outcome,
-        toolKind: current.pendingPermission.request.toolCall?.kind,
-      });
-      promptActivityRef.current.get(chatId)?.();
-      getStore().settlePendingPermission(
-        chatId,
-        current.pendingPermission.permissionId,
-      );
+      } as const;
+      const accepted = () => {
+        const permissionOutcome = response.outcome;
+        trackAgentPermissionDecided({
+          chatId,
+          agentId: current.agentId ?? "unknown",
+          decision:
+            permissionOutcome.outcome === "selected"
+              ? (pending.request.options.find(
+                  (option) => option.optionId === permissionOutcome.optionId,
+                )?.kind ?? "selected_unknown")
+              : permissionOutcome.outcome,
+          toolKind: pending.request.toolCall?.kind,
+        });
+        promptActivityRef.current.get(chatId)?.();
+        getStore().settlePendingPermission(chatId, pending.permissionId);
+        onAccepted?.();
+      };
+      if (isCloudWorkspace(current.cwd)) {
+        answerCloudInteraction(chatId, current, reply, pending.permissionId,
+          slot => slot.pendingPermission?.permissionId === pending.permissionId ||
+            slot.pendingPermissions.some(item => item.permissionId === pending.permissionId), accepted);
+        return;
+      }
+      if (!bridge) return;
+      bridge.send(reply);
+      accepted();
     },
-    [bridge, getStore],
+    [answerCloudInteraction, bridge, getStore],
   );
 
   const respondToQuestion = useCallback<SessionsActions["respondToQuestion"]>(
     (chatId, response, options) => {
-      if (!bridge) return;
       const current = getStore().sessions[chatId];
       const head = current?.pendingQuestions?.[0];
       if (!head) return;
-      if (!head.request.blocking && response.outcome.outcome === "answered") {
+      const queueOptionalAnswer = () => {
+        if (head.request.blocking || response.outcome.outcome !== "answered") return;
         // Async asks have no native RPC resolver. Persist the reply through
         // the ordinary prompt queue, then steer only the entry it created.
         const answer = questionFallbackPrompt(head.request, response.outcome);
@@ -4524,7 +4597,30 @@ export function AgentSessionsProvider({
           steer: (bubbleId) => steerQueuedRef.current?.(chatId, bubbleId),
           drain: () => drainNextQueued(chatId),
         });
+      };
+      if (isCloudWorkspace(current.cwd)) {
+        answerCloudInteraction(chatId, current, {
+          type: "AGENT_QUESTION_RESPONSE",
+          ...cloudReplyOwnership(current.cwd, chatId, head.request),
+          questionId: head.questionId,
+          nativeRequestId: head.request.nativeRequestId,
+          response,
+        }, head.questionId, slot => slot.pendingQuestions.some(item => item.questionId === head.questionId), () => {
+          queueOptionalAnswer();
+          trackAgentQuestionAnswered({
+            chatId,
+            agentId: current.agentId ?? "unknown",
+            outcome: response.outcome.outcome,
+            source: head.request.source,
+            questionCount: head.request.questions.length,
+            blocking: head.request.blocking,
+          });
+          promptActivityRef.current.get(chatId)?.();
+        });
+        return;
       }
+      if (!bridge) return;
+      queueOptionalAnswer();
       // URL/OAuth elicitation is a trusted UI action. Perform it from the
       // renderer that received the user's explicit choice, never from the
       // contained provider or a headless/cloud engine. shellOpenUrl validates
@@ -4539,13 +4635,8 @@ export function AgentSessionsProvider({
           });
         });
       }
-      const cloudReply = isCloudWorkspace(current.cwd);
-      const replySessionId = current.sessionId;
-      const replyCwd = current.cwd;
       const reply = {
         type: "AGENT_QUESTION_RESPONSE",
-        ...cloudReplyOwnership(current.cwd, chatId, head.request),
-        ...(cloudReply ? { id: crypto.randomUUID() } : {}),
         questionId: head.questionId,
         response,
         // Vendor-id fallback: lets the adapter settle the ask even when its
@@ -4600,7 +4691,6 @@ export function AgentSessionsProvider({
           // Turn already over (finished / cancelled / crashed) — the missing
           // echo doesn't matter anymore.
           if (!slot || slot.status !== "streaming") return;
-          if (cloudReply && (slot.sessionId !== replySessionId || slot.cwd !== replyCwd || Date.now() >= head.request.expiresAt!)) return;
           // Echo-lost-but-answer-landed guard: if the agent visibly resumed
           // (any timeline activity after the answer), the answer WAS
           // delivered and only the receipt went missing — do nothing.
@@ -4613,17 +4703,13 @@ export function AgentSessionsProvider({
           if (!retriedAnswersRef.current.has(questionId)) {
             // Miss 1 — silent re-send over the (hopefully healed) socket.
             retriedAnswersRef.current.add(questionId);
-            try { bridge.send(reply); }
-            catch (error) { if (!cloudReply) throw error; }
+            bridge.send(reply);
             armWatchdog();
             return;
           }
           // Miss 2 — the blocking channel is gone. Deliver the answer the
           // guaranteed way: stop the parked turn, send it as a prompt.
           retriedAnswersRef.current.delete(questionId);
-          // Cloud has an exact durable action/resolver. Missing its settled
-          // echo is never authority to Stop a shared turn or dispatch again.
-          if (cloudReply) return;
           toast.warning("Answer didn't reach the agent", {
             description:
               "Delivering it as a message instead — no action needed.",
@@ -4648,7 +4734,7 @@ export function AgentSessionsProvider({
       };
       armWatchdog();
     },
-    [bridge, getStore, cancel, drainNextQueued],
+    [answerCloudInteraction, bridge, getStore, cancel, drainNextQueued],
   );
 
   // Browser-origin and Browser consequence approvals park the provider
@@ -6644,6 +6730,7 @@ export function AgentSessionsProvider({
       openBoundaryPort,
       respondToPermission,
       respondToQuestion,
+      resolveCloudPlanReview,
       setMode,
       setModel,
       compactContext,
@@ -6688,6 +6775,7 @@ export function AgentSessionsProvider({
       openBoundaryPort,
       respondToPermission,
       respondToQuestion,
+      resolveCloudPlanReview,
       setMode,
       setModel,
       compactContext,
