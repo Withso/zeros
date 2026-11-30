@@ -30,6 +30,9 @@ it("keeps retrying a failed read through a long outage, one paced retry at a tim
   const gaps = times.map((at, index) => at - (index ? times[index - 1]! : start));
   expect(gaps.slice(0, 5)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000]);
   expect(Math.max(...gaps)).toBe(REREAD_MAX_MS);
+  // Still retrying at the end of the outage, every 30 s.
+  expect(Date.now() - times.at(-1)!).toBeLessThanOrEqual(REREAD_MAX_MS);
+  expect(rereads.waiting("c")).toBe(true);
 });
 
 it("stops on success, when the transcript closes, on clear, and schedules nothing once disposed", () => {

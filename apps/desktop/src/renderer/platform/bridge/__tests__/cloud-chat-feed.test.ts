@@ -453,7 +453,9 @@ it("handles two reconnects close together with one catch-up and one refresh for 
   worker.reconnect();
   release();
   await vi.waitFor(async () => expect((await titles()).a).toBe("A2"));
-  await new Promise(resolve => setTimeout(resolve, 50));
+  // Settled: no catch-up running and no repair waiting, so no further request or refresh can come.
+  const peer = (client as unknown as { peers: Map<string, { chatCatchUp?: unknown; chatRepairTimer?: unknown }> }).peers.values().next().value!;
+  await vi.waitFor(() => { expect(peer.chatCatchUp).toBeUndefined(); expect(peer.chatRepairTimer).toBeUndefined(); });
   expect(worker.ops).toEqual(["chats.changes", "chats.changes"]);
   expect(published.filter(message => message.kinds.includes("messages"))).toHaveLength(1);
 });
@@ -477,6 +479,8 @@ it("publishes the all-kinds refresh only for the latest of two overlapping recon
   worker.reconnect();
   release();
   await vi.waitFor(async () => expect(await titles()).toEqual({ a: "A2", b: "B1" }));
-  await new Promise(resolve => setTimeout(resolve, 50));
+  // Settled: no catch-up running and no repair waiting, so no further request or refresh can come.
+  const peer = (client as unknown as { peers: Map<string, { chatCatchUp?: unknown; chatRepairTimer?: unknown }> }).peers.values().next().value!;
+  await vi.waitFor(() => { expect(peer.chatCatchUp).toBeUndefined(); expect(peer.chatRepairTimer).toBeUndefined(); });
   expect(published.filter(message => message.kinds.includes("messages"))).toHaveLength(1);
 });
