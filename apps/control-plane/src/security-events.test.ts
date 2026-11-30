@@ -18,7 +18,7 @@ it("keeps an empty security outbox quiet for sixty seconds and wakes on a change
   vi.spyOn(Math, "random").mockReturnValue(0);
   let pending = false;
   const query = vi.fn(async (sql: string) => {
-    if (sql.includes(" AS delay_ms ")) return { rows: [{ delay_ms: pending ? 0 : null }], rowCount: 1 };
+    if (sql.includes(" AS delay_ms")) return { rows: [{ delay_ms: pending ? 0 : null }], rowCount: 1 };
     const published = pending && sql.includes("UPDATE security_events e SET delivery_sequence");
     if (published) pending = false;
     return { rows: [], rowCount: published ? 1 : 0 };
