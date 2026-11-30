@@ -28,6 +28,7 @@ import {
 } from "node:fs/promises";
 import { existsSync, promises as fs } from "node:fs";
 import * as setupHooks from "../setup-hooks";
+import * as gitCommands from "../git-exec";
 import * as contextArchive from "../../files/archived-contexts";
 import { opSettingsWrite } from "../../settings/ops";
 import { worktreeSeedPath } from "../../db/paths";
@@ -4561,6 +4562,24 @@ printf ran > '${sentinel}'
     await expect(getWorkspaceRecoveryInfo(workspaceId)).rejects.toThrow();
     await expect(deleteWorkspace({ workspaceId, includeBranch: false, missingOnly: true })).rejects.toThrow();
     expect(getWorkspace(workspaceId).path).toBe(checkout);
+  });
+
+  it("offers a verified archive snapshot when worktree registration lookup fails", async () => {
+    const created = await createWorkspace({ repoRoot });
+    await archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true });
+    await restoreWorkspace(created.workspaceId);
+    await rename(created.path, `${created.path}-offline`);
+    const runGit = gitCommands.runGit;
+    const git = vi.spyOn(gitCommands, "runGit").mockImplementation((cwd, args, options) => {
+      if (args[0] === "worktree" && args[1] === "list")
+        return Promise.reject(new Error("worktree registration unavailable"));
+      return runGit(cwd, args, options);
+    });
+    try {
+      await expect(getWorkspaceRecoveryInfo(created.workspaceId)).resolves.toMatchObject({ action: "restore" });
+    } finally {
+      git.mockRestore();
+    }
   });
 
   it("keeps a checkout that reappears after a missing-folder delete is offered", async () => {

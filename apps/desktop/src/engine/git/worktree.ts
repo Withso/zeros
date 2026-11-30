@@ -3826,10 +3826,8 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
   if (isAdoptedWorkspace(ws.id) || !hasManagedWorkspaceLocation(ws))
     return none;
   if (workspacePathIsAbsent(ws.repoRoot)) return none;
-  const registrations = await listWorktreeRegistrations(ws.repoRoot, { strict: true });
   const hasFolder = !workspacePathIsAbsent(ws.path);
-  const canLocate = [...registrations.values()].includes(ws.branch) ||
-    (hasFolder && !!(await revParseCommitOrNull(ws.repoRoot, `refs/heads/${ws.branch}`, true)));
+  let snapshotError: unknown;
   try {
     if (
       !hasFolder &&
@@ -3848,10 +3846,16 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
       };
     }
   } catch (error) {
-    // An unreadable snapshot leaves recovery unknown unless Locate is verified.
-    if (!canLocate) throw error;
+    snapshotError = error;
   }
-  return canLocate ? { action: "locate", snapshotAt: null } : none;
+  const registrations = await listWorktreeRegistrations(ws.repoRoot, { strict: true });
+  if ([...registrations.values()].includes(ws.branch) ||
+    (hasFolder && await revParseCommitOrNull(ws.repoRoot, `refs/heads/${ws.branch}`, true))) {
+    return { action: "locate", snapshotAt: null };
+  }
+  // A failed probe allows another confirmed recovery path, but never "none".
+  if (snapshotError !== undefined) throw snapshotError;
+  return none;
 }
 
 /** Reconnect the original linked checkout in place. No working file is copied,
