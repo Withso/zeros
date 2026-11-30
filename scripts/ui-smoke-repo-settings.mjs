@@ -13,6 +13,14 @@ export async function runRepoSettingsSmoke({ page, check }) {
   });
   const selectRepo = (name) =>
     repositories.getByRole("button", { name, exact: true }).click();
+  const projectPage = page.locator("[data-project-page]");
+  const expectProjectFolder = async () => {
+    const folder = projectPage.locator("section").filter({
+      has: page.getByRole("heading", { level: 2, name: "Folder", exact: true }),
+    });
+    await expect(folder.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
+    await expect(folder.getByRole("textbox", { name: "Workspaces path" })).toHaveCount(0);
+  };
   const expectSettingsNavigation = async () => {
     await expect(navigation.getByRole("tab")).toHaveText([
       "Workspaces",
@@ -155,11 +163,12 @@ export async function runRepoSettingsSmoke({ page, check }) {
     await expect(
       page.getByRole("heading", { level: 1, name: "Local", exact: true }),
     ).toBeVisible();
-    await expect(page.locator("[data-project-page]")).toBeVisible();
+    await expect(projectPage).toBeVisible();
     await expect(
       page.getByRole("tablist", { name: "Settings sections" }).getByRole("tab", { name: "Local", exact: true }),
     ).toHaveAttribute("aria-selected", "true");
   }
+  await expectProjectFolder();
   await expectNoDesignRequests();
   check(
     "Legacy repository Design sections resolve to Environment without Design operations",
@@ -226,7 +235,6 @@ export async function runRepoSettingsSmoke({ page, check }) {
   // repository in both places, and for a repository only on the Cloud Computer.
   const shots = process.env.ZEROS_SMOKE_SHOTS;
   await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
-  const projectPage = page.locator("[data-project-page]");
   const text = (value) => projectPage.getByText(value, { exact: true });
   const button = (name) => projectPage.getByRole("button", { name, exact: true });
   const sideHeadings = () => projectPage.locator("h3").allTextContents();
@@ -249,6 +257,7 @@ export async function runRepoSettingsSmoke({ page, check }) {
       expect(await page.evaluate(() => window.repoSettingsCloneRequests.at(-1)))
         .toEqual({ placement: "local", url: "https://github.com/example/cloud-only.git" });
     } else {
+      await expectProjectFolder();
       await expect(text("/fixture/cloud-settings").first()).toBeVisible();
       await expect(text("Not on this Mac")).toHaveCount(0);
       await expect(button("Clone to this Mac")).toHaveCount(0);
@@ -263,5 +272,6 @@ export async function runRepoSettingsSmoke({ page, check }) {
     }
   }
   check("A joined project page shows both places to owners, a read-only cloud side to members, and Clone to this Mac for a cloud-only repository", true);
+  check("The unified Folder section keeps identity and omits the retired workspace path for Personal Local and joined projects", true);
   await runCloudEnvironmentSmoke({ page, check });
 }
