@@ -36,6 +36,7 @@ import { forgetChangesSnapshots } from "../shell/workbench/tabs/changes-snapshot
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
 import { clearTerminalFolders } from "../shell/terminal/terminal-store";
+import { useTerminalPanelLayoutStore } from "../shell/terminal/terminal-panel-layout";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { trackGitOp } from "../platform/observability/analytics/agent-events";
@@ -223,7 +224,6 @@ function detachWorkspaceRuntimeState(
   dispatch: Dispatch,
 ): void {
   const projects = loadProjects();
-  const project = findProjectForFolder(workspace.repoRoot, projects);
   const state = useWorkspaceStore.getState();
   const sessions = useSessionsStore.getState();
   for (const chat of state.chats) {
@@ -233,7 +233,9 @@ function detachWorkspaceRuntimeState(
       dispatch({ type: "CONSUME_AUTO_SEND", chatId: chat.id });
     }
   }
-  clearTerminalFolders([workspace.path], project?.id);
+  clearTerminalFolders([workspace.path], (folder) =>
+    workspaceOwnsFolder(workspace, folder, projects),
+  );
   forgetDesignRuntimeWorkspace(workspace.id);
   // Its frame pictures go from memory and disk; a restore renders them again.
   forgetDesignFramePreviews([workspace.id]);
@@ -328,7 +330,9 @@ function commitConfirmedDeletion(
   forgetDesignWorkspaceBootSnapshot(workspace.id);
   forgetDesignWorkspaceView(workspace.id);
   const project = findProjectForFolder(workspace.repoRoot, projects);
-  clearTerminalFolders([workspace.path], project?.id);
+  useTerminalPanelLayoutStore.getState().clearFolders((folder) =>
+    workspaceOwnsFolder(workspace, folder, projects),
+  );
   clearChatPaneFolders([workspace.path], project?.id);
   dispatch({
     type: "REMOVE_WORKSPACE_UI_STATE",

@@ -35,7 +35,6 @@ import { useTerminalStore } from "../terminal/terminal-store";
 import { useWorkbenchFolder } from "./use-workbench-folder";
 import { TerminalPanel } from "./tabs/terminal-tab";
 import { availableWorkspaceTabs } from "./tab-capabilities";
-import { useTerminalPanelLayoutStore } from "../terminal/terminal-panel-layout";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import {
   clearWorkspaceSettling,
@@ -450,12 +449,11 @@ export function WorkbenchPane({
       return;
     }
     // Wait for the real workspace cwd. Marking the id before it arrives would
-    // write Setup/height under the temporary "~" fallback and never retry.
+    // write Setup under the temporary "~" fallback and never retry.
     if (!chatCwd) return;
     initializedFreshWorkspaceIds.add(id);
     dispatch({ type: "RESET_WORKBENCH_TABS" });
     useTerminalStore.getState().setActiveTerminalTab(folderKey, SETUP_SUBTAB);
-    useTerminalPanelLayoutStore.getState().setExpanded(true);
   }, [activeWorkspace, chatCwd, folderKey, dispatch]);
 
   useEffect(() => {

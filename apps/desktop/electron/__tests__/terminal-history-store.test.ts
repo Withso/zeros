@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -95,6 +95,44 @@ describe("native Local terminal history file", () => {
     recovered = true;
     expect(reopened.read(key)?.text).toBe(output.text);
     expect(reopened.read(closed)).toBeUndefined();
+  });
+
+  it("drops unreadable ciphertext after a safeStorage key reset and starts saving again", async () => {
+    const key = { folder, id: "surviving-tab" };
+    const old = { text: "old ciphertext", prefixLength: 0, pid: 1, hasInput: true };
+    (await openStore()).save(key, old);
+    const file = join(directory, "terminal-history");
+    const { TerminalHistoryStore } = await import("../terminal-history-store");
+    const newCodec = {
+      ...codec,
+      encryptString: (value: string) => Buffer.from(`new-key:${value}`),
+      decryptString(value: Buffer) {
+        const decrypted = value.toString();
+        if (decrypted.startsWith("new-key:")) return decrypted.slice(8);
+        throw new Error("Error while decrypting the ciphertext provided to safeStorage.decryptString.");
+      },
+    };
+    const recovered = new TerminalHistoryStore(file, newCodec, () => time);
+    expect(recovered.read(key)).toBeUndefined();
+    expect(existsSync(file)).toBe(false);
+    recovered.save(key, { ...old, text: "new history" });
+    expect(new TerminalHistoryStore(file, newCodec, () => time).read(key)?.text).toBe("new history");
+  });
+
+  it("persists read recency across relaunch before the next eviction", async () => {
+    const store = await openStore();
+    const output = { text: "fixture", prefixLength: 0, pid: 1, hasInput: false };
+    for (let index = 0; index < 50; index++) {
+      time++;
+      store.save({ folder, id: String(index) }, output);
+    }
+    time++;
+    expect(store.read({ folder, id: "0" })?.text).toBe(output.text);
+    const reopened = await openStore();
+    time++;
+    reopened.save({ folder, id: "50" }, output);
+    expect(reopened.read({ folder, id: "0" })?.text).toBe(output.text);
+    expect(reopened.read({ folder, id: "1" })).toBeUndefined();
   });
 
   it("does not make an expired observation fresh when a live mirror saves it on quit", async () => {

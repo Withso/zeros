@@ -11,6 +11,9 @@ import {
 const MAX_RECORDS = 50;
 const MAX_BYTES = 8 * 1024 * 1024;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+// Electron's synchronous safeStorage API reports storage unavailability
+// separately from failures to decrypt with the available key.
+const UNREADABLE_CIPHERTEXT = "Error while decrypting the ciphertext provided to safeStorage.decryptString.";
 
 interface RecordOnDisk extends TerminalHistoryOutput, TerminalHistoryKey {
   updatedAt: number;
@@ -94,7 +97,13 @@ export class TerminalHistoryStore {
             return [];
           }
           plaintext = this.codec.decryptString(bytes.subarray(1));
-        } catch {
+        } catch (error) {
+          if (error instanceof Error &&
+              (error.message === UNREADABLE_CIPHERTEXT ||
+               error.message === `${UNREADABLE_CIPHERTEXT} Ciphertext does not appear to be encrypted.`)) {
+            this.needsRewrite = true;
+            return [];
+          }
           this.locked = true;
           return [];
         }
@@ -171,7 +180,20 @@ export class TerminalHistoryStore {
     this.expire();
     const record = this.records.get(terminalHistoryKey(key));
     if (!record) return;
-    record.accessedAt = this.now();
+    const newest = [...this.records.values()].reduce((latest, candidate) =>
+      candidate.accessedAt >= latest.accessedAt ? candidate : latest);
+    if (record !== newest) {
+      // Changing LRU order must survive even if no terminal later writes.
+      const previousAccess = record.accessedAt;
+      record.accessedAt = Math.max(this.now(), newest.accessedAt + 1);
+      try {
+        this.commit();
+      } catch {
+        // A recency-only write failure must not withhold readable history.
+        record.accessedAt = previousAccess;
+        this.needsRewrite = false;
+      }
+    }
     const { text, prefixLength, pid, hasInput } = record;
     return { text, prefixLength, pid, hasInput };
   }
@@ -209,6 +231,7 @@ export class TerminalHistoryStore {
     const now = this.now();
     const cutoff = now - RETENTION_MS;
     let changed = this.removeWhere(({ updatedAt }) => updatedAt <= cutoff);
+    let accessedAt = Math.max(now, ...Array.from(this.records.values(), (record) => record.accessedAt + 1));
     for (const { key, output, observedAt } of entries) {
       const updatedAt = Math.min(observedAt ?? now, now);
       if (updatedAt <= cutoff) continue;
@@ -224,7 +247,7 @@ export class TerminalHistoryStore {
       this.records.set(identity, {
         folder: key.folder, id: key.id,
         text: output.text, pid: output.pid, prefixLength: output.prefixLength, hasInput: output.hasInput,
-        accessedAt: now, updatedAt: existing?.text === output.text ? existing.updatedAt : updatedAt,
+        accessedAt: accessedAt++, updatedAt: existing?.text === output.text ? existing.updatedAt : updatedAt,
       });
     }
     if (changed || this.needsRewrite) this.commit();

@@ -96,7 +96,7 @@ import { SETUP_SUBTAB } from "../../terminal/use-setup-control";
 import { useRetainedViewKeys } from "../../use-retained-view-keys";
 import { useInstantViewSwitch } from "../../../shared/ui/use-instant-view-switch";
 import { RUN_ADD_SUBTAB } from "../../terminal/terminal-tab-selection";
-import { useTerminalPanelLayoutStore } from "../../terminal/terminal-panel-layout";
+import { selectTerminalPanelLayout, useTerminalPanelLayoutStore } from "../../terminal/terminal-panel-layout";
 import {
   publishTerminalTabIndicators,
   peekTerminalTabIndicators,
@@ -255,7 +255,7 @@ export function TerminalPanel({
   const hasPanel = panelTabs.length > 0;
   const { workspace: activeWs } = useActiveWorkspace();
   const expanded = useTerminalPanelLayoutStore(
-    (state) => state.layout.expanded,
+    (state) => selectTerminalPanelLayout(state, scope).expanded,
   );
   const setExpanded = useTerminalPanelLayoutStore((state) => state.setExpanded);
 
@@ -731,7 +731,7 @@ export function TerminalPanel({
           </WorkbenchTabFrame>,
           workbenchHost,
         )}
-      {hasPanel && <TerminalPanelResizer containerRef={containerRef} />}
+      {hasPanel && <TerminalPanelResizer containerRef={containerRef} scope={scope} />}
       <div
         ref={panelRef}
         style={!hasPanel ? { display: "none" } : undefined}
@@ -771,7 +771,7 @@ export function TerminalPanel({
               size="standard"
               className="text-fg2 hover:text-fg1 size-7 shrink-0"
               label={expanded ? "Collapse panel" : "Expand panel"}
-              onClick={() => setExpanded(!expanded)}
+              onClick={() => setExpanded(!expanded, scope)}
             >
               {expanded ? (
                 <ChevronDown className="text-fg2" size={14} />

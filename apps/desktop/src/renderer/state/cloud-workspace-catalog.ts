@@ -20,6 +20,7 @@ import {
 } from "../platform/bridge/cloud-workspace-key";
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
 import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
+import { useTerminalPanelLayoutStore } from "../shell/terminal/terminal-panel-layout";
 import { ControlPlaneError } from "../features/team/control-plane";
 import { registerSharingRoleLookup, subscribeWorkspaceReadOnly } from "../platform/team-sharing-registry";
 import type { Project } from "./projects-store";
@@ -295,10 +296,18 @@ function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = 
   const nextById = new Map(nextRows.map(row => [row.id, row]));
   const removedWorkspaceIds = [...prior.keys()].filter(id => !nextById.has(id));
   if (documentsChanged && pruneRemovedPreferences) {
-    forgetViewedWorkspaces([
+    const removed = [
       ...removedWorkspaceIds,
       ...documents.filter(doc => !canReadCloudWorkspace(doc)).map(documentKey),
-    ]);
+    ];
+    forgetViewedWorkspaces(removed);
+    if (removed.length) {
+      const removedKeys = new Set(removed);
+      useTerminalPanelLayoutStore.getState().clearFolders((scope) => {
+        const target = parseCloudWorkspaceKey(scope);
+        return !!target && removedKeys.has(cloudWorkspaceKey(target));
+      });
+    }
   }
   const changed = [...rows.filter(row => nextById.get(row.id) !== row),
     ...nextRows.filter(row => prior.get(row.id) !== row)];
