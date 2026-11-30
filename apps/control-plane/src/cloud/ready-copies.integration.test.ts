@@ -1330,6 +1330,14 @@ d("cloud v2 ready copies", () => {
     // A create still waiting clones directly: no fork, no copy needed.
     expect(await forks().prepare({ ...(await store.get(waiting.id, member)), boatSandboxId: null })).toBeNull();
     expect(await copies.forkOf(waiting.id)).toBeNull();
+    const configForSandbox = async (sandboxId: string) => {
+      await pool.query("UPDATE cloud_v2_workspaces SET boat_sandbox_id=$2 WHERE id=$1", [shared.id, sandboxId]);
+      const workspace = await store.get(shared.id, member);
+      const forked = await copies.isForkSandbox(workspace);
+      return withSystemTx(pool, tx => workerRepositories(tx, workspace, { forked }));
+    };
+    expect((await configForSandbox(sandboxes[0]!)).firstSetup).toEqual({});
+    expect((await configForSandbox("replacement-from-cloud-computer")).firstSetup).toEqual({ setup: "pnpm install" });
     // The copies are retired and their machines deleted; the workspaces' forks are untouched.
     await copyBuilder().tick();
     for (const id of [zeros, mine]) expect((await copies.list(org, id)).map(row => row.state)).toEqual(["retired"]);

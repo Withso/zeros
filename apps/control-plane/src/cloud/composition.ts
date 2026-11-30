@@ -368,8 +368,6 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const timing = (record: CloudV2TimingRecord) => console.log(`[cloud-v2] timing ${JSON.stringify(record)}`);
   const readySignals = new WorkerReadySignals();
 
-  /** Whether the workspace's VM is a fork of its project's ready copy, whose build ran each setup. */
-  const forkedFromCopy = async (workspaceId: string) => !!readyCopies && !!(await readyCopies.forkOf(workspaceId))?.sandboxId;
   /** Several repositories: the project folder and each repository, the first with the binding the config already names. */
   const repositoriesConfig = (layout: Awaited<ReturnType<typeof workerRepositories>>, first: WorkerRepositoryConfig["github"] | undefined,
     environments?: ReadonlyMap<string, CloudWorkspaceEnvironment>) =>
@@ -397,7 +395,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
                 throw error;
               }) : null;
             const localCommandsEnabled = v2.promptOutbox && commandsAllowed;
-            const layout = await workerRepositories(tx, workspace, { forked: await forkedFromCopy(workspace.id) });
+            const layout = await workerRepositories(tx, workspace, { forked: await readyCopies?.isForkSandbox(workspace) ?? false });
             return { t: "config", actingUser: 1, bootstrapContextId, agents: {}, ...availability?.presentation, gitIdentity,
               gitIdentitySource: creatorUserId ? "creator" : "actor",
               loginRevision: availability?.loginRevision ?? workspace.loginRevision ?? "0",
@@ -423,7 +421,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // configuration fence also covers login, environment and tool reads.
     const [access, setup] = await Promise.all([github.workerConfiguration(workspace), github.workspaceSetup(workspace, computers)]);
     const { repositoryBinding } = access;
-    const forked = await forkedFromCopy(workspace.id);
+    const forked = await readyCopies?.isForkSandbox(workspace) ?? false;
     const { selectedLogins, baseCommit, environment, mcpServers, layout, repositoryEnvironments } = await withSystemTx(pool, async tx => ({
       layout: await workerRepositories(tx, workspace, { forked }),
       // Creator path: each later repository's own pinned environment.
