@@ -80,7 +80,7 @@ function uniqueDurableMessages(messages: AgentMessage[]): AgentMessage[] {
   return unique;
 }
 
-function recordedMetadata(current: Turn | null, prompt: AgentTextMessage): Pick<Turn, "recordedStartedAt" | "recordedSummary"> {
+function recordedMetadata(current: Turn | null, prompt: Pick<AgentTextMessage, "createdAt" | "steeredTurnId" | "turnSummary">): Pick<Turn, "recordedStartedAt" | "recordedSummary"> {
   const providerTurn = prompt.steeredTurnId && current?.recordedTurnId === prompt.steeredTurnId ? current : null;
   const summary = providerTurn ? providerTurn.recordedSummary : prompt.turnSummary;
   return { recordedStartedAt: providerTurn?.recordedStartedAt ?? prompt.createdAt,
@@ -108,15 +108,14 @@ export function groupMessagesIntoTurns(messages: AgentMessage[]): Turn[] {
     }
     if (m.kind === "unknown" && m.userTurn) {
       const { steeredTurnId } = m.userTurn;
-      const providerTurn: Turn | null = steeredTurnId && current?.recordedTurnId === steeredTurnId ? current : null;
+      const metadata = recordedMetadata(current, { steeredTurnId, createdAt: m.createdAt });
       const switches: AgentMessage[] = current ? takeTrailingSwitches(current.events, moved) : [];
       if (current && !isEmptyTurn(current) && !isSleepOnlySystemTurn(current)) turns.push(current);
       const events: AgentMessage[] = [m, ...switches];
       current = {
         userPrompt: null,
         recordedTurnId: steeredTurnId ?? m.id,
-        recordedStartedAt: providerTurn?.recordedStartedAt ?? m.createdAt,
-        recordedSummary: providerTurn?.recordedSummary,
+        ...metadata,
         isSteer: steeredTurnId != null,
         events,
         providerEvents: events,
