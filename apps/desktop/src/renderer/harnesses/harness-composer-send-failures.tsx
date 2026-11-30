@@ -28,7 +28,10 @@ const organizationId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
 const folder = `cloud://${organizationId}/${workspaceId}`;
 const placements = [folder, "/fixture/personal/local", "/fixture/organization/local"];
+const claudeModelSwitch = new URLSearchParams(location.search).has("claude-model-switch");
 const agents = [{ id: "codex", name: "Codex", installed: true, authenticated: true, version: "1.0.0", description: "", distribution: {} }];
+if (claudeModelSwitch) agents.push({ ...agents[0], id: "claude", name: "Claude Code" });
+const controls: { chatId: string; model: string }[] = [];
 let sends = 0;
 let reconnects = 0;
 let preparations = 0;
@@ -70,10 +73,18 @@ const chats = placements.map((cwd, index) => ({ id: cloudFeedback && index === 0
   ? cloudScopedId({ organizationId, workspaceId }, `feedback-${crypto.randomUUID()}`) : `composer-chat-${index}`, folder: cwd, agentId: "codex", agentName: "Codex",
   title: "Composer fixture", model: "gpt-6.1-sol", effort: "high" as const, permissionMode: "auto" as const,
   createdAt: 1, updatedAt: 1 }));
+if (claudeModelSwitch) {
+  for (const chat of chats) Object.assign(chat, {
+    agentId: "claude",
+    agentName: "Claude Code",
+    model: "claude-sonnet-5-5[1m]",
+  });
+}
 useWorkspaceStore.setState({ chats, activeChatId: chats[0].id, activePage: "workspace" });
-for (const chat of chats) useSessionsStore.getState().setSession(chat.id, { ...BLANK, agentId: "codex", agentName: "Codex",
+for (const chat of chats) useSessionsStore.getState().setSession(chat.id, { ...BLANK, agentId: chat.agentId, agentName: chat.agentName,
   cwd: chat.folder, status: "ready", transcriptState: "resident",
-  sessionId: cloudFeedback ? chat.id : "fixture-session", executionId: cloudFeedback ? chat.id : "fixture-session",
+  sessionId: cloudFeedback || claudeModelSwitch ? chat.id : "fixture-session", executionId: cloudFeedback || claudeModelSwitch ? chat.id : "fixture-session",
+  ...(claudeModelSwitch ? { hasTranscript: true, usage: { ...BLANK.usage, used: 84_000, size: 1_000_000 } } : {}),
   ...(scheduledWakeup && chat !== chats[0] ? {
     agentId: "claude", agentName: "Claude Code", waitingForBackgroundTasks: true,
     backgroundActivity: { state: "idle", startedAt: 1 },
@@ -91,6 +102,7 @@ const actions = {
   hydrateChat: async () => {},
   ensureSession: async () => { preparations++; },
   refreshModelCatalog: () => { modelRefreshes++; },
+  setModel: (chatId, model) => { controls.push({ chatId, model }); },
   updateConfig: () => {},
   holdQueue: () => {}, releaseQueue: () => {},
   cancel: async chatId => { await cloudRuntime?.stop(chatId); },
@@ -112,6 +124,16 @@ const actions = {
 } satisfies Partial<SessionsActions>;
 Object.assign(window, { composerSendFailureFixture: {
   get sends() { return sends; },
+  get controls() { return controls; },
+  setClaudeBusy(chatId: string) {
+    useSessionsStore.getState().patchSession(chatId, { status: "streaming" });
+  },
+  confirmClaudeModel(chatId: string) {
+    useSessionsStore.getState().applyBridgeUpdate({
+      sessionId: chatId,
+      update: { sessionUpdate: "usage_update", used: 84_000, size: 200_000 },
+    });
+  },
   get preparations() { return preparations; },
   get modelRefreshes() { return modelRefreshes; },
   get followUps() { return followUps; },

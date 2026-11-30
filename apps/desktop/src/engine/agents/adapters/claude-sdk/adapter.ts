@@ -654,6 +654,7 @@ interface SdkSession {
   /** Monotonic refresh revision; the query object supplies the process
    * generation. Neither resets at ordinary per-turn system/init boundaries. */
   contextUsageRevision: number;
+  contextUsageModelControl?: { query: NonNullable<SdkSession["query"]> };
   /** Push channel feeding the query's prompt iterable. */
   input: InputQueue<SDKUserMessage>;
   /** Long-lived consumer loop draining the query's output. */
@@ -1870,7 +1871,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     const q = query as unknown as {
       getContextUsage?: (options: { detail: "summary" }) => Promise<unknown>;
     } | null;
-    if (state.disposed || !q || typeof q.getContextUsage !== "function") return;
+    if (state.disposed || !q || state.contextUsageModelControl?.query === query || typeof q.getContextUsage !== "function") return;
     const revision = ++state.contextUsageRevision;
     try {
       const usage = await q.getContextUsage({ detail: "summary" });
@@ -3018,10 +3019,21 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // The fallback detector compares against the current primary;
     // re-arm so a live model switch isn't misread as an overload fallback.
     state.translator.armFallbackDetection(state.model, false);
+    const query = state.query;
+    if (!query) return;
+    const control = { query };
+    state.contextUsageModelControl = control;
+    state.contextUsageRevision++;
     try {
-      await state.query?.setModel(state.model);
+      await query.setModel(state.model);
+      if (state.contextUsageModelControl === control) {
+        state.contextUsageModelControl = undefined;
+        if (state.query === query) void this.emitContextUsage(state);
+      }
     } catch {
       /* between turns / no live query — applied at next query creation */
+    } finally {
+      if (state.contextUsageModelControl === control) state.contextUsageModelControl = undefined;
     }
   }
 

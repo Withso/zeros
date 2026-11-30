@@ -205,6 +205,22 @@ export async function runProviderUsageObservationSmoke({ page, check }) {
         `${provider} usage fences a held reply through hidden account A to B to A and restores only the exact account`,
         true,
       );
+      if (provider === "codex") {
+        await probe.evaluate(() => window.__providerUsageObservation.setUsage(84, 90_000));
+        await probe.clock.fastForward(60_000);
+        await expect.poll(() => pending("a")).toBe(1);
+        await release("a");
+        await expect(info.getByRole("progressbar").first()).toHaveAttribute("aria-valuenow", "84");
+        await expect(refresh).toHaveAttribute("aria-busy", "false");
+
+        await probe.evaluate(() => window.__providerUsageObservation.setUsage(6, 5 * 3_600_000));
+        await probe.clock.fastForward(35_000);
+        await expect.poll(() => pending("a")).toBe(1);
+        await release("a");
+        await expect(info.getByRole("progressbar").first()).toHaveAttribute("aria-valuenow", "6");
+        await expect(info.getByText("Reset pending")).toHaveCount(0);
+        check("Visible Codex usage refreshes during observation and when its reset time passes", true);
+      }
       expect(errors).toEqual([]);
     } finally {
       await probe.close();

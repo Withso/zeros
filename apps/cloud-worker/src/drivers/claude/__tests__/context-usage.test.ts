@@ -64,6 +64,18 @@ it("refreshes settled foreground and turnless runs, but not child, replayed or b
   await tick(); expect(read).toHaveBeenCalledTimes(2);
 });
 
+it.each(["config", "model"] as const)("refreshes after a %s model change without another prompt", async (control) => {
+  const read = vi.fn().mockResolvedValueOnce({ ...snapshot(84_000), maxTokens: 1_000_000 })
+    .mockResolvedValueOnce({ ...snapshot(84_000), maxTokens: 200_000 });
+  const t = await setup(read);
+  await t.complete();
+  expect(t.readings().at(-1)).toMatchObject({ size: 1_000_000, used: 84_000 });
+  if (control === "config") await t.driver.updateConfig({ model: "haiku", fast: false });
+  else await t.driver.setModel("haiku");
+  await tick();
+  expect(t.readings().at(-1)).toMatchObject({ size: 200_000, used: 84_000 });
+});
+
 it("never waits for context to settle a turn and coalesces newer readings without resetting on init", async () => {
   const old = deferred(), read = vi.fn().mockReturnValueOnce(old.promise).mockResolvedValueOnce(snapshot(10));
   const t = await setup(read);

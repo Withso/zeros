@@ -86,6 +86,7 @@ export class ClaudeDriver implements Driver {
   private interruptions = 0;
   private running = false;
   private contextUsageRevision = 0;
+  private contextUsageModelControl?: { process: Process };
 
   constructor(private readonly options: ClaudeOptions = {}) {}
 
@@ -176,7 +177,7 @@ export class ClaudeDriver implements Driver {
     if (!model.trim() || model.length > 200 || /\s/.test(model)) throw new Error("Invalid Claude model.");
     const process = this.process, changed = this.model !== model, revision = ++this.configRevision;
     try {
-      await process?.query.setModel(model);
+      if (process) await this.setQueryModel(process, model);
       if (revision !== this.configRevision) return;
       if (this.disposed || (process && process !== this.process)) throw new Error("Claude session changed during model selection.");
       // Omission shallow-merges in the SDK. Null resets even a creation-time
@@ -217,7 +218,7 @@ export class ClaudeDriver implements Driver {
     this.effort = config.effort; this.fast = config.fast;
     if (maxEffortToggled) this.pendingRestart = true;
     if (modelChanged) {
-      try { await process?.query.setModel(config.model!); }
+      try { if (process) await this.setQueryModel(process, config.model!); }
       catch { console.warn("[claude] Live model update failed; selection remains set for the next query."); }
     }
     if (!process || this.disposed || this.process !== process || this.configRevision !== revision || maxEffortToggled) return;
@@ -487,9 +488,25 @@ export class ClaudeDriver implements Driver {
       }
     }
   }
+  private async setQueryModel(process: Process, model: string): Promise<void> {
+    const control = { process };
+    this.contextUsageModelControl = control;
+    this.contextUsageRevision++;
+    try {
+      await process.query.setModel(model);
+      if (this.contextUsageModelControl === control) {
+        this.contextUsageModelControl = undefined;
+        if (!this.disposed && this.process === process) this.emitContextUsage(process);
+      }
+    } finally {
+      if (this.contextUsageModelControl === control) this.contextUsageModelControl = undefined;
+    }
+  }
+
   private emitContextUsage(process: Process): void {
+    if (this.disposed || this.process !== process || this.contextUsageModelControl?.process === process ||
+        !process.query.getContextUsage) return;
     const revision = ++this.contextUsageRevision;
-    if (this.disposed || this.process !== process || !process.query.getContextUsage) return;
     // One SDK control per query at a time. New results invalidate the old
     // reading and coalesce into one follow-up when it settles. A stuck SDK
     // promise cannot accumulate controls or prevent turns/disposal completing.

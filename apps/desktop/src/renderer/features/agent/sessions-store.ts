@@ -53,6 +53,36 @@ import type { ExecutionBoundaryStatus } from "@zeros/protocol/containment";
 import type { AgentGoal } from "@zeros/protocol/agent-events";
 import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
 import { cloudPresentationRunning, cloudTurnEnding, cloudTurnStart, withCloudTurnPresentation, type CloudTurnEnding } from "./cloud-turn-presentation";
+import { accountPresentationGeneration } from "../../platform/account-presentation-cache";
+import { codexContextKey, persistCodexContext, restoreCodexContext, type CodexContextKey } from "./codex-context-cache";
+
+type SessionSlot = AgentSessionState & {
+  codexContext?: { key: CodexContextKey; generation: number };
+};
+
+function blankContext(usage: AgentUsage): AgentUsage {
+  return { ...usage, size: 0, used: 0, categories: undefined };
+}
+
+function bindCodexContext(chatId: string, slot: AgentSessionState, previous?: SessionSlot): SessionSlot {
+  const generation = accountPresentationGeneration();
+  const before = previous?.codexContext;
+  if (before && before.generation !== generation && previous?.executionId && previous.executionId === slot.executionId)
+    return { ...slot, codexContext: before, usage: blankContext(slot.usage) };
+  const chat = useWorkspaceStore.getState().chats.find(row => row.id === chatId);
+  const key = chat && codexContextKey(chat, slot);
+  if (previous && before && key && before.key.chat === key.chat && before.generation === generation) {
+    return { ...slot, codexContext: before, usage: slot.usage === BLANK_USAGE ? previous.usage : slot.usage };
+  }
+  if (!before && !key) return slot;
+  const restored = key && restoreCodexContext(key);
+  const usage = before ? blankContext(slot.usage) : slot.usage;
+  return {
+    ...slot,
+    codexContext: key ? { key, generation } : undefined,
+    usage: restored ? { ...usage, ...restored } : usage,
+  };
+}
 
 const MAX_STDERR_LINES = 200;
 const MAX_BACKGROUND_TASKS_PER_CHAT = 100;
@@ -294,7 +324,7 @@ export const BLANK: AgentSessionState = {
 };
 
 export interface SessionsStoreState {
-  sessions: Record<string, AgentSessionState>;
+  sessions: Record<string, SessionSlot>;
   warmAgentIds: Set<string>;
   /** executionId → chatId reverse index. Updated atomically with `sessions`
    *  so bridge dispatch stays O(1) and never reads a half-applied state. */
@@ -327,6 +357,7 @@ export interface SessionsStoreState {
 
   setSession: (chatId: string, slot: AgentSessionState) => void;
   patchSession: (chatId: string, patch: Partial<AgentSessionState>, pendingTurnId?: string | null) => void;
+  retireCodexContext: () => void;
   presentCloudStop: (chatId: string) => AgentSessionState["cloudStop"];
   recordCloudTurnEnd: (chatId: string, turnId: string, ending: Pick<CloudTurnEnding, "status" | "source" | "stopReason">) => void;
   rejectCloudStopPresentation: (chatId: string, operationId: string) => void;
@@ -517,6 +548,26 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
   // Load policies eagerly so the first request after boot can auto-respond.
   chatPolicies: loadPolicies().byChat,
 
+  retireCodexContext: () => set(state => {
+    const generation = accountPresentationGeneration();
+    const chats = new Map(useWorkspaceStore.getState().chats.map(chat => [chat.id, chat]));
+    let sessions = state.sessions;
+    for (const [id, slot] of Object.entries(state.sessions)) {
+      if (!slot.codexContext && slot.agentId !== "codex") continue;
+      const chat = chats.get(id);
+      let context = slot.codexContext;
+      // Cloud slots are removed by account replacement. Keep their old generation
+      // fenced while the previous account's route is being torn down.
+      if (chat && !isCloudWorkspace(chat.folder) && !isCloudWorkspace(slot.cwd)) {
+        const key = codexContextKey(chat, slot);
+        context = key ? { key, generation } : undefined;
+      }
+      if (sessions === state.sessions) sessions = { ...sessions };
+      sessions[id] = { ...slot, codexContext: context, usage: blankContext(slot.usage) };
+    }
+    return sessions === state.sessions ? state : { sessions };
+  }),
+
   setScrollPosition: (chatId, pos) => {
     // Identity-stable when value unchanged so subscribers (e.g. the
     // sidebar reading the map) don't re-render on every scroll tick.
@@ -643,6 +694,7 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         normalized = { ...normalized, executionId, sessionId: executionId };
       }
       const previous = state.sessions[chatId];
+      normalized = bindCodexContext(chatId, normalized, previous);
       if (previous?.cwd === normalized.cwd && isCloudWorkspace(normalized.cwd)) {
         if (!Object.hasOwn(slot, "transcriptHistoryState")) normalized = { ...normalized, transcriptHistoryState: previous?.transcriptHistoryState };
         if (!Object.hasOwn(slot, "transcriptReplacementPending")) normalized = { ...normalized, transcriptReplacementPending: previous?.transcriptReplacementPending };
@@ -733,6 +785,11 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         updated.sessionId !== executionId
       ) {
         updated = { ...updated, executionId, sessionId: executionId };
+      }
+      if (!state.sessions[chatId] || existing.executionId !== executionId ||
+          existing.cwd !== updated.cwd || existing.agentId !== updated.agentId ||
+          !sameProviderBinding(existing.providerBinding, updated.providerBinding)) {
+        updated = bindCodexContext(chatId, updated, state.sessions[chatId]);
       }
       // A settled turn retains its identity; a different execution or owner
       // cannot inherit it. Explicit lifecycle/snapshot identity wins.
@@ -1193,10 +1250,14 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         const slot = state.sessions[chatId];
         if (!slot || (slot.executionId ?? slot.sessionId) !==
           (notification.executionId ?? notification.sessionId)) return state;
+        const context = slot.codexContext;
+        if (context && context.generation !== accountPresentationGeneration()) return state;
+        // Codex sends a zero size when its runtime has no confirmed window.
+        const useContextReading = !context || upd.size !== 0;
         const nextUsage: AgentUsage = {
           ...slot.usage,
-          size: typeof upd.size === "number" ? upd.size : slot.usage.size,
-          used: typeof upd.used === "number" ? upd.used : slot.usage.used,
+          size: useContextReading && typeof upd.size === "number" ? upd.size : slot.usage.size,
+          used: useContextReading && typeof upd.used === "number" ? upd.used : slot.usage.used,
           costUsd:
             typeof upd.cost?.totalCostUsd === "number"
               ? upd.cost.totalCostUsd
@@ -1220,6 +1281,9 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
                   server.serverName === previousCategories[index].mcpServers![serverIndex].serverName &&
                   server.tokens === previousCategories[index].mcpServers![serverIndex].tokens))))
         ) nextUsage.categories = previousCategories;
+        if (context && typeof upd.size === "number" && upd.size > 0 && typeof upd.used === "number") {
+          persistCodexContext(context.key, nextUsage);
+        }
         if (
           nextUsage.size === slot.usage.size && nextUsage.used === slot.usage.used &&
           nextUsage.costUsd === slot.usage.costUsd &&
