@@ -32,6 +32,35 @@ describe("durable workspace code review store", () => {
     expect(store.get("A", thread.id)).toEqual(thread);
   });
 
+  it("keeps stored sequences contiguous after status changes for previous runtimes", () => {
+    const thread = store.create(create, human);
+    const target = { workspaceId: "A", threadId: thread.id };
+    store.setResolved({ ...target, resolved: true, expectedVersion: thread.version }, human);
+    const reply = store.reply({ ...target, body: "After resolving" }, human);
+    expect(reply.commentCount).toBe(2);
+    expect(db.prepare("SELECT MAX(seq) AS count FROM code_review_comments WHERE thread_id = ?")
+      .get(thread.id)).toEqual({ count: 2 });
+  });
+
+  it("retains cursor positions through middle and tail deletes and accepts repeated deletion", () => {
+    const root = store.create(create, human);
+    const target = { workspaceId: "A", threadId: root.id };
+    for (let sequence = 2; sequence <= 66; sequence++)
+      store.reply({ ...target, body: `Reply ${sequence}` }, human);
+    const page = store.list(target);
+    const middle = page.threads[0]!.comments[1]!;
+    const tail = store.get("A", root.id).comments.at(-1)!;
+    expect(() => store.deleteComment({ ...target, commentId: middle.id }, agent)).toThrow(/own review comments/i);
+    expect(() => store.deleteComment({ ...target, workspaceId: "B", commentId: middle.id }, human)).toThrow(/not found/i);
+    const deleted = store.deleteComment({ ...target, commentId: middle.id }, human);
+    expect(store.deleteComment({ ...target, commentId: middle.id }, human)).toEqual(deleted);
+    expect(deleted.thread?.comments[1]?.sequence).toBe(3);
+    store.deleteComment({ ...target, commentId: tail.id }, human);
+    store.reply({ ...target, body: "Replacement reply" }, human);
+    const continuation = store.list({ ...target, cursor: page.nextCursor });
+    expect(continuation.threads[0]?.comments.map(({ sequence }) => sequence)).toEqual([65, 67]);
+  });
+
   it("pages large threads and collections within a JSON byte budget without losing comments", () => {
     const thread = store.create(create, human);
     const body = "\u0001".repeat(19_999) + "x";

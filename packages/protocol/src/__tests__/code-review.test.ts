@@ -36,15 +36,15 @@ describe("workspace code review protocol", () => {
     const comments = [1, 2, 3, 4].map((sequence) => ({ id: `comment-${sequence}`, author, body: `Reply ${sequence}`, sequence, createdAt: 1 }));
     const first: CodeReviewThread = {
       id: "thread", workspaceId: "A", anchor: { ...anchor, side: "new" }, comments: [comments[0]!, comments[3]!],
-      resolved: true, version: 5, createdAt: 1, updatedAt: 2, commentCount: 4, commentsComplete: false, commentsCursor: "cursor",
+      resolved: true, version: 3, createdAt: 1, updatedAt: 2, commentCount: 4, commentsComplete: false, commentsCursor: "cursor",
     };
-    const older: CodeReviewThread = { ...first, version: 4, resolved: false, comments: [{ ...comments[0]!, author: { ...author, name: "Changed" } }, comments[1]!] };
+    const older: CodeReviewThread = { ...first, version: 2, resolved: false, comments: [{ ...comments[0]!, author: { ...author, name: "Changed" } }, comments[1]!] };
     const partial = mergeCodeReviewThreads([first], [older]);
-    expect(partial[0]).toMatchObject({ resolved: true, version: 5, commentsComplete: false, commentsCursor: "cursor" });
+    expect(partial[0]).toMatchObject({ resolved: true, version: 3, commentsComplete: false, commentsCursor: "cursor" });
     expect(partial[0]!.comments[0]!.author).toEqual(author);
     const full = mergeCodeReviewThreads(partial, [{ ...older, comments: [comments[2]!] }]);
     expect(full[0]!.comments.map((comment) => comment.sequence)).toEqual([1, 2, 3, 4]);
-    expect(full[0]).toMatchObject({ resolved: true, version: 5, commentsComplete: true });
+    expect(full[0]).toMatchObject({ resolved: true, version: 3, commentsComplete: true });
     expect(full[0]!.commentsCursor).toBeUndefined();
     expect(() => mergeCodeReviewThreads(full, [{ ...first, workspaceId: "B" }])).toThrow(/workspaces/i);
   });
@@ -57,9 +57,22 @@ describe("workspace code review protocol", () => {
       resolved: false, version: 2, createdAt: 1, updatedAt: 1, commentCount: 2, commentsComplete: true,
       comments: [comment("gone", 1), comment("kept", 2)],
     };
-    const current = { ...previous, version: 4, comments: [comment("kept", 1), comment("added", 2)] };
+    const current = { ...previous, version: 4, deletionVersion: 1, comments: [comment("kept", 2), comment("added", 3)] };
     expect(mergeCodeReviewThreads([previous], [current])).toEqual([current]);
     expect(mergeCodeReviewThreads([current], [previous])).toEqual([current]);
+  });
+
+  it("keeps loaded history across resolve and reopen followed by a partial refresh", () => {
+    const comments = [1, 2, 3, 4].map(sequence => ({
+      id: `comment-${sequence}`, author: { id: "human:one", name: "Reviewer", kind: "human" as const },
+      body: "Reply", sequence, createdAt: 1,
+    }));
+    const loaded: CodeReviewThread = {
+      id: "thread", workspaceId: "A", anchor: { ...anchor, side: "new" }, comments,
+      resolved: false, version: 4, createdAt: 1, updatedAt: 1, commentCount: 4, commentsComplete: true,
+    };
+    const partial = { ...loaded, version: 6, commentsComplete: false, comments: comments.slice(0, 2) };
+    expect(mergeCodeReviewThreads([loaded], [partial])[0]).toMatchObject({ version: 6, comments, commentsComplete: true });
   });
 
   it("advances a 200-comment continuation only through contiguous history and preserves preview gaps", () => {

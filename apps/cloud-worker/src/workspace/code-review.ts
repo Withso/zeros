@@ -138,9 +138,7 @@ export class WorkerCodeReview {
   private checkBudget(...[db, operation, input]: Parameters<NonNullable<CodeReviewStoreRuntime["beforeWrite"]>>): void {
     const count = (table: "code_review_threads" | "code_review_comments" | "code_review_requests") =>
       Number((db.prepare(`SELECT count(*) AS count FROM ${table}`).get() as { count: number }).count);
-    const liveThreads = () => (db.prepare(`SELECT count(*) AS count FROM code_review_threads
-      WHERE EXISTS (SELECT 1 FROM code_review_comments WHERE thread_id = code_review_threads.id)`).get() as { count: number }).count;
-    if (operation === "create" && liveThreads() >= this.limits.threads ||
+    if (operation === "create" && count("code_review_threads") >= this.limits.threads ||
         operation !== "setResolved" && count("code_review_comments") >= this.limits.comments ||
         input.requestId && count("code_review_requests") >= this.limits.requests ||
         "body" in input && Buffer.byteLength(input.body) > this.limits.bodyBytes) throw capacity();

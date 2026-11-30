@@ -81,7 +81,7 @@ describe("workspace code review routes and trusted attribution", () => {
 
   it("identifies this Mac's existing offline comments after sign-in without rewriting their authors", async () => {
     const offline = await service.handle("codeReview.create", create()) as CodeReviewThread;
-    const result = await service.handle("codeReview.list", { workspaceId: LOCAL_MAIN_WORKSPACE_ID }, { reviewUserId: "signed-in-account" });
+    const result = await service.handle("codeReview.list", { workspaceId: LOCAL_MAIN_WORKSPACE_ID, deletionAware: true }, { reviewUserId: "signed-in-account" });
     expect(result).toMatchObject({
       viewerActorId: "human:signed-in-account",
       localViewerActorId: offline.comments[0]!.author.id,
@@ -100,7 +100,12 @@ describe("workspace code review routes and trusted attribution", () => {
     await service.handle("codeReview.deleteComment", input, { reviewUserId: "signed-in-account" });
     const read = await service.handle("codeReview.list", { workspaceId: input.workspaceId }, other) as CodeReviewListResult;
     expect(read.threads).toHaveLength(1);
-    expect(read.threads[0]!.comments.map((comment) => comment.id)).toEqual([withReply.comments[1]!.id]);
+    expect(read.threads[0]).not.toHaveProperty("deletionVersion");
+    expect(read.threads[0]!.comments).toEqual([withReply.comments[1]]);
+    const current = await service.handle("codeReview.list", { workspaceId: input.workspaceId, deletionAware: true }, other) as CodeReviewListResult;
+    expect(current.threads[0]).toMatchObject({
+      deletionVersion: 1, comments: [{ id: withReply.comments[1]!.id, sequence: 2, position: 1 }],
+    });
     const signal = new AbortController().signal;
     const scope = service.codeReviewAgentScope({ cwd: root, signal })!;
     const agent = new CodeReviewAgentTools(scope, { resolveReadCwd: () => root, ownerRoots: () => [root] },

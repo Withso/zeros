@@ -41,6 +41,7 @@ export const codeReviewCommentSchema = z.object({
   body: codeReviewBodySchema,
   createdAt: timestamp,
   sequence: z.number().int().safe().positive().optional(),
+  position: z.number().int().safe().positive().optional(),
 }).strict();
 export const codeReviewThreadSchema = z.object({
   id: identity,
@@ -49,6 +50,7 @@ export const codeReviewThreadSchema = z.object({
   comments: z.array(codeReviewCommentSchema).min(1),
   resolved: z.boolean(),
   version: z.number().int().safe().positive(),
+  deletionVersion: z.number().int().safe().positive().optional(),
   createdAt: timestamp,
   updatedAt: timestamp,
   resolvedBy: codeReviewActorSchema.optional(),
@@ -138,14 +140,9 @@ export function mergeCodeReviewThreads(previous: readonly CodeReviewThread[], in
     if (prior.workspaceId !== thread.workspaceId) throw new Error("Review pages belong to different workspaces.");
     const latest = thread.version >= prior.version ? thread : prior;
     const older = latest === thread ? prior : thread;
-    if (latest.commentCount !== undefined && older.commentCount !== undefined) {
-      const countChange = latest.commentCount - older.commentCount;
-      // An append increments both totals, a resolve only increments the
-      // version, and a delete increments the version while reducing the count.
-      if (countChange < 0 || latest.version - older.version - countChange >= 2) {
-        threads.set(thread.id, latest);
-        continue;
-      }
+    if ((latest.deletionVersion ?? 0) > (older.deletionVersion ?? 0)) {
+      threads.set(thread.id, latest);
+      continue;
     }
     const commentsById = new Map(prior.comments.map((comment) => [comment.id, comment]));
     for (const comment of thread.comments) if (!commentsById.has(comment.id)) commentsById.set(comment.id, comment);
@@ -154,7 +151,7 @@ export function mergeCodeReviewThreads(previous: readonly CodeReviewThread[], in
     const commentCount = latest.commentCount ?? comments.length;
     const complete = comments.length >= commentCount;
     const contiguousEnd = (entries: readonly CodeReviewComment[], start = 1) => {
-      const sequences = new Set(entries.map((comment) => comment.sequence));
+      const sequences = new Set(entries.map((comment) => comment.position ?? comment.sequence));
       let next = start;
       while (sequences.has(next)) next++;
       return next - 1;
@@ -165,7 +162,8 @@ export function mergeCodeReviewThreads(previous: readonly CodeReviewThread[], in
       if (!source.commentsCursor) continue;
       // Older producers omit the explicit cursor position. A contiguous chunk
       // ends at its last sequence; a root/latest preview stops before its gap.
-      const after = source.commentsCursorAfter ?? contiguousEnd(source.comments, source.comments[0]?.sequence ?? 1);
+      const first = source.comments[0];
+      const after = source.commentsCursorAfter ?? contiguousEnd(source.comments, first?.position ?? first?.sequence ?? 1);
       if (after <= prefixEnd && (!continuation || after >= continuation.after))
         continuation = { cursor: source.commentsCursor, after };
     }
