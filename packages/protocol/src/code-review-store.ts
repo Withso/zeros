@@ -77,7 +77,6 @@ export class CodeReviewStoreCore {
   }
 
   private deletionState(db: CodeReviewDatabase, threadId: string): DeletionState | undefined {
-    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'code_review_deletion_state'").get()) return;
     return db.prepare("SELECT version, highest_deleted_seq FROM code_review_deletion_state WHERE thread_id = ?")
       .get(threadId) as DeletionState | undefined;
   }
@@ -272,13 +271,6 @@ export class CodeReviewStoreCore {
       if (actor.kind !== "human" || (author && (author.kind !== "human" || (author.id !== actor.id && author.id !== localActor?.id))))
         throw new CodeReviewError("CODE_REVIEW_AUTHORITY_REJECTED", "You can only delete your own review comments.");
       if (comment) {
-        // Both stores upgrade here, inside the first authorized delete. Older
-        // runtimes can still open the database without this optional state.
-        db.prepare(`CREATE TABLE IF NOT EXISTS code_review_deletion_state (
-          thread_id TEXT PRIMARY KEY REFERENCES code_review_threads(id) ON DELETE CASCADE,
-          version INTEGER NOT NULL,
-          highest_deleted_seq INTEGER NOT NULL
-        )`).run();
         db.prepare(`INSERT INTO code_review_deletion_state (thread_id, version, highest_deleted_seq) VALUES (?, 1, ?)
           ON CONFLICT(thread_id) DO UPDATE SET version = version + 1,
           highest_deleted_seq = MAX(highest_deleted_seq, excluded.highest_deleted_seq)`).run(input.threadId, comment.seq);

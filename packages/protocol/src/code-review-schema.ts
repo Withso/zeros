@@ -40,3 +40,11 @@ export const CODE_REVIEW_SCHEMA = `
       CREATE TRIGGER code_review_comment_immutable BEFORE UPDATE ON code_review_comments
         BEGIN SELECT RAISE(ABORT, 'Review comments are immutable'); END;
     `;
+
+export const CODE_REVIEW_DELETION_SCHEMA = `
+  CREATE TABLE IF NOT EXISTS code_review_deletion_state (
+    thread_id TEXT PRIMARY KEY REFERENCES code_review_threads(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    highest_deleted_seq INTEGER NOT NULL
+  );
+`;

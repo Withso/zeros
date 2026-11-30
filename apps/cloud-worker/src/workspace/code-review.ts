@@ -5,7 +5,7 @@ import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import {
-  CODE_REVIEW_SCHEMA, CodeReviewAgentToolsCore, CodeReviewError, CodeReviewStoreCore,
+  CODE_REVIEW_SCHEMA, CODE_REVIEW_DELETION_SCHEMA, CodeReviewAgentToolsCore, CodeReviewError, CodeReviewStoreCore,
   assertCodeReviewPathCore, codeReviewAgentActor, codeReviewHumanActorCore, handleCodeReviewRouteCore,
   isCodeReviewOperation, type CodeReviewActor, type CodeReviewDatabase, type CodeReviewOperation, type CodeReviewStoreRuntime,
   type CodeReviewDeleteCommentResult, type CodeReviewDeletion,
@@ -121,6 +121,7 @@ export class WorkerCodeReview {
         const owner = db.prepare("SELECT workspace_key FROM review_owner WHERE id=1").get() as { workspace_key: string } | undefined;
         if (owner?.workspace_key !== this.scope.key)
           throw new CodeReviewError("CODE_REVIEW_AUTHORITY_REJECTED", "The review store belongs to another workspace.");
+        db.exec(CODE_REVIEW_DELETION_SCHEMA);
         fs.fchmodSync(descriptor, 0o600);
         const database = sqliteAdapter(db);
         this.store = new CodeReviewStoreCore(() => database, {
