@@ -31,6 +31,8 @@ database("security event publisher delay", () => {
     expect(Number(delivered.indexed)).toBeCloseTo(Number(delivered.scan), 3);
     expect(Number(delivered.indexed)).toBeGreaterThan(24 * 3600 * 1000);
     await insert("pending", "30 days", null);
-    expect(await both()).toEqual({ indexed: "0", scan: "0" });
+    // Numerically equal (the publisher reads it with Number); the two queries format zero differently.
+    const pending = await both();
+    expect([Number(pending.indexed), Number(pending.scan)]).toEqual([0, 0]);
   });
 });
