@@ -57,12 +57,12 @@ function invoke(name: string, args: Record<string, unknown> = {}) {
 
 beforeEach(() => { h.account = "account-a"; h.window = null; h.focused = false; h.settings.clear(); h.notificationSupported.mockClear(); h.permission.mockClear(); h.openSettings.mockClear(); h.listeners.clear(); h.commands.clear(); h.open.length = 0; });
 
-it("suppresses every kind for a chat on screen in the focused window", () => {
+it("reports suppression for every kind when a chat is on screen in the focused window", async () => {
   const notify = installNotifyUser();
   h.focused = true;
   invoke("notify_user_view", { chats: ["local:local-chat"] });
   for (const kind of ["approval", "answer", "finished", "failed"]) {
-    invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", chatTitle: "private", kind });
+    expect(await invoke("notify_user_agent", { chatId: "local-chat", workspaceName: "Worktree", chatTitle: "private", kind })).toBe(false);
   }
   expect(h.open).toEqual([]);
   expect(h.notificationSupported).not.toHaveBeenCalled();

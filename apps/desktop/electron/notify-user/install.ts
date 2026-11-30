@@ -37,33 +37,33 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     window.show(); window.focus();
     emitEvent(NOTIFY_USER_OPEN_EVENT, null);
   };
-  const show = (target: NotifyUserChat, workspaceName: string, body: string) => {
-    if (!enabled || center.isInFocusedView(target)) return;
+  const show = async (target: NotifyUserChat, workspaceName: string, body: string): Promise<boolean> => {
+    if (!enabled || center.isInFocusedView(target)) return false;
     const key = notifyUserViewKey(target);
     const attempt = Symbol();
     pending.set(key, attempt);
-    void macNotificationPermission(true).catch(() => "unknown").then(permission => {
-      if (pending.get(key) !== attempt) return;
-      pending.delete(key);
-      if (permission === "denied" || center.isInFocusedView(target) || !Notification.isSupported()) return;
-      const title = `Zeros · ${workspaceName.trim() || "Workspace"}`;
-      const notification = new Notification({ id: key, groupId: key, title, body });
-      notification.on("click", () => { if (shown.get(key) === notification) open(target); });
-      shown.get(key)?.close();
-      shown.delete(key);
-      shown.set(key, notification);
-      if (shown.size > SHOWN_LIMIT) {
-        const oldest = shown.keys().next().value!;
-        shown.get(oldest)?.close();
-        shown.delete(oldest);
-      }
-      notification.show();
-    });
+    const permission = await macNotificationPermission(true).catch(() => "unknown");
+    if (pending.get(key) !== attempt) return false;
+    pending.delete(key);
+    if (permission === "denied" || center.isInFocusedView(target) || !Notification.isSupported()) return false;
+    const title = `Zeros · ${workspaceName.trim() || "Workspace"}`;
+    const notification = new Notification({ id: key, groupId: key, title, body });
+    notification.on("click", () => { if (shown.get(key) === notification) open(target); });
+    shown.get(key)?.close();
+    shown.delete(key);
+    shown.set(key, notification);
+    if (shown.size > SHOWN_LIMIT) {
+      const oldest = shown.keys().next().value!;
+      shown.get(oldest)?.close();
+      shown.delete(oldest);
+    }
+    notification.show();
+    return true;
   };
   const center = new NotifyUserCenter({
     now: () => Date.now(),
     focused: () => !!BrowserWindow.getFocusedWindow() && BrowserWindow.getFocusedWindow() === getMainWindow(),
-    show,
+    show: (target, workspaceName, body) => { void show(target, workspaceName, body).catch(() => {}); },
     attention: arrival => emitEvent(NOTIFY_USER_ATTENTION_EVENT, { workspaceId: arrival.workspaceId, chatId: arrival.chatId } satisfies NotifyUserChat),
   });
 
@@ -117,7 +117,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
           typeof args.organizationId !== "string" || !UUID.test(args.organizationId)) throw new Error("Invalid notification.");
       target = { chatId, workspaceId: args.workspaceId, organizationId: args.organizationId };
     }
-    show(target, text(args.workspaceName, 120, true), agentMessages[kind]);
+    return show(target, text(args.workspaceName, 120, true), agentMessages[kind]);
   });
   /** The bridge path: an attached app saw the worker's `attention` update. */
   setCommand("notify_user_attention", (args, event) => {

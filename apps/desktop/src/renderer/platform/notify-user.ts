@@ -13,12 +13,13 @@ import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./lo
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
 import { myUserId } from "./team-sharing-state";
 
-const alertedTurns = new Set<string>();
+const alertedTurns = new Map<string, symbol>();
 
-function claimTurn(chatId: string): boolean {
-  if (alertedTurns.has(chatId)) return false;
-  alertedTurns.add(chatId);
-  return true;
+function claimTurn(chatId: string): symbol | undefined {
+  if (alertedTurns.has(chatId)) return undefined;
+  const claim = Symbol();
+  alertedTurns.set(chatId, claim);
+  return claim;
 }
 
 function isOwnTurn(actor: string | null | undefined): boolean {
@@ -30,7 +31,7 @@ function claimActiveTurn(chatId: string): boolean {
   const slot = sessions[chatId];
   if (!isOwnTurn(slot?.actingUserId) || slot?.lastStopReason === "cancelled" ||
       cancellingChats.has(chatId)) return false;
-  return !chatAgentActivity(slot, pendingLocalTurns[chatId]) || claimTurn(chatId);
+  return !chatAgentActivity(slot, pendingLocalTurns[chatId]) || !!claimTurn(chatId);
 }
 
 /** The renderer marks the chat unread; main decides whether the attached worker update merits an OS notification. */
@@ -72,20 +73,26 @@ function notificationTarget(chatId: string): NotifyUserChat {
 }
 
 function notifyAgent(chatId: string, cwd: string | null | undefined, kind: AgentNotificationKind): void {
-  if (!claimTurn(chatId)) return;
+  const claim = claimTurn(chatId);
+  if (!claim) return;
   const target = notificationTarget(chatId);
   // Workspace titles can also come from prompts. Use the catalog name or
   // worktree branch so the lock screen never contains a chat-derived title.
   const workspaceName = target.workspaceId
     ? cloudWorkspaceDocumentById(target.workspaceId)?.name
     : peekLiveWorkspaceUnion().find(workspace => workspace.path === cwd)?.branch;
-  void nativeInvoke("notify_user_agent", { ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", kind }).catch(() => {});
+  const release = () => {
+    if (alertedTurns.get(chatId) === claim) alertedTurns.delete(chatId);
+  };
+  void nativeInvoke<boolean>("notify_user_agent", {
+    ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", kind,
+  }).then(shown => { if (!shown) release(); }, release);
 }
 
 function subscribeAgentNotifications(): () => void {
   return useSessionsStore.subscribe((next, previous) => {
     if (next.sessions !== previous.sessions || next.pendingLocalTurns !== previous.pendingLocalTurns) {
-      for (const id of alertedTurns) if (!next.sessions[id]) alertedTurns.delete(id);
+      for (const id of alertedTurns.keys()) if (!next.sessions[id]) alertedTurns.delete(id);
       for (const [id, slot] of Object.entries(next.sessions)) {
         const before = previous.sessions[id];
         const previousPending = previous.pendingLocalTurns[id];

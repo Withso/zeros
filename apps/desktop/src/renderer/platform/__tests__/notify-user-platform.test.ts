@@ -2,9 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ws = "11111111-1111-4111-8111-111111111111", org = "22222222-2222-4222-8222-222222222222";
 const state = vi.hoisted(() => ({ invokes: [] as Array<{ cmd: string; args?: unknown }>, listeners: new Map<string, (value: unknown) => void>(),
-  docs: [] as Array<{ id: string; organizationId: string; number?: number }>, refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn() }));
+  docs: [] as Array<{ id: string; organizationId: string; number?: number }>, refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true }));
 vi.mock("../runtime", async original => ({ ...await original<typeof import("../runtime")>(), isElectron: () => true,
-  nativeInvoke: async (cmd: string, args?: unknown) => { state.invokes.push({ cmd, args }); return cmd === "notify_user_take_open" ? state.pendingOpen : true; },
+  nativeInvoke: async (cmd: string, args?: unknown) => {
+    state.invokes.push({ cmd, args });
+    if (cmd === "notify_user_take_open") return state.pendingOpen;
+    return cmd !== "notify_user_agent" || state.agentShown;
+  },
   nativeListen: async (name: string, listener: (value: unknown) => void) => { state.listeners.set(name, listener); return () => { state.listeners.delete(name); }; } }));
 vi.mock("../../state/cloud-workspace-catalog", async (original) => ({
   ...await original<typeof import("../../state/cloud-workspace-catalog")>(),
@@ -21,9 +25,32 @@ import { noteAttention, openNotifiedChat, startNotifyUser } from "../notify-user
 
 const update = { sessionUpdate: "attention", notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", kind: "review", title: "Ready for review", message: "Done." };
 const scoped = (chatId: string) => cloudScopedId({ organizationId: org, workspaceId: ws }, chatId);
-beforeEach(() => { state.invokes = []; state.listeners.clear(); state.docs = []; state.refreshed = 0; state.toasts = []; state.pendingOpen = null; state.open.mockClear(); resetChatUnreadForTests(); });
+beforeEach(() => { state.invokes = []; state.listeners.clear(); state.docs = []; state.refreshed = 0; state.toasts = []; state.pendingOpen = null; state.agentShown = true; state.open.mockClear(); resetChatUnreadForTests(); });
 
 describe("NotifyUser in the renderer", () => {
+  it("keeps a later request eligible after main suppressed a focused approval", async () => {
+    const id = "focused-approval";
+    const store = useSessionsStore.getState();
+    store.patchSession(id, { cwd: "/repo", status: "streaming" });
+    const stop = startNotifyUser();
+    try {
+      state.agentShown = false;
+      store.patchSession(id, { pendingPermission: { permissionId: "p", request: {} } as never });
+      await Promise.resolve();
+      await Promise.resolve();
+      state.agentShown = true;
+      store.patchSession(id, { pendingPermission: null, pendingQuestions: [
+        { questionId: "q", request: { blocking: true } } as never,
+      ] });
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
+        { chatId: id, workspaceName: "", kind: "approval" },
+        { chatId: id, workspaceName: "", kind: "answer" },
+      ]);
+    } finally {
+      stop();
+    }
+  });
+
   it("marks an attention chat unread unless on screen and hands main only routing and workspace metadata", () => {
     expect(noteAttention(scoped("chat-1"), { sessionUpdate: "turn_state" })).toBe(false);
     expect(noteAttention(scoped("chat-1"), update)).toBe(true);
