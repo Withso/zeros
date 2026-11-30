@@ -729,6 +729,69 @@ describe("write ops", () => {
     expect(await git(mirror, "rev-parse", ws.branch)).toBe(head);
   });
 
+  it.each([false, true])(
+    "keeps ordinary pushes to an empty non-GitHub SSH remote available (with a supported empty mirror: %s)",
+    async withMirror => {
+      const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+      const remote = path.join(workdir, "empty-ssh.git");
+      await git(workdir, "init", "--bare", "--initial-branch=trunk", remote);
+      const ssh = path.join(workdir, "fixture-ssh");
+      await writeFile(ssh, [
+        "#!/bin/sh",
+        'case "$*" in',
+        `  *git-upload-pack*) exec git upload-pack ${JSON.stringify(remote)} ;;`,
+        `  *git-receive-pack*) exec git receive-pack ${JSON.stringify(remote)} ;;`,
+        "  *) exit 1 ;;",
+        "esac",
+      ].join("\n") + "\n", { mode: 0o700 });
+      vi.stubEnv("ZEROS_TEST_GIT_SSH_COMMAND", ssh);
+      try {
+        const url = "ssh://git@gitlab.invalid/team/empty.git";
+        await git(repoRoot, "remote", "set-url", "origin", url);
+        await git(repoRoot, "update-ref", "-d", "refs/remotes/origin/main");
+        if (withMirror) {
+          const mirror = path.join(workdir, "empty-mirror.git");
+          await git(workdir, "init", "--bare", "--initial-branch=trunk", mirror);
+          await git(repoRoot, "remote", "set-url", "--add", "--push", "origin", url);
+          await git(repoRoot, "remote", "set-url", "--add", "--push", "origin", mirror);
+          await expect(push({ workspaceId })).rejects.toThrow("Push the first commit");
+          expect(await git(mirror, "for-each-ref")).toBe("");
+          expect(await git(remote, "for-each-ref")).toBe("");
+          return;
+        }
+        const { branch, path: checkout } = getWorkspace(workspaceId);
+        await expect(push({ workspaceId, firstCommitTo: "trunk" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+        expect(await git(remote, "for-each-ref")).toBe("");
+        const before = await status(workspaceId, { includeFirstPush: true });
+        await expect(push({ workspaceId })).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
+        expect(before).toMatchObject({ firstPush: null, firstPushRequired: false });
+        expect(await git(remote, "for-each-ref", "--format=%(refname)")).toBe(`refs/heads/${branch}`);
+        expect(await git(remote, "rev-parse", branch)).toBe(await git(checkout, "rev-parse", "HEAD"));
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it("guards an empty GitHub destination on an ordinary push without asking for the default branch", async () => {
+    const url = "https://github.com/team/empty.git";
+    await execFileAsync("git", ["remote", "set-url", "origin", url], { cwd: repoRoot });
+    await execFileAsync("git", ["update-ref", "-d", "refs/remotes/origin/main"], { cwd: repoRoot });
+    const realRun = gitCommands.runGit;
+    const run = vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+      if (args[0] === "remote" && args[1] === "get-url") return { stdout: url, stderr: "" };
+      if (args[0] === "ls-remote") return { stdout: "", stderr: "" };
+      if (args[0] === "push") throw new Error("Ordinary push reached Git");
+      return realRun(cwd, args, options);
+    });
+    try {
+      await expect(push({ workspaceId })).rejects.toThrow("Push the first commit to the repository's default branch first");
+      expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
+    } finally {
+      run.mockRestore();
+    }
+  });
+
   it("pushes the first commit only to the remote's real default and never moves local main", async () => {
     const bare = path.join(workdir, "empty.git");
     const run = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();

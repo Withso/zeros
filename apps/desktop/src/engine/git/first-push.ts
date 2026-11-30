@@ -1,6 +1,18 @@
 import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { assertSafeGitRef, runGit } from "./git-exec";
+
+type PushDestination = { url: string; empty: boolean; branch: string | null };
+
+async function firstPushTarget(url: string) {
+  if (url.startsWith("file:") || isAbsolute(url) || !url.includes(":")) return { local: true as const };
+  const github = await import("./github");
+  try {
+    return { local: false as const, repository: github.parseGitHubRemote(url), defaultBranch: github.repositoryDefaultBranch };
+  } catch {
+    return null;
+  }
+}
 
 /** Git's ls-remote omits HEAD when the remote default branch is unborn. */
 export async function probePushDestination(
@@ -9,7 +21,7 @@ export async function probePushDestination(
   { direction = "push", localRefsFirst = false, allowMultiple = false, bestEffort = false }: {
     direction?: "fetch" | "push"; localRefsFirst?: boolean; allowMultiple?: boolean; bestEffort?: boolean;
   } = {},
-): Promise<{ url: string; empty: boolean; branch: string | null } | null> {
+): Promise<PushDestination | null> {
   assertSafeGitRef(remote, "push.remote");
   const read = async (args: string[], path = cwd) => (await runGit(path, args, {
     readOnly: true, timeoutMs: bestEffort ? 1_000 : 5_000, maxBufferBytes: 1024 * 1024,
@@ -26,35 +38,38 @@ export async function probePushDestination(
       return Boolean(await read(["ls-remote", "--", destination, "HEAD"]) ||
         await read(["ls-remote", "--refs", "--", destination]));
     };
-    if (urls.length > 1) {
-      // Ordinary Git pushes to every pushurl. Verify each destination while
-      // keeping first publication restricted to one verified default branch.
-      if (!allowMultiple) return null;
-      const results = await Promise.allSettled(urls.map(hasRefs));
-      const emptyIndex = results.findIndex(result => result.status === "fulfilled" && !result.value);
-      if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null };
-      return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null } : null;
-    }
-    if (await hasRefs(url))
-      return { url, empty: false, branch: null };
-    try {
-      let branch: string;
-      if (url.startsWith("file:") || !url.includes(":")) {
-        const folder = url.startsWith("file:") ? fileURLToPath(url) : resolve(cwd, url);
-        const head = await read(["symbolic-ref", "--quiet", "HEAD"], folder);
-        branch = head.startsWith("refs/heads/") ? head.slice("refs/heads/".length) : "";
-      } else if (!bestEffort) {
-        const { parseGitHubRemote, repositoryDefaultBranch } = await import("./github");
-        branch = await repositoryDefaultBranch(parseGitHubRemote(url));
-      } else {
-        return { url, empty: true, branch: null };
+    const inspect = async (destination: string): Promise<PushDestination | null> => {
+      if (await hasRefs(destination)) return { url: destination, empty: false, branch: null };
+      // Other hosts can advertise zero refs while withholding the unborn default.
+      // Keep their ordinary pushes available and require a verified branch for explicit publication.
+      const target = await firstPushTarget(destination);
+      if (!target) return null;
+      const empty = { url: destination, empty: true, branch: null };
+      if (urls.length > 1 || (bestEffort && !target.local)) return empty;
+      try {
+        let branch: string;
+        if (target.local) {
+          const folder = destination.startsWith("file:") ? fileURLToPath(destination) : resolve(cwd, destination);
+          const head = await read(["symbolic-ref", "--quiet", "HEAD"], folder);
+          branch = head.startsWith("refs/heads/") ? head.slice("refs/heads/".length) : "";
+        } else {
+          branch = await target.defaultBranch(target.repository);
+        }
+        if (!branch || branch.startsWith("-")) return empty;
+        await read(["check-ref-format", `refs/heads/${branch}`]);
+        return { ...empty, branch };
+      } catch {
+        return empty;
       }
-      if (!branch || branch.startsWith("-")) return { url, empty: true, branch: null };
-      await read(["check-ref-format", `refs/heads/${branch}`]);
-      return { url, empty: true, branch };
-    } catch {
-      return { url, empty: true, branch: null };
-    }
+    };
+    if (urls.length === 1) return await inspect(url);
+    // Ordinary Git pushes to every pushurl. First publication requires one destination.
+    if (!allowMultiple) return null;
+    const results = await Promise.allSettled(urls.map(inspect));
+    const required = results.find(result => result.status === "fulfilled" && result.value?.empty);
+    if (required?.status === "fulfilled") return required.value;
+    return results.every(result => result.status === "fulfilled" && result.value)
+      ? { url, empty: false, branch: null } : null;
   } catch {
     return null;
   }
