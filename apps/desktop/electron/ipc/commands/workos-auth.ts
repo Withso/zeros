@@ -1,7 +1,11 @@
 import { channel, schemeForChannel } from "../../../src/engine/runtime";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { appBaseUrl } from "../../app-base-url";
-import { devWorkOSConfigurationIssue } from "../../dev-workos-auth-policy";
+import {
+  devWorkOSConfigurationIssue,
+  previewControlPlaneBase,
+  previewSignInAppBase,
+} from "../../dev-workos-auth-policy";
 import { desktopAuthConfig } from "../../workos-desktop-config";
 import {
   controlPlaneBaseUrl,
@@ -18,6 +22,25 @@ import { WorkOSDevCallbackRelay } from "../../workos-dev-callback-relay";
 let flow: WorkOSDesktopAuthorizationFlow | null = null;
 let callbackRelay: WorkOSDevCallbackRelay | null = null;
 
+/** A Dev desktop's validated Zeros Dev preview router base, or null. */
+function previewControlPlane(): string | null {
+  if (channel() !== "dev") return null;
+  try {
+    return previewControlPlaneBase(new URL(controlPlaneBaseUrl()));
+  } catch {
+    return null;
+  }
+}
+
+/** The app base that starts sign-in. A preview's lease is selected on the
+ * shared Dev app host by its router path, derived only from the validated
+ * control-plane base; every other build keeps its bare app origin. */
+function signInAppBase(): string {
+  const appOrigin = appBaseUrl();
+  const preview = previewControlPlane();
+  return (preview && previewSignInAppBase(appOrigin, preview)) || appOrigin;
+}
+
 /** Share callback routing only for Dev instances using the shared secret store. */
 function sharedDevCallbackRelay(): WorkOSDevCallbackRelay | null {
   if (channel() !== "dev" || !process.env.ZEROS_SHARED_SECRETS_DIR?.trim())
@@ -30,7 +53,7 @@ function sharedDevCallbackRelay(): WorkOSDevCallbackRelay | null {
 function workOSFlow(): WorkOSDesktopAuthorizationFlow {
   flow ??= new WorkOSDesktopAuthorizationFlow({
     client: workOSDesktopClientForMain(),
-    appOrigin: appBaseUrl(),
+    appOrigin: signInAppBase(),
     deepLinkScheme: schemeForChannel(channel()),
     openExternal: async (url) => {
       const { openDesktopAuthBrowser } = await import("../../deep-link");
