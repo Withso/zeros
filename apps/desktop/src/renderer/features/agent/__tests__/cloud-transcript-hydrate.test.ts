@@ -418,8 +418,14 @@ describe("cloud transcript retries", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(h.read.mock.calls.length).toBe(reads);
       expect(h.rereads.take(id)).toBe(true);
+      // The paced retry runs the real reconcile, which reads again and applies the newer window.
+      h.rerun.mockImplementation((chatId: string) => h.reconcile(chatId));
       await vi.advanceTimersByTimeAsync(1_000);
       expect(h.rerun).toHaveBeenCalledWith(id);
+      expect(h.read.mock.calls.length).toBe(reads + 1);
+      h.resolve({ messages: [user("a"), user("b")], source: "worker", complete: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(slot()?.messages.map(message => message.id)).toEqual(["a", "b"]);
       stop();
     } finally { vi.useRealTimers(); }
   });
