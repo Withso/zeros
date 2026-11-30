@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { link, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceEnvironment } from "@zeros/protocol/cloud-v2-relay";
@@ -108,6 +108,17 @@ describe("durable cloud environment seeds", () => {
       await refresh.catch(() => {});
       vi.mocked(rename).mockImplementation(realRename);
     }
+  });
+  it("preserves an existing managed file's mode during refresh", async () => {
+    const f = await fixture(); await f.seed();
+    const [file, other] = f.environment.files;
+    const updated = { ...file!, content: "VALUE=synthetic-cloud-update\n" };
+    const path = join(f.root, updated.path);
+    await chmod(path, 0o640);
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated, other!] },
+      new AbortController().signal)).resolves.toBe(0);
+    expect(await readFile(path, "utf8")).toBe(updated.content);
+    expect((await stat(path)).mode & 0o777).toBe(0o640);
   });
   it.each([false, true])("recovers a managed rewrite interrupted around publication (published=%s)", async published => {
     const f = await fixture(); await f.seed();

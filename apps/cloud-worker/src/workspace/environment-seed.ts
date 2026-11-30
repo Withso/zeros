@@ -1,4 +1,4 @@
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, readdir, rename, rm, rmdir, unlink, type FileHandle } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -367,12 +367,20 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
             const removedBySettings = intent?.kind === "removed";
             if (removedBySettings && current) { await keepReplacement(); continue; }
             if (removedBySettings ? content === undefined : digest === entry.sha256) continue;
-            const publish = async (restore: boolean, verifyTarget: () => Promise<boolean>) => {
+            const publish = async (previous: Stats | undefined, verifyTarget: () => Promise<boolean>) => {
+              const restore = previous === undefined;
               const output = await open(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
               try {
                 await output.writeFile(content!);
-                await output.sync();
                 const info = await output.stat();
+                if (previous) {
+                  if (info.gid !== previous.gid) {
+                    try { await output.chown(previous.uid, previous.gid); }
+                    catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") return false; throw error; }
+                  }
+                  await output.chmod(previous.mode & 0o777);
+                }
+                await output.sync();
                 await saveIntent({ kind: "replace", sha256: digest!, dev: info.dev, ino: info.ino, restore });
               } finally { await output.close(); }
               await checked.assertDescriptor(parent!);
@@ -392,7 +400,7 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
             };
             if (removedBySettings) {
               if (!await eligible(entry.path)) { kept++; continue; }
-              if (!await publish(true, async () => !await noEntry(target))) {
+              if (!await publish(undefined, async () => !await noEntry(target))) {
                 await discard(staged);
                 await keepReplacement();
               }
@@ -432,7 +440,7 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
                 await parent.sync();
                 await saveIntent({ kind: "removed" });
                 await discard(staged);
-              } else if (!await publish(false, unchanged)) {
+              } else if (!await publish(info, unchanged)) {
                 await discard(staged);
                 await discard(intentPath);
                 kept++;
