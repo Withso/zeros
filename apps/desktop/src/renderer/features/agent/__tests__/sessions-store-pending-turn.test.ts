@@ -115,4 +115,11 @@ describe("pending local turn", () => {
     store().clearAll();
     expect(store().pendingLocalTurns).toEqual({});
   });
+
+  it("removes a parked turn even when workspace setup never bound a session", () => {
+    store().setPendingLocalTurn("chat-a", "parked");
+    expect(store().sessions["chat-a"]).toBeUndefined();
+    store().removeSession("chat-a");
+    expect(store().pendingLocalTurns["chat-a"]).toBeUndefined();
+  });
 });

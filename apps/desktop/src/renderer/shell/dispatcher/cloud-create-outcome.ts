@@ -1,64 +1,93 @@
 import { toast } from "../../shared/ui/primitives/elements";
 import { registerAttachmentSourceOwner } from "../../features/agent/attachment-source-retention";
-import { getLiveChatDraft } from "../../features/agent/composer-live-drafts";
+import { getLiveChatDraft, setLiveChatDraft } from "../../features/agent/composer-live-drafts";
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { ControlPlaneError } from "../../features/team/control-plane";
 import { getActiveCloudOrganizationIdSnapshot, getOrganizationStoreGeneration } from "../../features/team/team-store";
 import { cloudWorkspaceKey, type CloudWorkspaceTarget } from "../../platform/bridge/cloud-workspace-key";
 import { cloudCatalogGeneration, cloudWorkspaceDocument, manageCloudWorkspace, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { composerDraftHasPayload } from "../../state/composer-draft-payload";
-import { createComposerDrafts } from "../../state/create-composer-drafts";
+import { createComposerDrafts, pendingCreateComposerDraftKey } from "../../state/create-composer-drafts";
 import { clearWorkspaceSettling } from "../../state/pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../../state/workspace-store";
 import { rememberCreatePlacement } from "./create-placement";
 import type { DispatcherComposerConfiguration, DispatcherCreatePayload } from "./dispatcher-composer";
 
-export function showCloudCreateFailure(repository: string, error: { code?: string; message?: string }) {
-  const id = `cloud-create-failure:${getActiveCloudOrganizationIdSnapshot()}:${repository}`;
+export function showCloudCreateFailure(
+  repository: string,
+  error: { code?: string; message?: string },
+  workspaceId?: string,
+  action?: { label: string; onClick: () => void },
+) {
+  const id = cloudCreateFailureToastId(workspaceId ?? repository);
   if (error.code === "repository_empty") {
     toast.error("This repository is empty", {
       id,
       description: error.message?.startsWith("Add a first commit to ") ? error.message
         : `Add a first commit to ${repository} on GitHub, then press Create again.`,
+      action,
     });
     return;
   }
   toast.error("Couldn't confirm cloud workspace creation", {
     id,
     description: error.code === "repository_branch_not_found"
-      ? `${error.message ?? "The selected base branch is missing."} Choose an existing branch and press Create again.`
+      ? "The base branch no longer exists on GitHub, so choose another branch and press Create again."
       : error.message ?? "Press Create again to retry.",
+    action,
   });
 }
 
-export function definitiveCloudCreateError(error: unknown): error is ControlPlaneError {
-  return error instanceof ControlPlaneError && error.status >= 400 && error.status < 500 && error.status !== 408;
+export function cloudCreateFailureToastId(scope: string) {
+  return `cloud-create-failure:${getActiveCloudOrganizationIdSnapshot()}:${scope}`;
 }
 
-// Create and its composer unmount when the optimistic chat opens.
-const restoredConfigurations = new Map<string, {
+const createValidationCodes = new Set([
+  "invalid_request", "repository_empty", "repository_branch_not_found", "repository_branch_required",
+  "repository_not_installed", "repository_not_in_project", "github_repository_changed", "cloud_source_review_required",
+]);
+
+export function rejectedCloudCreateInput(error: unknown): boolean {
+  return error instanceof ControlPlaneError && error.status >= 400 && error.status < 500 &&
+    createValidationCodes.has(error.code);
+}
+
+interface CloudCreateRecovery {
   revision: number;
   generation: number;
   configuration: DispatcherComposerConfiguration;
-}>();
-
-export function restoredCloudCreateConfiguration(key: string | null) {
-  if (!key) return;
-  const restored = restoredConfigurations.get(key);
-  if (restored?.generation === getOrganizationStoreGeneration() &&
-      restored.revision === createComposerDrafts.get(key)?.revision) return restored.configuration;
+  confirmVisible: () => void;
 }
 
-createComposerDrafts.subscribe(key => restoredConfigurations.delete(key));
+const recoveries = new Map<string, CloudCreateRecovery>();
+const recoveryListeners = new Set<() => void>();
+
+export function subscribeCloudCreateRecovery(listener: () => void) {
+  recoveryListeners.add(listener);
+  return () => { recoveryListeners.delete(listener); };
+}
+
+export function getCloudCreateRecovery(key: string | null) {
+  if (!key) return;
+  const restored = recoveries.get(key);
+  if (restored?.generation === getOrganizationStoreGeneration() &&
+      restored.revision === createComposerDrafts.get(key)?.revision) return restored;
+}
+
+createComposerDrafts.subscribe(key => {
+  if (recoveries.delete(key)) for (const listener of recoveryListeners) listener();
+});
 
 export function watchCloudCreateOutcome({
-  target, repository, chatId, payload, projectId,
+  target, repository, chatId, repoRoot, payload, projectId, backgroundOrganization,
 }: {
   target: CloudWorkspaceTarget;
   repository: string;
   chatId?: string;
+  repoRoot?: string;
   payload?: DispatcherCreatePayload;
   projectId?: string | null;
+  backgroundOrganization?: string;
 }) {
   const generation = getOrganizationStoreGeneration(), catalog = cloudCatalogGeneration();
   const folder = cloudWorkspaceKey(target);
@@ -76,47 +105,96 @@ export function watchCloudCreateOutcome({
     settled = true;
     off();
     try {
-      if (!currentAccount() || !document || !["failed", "error"].includes(document.status)) return;
+      if (!currentAccount() || !document) return;
+      if (backgroundOrganization && ["ready", "busy"].includes(document.status)) {
+        toast.success(`Cloud workspace created in ${backgroundOrganization}`, {
+          description: "Open it from that organization to continue. Your prompt is still in Create.",
+        });
+        return;
+      }
+      if (!["failed", "error"].includes(document.status)) return;
       // The catalog may skip the ready row. A restartable workspace still owns its chat.
       if (document.capabilities?.canStart || document.capabilities?.recoverable) return;
       const state = useWorkspaceStore.getState();
       const activeOwner = getActiveCloudOrganizationIdSnapshot() === target.organizationId;
       const showingFailedWorkspace = activeOwner && state.activePage === "workspace" && selectActiveFolder(state) === folder;
-      const chatDraft = chatId ? getLiveChatDraft(chatId) ?? state.chatComposerDrafts[chatId] : undefined;
+      const readChatDraft = () => chatId ? getLiveChatDraft(chatId) ?? useWorkspaceStore.getState().chatComposerDrafts[chatId] : undefined;
+      const chatDraft = readChatDraft();
       const draft = chatDraft && composerDraftHasPayload(chatDraft) ? { ...snapshot, ...chatDraft } : snapshot;
+      const failure = document.error ?? {};
+      const openChat = () => {
+        if (!currentAccount() || getActiveCloudOrganizationIdSnapshot() !== target.organizationId) return;
+        const current = useWorkspaceStore.getState();
+        const chat = current.chats.find(chat => chat.id === chatId && chat.folder === folder);
+        if (chat) current.dispatch({ type: "OPEN_WORKSPACE", folder, repoRoot: repoRoot ?? folder, chatId: chat.id });
+      };
+      const retained = (message: string) => {
+        if (activeOwner) showCloudCreateFailure(repository, { message }, target.workspaceId,
+          chatId ? { label: "Open failed chat", onClick: openChat } : undefined);
+      };
+      const removeFailedWorkspace = () => {
+        const current = useWorkspaceStore.getState();
+        for (const chat of current.chats) {
+          if (chat.folder !== folder) continue;
+          useSessionsStore.getState().removeSession(chat.id);
+          if (getLiveChatDraft(chat.id)) setLiveChatDraft(chat.id, null);
+        }
+        current.dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
+        if (activeOwner) showCloudCreateFailure(repository, failure, target.workspaceId);
+        void manageCloudWorkspace(target, "delete").catch(() => {
+          if (currentAccount()) void manageCloudWorkspace(target, "delete").catch(() => {});
+        });
+      };
+      clearWorkspaceSettling(folder);
       if (submitted && draft && payload) {
         const existing = createComposerDrafts.get(submitted.key);
-        if (existing && existing.revision !== submitted.revision) {
-          if (activeOwner) showCloudCreateFailure(repository, {
-            message: "Another Create draft is open for this project. The failed workspace still has your previous prompt.",
-          });
+        const pendingKey = pendingCreateComposerDraftKey(submitted.key);
+        if ((existing && existing.revision !== submitted.revision) || (pendingKey && createComposerDrafts.get(pendingKey))) {
+          retained("Another Create draft is open for this project. Your prompt is still in the failed chat.");
+          return;
+        }
+        if (!activeOwner || (!showingFailedWorkspace && state.activePage !== "create")) {
+          retained("Your prompt is still in the failed chat.");
           return;
         }
         try {
           const restored = createComposerDrafts.set(submitted.key, draft);
           if (!restored || !createComposerDrafts.flush()) throw new Error("Create draft was not saved");
           const { selection, effort, fast, permissionMode, lastModeId } = payload;
-          restoredConfigurations.set(submitted.key, { revision: restored.revision, generation,
-            configuration: { selection, effort, fast, permissionMode, lastModeId } });
+          let confirmed = false;
+          const navigationVersion = state.navigationVersion;
+          recoveries.set(submitted.key, {
+            revision: restored.revision, generation, configuration: { selection, effort, fast, permissionMode, lastModeId },
+            confirmVisible: () => {
+              const now = useWorkspaceStore.getState();
+              if (confirmed || !currentAccount() || getActiveCloudOrganizationIdSnapshot() !== target.organizationId ||
+                  now.activePage !== "create" || createComposerDrafts.get(submitted.key)?.revision !== restored.revision) return;
+              // If the user left Create before it loaded, its old recovery
+              // must never delete edits they could have since made in chat.
+              if (now.navigationVersion !== (showingFailedWorkspace ? (navigationVersion ?? 0) + 1 : navigationVersion)) return;
+              confirmed = true;
+              removeFailedWorkspace();
+            },
+          });
         } catch {
-          // The chat draft still owns the prompt if the Create store cannot take it back.
-          if (activeOwner) showCloudCreateFailure(repository, { message: "Couldn't restore the Create draft on this device. Your prompt is still in the chat." });
+          retained("Couldn't restore the Create draft on this device. Your prompt is still in the failed chat.");
           return;
         }
+        retained("Your prompt is still in the failed chat while Create loads.");
+        if (showingFailedWorkspace) {
+          rememberCreatePlacement("cloud");
+          state.dispatch({ type: "OPEN_CREATE_PAGE", projectId: projectId ?? null, clearWorkspaceTarget: true });
+        }
+        for (const listener of recoveryListeners) listener();
+      } else if (draft) {
+        retained("Your prompt is still in the failed chat.");
+      } else {
+        if (showingFailedWorkspace) {
+          rememberCreatePlacement("cloud");
+          state.dispatch({ type: "OPEN_CREATE_PAGE", projectId: projectId ?? null, clearWorkspaceTarget: true });
+        }
+        removeFailedWorkspace();
       }
-      clearWorkspaceSettling(folder);
-      if (showingFailedWorkspace) {
-        rememberCreatePlacement("cloud");
-        state.dispatch({ type: "OPEN_CREATE_PAGE", projectId: projectId ?? null, clearWorkspaceTarget: true });
-      }
-      for (const chat of state.chats) {
-        if (chat.folder === folder) useSessionsStore.getState().removeSession(chat.id);
-      }
-      state.dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
-      if (activeOwner) showCloudCreateFailure(repository, document.error ?? {});
-      void manageCloudWorkspace(target, "delete").catch(() => {
-        if (currentAccount()) void manageCloudWorkspace(target, "delete").catch(() => {});
-      });
     } finally {
       releaseSources();
     }

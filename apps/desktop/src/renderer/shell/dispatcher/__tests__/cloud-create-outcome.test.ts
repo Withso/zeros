@@ -1,7 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { watchCloudCreateOutcome } from "../cloud-create-outcome";
+import * as outcome from "../cloud-create-outcome";
 import type { DispatcherCreatePayload } from "../dispatcher-composer";
 import { cloudScopedId, cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import { ControlPlaneError } from "../../../features/team/control-plane";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const folder = cloudWorkspaceKey(target);
@@ -18,27 +19,35 @@ const mocks = vi.hoisted(() => ({
   removeSession: vi.fn(),
   toast: vi.fn(),
   getLiveDraft: vi.fn(),
+  setLiveDraft: vi.fn(),
+  generation: vi.fn(),
+  page: vi.fn(),
+  activeFolder: vi.fn(),
+  success: vi.fn(),
+  subscribe: vi.fn(),
 }));
 
-vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: mocks.toast } }));
+vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: { error: mocks.toast, success: mocks.success } }));
 vi.mock("../../../features/agent/attachment-source-retention", () => ({ registerAttachmentSourceOwner: () => mocks.release }));
-vi.mock("../../../features/agent/composer-live-drafts", () => ({ getLiveChatDraft: mocks.getLiveDraft }));
+vi.mock("../../../features/agent/composer-live-drafts", () => ({ getLiveChatDraft: mocks.getLiveDraft, setLiveChatDraft: mocks.setLiveDraft }));
 vi.mock("../../../features/agent/sessions-store", () => ({ useSessionsStore: { getState: () => ({ removeSession: mocks.removeSession }) } }));
-vi.mock("../../../features/team/team-store", () => ({ getActiveCloudOrganizationIdSnapshot: () => target.organizationId, getOrganizationStoreGeneration: () => 1 }));
+vi.mock("../../../features/team/team-store", () => ({ getActiveCloudOrganizationIdSnapshot: () => target.organizationId, getOrganizationStoreGeneration: mocks.generation }));
 vi.mock("../../../state/cloud-workspace-catalog", () => ({
   cloudCatalogGeneration: () => 1,
   cloudWorkspaceDocument: mocks.readDocument,
   manageCloudWorkspace: mocks.manage,
-  subscribeCloudWorkspaces: () => () => {},
+  subscribeCloudWorkspaces: mocks.subscribe,
 }));
 vi.mock("../../../state/create-composer-drafts", () => ({
   createComposerDrafts: { subscribe: () => () => {}, get: mocks.getDraft, set: mocks.setDraft, flush: mocks.flush },
+  pendingCreateComposerDraftKey: () => null,
 }));
 vi.mock("../../../state/pending-workspaces", () => ({ clearWorkspaceSettling: vi.fn() }));
 vi.mock("../../../state/workspace-store", () => ({
-  selectActiveFolder: () => folder,
+  selectActiveFolder: mocks.activeFolder,
   useWorkspaceStore: { getState: () => ({
-    activePage: "workspace",
+    activePage: mocks.page(),
+    navigationVersion: mocks.page() === "create" ? 1 : 0,
     chats: [{ id: chatId, folder }],
     chatComposerDrafts: {},
     dispatch: mocks.dispatch,
@@ -61,6 +70,10 @@ const payload: DispatcherCreatePayload = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.generation.mockReturnValue(1);
+  mocks.page.mockReturnValue("workspace");
+  mocks.activeFolder.mockReturnValue(folder);
+  mocks.subscribe.mockReturnValue(() => {});
   mocks.readDocument.mockReturnValue({ status: "failed", error: { code: "repository_branch_not_found" } });
   mocks.getDraft.mockReturnValueOnce(originalRecord);
   mocks.setDraft.mockReturnValue({ revision: 2, draft: original });
@@ -68,16 +81,114 @@ beforeEach(() => {
 });
 
 async function failCreate() {
-  watchCloudCreateOutcome({ target, repository: "example/repository", chatId, payload });
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", chatId, payload });
   await Promise.resolve();
 }
 
-it("restores the latest chat edits before discarding the failed workspace", async () => {
+const acknowledge = () => {
+  mocks.page.mockReturnValue("create");
+  mocks.getDraft.mockReturnValue({ revision: 2, draft: original });
+  const recovered = outcome.getCloudCreateRecovery(payload.draft!.key);
+  expect(recovered?.revision).toBe(2);
+  recovered?.confirmVisible();
+};
+
+it("restores and then clears live chat edits when the initial receipt has already failed", async () => {
   const edits = { ...original, text: "Edited while the workspace started" };
   mocks.getLiveDraft.mockReturnValue(edits);
   await failCreate();
   expect(mocks.setDraft).toHaveBeenCalledWith(payload.draft?.key, edits);
+  expect(mocks.manage).not.toHaveBeenCalled();
+  acknowledge();
   expect(mocks.manage).toHaveBeenCalledWith(target, "delete");
+  expect(mocks.setLiveDraft).toHaveBeenCalledWith(chatId, null);
+});
+
+it("lets an already mounted Create composer reload the recovered revision before removing the workspace", async () => {
+  mocks.page.mockReturnValue("create");
+  const restored = vi.fn();
+  const unsubscribe = outcome.subscribeCloudCreateRecovery(restored);
+  try {
+    await failCreate();
+    expect(restored).toHaveBeenCalledOnce();
+    expect(mocks.dispatch).not.toHaveBeenCalled();
+    expect(mocks.manage).not.toHaveBeenCalled();
+    acknowledge();
+    expect(mocks.manage).toHaveBeenCalledWith(target, "delete");
+  } finally { unsubscribe(); }
+});
+
+it("keeps the second failed chat when overlapping creates restore to the same key", async () => {
+  mocks.page.mockReturnValue("create");
+  const firstDraft = { revision: 3, draft: original };
+  const secondTarget = { ...target, workspaceId: "33333333-3333-4333-8333-333333333333" };
+  const secondId = cloudScopedId(secondTarget, "chat");
+  mocks.getDraft.mockReset()
+    .mockReturnValueOnce(originalRecord)
+    .mockReturnValueOnce({ revision: 2, draft: { ...original, text: "Second prompt" } });
+  mocks.setDraft.mockImplementation(() => {
+    mocks.getDraft.mockReturnValue(firstDraft);
+    return firstDraft;
+  });
+  mocks.readDocument.mockReturnValue({ status: "failed" });
+  const request = { repository: "example/repository", payload };
+  outcome.watchCloudCreateOutcome({ ...request, target, chatId });
+  outcome.watchCloudCreateOutcome({ ...request, target: secondTarget, chatId: secondId,
+    payload: { ...payload, draft: { key: payload.draft!.key, revision: 2 } } });
+  await Promise.resolve();
+  expect(mocks.setDraft).toHaveBeenCalledOnce();
+  expect(mocks.manage).not.toHaveBeenCalled();
+  outcome.getCloudCreateRecovery(payload.draft!.key)?.confirmVisible();
+  expect(mocks.manage).toHaveBeenCalledExactlyOnceWith(target, "delete");
+  expect(mocks.toast).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+    action: expect.objectContaining({ label: "Open failed chat" }),
+  }));
+});
+
+it("does not restore or delete after the account generation changes", async () => {
+  mocks.generation.mockReturnValueOnce(1).mockReturnValue(2);
+  await failCreate();
+  expect(mocks.setDraft).not.toHaveBeenCalled();
+  expect(mocks.manage).not.toHaveBeenCalled();
+  expect(mocks.release).toHaveBeenCalledOnce();
+});
+
+it("keeps the chat if the draft revision changes before Create acknowledges it", async () => {
+  mocks.page.mockReturnValue("create");
+  await failCreate();
+  mocks.getDraft.mockReturnValue({ revision: 2, draft: original });
+  const recovery = outcome.getCloudCreateRecovery(payload.draft!.key);
+  expect(recovery).toBeDefined();
+  mocks.getDraft.mockReturnValue({ revision: 3, draft: { ...original, text: "Newer edits" } });
+  recovery?.confirmVisible();
+  expect(mocks.manage).not.toHaveBeenCalled();
+});
+
+it.each([
+  [409, "repository_empty", true],
+  [404, "repository_branch_not_found", true],
+  [409, "idempotency_conflict", false],
+  [429, "rate_limited", false],
+  [503, "repository_empty", false],
+])("rotates retry keys only for rejected input (%s %s)", (status, code, rotates) => {
+  expect(outcome.rejectedCloudCreateInput(new ControlPlaneError(status, code, ""))).toBe(rotates);
+});
+
+it("keeps monitoring a provisioning receipt and releases its snapshot on success", async () => {
+  mocks.readDocument.mockReturnValue({ status: "provisioning" });
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", backgroundOrganization: "Fixture Org" });
+  await Promise.resolve();
+  expect(mocks.release).not.toHaveBeenCalled();
+  expect(mocks.success).not.toHaveBeenCalled();
+  mocks.readDocument.mockReturnValue({ status: "ready" });
+  const [onCatalogChange] = mocks.subscribe.mock.calls[0];
+  onCatalogChange();
+  expect(mocks.success).toHaveBeenCalledWith("Cloud workspace created in Fixture Org", expect.anything());
+  expect(mocks.release).toHaveBeenCalledOnce();
+  mocks.readDocument.mockReturnValue({ status: "failed" });
+  onCatalogChange();
+  expect(mocks.setDraft).not.toHaveBeenCalled();
+  expect(mocks.manage).not.toHaveBeenCalled();
 });
 
 it("keeps the old chat and the newer Create draft when both contain different work", async () => {

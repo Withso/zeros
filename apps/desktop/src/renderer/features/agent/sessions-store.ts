@@ -884,7 +884,8 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
       scrollPersistTimers.delete(chatId);
     }
     set((state) => {
-      if (!(chatId in state.sessions)) return state;
+      if (!(chatId in state.sessions) && !(chatId in state.scrollPositions) &&
+          !(chatId in state.pendingLocalTurns) && !state.cancellingChats.has(chatId)) return state;
       const next = { ...state.sessions };
       delete next[chatId];
       const nextScroll = { ...state.scrollPositions };

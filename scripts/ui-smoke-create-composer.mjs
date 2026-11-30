@@ -550,7 +550,13 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     });
     const attachment = card.getByRole("button", { name: "Open notes.md", exact: true });
     await expect(attachment).toBeVisible();
+    const promptText = () => editor.evaluate(element => {
+      const copy = element.cloneNode(true);
+      copy.querySelectorAll("[data-attachment-pill]").forEach(pill => pill.remove());
+      return copy.textContent;
+    });
     const submittedText = await editor.textContent();
+    const submittedPrompt = await promptText();
     await create.click();
     await expect(empty).toBeVisible();
     await expect(page.getByText("Add a first commit to example/empty-repo on GitHub, then press Create again.", { exact: true })).toBeVisible();
@@ -566,6 +572,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     const failedChat = await page.evaluate(async workspaceId => {
       const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
       const { BLANK, useSessionsStore } = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
+      const { setLiveChatDraft } = await import("/apps/desktop/src/renderer/features/agent/composer-live-drafts.ts");
       const { filesToAttachments } = await import("/apps/desktop/src/renderer/features/agent/composer-editor/attachment-io.ts");
       const { prepareAttachmentSource } = await import("/apps/desktop/src/renderer/features/agent/attachment-sources.ts");
       const state = useWorkspaceStore.getState();
@@ -583,7 +590,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       json.content.push({ type: "paragraph", content: [{ type: "attachment", attrs: {
         attachmentId: added.id, name: added.name, mimeType: added.mimeType, kind: added.kind,
       } }] });
-      state.dispatch({ type: "SET_CHAT_DRAFT", chatId, draft: { ...draft, json, attachments: [...draft.attachments, added] } });
+      setLiveChatDraft(chatId, { ...draft, json, attachments: [...draft.attachments, added] });
       useWorkspaceStore.setState({ pendingWorkspaceValidationFolder: folder, pendingChatHydrationFolder: folder });
       state.dispatch({ type: "SET_EDIT_DRAFT", chatId, messageId: "fixture-edit", stash: { text: "Fixture edit" } });
       state.dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append: { id: "fixture-append", chatId, text: "Fixture append", source: "manual" } });
@@ -592,8 +599,10 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       return { chatId, autoSend: state.pendingAutoSend[chatId] !== undefined, draft: Boolean(state.chatComposerDrafts[chatId]) };
     }, initial.id);
     expect(failedChat).toEqual({ chatId: expect.any(String), autoSend: true, draft: true });
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await expect(editor).toBeEmpty();
     await publish(failed);
-    await expect(editor).toContainText(submittedText);
+    await expect.poll(promptText).toBe(submittedPrompt);
     await expect(attachment).toBeVisible();
     await expect(cloud).toHaveAttribute("aria-selected", "true");
     await expect(project).toHaveText("example/empty-repo");
@@ -607,18 +616,20 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     await expect(preview.getByText("These are the new attachment bytes.", { exact: true })).toBeVisible();
     await preview.getByRole("button", { name: "Close attachment preview" }).click();
     await expect(page.getByText("Couldn't confirm cloud workspace creation", { exact: true })).toHaveCount(1);
-    await expect(page.getByText(/Choose an existing branch and press Create again\./)).toBeVisible();
+    await expect(page.getByText("The base branch no longer exists on GitHub, so choose another branch and press Create again.", { exact: true })).toBeVisible();
     await expect.poll(() => deletes).toBe(1);
     await expect(page.getByText(initial.name, { exact: true })).toHaveCount(0);
     const removedState = await page.evaluate(async ({ workspaceId, chatId }) => {
       const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
       const { useSessionsStore } = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
+      const { getLiveChatDraft } = await import("/apps/desktop/src/renderer/features/agent/composer-live-drafts.ts");
       const state = useWorkspaceStore.getState();
       const sessions = useSessionsStore.getState();
       return {
         chat: state.chats.some(chat => chat.id === chatId),
         autoSend: state.pendingAutoSend[chatId] !== undefined,
         draft: state.chatComposerDrafts[chatId] !== undefined,
+        liveDraft: getLiveChatDraft(chatId) !== null,
         editDraft: Object.keys(state.editComposerDrafts).some(key => key.startsWith(`${chatId}:`)),
         append: state.pendingComposerAppend?.chatId === chatId,
         pendingValidation: state.pendingWorkspaceValidationFolder?.includes(workspaceId) ?? false,
@@ -628,7 +639,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       };
     }, { workspaceId: initial.id, chatId: failedChat.chatId });
     expect(removedState).toEqual({
-      chat: false, autoSend: false, draft: false, editDraft: false, append: false,
+      chat: false, autoSend: false, draft: false, liveDraft: false, editDraft: false, append: false,
       pendingValidation: false, pendingHydration: false, session: false, pendingTurn: false,
     });
     await page.screenshot({ path: ".context/cloud-create-missing-branch-restored.png" });
@@ -641,7 +652,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     expect(deletes).toBe(1);
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
     await expect(editor).toBeEmpty();
-    check("Cloud Create keeps the draft on an empty-repo rejection, restores it after a late missing-branch failure, and drops the snapshot once ready", true);
+    check("Cloud Create retains the draft on empty-repo rejection and reloads it in mounted Create after a late missing-branch failure. Confirmed workspaces keep their chat.", true);
   } finally {
     await page.unrouteAll({ behavior: "wait" });
   }
