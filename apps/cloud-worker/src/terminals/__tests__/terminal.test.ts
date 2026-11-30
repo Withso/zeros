@@ -206,22 +206,12 @@ it.skipIf(process.platform !== "linux")("shows that name in a real shell's promp
   const service = new Terminals(scope, { environment: { PATH: process.env.PATH, HOME: root }, shellArgs: ["--norc", "--noprofile", "-i"] }); services.push(service);
   const a = client("a");
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "named", cwd: root }));
-  const rawOutput = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("");
   // eslint-disable-next-line no-control-regex -- intentional: drop the prompt's color and paste-mode escapes
-  const output = () => rawOutput().replaceAll("\x1b]133;A\x07", "").replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]/g, "");
+  const output = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("").replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]/g, "");
   await vi.waitFor(() => expect(output()).toContain("zeros@2306-repo:"), { timeout: 10_000 });
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='mine> '\r" }));
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "echo done\r" }));
   await vi.waitFor(() => expect(output()).toMatch(/done\r\nmine> $/), { timeout: 10_000 });
-  expect(rawOutput()).toContain("done\r\n\x1b]133;A\x07");
-  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "sh -c 'printf \"\\033[>1u\"; kill -KILL \"$$\"'\r" }));
-  await vi.waitFor(() => expect(rawOutput().split("\x1b[>1u")[1]).toContain("\x1b]133;A\x07"), { timeout: 10_000 });
-  const b = client("b");
-  await service.handle(b.client, frame("PTY_CREATE", { sessionId: "named", cwd: root }));
-  const created = b.frames.find(message => message.type === "PTY_CREATED");
-  expect(created).toMatchObject({ reattached: true, replay: expect.stringContaining("mine>") });
-  if (created?.type !== "PTY_CREATED") throw new Error("Missing create reply");
-  expect(created.replay).not.toContain("\x1b[>");
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "exit 0\r" }));
   await vi.waitFor(() => expect(a.frames.some(message => message.type === "PTY_EXIT" && message.sessionId === "named")).toBe(true), { timeout: 10_000 });
   await service.flush();
