@@ -823,7 +823,7 @@ function retainBrowserTabsForConversations(
   return next;
 }
 
-function nextChatUpdatedAt(chat: ChatThread, now = Date.now()): number {
+export function nextChatUpdatedAt(chat: ChatThread, now = Date.now()): number {
   // Every local metadata writer must retain an optimistic edit's ordering,
   // including late title/session callbacks while the device clock is behind.
   return Math.max(now, Number.isFinite(chat.updatedAt) ? chat.updatedAt + 1 : 0);
