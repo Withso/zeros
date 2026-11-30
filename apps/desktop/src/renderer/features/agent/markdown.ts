@@ -134,7 +134,7 @@ export function renderMarkdown(text: string, options?: { githubVideos?: boolean 
 function embedGithubVideos(html: string): string {
   const content = document.createElement("template");
   content.innerHTML = html;
-  for (const link of content.content.querySelectorAll("a[href]")) {
+  for (const link of content.content.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     if (link.closest("pre, code")) continue;
     const src = link.getAttribute("href");
     if (!src || !/^https:\/\/github\.com\/user-attachments\/assets\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(src))
