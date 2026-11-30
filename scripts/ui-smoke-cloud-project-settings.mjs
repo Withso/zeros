@@ -20,6 +20,9 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
   const connections = { organization: [], personal: [], solo: false };
   const readyCopy = { status: { state: "ready", updatedAt: null, nextUpdateAt: null }, history: [], canBuild: true };
   const requests = [];
+  const recipeWrites = [];
+  let recipeRevision = 1;
+  let recipe = { repositories: [{ repository: "example/cloud-settings", setup: "pnpm install" }, { repository: "example/cloud-only" }] };
   await page.addInitScript(() => {
     if (!location.pathname.endsWith("/harness-repo-settings.html")) return;
     window.__ZEROS_NATIVE__ = {
@@ -37,6 +40,17 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     const path = request.url().slice(api.length);
     if (path === "/cloud-projects") return route.fulfill({ json: projects });
     if (path === "/github/connections") return route.fulfill({ json: connections });
+    if (path === "/computer") return route.fulfill({ json: { activeBuildId: null, snapshotName: null, builds: [],
+      recipe, recipeRevision, readyCopies: true } });
+    if (path === "/computer/recipe" && request.method() === "PUT") {
+      const input = request.postDataJSON();
+      recipeWrites.push(input);
+      if (input.revision !== recipeRevision) return route.fulfill({ status: 409, json: {
+        error: { code: "computer_recipe_changed", message: "Changed elsewhere" },
+      } });
+      recipe = { repositories: input.repositories };
+      return route.fulfill({ json: { recipe, recipeRevision: ++recipeRevision } });
+    }
     if (request.method() === "DELETE" && path.startsWith("/cloud-projects/")) {
       const id = path.split("/").at(-1);
       requests.push(id);
@@ -44,6 +58,7 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
         error: { code: "forbidden", message: "You don't have permission to delete this project." },
       } });
       projects.projects = projects.projects.filter(row => row.id !== id);
+      if (id === standalone.id) recipeRevision++;
       return route.fulfill({ json: { ok: true } });
     }
     return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "Fixture route not found" } } });
@@ -62,7 +77,7 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     await expect(page.locator("[data-cloud-project]")).toHaveAttribute("data-cloud-project", readOnly.id);
     await expect(button(page)).toHaveCount(0);
 
-    await page.getByRole("tab", { name: standalone.name, exact: true }).click();
+    await page.evaluate(id => window.repoSettingsOpenSelection(`project:cloud:${id}`, "owner"), standalone.id);
     const cloudPage = page.locator("[data-cloud-project]");
     await cloudPage.getByRole("button", { name: "example/repo settings" }).click();
     const sheet = page.getByRole("dialog", { name: "example/repo" });
@@ -91,6 +106,14 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     await expect(page.getByRole("heading", { name: "Agents", exact: true, level: 1 })).toBeVisible();
     expect(requests).toEqual([standalone.id, standalone.id]);
 
+    await page.getByRole("tab", { name: "cloud-only", exact: true }).click();
+    const script = page.getByLabel("example/cloud-only workspace setup script", { exact: true });
+    await script.fill("scripts/after-deletion.sh");
+    await expect.poll(() => recipeWrites.length).toBe(1);
+    expect(recipeWrites[0].revision).toBe(2);
+    await expect.poll(() => recipe.repositories.find(row => row.repository === "example/cloud-only")?.setupScript).toBe("scripts/after-deletion.sh");
+    await expect(script).toHaveValue("scripts/after-deletion.sh");
+    check("The first setup edit after an organization project deletion saves against the refreshed recipe", true);
     await page.getByRole("tab", { name: "cloud-settings", exact: true }).click();
     const macPage = page.locator('[data-project-page="github:example/cloud-settings"]');
     await expect(macPage.getByRole("heading", { level: 2 }).last()).toHaveText("Delete project");

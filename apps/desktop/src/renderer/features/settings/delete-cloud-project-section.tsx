@@ -9,10 +9,10 @@ const DELETE_EFFECT = "Its build is removed. Workspaces already created from it 
 
 export function DeleteCloudProjectSection({ organizationId, project, active, disabled, onDeleted }: {
   organizationId: string;
-  project: Pick<CloudProject, "id" | "name" | "canEdit">;
+  project: Pick<CloudProject, "id" | "name" | "canEdit" | "level">;
   active: boolean;
   disabled?: boolean;
-  onDeleted(projectId: string): void;
+  onDeleted(project: Pick<CloudProject, "id" | "level">): Promise<void>;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -30,9 +30,9 @@ export function DeleteCloudProjectSection({ organizationId, project, active, dis
       setBusy(false);
       return;
     }
+    await onDeleted(project);
     setBusy(false);
     setConfirming(false);
-    onDeleted(project.id);
   };
 
   return (

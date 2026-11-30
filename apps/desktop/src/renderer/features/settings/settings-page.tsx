@@ -13,7 +13,8 @@ import {
   warmLocalStorage,
 } from "./local-storage-store";
 import { CloudComputerPanel } from "./cloud-computer-panel";
-import { prefetchCloudComputer, useCloudComputerRepositories } from "./cloud-computer-store";
+import { assertComputerOwner, computerKey, computers, prefetchCloudComputer, useCloudComputerRepositories } from "./cloud-computer-store";
+import { getCloudV2Computer } from "../../platform/cloud-v2";
 import { CLOUD_REPOSITORY_TABS, CloudRepositoryPanel, type CloudRepositoryTab } from "./cloud-repository-panel";
 import { CloudGithubSection } from "./cloud-github-section";
 import { GithubConnectionGroups, PersonalProjectsSetting, evictCloudProject, patchCloudProject, useGithubLevels } from "./cloud-github-levels";
@@ -646,9 +647,20 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
       setActive(userSelection(fallbackSection.id));
     }
   });
-  const onCloudProjectDeleted = (projectId: string) => {
-    leaveDeletedCloudProject(githubLevels.key, projectId);
-    evictCloudProject(githubLevels.key, projectId);
+  const recipeOwnerKey = me && cloudOrganization ? computerKey(me.user.id, cloudOrganization.id) : null;
+  const onCloudProjectDeleted = async (project: Pick<CloudProject, "id" | "level">) => {
+    // Organization deletions advance the recipe revision. Refresh it before
+    // closing confirmation so the next setup edit starts from the new recipe.
+    if (project.level === "organization" && recipeOwnerKey && cloudOrganization) {
+      const organizationId = cloudOrganization.id;
+      computers.invalidate(recipeOwnerKey);
+      await computers.load(recipeOwnerKey, () => {
+        assertComputerOwner(recipeOwnerKey, organizationId);
+        return getCloudV2Computer(organizationId);
+      }, { force: true }).catch(() => undefined);
+    }
+    leaveDeletedCloudProject(githubLevels.key, project.id);
+    evictCloudProject(githubLevels.key, project.id);
     githubLevels.refresh();
   };
   const availableSectionIds = useMemo(
