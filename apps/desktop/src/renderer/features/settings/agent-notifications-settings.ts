@@ -25,16 +25,21 @@ export function refreshAgentNotificationSettings(): Promise<void> {
   if (reading) return reading;
   if (snapshot.saving) return Promise.resolve();
   const atRevision = revision;
-  reading = Promise.all([
+  reading = Promise.allSettled([
     nativeInvoke<boolean>("notify_user_enabled"),
     nativeInvoke<MacNotificationPermission>("notify_user_permission"),
   ]).then(([enabled, permission]) => {
-    if (revision === atRevision) publish({ enabled, permission, error: null });
-  }, () => {
-    if (revision === atRevision) publish({ error: {
-      message: "Couldn't load the agent notifications setting.",
-      retry: refreshAgentNotificationSettings,
-    } });
+    if (revision !== atRevision) return;
+    publish({
+      ...(enabled.status === "fulfilled" ? { enabled: enabled.value } : {}),
+      ...(permission.status === "fulfilled" ? { permission: permission.value } : {}),
+      error: enabled.status === "fulfilled" && permission.status === "fulfilled" ? null : {
+        message: enabled.status === "rejected"
+          ? "Couldn't load the agent notifications setting."
+          : "Couldn't check macOS notification permission.",
+        retry: refreshAgentNotificationSettings,
+      },
+    });
   }).finally(() => { reading = null; });
   return reading;
 }

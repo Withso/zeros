@@ -25,6 +25,12 @@ it("renders loading, persisted off, denied and retry states with the last good p
   expect(render()).toContain('disabled=""');
   expect(render()).toContain("Get a Mac notification when an agent finishes or needs your approval.");
 
+  h.invoke.mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("permission read failed"));
+  await refreshAgentNotificationSettings();
+  expect(render()).toContain('aria-checked="false"');
+  expect(render()).not.toContain('disabled=""');
+  expect(render()).toContain("Retry");
+
   h.invoke.mockResolvedValueOnce(false).mockResolvedValueOnce("denied");
   await refreshAgentNotificationSettings();
   expect(render()).toContain('aria-checked="false"');
