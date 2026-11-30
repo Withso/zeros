@@ -42,7 +42,7 @@ function EnvironmentScope({ userId, organizationId, active, unified }: { userId:
   };
   const cloudShown = active && (unified || selection.scope === "cloud");
   const cloud = <div className="flex flex-col gap-6">
-    <SettingsSection title={unified ? <PlaceLabel place="cloud" /> : "Cloud environment"} description="Private defaults for cloud workspaces you create. Changes apply to new workspaces; existing workspaces keep their saved version.">
+    <SettingsSection title={unified ? <PlaceLabel place="cloud" /> : "Cloud environment"} description="Private defaults for your cloud workspaces. Changes apply right away; restart open terminals and servers to use them.">
       <CloudRepositoryPicker userId={userId} organizationId={organizationId} active={cloudShown}
         value={selection.repository ? [selection.repository] : []} onChange={rows => select("cloud", rows[0] ?? null)} />
     </SettingsSection>

@@ -216,6 +216,74 @@ export async function seedEnvironment(scope: WorkspaceScope, stateDirectory: str
   } finally { await directory?.close(); await state.close(); }
 }
 
+/** Keep boot proof readable by older runtimes while updating the file digests
+ * used by checkpointing and by the shared-execution cutover. */
+export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirectory: string,
+  environment: CloudWorkspaceEnvironment | undefined, signal: AbortSignal): Promise<number> {
+  const state = await openDirectoryNoFollow(join(stateDirectory, SEED_DIRECTORY));
+  if (!state) return environment?.files.length ?? 0;
+  const desired = new Map(environment?.files.map(file => [file.path, file.content]));
+  try {
+    const stored = await open(`${descriptorPath(state)}/manifest.json`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let journal: Journal;
+    try { journal = journalSchema.parse(JSON.parse((await readBounded(stored, 32 * 1024)).toString("utf8"))); }
+    finally { await stored.close(); }
+    if (!journal.complete || journal.version !== 2 || journal.workspace !== scope.key ||
+        (environment && environment.repositoryId !== journal.repositoryId)) return refuse("cloud_environment_seed_uncertain");
+    if (!journal.files.length) return desired.size;
+    const git = commandRunner(scope.root), checked = new CheckedFiles(scope);
+    let kept = 0;
+    await indexLock(scope, async assertOwned => {
+      for (const entry of journal.files) {
+        signal.throwIfAborted();
+        const content = desired.get(entry.path);
+        desired.delete(entry.path);
+        const digest = content === undefined ? undefined : contentDigest(content);
+        if (digest === entry.sha256) continue;
+        let parent: FileHandle | undefined;
+        try {
+          parent = await openDirectoryNoFollow(dirname(scope.path(entry.path)));
+          if (!parent) { if (content !== undefined) kept++; continue; }
+          const target = `${descriptorPath(parent)}/${basename(entry.path)}`;
+          const file = await open(target, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+            if (["ENOENT", "ELOOP", "EISDIR", "ENXIO", "EACCES"].includes(error.code ?? "")) return undefined;
+            throw error;
+          });
+          if (!file) { if (content !== undefined || await noEntry(target)) kept++; continue; }
+          try {
+            const info = await file.stat();
+            if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || info.size > CLOUD_ENVIRONMENT_LIMITS.fileBytes ||
+                bytesDigest(await readBounded(file, CLOUD_ENVIRONMENT_LIMITS.fileBytes)) !== entry.sha256) { kept++; continue; }
+            const tracked = await git("git", ["ls-files", "--cached", "-z", "--", `:(literal)${entry.path}`], { readOnly: true });
+            const ignored = await git("git", ["check-ignore", "--quiet", "--", entry.path], { readOnly: true, allowExitCodes: [1] });
+            if (tracked.stdout || ignored.code !== 0) { kept++; continue; }
+            await checked.assertDescriptor(parent);
+            await assertOwned();
+            const latest = await noEntry(target);
+            if (!latest || !owns(info, latest) || latest.nlink !== 1 || latest.ctimeMs !== info.ctimeMs || latest.mtimeMs !== info.mtimeMs) { kept++; continue; }
+            signal.throwIfAborted();
+            if (content === undefined) {
+              await retire(target, info);
+              await parent.sync();
+            } else {
+              const bytes = Buffer.from(content);
+              await file.writeFile(bytes);
+              await file.truncate(bytes.length);
+              await file.sync();
+              entry.sha256 = digest;
+              await save(state, journal);
+            }
+          } finally { await file.close(); }
+        } catch (error) {
+          if (error instanceof NoFollowRefusal || error instanceof EnvironmentSeedError && error.code === "cloud_environment_seed_uncertain") kept++;
+          else throw error;
+        } finally { await parent?.close(); }
+      }
+    });
+    return kept + desired.size;
+  } finally { await state.close(); }
+}
+
 export type LegacyRemoval = "none" | "removed" | "refused";
 
 /** Team sharing slice D (wire Q-D2): the first activated boot removes the

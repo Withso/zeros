@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { ENVIRONMENT_RELOAD_WAIT_MS } from "@zeros/protocol/cloud-v2-relay";
 import { writeWorkspaceInstructions } from "./workspace/instructions";
 import { access, lstat, rm } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -54,7 +56,7 @@ import { WorkspaceAgentTools } from "./mcp/agent-tools";
 import { MemoryWatchdog, type KillReport } from "./resources/watchdog";
 import { WorkerCodeReview } from "./workspace/code-review";
 import { measureStartup, recordStartupTiming, type StartupTimingObserver } from "./startup-timings";
-import { EnvironmentSeedError, seedEnvironment } from "./workspace/environment-seed";
+import { EnvironmentSeedError, reloadSeededEnvironment, seedEnvironment } from "./workspace/environment-seed";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { WorkspaceApiEnvironment } from "./credentials/workspace-api";
 import { RuntimeQuiescence, type RuntimeCensus } from "./runtime-quiescence";
@@ -204,6 +206,9 @@ export class CloudWorker {
   private configuredReviewAvailable = false;
   private environmentVersion?: string;
   private readonly environmentLifetime = new AbortController();
+  private readonly environmentUpdates = new Map<string, string>();
+  private environmentReloadEnabled = false;
+  private environmentPolling = false;
   private idle?: boolean;
   private activeMutations = 0;
   private lastMutationAt = -Infinity;
@@ -614,6 +619,7 @@ export class CloudWorker {
     const revision = BigInt(config.loginRevision);
     if (this.acceptedConfigurationRevision !== undefined && revision < this.acceptedConfigurationRevision) return;
     this.acting = config.actingUser === 1;
+    this.environmentReloadEnabled = !this.acting && config.environmentReload === 1 && !!this.options.transport.environmentUpdates;
     if (this.acting && this.contexts) {
       const sweep = this.options.bootClean, workspaceRoot = config.workspace.checkoutPath;
       // Slice D (Q-D2): after the sweep (nothing old can rewrite it), the phase-1 Creator material goes, with proof.
@@ -697,6 +703,7 @@ export class CloudWorker {
     }
     await measureStartup("worker_reconfigure_ready", async () => { await this.options.transport.readyRuntime?.(); }, initial ? undefined : timing);
     if (this.disposed || this.stopping) return;
+    this.pollEnvironment();
     this.options.runtimeResume?.ready?.();
     this.runtimePublished = true;
     this.history!.connect();
@@ -894,7 +901,7 @@ export class CloudWorker {
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
         publish: (executionId, update) => agents!.attention(executionId, update),
         ...(this.options.transport.notifyUser ? { deliver: (request, signal) => this.options.transport.notifyUser!(request, signal) } : {}) });
-      terminals = new Terminals(rootScope, { gitEnvironment: this.gitEnvironment, applicationEnvironment: application.variables,
+      terminals = new Terminals(rootScope, { gitEnvironment: this.gitEnvironment, currentApplicationEnvironment: () => application.variables,
         zerosEnvironment: () => workspaceApi.variables(), redact: text => application.text(text),
         ...(config.actingUser === 1 && this.contexts ? { people: this.terminalPeople(this.contexts, application) } : {}),
         ...(this.options.log ? { log: this.options.log } : {}),
@@ -947,6 +954,9 @@ export class CloudWorker {
         },
       });
       if (config.environment) await this.options.transport.reportEnvironment!({ versionId: config.environment.versionId, sequence: 1, state: "ready" }, this.environmentLifetime.signal);
+      if (this.environmentReloadEnabled) await this.reloadEnvironment(scope, application, repositories, 0).catch(() => {
+        if (!this.environmentLifetime.signal.aborted) this.options.log?.("[environment] Current defaults could not be loaded during startup. Retrying.");
+      });
       if (this.disposed || this.stopping) return false;
       this.environmentVersion = config.environment?.versionId;
       this.sync?.dispose(); this.sync = sync;
@@ -997,6 +1007,47 @@ export class CloudWorker {
   }
 
   private pendingRepositories?: Map<string, RepositoryRuntime>;
+
+  private pollEnvironment(): void {
+    if (!this.environmentReloadEnabled || this.environmentPolling) return;
+    this.environmentPolling = true;
+    const { signal } = this.environmentLifetime;
+    void (async () => {
+      try {
+        while (this.environmentReloadEnabled && !signal.aborted) {
+          const started = Date.now();
+          await this.reloadEnvironment(this.scope!, this.application!, this.repositories, ENVIRONMENT_RELOAD_WAIT_MS).catch(() => {});
+          // Avoid spinning when a request fails early or the server refuses delivery during cutover.
+          if (Date.now() - started < 1000) await delay(1000, undefined, { signal, ref: false });
+        }
+      } finally { this.environmentPolling = false; }
+    })().catch(() => {});
+  }
+
+  private async reloadEnvironment(scope: WorkspaceScope, application: ApplicationEnvironment,
+    repositories: ReadonlyMap<string, RepositoryRuntime>, waitMs: number): Promise<void> {
+    const { signal } = this.environmentLifetime;
+    const updates = await this.options.transport.environmentUpdates!([...this.environmentUpdates.values()], waitMs, signal);
+    for (const { repository, updateId, environment } of updates) {
+      if (!this.environmentReloadEnabled || signal.aborted) return;
+      const position = scope.repositories.findIndex(entry => entry.repository.toLowerCase() === repository.toLowerCase());
+      if (position < 0) continue;
+      const runtime = position ? repositories.get(repository.toLowerCase()) : undefined;
+      if (position && !runtime?.setup) continue;
+      const selected = runtime?.application ?? application;
+      if (environment) { application.protectMaterial(environment); selected.protectMaterial(environment); }
+      const directory = position ? join(this.options.directory, "repositories", String(position)) : this.options.directory;
+      try {
+        const kept = await reloadSeededEnvironment(runtime?.scope ?? scope, directory, environment, signal);
+        if (kept) this.options.log?.(`[environment] Kept ${kept} existing, changed or unseeded environment file(s).`);
+      } catch {
+        if (!signal.aborted) this.options.log?.("[environment] Environment files were kept where ownership could not be verified.");
+      }
+      if (!this.environmentReloadEnabled || signal.aborted) return;
+      selected.replace(environment);
+      this.environmentUpdates.set(repository, updateId);
+    }
+  }
 
   /** The service a request is for: its repository's, named or by folder; the first repository's otherwise. */
   private workspaceFor(params: Record<string, unknown>): Pick<WorkspaceService, "handle"> {
@@ -1078,8 +1129,9 @@ export class CloudWorker {
             ? { reportGithubCheckout: value => this.options.transport.reportGithubCheckout!({ ...value, repository: entry.repository }) } : {}),
         });
         const reportRepositorySetup = this.options.transport.reportRepositorySetup?.bind(this.options.transport);
+        if (!this.acting) runtime.application.replace(entry.environment);
         runtime.setup = new WorkspaceSetup({ directory, workspace: repositoryScope.workspace, gitEnvironment: this.gitEnvironment,
-          application: new ApplicationEnvironment(undefined), signal: this.environmentLifetime.signal,
+          application: runtime.application, signal: this.environmentLifetime.signal,
           // Its own status, under its name; the first repository's stays the workspace's.
           ...(reportRepositorySetup ? { report: (status: CloudV2SetupStatus) => reportRepositorySetup(entry.repository, status) } : {}),
           runner: this.options.setupRunner, activity: () => { void this.reportIdle(); }, onStorageError: () => this.options.onError?.("storage"),
@@ -1256,6 +1308,7 @@ export class CloudWorker {
 
 /** One repository after the first, in a workspace of several. */
 class RepositoryRuntime {
+  readonly application = new ApplicationEnvironment();
   service?: WorkspaceService;
   setup?: WorkspaceSetup;
   refresh?: CheckoutRefresh;

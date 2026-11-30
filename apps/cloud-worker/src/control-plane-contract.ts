@@ -12,6 +12,7 @@
 import { z } from "zod";
 import { CLOUD_V2_RELAY_PROTOCOL, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema } from "@zeros/protocol/cloud-v2-relay";
 import { CLOUD_WORKER_FEATURES } from "./worker-features";
+import { EnvironmentReloadReplySchema } from "@zeros/protocol/cloud-v2-relay";
 
 export const WORKER_CONTRACT_PLACEHOLDERS = ["runtimeSha256", "bootId"] as const;
 export const WORKER_FEATURES_HEADER = { "X-Zeros-Worker-Features": CLOUD_WORKER_FEATURES } as const;
@@ -33,6 +34,7 @@ export const WORKER_CONTROL_PLANE_CONTRACT: readonly WorkerContractEntry[] = [
   { id: "worker.hello", method: "POST", path: "hello", body: helloBody("{runtimeSha256}", "{bootId}"), response: WorkerConfigReplySchema },
   { id: "worker.config", method: "GET", path: "config", response: WorkerConfigReplySchema },
   { id: "worker.activity", method: "POST", path: "activity", body: activityBody(true), response: CloudV2WorkerActivityReplySchema },
+  { id: "worker.environment-reload", method: "POST", path: "environment-reload", body: { known: [], waitMs: 0 }, response: EnvironmentReloadReplySchema },
 ];
 
 /** The committed JSON form; replies are checked against each parser's input schema. */

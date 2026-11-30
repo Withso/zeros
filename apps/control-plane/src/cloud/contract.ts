@@ -177,6 +177,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       token: z.string().regex(/^zw2a_[A-Za-z0-9_-]{43}$/),
     }).strict().optional(),
     environment: CloudWorkspaceEnvironmentSchema.optional(),
+    environmentReload: z.literal(1).optional(),
     promptOutbox: z.literal(1).optional(),
     messageAuthority: z.literal(1).optional(),
     runtimeUpdate: z.literal(1).optional(),

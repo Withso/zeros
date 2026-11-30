@@ -1,5 +1,12 @@
 // Standalone deployment mirror of protocol/cloud-workspace-environment; acceptance is tested.
 import { z } from "zod";
+
+export const ENVIRONMENT_RELOAD_FEATURE = "workspace-environment-reload-v1";
+export const ENVIRONMENT_RELOAD_WAIT_MS = 60_000;
+export const EnvironmentReloadRequestSchema = z.object({
+  known: z.array(z.string().uuid()).max(10),
+  waitMs: z.number().int().min(0).max(ENVIRONMENT_RELOAD_WAIT_MS),
+}).strict();
 import { isCredentialRedirectEnvName, isDangerousEnvName } from "./environment-names.js";
 
 export const CLOUD_ENVIRONMENT_LIMITS = { variables: 128, nameBytes: 128, valueBytes: 16 * 1024,
@@ -91,6 +98,15 @@ export const CloudWorkspaceEnvironmentSchema = z.object({
   const issue = materialIssue({ variables: value.variables, files: value.files }, false);
   if (issue) ctx.addIssue({ code: "custom", message: issue });
 }).transform(value => value as CloudWorkspaceEnvironment);
+
+export const EnvironmentReloadReplySchema = z.object({
+  updates: z.array(z.object({
+    repository: z.string().min(1).max(512),
+    updateId: versionId,
+    environment: CloudWorkspaceEnvironmentSchema.optional(),
+  }).strict()).max(10),
+}).strict();
+export type EnvironmentReloadReply = z.infer<typeof EnvironmentReloadReplySchema>;
 
 export const CLOUD_ENVIRONMENT_SEED_ERRORS = ["cloud_environment_path_conflict", "cloud_environment_path_untracked_required",
   "cloud_environment_path_ignored_required", "cloud_environment_seed_uncertain", "cloud_environment_pin_changed", "cloud_environment_runtime_required"] as const;

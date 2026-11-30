@@ -8,10 +8,11 @@ import { InboundBridge } from "../inbound-bridge";
 import { config } from "./worker-fixtures";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 import type { CloudV2ControlFrame } from "@zeros/protocol/cloud-v2-relay";
+import type { SetupRunner } from "../workspace/setup";
 
 afterEach(() => vi.restoreAllMocks());
 const versionId = "44444444-4444-4444-8444-444444444444";
-async function fixture(mode: "held" | "lost" | "refused", selectedScript = false) {
+async function fixture(mode: "held" | "lost" | "refused" | "ready", selectedScript = false, reload?: "startup" | "live") {
   const f = await repositoryFixture();
   await writeFile(join(f.root, ".gitignore"), ".env*\n");
   if (selectedScript) {
@@ -26,14 +27,28 @@ async function fixture(mode: "held" | "lost" | "refused", selectedScript = false
   vi.spyOn(InboundBridge.prototype, "start").mockImplementationOnce(async function (this: InboundBridge, handler) {
     receive = handler; return start.call(this, handler);
   });
-  const keys = generateKeyPairSync("ed25519"), runner = vi.fn(async () => 0);
+  const keys = generateKeyPairSync("ed25519"), runner = vi.fn<SetupRunner>(async (_program, _args, input) => {
+    observed.push(input.env.APP_SECRET === "synthetic-updated-value");
+    return 0;
+  }), observed: boolean[] = [], log: string[] = [];
+  let updateAvailable = reload === "startup";
   const transport = new HybridTransport({ apiUrl: "https://api.example.test", workspaceId: f.scope.workspace.id, runtimeSha256: "a".repeat(64),
     tokenFile, port: 0, publicKeys: [keys.publicKey.export({ type: "spki", format: "pem" }).toString()], retryBaseMs: 10, retryMaxMs: 10,
     onStatus: status => ready.push(status), fetch: async (url, options) => {
       const path = new URL(String(url)).pathname.split("/").at(-1)!, body = options?.body ? JSON.parse(String(options.body)) : null;
       requests.push({ path, body });
       if (path === "hello" || path === "config") return Response.json({ config: { ...config, agents: {}, workspace: { ...f.scope.workspace, setup: "synthetic setup", ...(selectedScript ? { setupScript: "setup.sh" } : {}) },
-        environment: { versionId, repositoryId: "123", variables: { APP_SECRET: "synthetic-app-value" }, files: [{ path: ".env.local", content: "VALUE=synthetic-file-value\n" }] } } });
+        environment: { versionId, repositoryId: "123", variables: { APP_SECRET: "synthetic-app-value" }, files: [{ path: ".env.local", content: "VALUE=synthetic-file-value\n" }] },
+        ...(reload ? { environmentReload: 1 } : {}) } });
+      if (path === "environment-reload") {
+        const nextVersion = "55555555-5555-4555-8555-555555555555";
+        if (body.waitMs && !updateAvailable) await hold;
+        if (updateAvailable && !body.known.includes(nextVersion)) return Response.json({ updates: [{ repository: f.scope.workspace.repository, updateId: nextVersion,
+          environment: { versionId: nextVersion, repositoryId: "123", variables: { APP_SECRET: "synthetic-updated-value" },
+            files: [{ path: ".env.local", content: "VALUE=synthetic-updated-file\n" }] } }] });
+        if (body.waitMs) await hold;
+        return Response.json({ updates: [] });
+      }
       if (path === "environment") {
         reports++;
         if (mode === "held") await Promise.race([hold, new Promise((_, reject) => {
@@ -48,11 +63,31 @@ async function fixture(mode: "held" | "lost" | "refused", selectedScript = false
       return new Response(null, { status: 404 });
     } });
   const worker = new CloudWorker({ directory: f.state, homeDirectory: f.directory, transport, drivers: {}, workspaceServices: { watch: false },
-    setupRunner: runner, prepareCheckout: async () => ({ createdBranch: true }) });
+    setupRunner: runner, log: line => log.push(line), prepareCheckout: async () => ({ createdBranch: true }) });
   worker.start();
   await expect.poll(() => requests.filter(row => row.path === "environment").length).toBeGreaterThan(0);
-  return { ...f, worker, transport, runner, ready, requests, release, control: (frame: CloudV2ControlFrame) => receive(frame) };
+  return { ...f, worker, transport, runner, observed, log, ready, requests, release, save: () => { updateAvailable = true; release(); },
+    control: (frame: CloudV2ControlFrame) => receive(frame) };
 }
+
+it("loads the latest pin before starting setup and rewrites an unchanged managed file", async () => {
+  const f = await fixture("lost", true, "startup");
+  try {
+    await expect.poll(() => f.observed).toEqual([true]);
+    expect((await readFile(join(f.root, ".env.local"), "utf8")) === "VALUE=synthetic-updated-file\n").toBe(true);
+  } finally { f.release(); await f.worker.dispose(); }
+});
+
+it("keeps a user-edited managed file on a running worker and records a note", async () => {
+  const f = await fixture("ready", false, "live");
+  try {
+    await expect.poll(() => f.observed).toEqual([false]);
+    await writeFile(join(f.root, ".env.local"), "VALUE=synthetic-user-file\n");
+    f.save();
+    await expect.poll(() => f.log.some(line => line.includes("Kept 1 existing, changed or unseeded environment file"))).toBe(true);
+    expect((await readFile(join(f.root, ".env.local"), "utf8")) === "VALUE=synthetic-user-file\n").toBe(true);
+  } finally { f.release(); await f.worker.dispose(); }
+});
 
 it.each([false, true])("retries the exact durable seed proof before config or setup (selected script=%s)", async selected => {
   const f = await fixture("lost", selected);

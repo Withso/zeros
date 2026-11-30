@@ -19,6 +19,7 @@ import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, C
 import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdateReplySchema, type CloudRecoveryReply, type CloudRecoveryRequest, type CloudRuntimeUpdateRequest, type CloudRuntimeUpdateReply } from "@zeros/protocol/cloud-v2-relay";
 import { PUSH_SIGNALS_REPORT_MS } from "@zeros/protocol/cloud-v2-relay";
 import { joinBasePath } from "./base-url";
+import { EnvironmentReloadReplySchema } from "@zeros/protocol/cloud-v2-relay";
 
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type HybridStatus = "connected" | "disconnected" | "credential-unavailable" | "unauthorized" | "stopped" | "protocol-error";
@@ -326,6 +327,10 @@ export class HybridTransport implements Transport {
       if (signal?.aborted) this.pendingEnvironment = undefined;
       throw error;
     }
+  }
+  async environmentUpdates(known: readonly string[], waitMs: number, signal: AbortSignal) {
+    const reply = await this.request("environment-reload", { known, waitMs }, signal, waitMs + 10_000);
+    return EnvironmentReloadReplySchema.parse(reply).updates;
   }
   async reportRepositoryEnvironment(repository: string, value: CloudEnvironmentReport, signal?: AbortSignal): Promise<void> {
     const input = CloudRepositoryEnvironmentReportSchema.parse({ repository, report: value });

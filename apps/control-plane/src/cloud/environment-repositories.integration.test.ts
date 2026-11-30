@@ -14,6 +14,7 @@ import { CloudEnvironments, pinCloudRepositoryEnvironments } from "./environment
 import { CloudGithubPrStore } from "./github-pr-store.js";
 import { CloudV2Store } from "./store.js";
 import { createCloudV2WorkerRoutes } from "./worker-routes.js";
+import { ENVIRONMENT_RELOAD_FEATURE } from "./environment-contract.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 d("environment files of later repositories", () => {
@@ -51,15 +52,42 @@ d("environment files of later repositories", () => {
     app.onError((error, c) => error instanceof HttpError ? c.json({ code: error.code }, error.status) : c.json({ code: "internal" }, 500));
     app.route("/", createCloudV2WorkerRoutes({ store, config: async () => { throw new Error("Unexpected config"); },
       githubToken: async () => { throw new Error("Unexpected GitHub token"); }, runtimeSha256: "a".repeat(64),
+      environmentReload: {
+        read: (workspace, known) => environments.reload(workspace, known),
+        wait: () => { throw new Error("Expected an immediate pull."); },
+      },
       repositoryEnvironmentReport: (worker, current, repository, value) => environments.reportRepository(worker, current, repository, value) }));
     const report = (body: unknown, features = "workspace-repositories-v1") => app.request("/v2/cloud/worker/repository-environment", { method: "POST",
       headers: { authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "x-zeros-worker-features": features, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const reload = (known: string[] = [], features = ENVIRONMENT_RELOAD_FEATURE) => app.request("/v2/cloud/worker/environment-reload", { method: "POST",
+      headers: { authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "x-zeros-worker-features": features, "content-type": "application/json" },
+      body: JSON.stringify({ known, waitMs: 0 }) });
     const resolve = async () => withSystemTx(pool, async tx => environments.resolveRepositories(await store.get(workspace.id, owner), tx));
     const pins = async () => (await pool.query("SELECT workspace_id, repository_id::text, report_state, report_error FROM cloud_workspace_environment_repository_pins WHERE workspace_id=$1",
       [workspace.id])).rows;
     const document = async () => (await new CloudGithubPrStore(pool).documents([await store.get(workspace.id, owner)]))[0]!;
-    return { workspace, owner, other, store, environments, first, web, report, resolve, pins, document };
+    return { org, workspace, owner, other, store, environments, first, web, report, reload, resolve, pins, document };
   }
+
+  it("moves the saved repository's current pin without sending the update to another creator", async () => {
+    const f = await fixture();
+    await f.environments.patch(f.org, f.other, "43", "fixture/web", { expectedRevision: 1, variables: { OTHER_VALUE: "synthetic-new-other" } });
+    expect(await f.environments.reload(f.workspace, [])).toEqual([]);
+    const saved = await f.environments.patch(f.org, f.owner, "43", "fixture/web", { expectedRevision: 1, variables: { WEB_VALUE: "synthetic-updated-web" } });
+    const response = await f.reload();
+    expect(response.status).toBe(200);
+    const { updates } = await response.json() as { updates: Awaited<ReturnType<CloudEnvironments["reload"]>> };
+    expect(updates.map(({ updateId, repository }) => ({ updateId, repository }))).toEqual([{ updateId: saved.versionId, repository: "fixture/web" }]);
+    expect(updates[0]?.environment?.variables.WEB_VALUE === "synthetic-updated-web").toBe(true);
+    expect(await f.environments.reload(f.workspace, [saved.versionId!])).toEqual([]);
+    expect((await f.resolve()).get("43")?.versionId).toBe(f.web.versionId);
+    expect((await f.reload([], "workspace-environment-v1")).status).toBe(404);
+
+    await f.environments.patch(f.org, f.owner, "43", "fixture/web", { expectedRevision: 2, clear: true });
+    const cleared = await f.environments.reload(f.workspace, [saved.versionId!]);
+    expect(cleared).toEqual([{ updateId: expect.any(String), repository: "fixture/web" }]);
+    expect(cleared[0]?.updateId).not.toBe(saved.versionId);
+  });
 
   it("delivers the creator's pinned version for a later repository, under its own repository", async () => {
     const f = await fixture();
@@ -87,9 +115,11 @@ d("environment files of later repositories", () => {
 
   it("never delivers a later repository's creator files in shared execution", async () => {
     const f = await fixture();
+    await f.environments.patch(f.org, f.owner, "43", "fixture/web", { expectedRevision: 1, variables: { WEB_VALUE: "synthetic-updated-web" } });
     await pool.query("UPDATE cloud_v2_workspaces SET execution_mode='active' WHERE id=$1", [f.workspace.id]);
     expect((await pool.query("SELECT execution_mode FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0].execution_mode).toBe("active");
     expect([...(await f.resolve()).keys()]).toEqual([]);
+    expect(await f.environments.reload(f.workspace, [])).toEqual([]);
     // Said on that repository: not available in shared workspaces yet.
     expect((await f.document()).repositories!.map(entry => entry.environment)).toEqual([undefined, { state: "unavailable" }]);
   });

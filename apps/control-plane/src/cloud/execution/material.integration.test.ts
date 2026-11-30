@@ -46,6 +46,11 @@ database("execution material ownership and pins", () => {
     const creatorLease = await f.worker("turn-lease", creator.lease);
     expect(creatorLease.status).toBe(200);
     expect((await creatorLease.json()).environment).toMatchObject({ variables: { APP_KEY: "creator-override" } });
+    await patch(f.creator, 1, "creator-saved");
+    const next = await f.dispatch(f.prompt(randomUUID(), { chatId: "creator-next" }));
+    expect((await (await f.worker("turn-lease", next.lease)).json()).environment).toMatchObject({ variables: { APP_KEY: "creator-saved" } });
+    expect((await (await f.worker("turn-lease", creator.lease)).json()).environment).toMatchObject({ variables: { APP_KEY: "creator-override" } });
+    expect((await (await f.worker("turn-lease", member.lease)).json()).environment).toMatchObject({ variables: { APP_KEY: "member-value" } });
   });
 
   it("pins the sender's variables and files through edits, then erases them on retirement", async () => {
@@ -106,7 +111,7 @@ database("execution material ownership and pins", () => {
       const query = tx.query.bind(tx);
       const spy = vi.spyOn(tx, "query").mockImplementation((async (sql: unknown, ...args: unknown[]) => {
         const result = await (query as any)(sql, ...args);
-        if (!intercepted && typeof sql === "string" && sql.includes("coalesce(c.environment_version_id,p.version_id,h.version_id) AS version_id")) {
+        if (!intercepted && typeof sql === "string" && sql.includes("FOR UPDATE OF c")) {
           intercepted = true; entered(); await held;
         }
         return result;
