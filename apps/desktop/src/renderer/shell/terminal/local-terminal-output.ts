@@ -141,6 +141,12 @@ export function startLocalTerminalOutput(
     const keepScrollback = pid !== undefined && !info.reattached;
     if (pid !== undefined) await drain();
     if (disposed) return;
+    if (keepScrollback && term.buffer.active.type === "alternate") {
+      // A full-screen process can exit without releasing its alternate buffer.
+      term.write("\x1b[?1047l\x1b[0m\r\n");
+      await drain();
+      if (disposed) return;
+    }
     const captured = capture();
     const saved = captured ?? await readOutput(key);
     if (disposed) return;

@@ -323,6 +323,26 @@ describe("Local terminal output at app restart", () => {
     expect(visible.match(/new shell output/g)).toHaveLength(1);
   });
 
+  it("restarts an exited full-screen shell in the normal buffer", async () => {
+    const id = createSession(local);
+    const term = await mount(local, id, { pid: 7 });
+    write(id, "\r\nprevious normal output\r\n\x1b[?1049hfull-screen output");
+    await rendered(term);
+    expect(term.buffer.active.type).toBe("alternate");
+    transport.exit?.({ sessionId: id, exitCode: 0, signal: null });
+    transport.create.mockImplementationOnce(async () => {
+      write(id, "new normal prompt $ ");
+      return { sessionId: id, pid: 8, cwd: local, cols: 80, rows: 24 };
+    });
+    term.sendKey("x");
+    await vi.waitFor(() => expect(transport.create).toHaveBeenCalledTimes(2));
+    await prepareToQuit();
+    expect(term.buffer.active.type).toBe("normal");
+    expect(await rendered(term)).toContain("previous normal output");
+    expect(records.get(recordKey(local, id))?.text).toContain("new normal prompt $");
+    expect(records.get(recordKey(local, id))?.text).not.toContain("full-screen output");
+  });
+
   it("deletes history when the engine registry reports a remote close", async () => {
     const id = createSession(local);
     await mount(local, id);
