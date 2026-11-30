@@ -38,7 +38,7 @@ describe("sanitized chat prose", () => {
 <img src="/outside/sample.png" alt="outside">
 <img data-workspace-image="fake.png" alt="forged">
 <a href="https://example.test" target="_self" rel="opener" onclick="bad()">Link</a>
-</details>`);
+</details>`, { workspaceImages: true });
     expect(html).toContain('data-workspace-image="nested.png"');
     expect(html).not.toContain("fake.png");
     const output = renderToStaticMarkup(h(LocalLinkHtml, { html, workspaceCwd: cwd }));
@@ -48,6 +48,19 @@ describe("sanitized chat prose", () => {
     expect(output).toContain('<a href="https://example.test" target="_blank" rel="noopener noreferrer">Link</a>');
     expect(renderToStaticMarkup(h(LocalLinkHtml, { html, workspaceCwd: cwd, workspaceActive: false })))
       .not.toContain('alt="nested"');
+  });
+
+  it("omits unresolved workspace image markers from HTML-only surfaces", () => {
+    const markdown = "![nested](./nested.png) ![remote](https://example.test/image.png)";
+    for (const html of [
+      renderMarkdown(markdown),
+      renderMarkdownSegments(markdown, { fileLink: () => null })
+        .map(segment => segment.type === "html" ? segment.html : "").join(""),
+    ]) {
+      expect(html).not.toContain("data-workspace-image");
+      expect(html).not.toContain('src="./nested.png"');
+      expect(html).toContain('src="https://example.test/image.png"');
+    }
   });
 
   it("accepts ~/ Markdown chips only for chat and removes the Cloud activation target", () => {

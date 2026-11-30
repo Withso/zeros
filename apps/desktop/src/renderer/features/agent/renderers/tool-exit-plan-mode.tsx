@@ -47,7 +47,7 @@ export const ExitPlanModeCard: Renderer<AgentToolMessage> = memo(
       typeof tool.rawOutput.zerosInputDismissal === "string" ? tool.rawOutput.zerosInputDismissal : undefined;
     const planText = readPlan(tool.rawInput);
     const planHtml = useMemo(
-      () => (planText ? renderMarkdown(planText) : null),
+      () => (planText ? renderMarkdown(planText, { workspaceImages: true }) : null),
       [planText],
     );
 

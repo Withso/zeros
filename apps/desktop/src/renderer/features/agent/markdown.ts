@@ -20,7 +20,7 @@
 // ──────────────────────────────────────────────────────────
 
 import { marked, Renderer, type Token, type TokensList } from "marked";
-import DOMPurify from "dompurify";
+import DOMPurify, { type Config } from "dompurify";
 import { fileRefPath } from "./markdown-file-path";
 import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
 import { parseLocalLink } from "@zeros/protocol/local-orchestration";
@@ -50,6 +50,7 @@ marked.use({
 const sanitizedLocalLinks = new WeakMap<Node, string>();
 const sanitizedWorkspaceImages = new WeakMap<Node, string>();
 const chatFileOptions = { allowHome: true };
+type ProseConfig = Config & { WORKSPACE_IMAGES: boolean };
 DOMPurify.addHook("uponSanitizeElement", (node, _data, config) => {
   if (config.ALLOW_DATA_ATTR !== false || node.nodeName !== "INPUT") return;
   const input = node as HTMLInputElement;
@@ -64,6 +65,7 @@ DOMPurify.addHook("uponSanitizeAttribute", (node, data, config) => {
     const source = data.attrValue;
     if (normalizeExternalHttpUrl(source) || /^data:image\//i.test(source)) return;
     data.keepAttr = false;
+    if (!(config as ProseConfig).WORKSPACE_IMAGES) return;
     const reference = fileRefPath(source, true);
     if (reference && fileMediaType(reference)?.kind === "image") {
       sanitizedWorkspaceImages.set(node, reference);
@@ -101,7 +103,7 @@ const MARKDOWN_MAX_INPUT_BYTES = 1_000_000;
 /** Prose has no authority over application styling or named controls. Apply
  * this before adding our own table wrappers/file chips; authored Design HTML
  * uses its separate preview policy. */
-function sanitizeProse(html: string): string {
+function sanitizeProse(html: string, workspaceImages = false): string {
   // Bytes alone do not bound DOM construction: deeply nested raw HTML can
   // make the browser parser quadratic. Charge structural work before parsing.
   let tags = 0;
@@ -125,13 +127,14 @@ function sanitizeProse(html: string): string {
     ALLOW_DATA_ATTR: false,
     ALLOW_ARIA_ATTR: false,
     ADD_ATTR: ["target"],
-  }) + (truncated ? "<p>[…content truncated; open the originating tool card for the full output]</p>" : "");
+    WORKSPACE_IMAGES: workspaceImages,
+  } satisfies ProseConfig) + (truncated ? "<p>[…content truncated; open the originating tool card for the full output]</p>" : "");
 }
 
 /** Render markdown text to sanitised HTML. Returns a string suitable
  *  for `dangerouslySetInnerHTML`. The empty / undefined text shortcut
  *  avoids paying the parse cost on placeholder renders. */
-export function renderMarkdown(text: string, options?: { githubVideos?: boolean }): string {
+export function renderMarkdown(text: string, options?: { githubVideos?: boolean; workspaceImages?: boolean }): string {
   if (!text) return "";
   // Truncate pathologically long inputs before they hit marked. We
   // measure character length rather than UTF-8 bytes since the
@@ -148,7 +151,7 @@ export function renderMarkdown(text: string, options?: { githubVideos?: boolean 
   // explicit and avoids accidental misuse.
   const safe = options?.githubVideos
     ? renderGithubVideoMarkdown(input)
-    : sanitizeProse(marked.parse(input, { async: false }));
+    : sanitizeProse(marked.parse(input, { async: false }), options?.workspaceImages);
   return wrapTablesInScroller(safe);
 }
 
@@ -330,7 +333,7 @@ function renderMarkdownTokenSegments(tokens: TokensList, fileLink?: FileLink): M
     // slice or those links would render as literal text.
     const slice = prose as unknown as TokensList;
     slice.links = tokens.links;
-    const html = wrapTablesInScroller(sanitizeProse(marked.parser(slice)));
+    const html = wrapTablesInScroller(sanitizeProse(marked.parser(slice), !fileLink));
     segments.push({
       type: "html",
       html: linkifyFilePaths(html, fileLink),

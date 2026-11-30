@@ -67,11 +67,11 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
         child.text.trim() === result.trim(),
     );
     const promptHtml = useMemo(
-      () => (prompt ? renderMarkdown(prompt) : ""),
+      () => (prompt ? renderMarkdown(prompt, { workspaceImages: true }) : ""),
       [prompt],
     );
     const resultHtml = useMemo(
-      () => (result ? renderMarkdown(result) : ""),
+      () => (result ? renderMarkdown(result, { workspaceImages: true }) : ""),
       [result],
     );
     const unreported = toolCompletionUnreported(tool.rawOutput);
