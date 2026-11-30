@@ -6,6 +6,20 @@ import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type ChatSnapshotRefresh } from "../platform/bridge/workspace-runtime-client";
 import { parseCloudWorkspaceKey } from "../platform/bridge/cloud-workspace-key";
 import { chatSyncMetrics, LOCAL_CHAT_OWNER, type ChatSyncMetrics } from "./chat-sync-metrics";
+import { logEvent } from "../platform/observability/logging/renderer-log";
+
+/** A painted numbered change: the worker run's epoch (first 8 characters) and number pair it across Macs. Times are
+ * this Mac's wall clock; `receiptToPaintMs` is measured on its monotonic clock. No titles or chat IDs. */
+export interface ChatPaintTrace { epoch: string; sequence: number; receivedAtMs: number; paintedAtMs: number; receiptToPaintMs: number }
+interface PendingTrace { epoch: string; sequence: number; at: number; wall: number }
+const MAX_PENDING_TRACES = 64;
+const MAX_TRACES_PER_MINUTE = 120;
+
+/** After the renderer has had a frame to paint what was just applied. */
+function afterPaint(callback: () => void): void {
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => setTimeout(callback, 0));
+  else setTimeout(callback, 0);
+}
 
 /** The persistence controller's read-before-write subscription. */
 export function subscribeChatSnapshots(options: {
@@ -14,8 +28,14 @@ export function subscribeChatSnapshots(options: {
   onLocalReadinessChange: () => void;
   onError: (error: unknown) => void;
   metrics?: ChatSyncMetrics;
+  /** One line per painted numbered cloud change, for pairing two Macs' logs; defaults to the app log. */
+  trace?: (line: ChatPaintTrace) => void;
 }): () => void {
   const metrics = options.metrics ?? chatSyncMetrics;
+  const trace = options.trace ?? (line => logEvent("chat_change_painted", { ...line }, ["sync", "chats"]));
+  // Numbered changes waiting for the first applied snapshot read after them, then for the next frame.
+  let traces: PendingTrace[] = [];
+  let traced = { minute: 0, count: 0 };
   let cancelled = false;
   let pullId = 0;
   let localPullId = 0;
@@ -52,7 +72,23 @@ export function subscribeChatSnapshots(options: {
       if (refreshLocal && localId === localPullId && snapshot.confirmedLocalChats === false)
         retryLocal();
       if (id === pullId && snapshot.confirmedLocalChats !== false) clearTimeout(localRetry);
-      if (!cancelled && id === pullId) options.onSnapshot(snapshot);
+      if (!cancelled && id === pullId) {
+        options.onSnapshot(snapshot);
+        const ready = traces.filter(pending => pending.at <= startedAt);
+        if (ready.length) {
+          traces = traces.filter(pending => pending.at > startedAt);
+          afterPaint(() => {
+            if (cancelled) return;
+            const now = performance.now(), wall = Date.now(), minute = Math.floor(wall / 60_000);
+            if (traced.minute !== minute) traced = { minute, count: 0 };
+            for (const pending of ready) {
+              metrics.painted(now - pending.at);
+              if (traced.count++ < MAX_TRACES_PER_MINUTE)
+                trace({ epoch: pending.epoch, sequence: pending.sequence, receivedAtMs: pending.wall, paintedAtMs: wall, receiptToPaintMs: Math.round(now - pending.at) });
+            }
+          });
+        }
+      }
     } catch (error) {
       if (!cancelled) metrics.pullSettled(startedAt, "failed");
       if (cancelled || (refreshLocal ? localId !== localPullId : id !== pullId)) return;
@@ -62,7 +98,7 @@ export function subscribeChatSnapshots(options: {
     }
   };
   const offChanged = options.bridge.on("DB_CHANGED", (raw) => {
-    const { kinds, cloudWorkspace, workspaceId, workspaceIds, snapshotPublication, chatChangeAt, chatChangeSource } = raw as unknown as Record<string, unknown>;
+    const { kinds, cloudWorkspace, workspaceId, workspaceIds, snapshotPublication, chatChangeAt, chatChangeSource, chatChangeFeed } = raw as unknown as Record<string, unknown>;
     if (!Array.isArray(kinds) || !kinds.includes("chats")) return;
     if (snapshotPublication === true) { void reconcile("retained"); return; }
     const ids = [cloudWorkspace, workspaceId, ...(Array.isArray(workspaceIds) ? workspaceIds : [])];
@@ -75,6 +111,9 @@ export function subscribeChatSnapshots(options: {
     // A teammate-view event starts no read that could show it, so it is counted but not timed.
     else if (chatChangeSource === "mirror") metrics.mirrorChange();
     else metrics.change(owners.length ? owners : [LOCAL_CHAT_OWNER], typeof chatChangeAt === "number" ? chatChangeAt : undefined, chatChangeSource === "delta");
+    const feed = (chatChangeFeed ?? {}) as { epoch?: unknown; sequence?: unknown };
+    if (chatChangeSource === "delta" && typeof feed.epoch === "string" && Number.isSafeInteger(feed.sequence) && traces.length < MAX_PENDING_TRACES)
+      traces.push({ epoch: feed.epoch.slice(0, 8), sequence: feed.sequence as number, at: typeof chatChangeAt === "number" ? chatChangeAt : performance.now(), wall: Date.now() });
     void reconcile(owners.length ? owners : "local");
   });
   const offStatus = options.bridge.onStatusChange((status) => {

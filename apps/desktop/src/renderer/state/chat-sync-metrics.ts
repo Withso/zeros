@@ -22,6 +22,10 @@ export interface ChatSyncWindow {
   rereads: number;
   /** Teammate-view events for a workspace read only from the control plane's copy: counted, not timed. */
   mirrorChanges: number;
+  /** Numbered cloud changes from arrival to the frame after the snapshot that showed them. */
+  paints: number;
+  paintMsP50: number;
+  paintMsMax: number;
   pulls: number;
   applied: number;
   /** Replies dropped because a newer pull had started. */
@@ -53,6 +57,9 @@ export class ChatSyncMetrics {
   private deltaChanges = 0;
   private rereads = 0;
   private mirrorChanges = 0;
+  private paintMs: number[] = [];
+  private paintMsSeen = 0;
+  private paintMsMax = 0;
   private pulls = 0;
   private applied = 0;
   private superseded = 0;
@@ -93,6 +100,17 @@ export class ChatSyncMetrics {
   reread(): void { this.tick(); this.rereads++; }
 
   mirrorChange(): void { this.tick(); this.mirrorChanges++; }
+
+  painted(ms: number): void {
+    this.tick();
+    this.paintMsSeen++;
+    this.paintMsMax = Math.max(this.paintMsMax, ms);
+    if (this.paintMs.length < MAX_SAMPLES) this.paintMs.push(ms);
+    else {
+      const slot = Math.floor(this.random() * this.paintMsSeen);
+      if (slot < MAX_SAMPLES) this.paintMs[slot] = ms;
+    }
+  }
 
   /** Returns the pull's start time for `pullSettled`. */
   pullStarted(): number { this.tick(); this.pulls++; return this.now(); }
@@ -137,12 +155,13 @@ export class ChatSyncMetrics {
   flush(): void {
     if (this.start === null) return;
     this.expire();
-    const sorted = [...this.pullMs].sort((a, b) => a - b);
+    const sorted = [...this.pullMs].sort((a, b) => a - b), paints = [...this.paintMs].sort((a, b) => a - b);
     const window: ChatSyncWindow = {
       windowMs: Math.round(this.now() - this.start),
       changes: this.changes, deltaChanges: this.deltaChanges, rereads: this.rereads, mirrorChanges: this.mirrorChanges, pulls: this.pulls, applied: this.applied, superseded: this.superseded, failed: this.failed,
       pullMsP50: Math.round(sorted[Math.floor(sorted.length / 2)] ?? 0), pullMsMax: Math.round(this.pullMsMax),
       changeToApplyMsMax: Math.round(this.changeToApplyMsMax),
+      paints: this.paintMsSeen, paintMsP50: Math.round(paints[Math.floor(paints.length / 2)] ?? 0), paintMsMax: Math.round(this.paintMsMax),
       expiredChanges: this.expiredChanges, untrackedChanges: this.untrackedChanges,
       pushes: this.pushes, pushedRows: this.pushedRows, repushedRows: this.repushedRows, repushSaturated: this.repushSaturated,
       pushFields: Object.fromEntries(this.pushFields),
@@ -177,6 +196,7 @@ export class ChatSyncMetrics {
     this.start = null;
     this.changes = this.deltaChanges = this.rereads = this.mirrorChanges = this.pulls = this.applied = this.superseded = this.failed = 0;
     this.pullMs = []; this.pullMsSeen = 0; this.pullMsMax = 0; this.changeToApplyMsMax = 0;
+    this.paintMs = []; this.paintMsSeen = 0; this.paintMsMax = 0;
     this.expiredChanges = this.untrackedChanges = 0;
     this.pushes = this.pushedRows = this.repushedRows = 0; this.repushSaturated = false;
     this.pushFields = new Map(); this.pushedIds = new Set();

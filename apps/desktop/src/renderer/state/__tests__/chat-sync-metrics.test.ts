@@ -182,3 +182,23 @@ it("writes back a cloud chat only for fields its worker stores, and a Local chat
   expect(chatsAheadOfEngine([{ ...cloud, title: "Renamed", updatedAt: 3 }], engine).map(chat => chat.title)).toEqual(["Renamed"]);
   expect(chatsAheadOfEngine([{ ...cloud, title: "Older", updatedAt: 1 }], engine)).toEqual([]);
 });
+
+it("traces when a numbered cloud change was painted, for pairing two Macs' logs", async () => {
+  vi.spyOn(RuntimeClient.prototype, "request").mockResolvedValue({ type: "WORKSPACE_RESPONSE", result: { chats: [], chatDeletions: [] } } as never);
+  const bridge = new RuntimeClient();
+  (bridge as unknown as { setStatus(next: string): void }).setStatus("connected");
+  const windows: ChatSyncWindow[] = [];
+  const traces: Array<Record<string, unknown>> = [];
+  const onSnapshot = vi.fn();
+  const off = subscribeChatSnapshots({ bridge, onSnapshot, onError: vi.fn(), onLocalReadinessChange: vi.fn(),
+    metrics: new ChatSyncMetrics(window => windows.push(window)), trace: line => traces.push(line) });
+  const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  (bridge as unknown as { handleIncoming(message: unknown): void }).handleIncoming({ type: "DB_CHANGED", kinds: ["chats"], cloudWorkspace: cloud,
+    chatChangeSource: "delta", chatChangeAt: performance.now(), chatChangeFeed: { epoch: "0123456789abcdef", sequence: 42 } });
+  await vi.waitFor(() => expect(traces).toHaveLength(1));
+  expect(traces[0]).toMatchObject({ epoch: "01234567", sequence: 42, receivedAtMs: expect.any(Number), paintedAtMs: expect.any(Number) });
+  expect(traces[0]!.receiptToPaintMs).toBeGreaterThanOrEqual(0);
+  off();
+  expect(windows.at(-1)).toMatchObject({ paints: 1 });
+  bridge.dispose();
+});

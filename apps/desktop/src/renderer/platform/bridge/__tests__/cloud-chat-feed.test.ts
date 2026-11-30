@@ -484,3 +484,12 @@ it("publishes the all-kinds refresh only for the latest of two overlapping recon
   await vi.waitFor(() => { expect(peer.chatCatchUp).toBeUndefined(); expect(peer.chatRepairTimer).toBeUndefined(); });
   expect(published.filter(message => message.kinds.includes("messages"))).toHaveLength(1);
 });
+
+it("passes an applied change's worker number to listeners, for paint traces", async () => {
+  const { worker, client } = await open();
+  const emitted: Array<Record<string, unknown>> = [];
+  client.on("DB_CHANGED", message => emitted.push(message as unknown as Record<string, unknown>));
+  const notice = worker.change("a", "A2");
+  worker.deliver(notice);
+  expect(emitted.at(-1)).toMatchObject({ chatChangeSource: "delta", chatChangeFeed: notice.chatFeed });
+});
