@@ -403,3 +403,34 @@ describe("paced gap repair", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it("does not let a catch-up from before a reconnect discharge that reconnect", async () => {
+  const { worker, titles } = await open();
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+  let release!: () => void;
+  request.mockImplementationOnce(async (message: Record<string, unknown>) => {
+    const reply = await numbered(message);
+    await new Promise<void>(resolve => { release = resolve; });
+    return reply;
+  });
+  worker.change("b", "B1");
+  worker.deliver(worker.change("c", "C1")); // a gap: its catch-up reply is computed now, delivered later
+  await vi.waitFor(() => expect(worker.ops).toEqual(["chats.changes"]));
+  worker.change("a", "A2"); // made while this Mac's link was down
+  request.mockImplementationOnce(async () => { throw new Error("Request timed out"); }); // the reconnect's own read fails
+  worker.reconnect();
+  release();
+  await vi.waitFor(async () => expect((await titles()).a).toBe("A2"), { timeout: 3000 });
+});
+
+it("tells open transcripts to re-read once a reconnect's catch-up finally succeeds", async () => {
+  const { worker, client } = await open();
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  const published: Array<{ kinds: string[] }> = [];
+  client.on("DB_CHANGED", message => published.push(message as unknown as { kinds: string[] }));
+  request.mockImplementationOnce(async () => { throw new Error("Request timed out"); });
+  // Only a transcript changed while away: the chat list itself is unchanged.
+  worker.reconnect();
+  await vi.waitFor(() => expect(published.some(message => message.kinds.includes("messages"))).toBe(true), { timeout: 3000 });
+});

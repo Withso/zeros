@@ -338,3 +338,66 @@ describe("worker copy versus mirror", () => {
     expect(await f.shown()).toEqual(["New worker"]);
   });
 });
+
+describe("worker copy versus mirror, under concurrency", () => {
+  it("does not let a discarded mirror read make an older cached list the newest", async () => {
+    vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+    let mirror = [{ id: "chat", folder: scope.root, title: "Older mirror", updatedAt: 1 }];
+    let hold: Promise<void> | undefined = undefined;
+    const readHistory = vi.fn(async () => { const reply = { chats: structuredClone(mirror), chatDeletions: [] }; await hold; return reply; });
+    const fixtureWorker = peerWithHeldReads();
+    const client = new WorkspaceRuntimeClient({ open: async () => fixtureWorker.peer, workspaces: () => [], readHistory, historyRoot: () => scope.root });
+    clients.push(client);
+    await client.warmHistoryWorkspace(scope);
+    await client.warmWorkspace(scope); // the worker confirms "Opened", newer than the mirror
+    (client as unknown as { retirePeer(entry: unknown): void }).retirePeer((client as unknown as { peers: Map<string, unknown> }).peers.get(folder));
+    expect(titles(await client.chatSnapshot("retained"))).toEqual(["Opened"]);
+    // A mirror refresh is superseded by an invalidation of the same workspace before its reply lands.
+    let release!: () => void;
+    hold = new Promise(resolve => { release = resolve; });
+    mirror = [{ id: "chat", folder: scope.root, title: "Newest mirror", updatedAt: 3 }];
+    client.refreshHistoryWorkspace(scope);
+    const refreshing = client.warmHistoryWorkspace(scope).catch(() => {});
+    await vi.waitFor(() => expect(readHistory).toHaveBeenCalledTimes(2));
+    client.refreshHistoryWorkspace(scope);
+    release();
+    await refreshing;
+    await settle();
+    expect(titles(await client.chatSnapshot("retained"))).not.toEqual(["Older mirror"]);
+  });
+
+  it("keeps a mirror's deletions while an early push lands on a new worker that has not read yet", async () => {
+    vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+    const handlers = new Map<string, (message: unknown) => void>();
+    let worker = [{ id: "chat", folder: scope.root, title: "First", updatedAt: 1 }, { id: "retired", folder: scope.root, title: "Retired", updatedAt: 1 }];
+    let hold: Promise<void> | undefined = undefined;
+    const request = vi.fn(async (message: Record<string, unknown>) => {
+      if (message.op !== "chats.list") return { type: "WORKSPACE_RESPONSE", op: message.op, result: {} };
+      const reply = { type: "WORKSPACE_RESPONSE", op: "chats.list", result: { chats: structuredClone(worker), chatDeletions: [], chatFeed: { epoch: "run", sequence: 1 } } };
+      await hold;
+      return reply;
+    });
+    const peer = () => ({ client: { request, status: "connected", onStatusChange: () => () => {},
+      on: (type: string, handler: (message: unknown) => void) => { handlers.set(type, handler); return () => handlers.delete(type); } }, scope, release: () => {} } as unknown as CloudPeer);
+    let identity = "first";
+    const readHistory = vi.fn(async () => ({ chats: [{ id: "chat", folder: scope.root, title: "Second", updatedAt: 2 }], chatDeletions: ["retired"] }));
+    const client = new WorkspaceRuntimeClient({ open: async () => peer(), workspaces: () => [], readHistory, historyRoot: () => scope.root, identity: () => identity });
+    clients.push(client);
+    client.on("DB_CHANGED", () => {});
+    await client.warmWorkspace(scope);
+    identity = "second";
+    client.pruneCloudConnections();
+    await client.warmHistoryWorkspace(scope);
+    expect(titles(await client.chatSnapshot("retained"))).toEqual(["Second"]);
+    let release!: () => void;
+    hold = new Promise(resolve => { release = resolve; });
+    worker = [{ id: "chat", folder: scope.root, title: "Third", updatedAt: 3 }];
+    const opening = client.warmWorkspace(scope);
+    await vi.waitFor(() => expect(handlers.has("DB_CHANGED")).toBe(true));
+    handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats"], chats: [{ id: "new", folder: scope.root, title: "New row", updatedAt: 4 }], chatFeed: { epoch: "run", sequence: 2 } });
+    expect(titles(await client.chatSnapshot("retained"))).not.toContain("Retired");
+    release();
+    await opening;
+    expect(titles(await client.chatSnapshot("retained")).sort()).toEqual(["New row", "Third"]);
+  });
+});

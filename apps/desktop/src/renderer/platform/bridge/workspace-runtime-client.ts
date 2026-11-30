@@ -153,8 +153,10 @@ interface PeerEntry extends CloudPeer {
   acceptedAt?: number;
   /** This admission completed its own read: from then on its copy, not an earlier one, is the live source. */
   ownRead?: boolean;
-  /** A reconnect's catch-up has not yet succeeded: the copy may lack changes made while it was away. */
-  chatResyncPending?: boolean;
+  /** Reconnects seen, and the latest one a catch-up round started after has completed for: until it has, the copy
+   * (and open transcripts) may lack changes made while away. */
+  chatReconnects?: number;
+  chatResyncedThrough?: number;
   chatCatchUp?: Promise<void>;
   /** A paced successor for a catch-up that ended with the gap still open. */
   chatRepairTimer?: ReturnType<typeof setTimeout>;
@@ -659,6 +661,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const kept = this.historyRetries.get(cacheKey)?.timer ? this.history.peekSnapshot(cacheKey).data : undefined;
     if (kept) return kept;
     let snapshot: WireRecord;
+    // A mirror list this call fetched; it orders against worker copies only if the cache actually kept it.
+    let fetched: WireRecord | undefined;
     try { snapshot = await this.history.load(cacheKey, async () => {
       assertAccess();
       let result: WireRecord;
@@ -679,12 +683,6 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         result = record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
       }
       assertAccess();
-      if (op === "chats.list" && !peer) {
-        const listKey = this.historyKey(target, op, params);
-        this.mirrorAcceptedAt.delete(listKey);
-        this.mirrorAcceptedAt.set(listKey, ++this.chatAcceptSequence);
-        while (this.mirrorAcceptedAt.size > 128) this.mirrorAcceptedAt.delete(this.mirrorAcceptedAt.keys().next().value!);
-      }
       if (op === "chats.list" && "chatFeed" in result) {
         // A change number differs on every read; it must not make an unchanged list look new.
         const { chatFeed: _feed, ...listed } = result;
@@ -693,7 +691,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       this.historySources.set(result, peer ? "worker" : "control-plane");
       if (op === "chats.list") {
         const previous = this.history.peekSnapshot(this.historyKey(target, op, params)).data;
-        if (previous && JSON.stringify(previous) === JSON.stringify(result)) return previous;
+        const kept = previous && JSON.stringify(previous) === JSON.stringify(result) ? previous : result;
+        if (!peer) fetched = kept;
+        return kept;
       }
       return result;
     }, { maxAgeMs: Math.max(reuseMs, (this.historyIntents.get(cacheKey) ?? -1) >= performance.now() ? 15_000 : 1000) }); }
@@ -703,6 +703,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       if (!confirmed || this.closed) throw error;
       this.retryHistoryQuietly(cacheKey, () => this.readHistory(target, op, params));
       snapshot = confirmed;
+    }
+    if (fetched && this.history.peekSnapshot(cacheKey).data === fetched) {
+      this.mirrorAcceptedAt.delete(cacheKey);
+      this.mirrorAcceptedAt.set(cacheKey, ++this.chatAcceptSequence);
+      while (this.mirrorAcceptedAt.size > 128) this.mirrorAcceptedAt.delete(this.mirrorAcceptedAt.keys().next().value!);
     }
     if (!this.historyRetries.get(cacheKey)?.timer) this.historyRetries.delete(cacheKey);
     assertAccess();
@@ -918,7 +923,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       const appliedAt = performance.now();
       entry.snapshot = overlayChatDeltas(entry.snapshot, [mapped]);
       entry.snapshotReadAt = appliedAt;
-      this.acceptChats(entry);
+      // Before this admission's own first read, an early push is kept for that read, not a reason to prefer the
+      // copy it inherited over a newer mirror.
+      if (entry.ownRead) this.acceptChats(entry);
       (entry.chatFeedAhead ??= []).push(mapped);
       this.advanceChatFeed(entry);
       // Past the bound a reply can no longer re-apply every newer change: read the whole list, and only trust
@@ -938,7 +945,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const appliedAt = performance.now();
     entry.snapshot = overlayChatDeltas(entry.snapshot, [mapped]);
     entry.snapshotReadAt = appliedAt;
-    this.acceptChats(entry);
+    if (entry.ownRead) this.acceptChats(entry);
     return appliedAt;
   }
 
@@ -959,7 +966,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   /** Numbered changes are waiting past a gap, a dropped one is not yet covered by a trusted reply, or a
    * reconnect's catch-up has not yet succeeded. */
   private chatRepairNeeded(entry: PeerEntry): boolean {
-    return !!entry.chatFeedAhead?.length || !!entry.chatFeedDropped || !!entry.chatResyncPending;
+    return !!entry.chatFeedAhead?.length || !!entry.chatFeedDropped || (entry.chatReconnects ?? 0) > (entry.chatResyncedThrough ?? 0);
   }
 
   /** However the gap closed (a reply or the missing notice itself), a whole copy needs no waiting repair. */
@@ -994,13 +1001,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
 
   /** Fetches only the chat changes after this copy's last number; the whole list when the worker cannot say
    * (another run, an older runtime, or a number it no longer remembers). Shared while one is running. */
-  private catchUpChats(entry: PeerEntry, reconnect = false): Promise<void> {
+  private catchUpChats(entry: PeerEntry): Promise<void> {
     if (entry.chatCatchUp) return entry.chatCatchUp;
     const key = cloudWorkspaceKey(entry.scope);
     const flight = (async () => {
       // Changes can keep arriving past a new gap while one catch-up runs; each round must move the number
       // forward, and a stalled or long one ends in whole-list reads, complete as of a reply it can trust.
       for (let round = 0; round < CHAT_REPAIR_ROUNDS; round++) {
+        const reconnects = entry.chatReconnects ?? 0;
         const before = entry.snapshot, feed = round < 8 ? entry.chatFeed : undefined;
         let full = !feed;
         if (!feed) await this.readChats(entry);
@@ -1026,13 +1034,17 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
             entry.chatFeedAhead = newer;
             entry.chatFeedDropped = undefined;
             entry.snapshotReadAt = readAt;
-            this.acceptChats(entry);
+            if (entry.ownRead) this.acceptChats(entry);
             this.advanceChatFeed(entry);
           }
         }
-        // A round that completed reached the worker: whatever a reconnect missed is now in this copy.
-        entry.chatResyncPending = false;
-        if (!reconnect && entry.snapshot !== before) this.changed(key);
+        // A completed round that started after the latest reconnect has what that reconnect missed. Transcripts may
+        // have changed while away too, even with the list unchanged: drop their cached reads and tell them once.
+        if (reconnects > (entry.chatResyncedThrough ?? 0)) {
+          entry.chatResyncedThrough = reconnects;
+          this.invalidateHistory(entry.scope);
+          this.changed(key);
+        } else if (entry.snapshot !== before) this.changed(key);
         // Done once nothing numbered waits past a gap; a whole-list read can still leave one when changes
         // arrived after its snapshot but before its reply, so that continues incrementally.
         if (!this.chatRepairNeeded(entry)) return;
@@ -1176,13 +1188,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           // Numbered changes resume from the last one this copy holds; otherwise read the whole list.
           // A catch-up from before the drop may still be failing, so wait it out rather than share it. Until one
           // succeeds the copy may lack changes made while away, so a failure gets paced successors.
-          entry.chatResyncPending = true;
+          entry.chatReconnects = (entry.chatReconnects ?? 0) + 1;
           clearTimeout(entry.chatRepairTimer);
           entry.chatRepairTimer = undefined;
           entry.chatRepairAttempts = 0;
-          void (entry.chatCatchUp ?? Promise.resolve()).catch(() => {}).then(() => this.catchUpChats(entry, true))
-            .then(() => this.changed(key))
-            .catch(() => {});
+          void (entry.chatCatchUp ?? Promise.resolve()).catch(() => {}).then(() => this.catchUpChats(entry)).catch(() => {});
         });
         // Read before first-attach writes so a stale boot cache cannot recreate a deletion or overwrite a newer title.
         try {
