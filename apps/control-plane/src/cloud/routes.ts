@@ -280,7 +280,11 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     }
   });
 
-  app.post("/v1/cloud-v2/workspaces/:id/rename", json, async c => {
+  app.post("/v1/cloud-v2/workspaces/:id/rename", (c, next) => {
+    // A team request has already passed the body limit before falling through.
+    if (deps.teamSharing && c.req.header(TEAM_SHARING_HEADER) === "1") return next();
+    return json(c, next);
+  }, async c => {
     c.header("Cache-Control", "no-store");
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");

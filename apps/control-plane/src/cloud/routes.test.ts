@@ -5,6 +5,7 @@ import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import type { CloudV2Workspace } from "./store.js";
 import { setCloudV2RetentionDocuments } from "./store.js";
 import { ApiRenameSchema } from "./api/contract.js";
+import { TEAM_SHARING_HEADER, TeamSharingAbsent } from "./team-sharing/contract.js";
 
 const org = "11111111-1111-4111-8111-111111111111";
 const member = "22222222-2222-4222-8222-222222222222";
@@ -63,17 +64,22 @@ describe("cloud workspace rename", () => {
     expect(ApiRenameSchema.safeParse({ name }).success).toBe(false);
   });
 
-  it("renames a Personal cloud workspace through the creator-scoped store", async () => {
+  it.each([false, true])("renames a Personal cloud workspace through the creator-scoped store (team opt-in: %s)", async team => {
     const rename = vi.fn(async (_workspaceId: string, _userId: string, title: string) => ({ id, organizationId: org, title }));
-    const { app } = fixture(undefined, { store: { rename } } as unknown as Partial<CloudV2RouteDeps>);
+    const manage = vi.fn(async () => { throw new TeamSharingAbsent(); });
+    const { app } = fixture(undefined, { store: { rename }, teamSharing: { manage } } as unknown as Partial<CloudV2RouteDeps>);
     const post = (name: string) => app.request(`/v1/cloud-v2/workspaces/${id}/rename`, {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }),
+      method: "POST", headers: { "content-type": "application/json", ...(team ? { [TEAM_SHARING_HEADER]: "1" } : {}) },
+      body: JSON.stringify({ name }),
     });
+    expect((await post("a".repeat(17 * 1024))).status).toBe(413);
     expect((await post("a\nb")).status).toBe(400);
     expect(rename).not.toHaveBeenCalled();
+    expect(manage).not.toHaveBeenCalled();
     const saved = await post("  Cafe\u0301  ");
-    expect(saved.status).toBe(200);
+    expect(saved.status, await saved.clone().text()).toBe(200);
     expect(await saved.json()).toMatchObject({ workspace: { id, title: "Café" } });
+    if (team) expect(manage).toHaveBeenCalledExactlyOnceWith(id, { id: member }, "rename", "Café");
     expect(rename).toHaveBeenCalledExactlyOnceWith(id, member, "Café");
     rename.mockRejectedValueOnce(new HttpError(404, "not_found", "Cloud workspace not found"));
     expect((await post("Another title")).status).toBe(404);

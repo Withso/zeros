@@ -13,7 +13,8 @@ const includeArchived = z.union([z.boolean(), z.enum(["true", "false"])]).defaul
 export const ApiWorkspaceListSchema = ApiPageSchema.extend({
   state: z.enum(["creating", "starting", "running", "stopping", "stopped", "failed", "deleting", "deleted"]).optional(),
   repository: CloudWorkspaceRepositoryCreateSchema.shape.repository.optional(),
-  name: z.string().max(200).optional(), includeArchived,
+  name: z.string().normalize().refine(value => Array.from(value).length <= WORKSPACE_NAME_LIMIT)
+    .meta({ maxLength: WORKSPACE_NAME_LIMIT }).optional(), includeArchived,
 }).strict();
 export const ApiSessionListSchema = ApiPageSchema.extend({ includeArchived }).strict();
 export const ApiMessageListSchema = ApiPageSchema.extend({ after: CloudV2PromptIdSchema.optional() }).strict();

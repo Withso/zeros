@@ -872,7 +872,7 @@ export class CloudV2Store {
       `SELECT ${COLUMNS} FROM cloud_v2_workspaces w WHERE w.org_id=$1 AND w.creator_user_id=$2
         AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text} AND ($3::boolean OR w.archived_at IS NULL)
         AND ($4::text IS NULL OR w.state=$4) AND ($5::text IS NULL OR lower(w.repository)=lower($5))
-        AND ($6::text IS NULL OR strpos(lower(w.name || ' ' || coalesce(w.title,'')),lower($6))>0)
+        AND ($6::text IS NULL OR strpos(lower(normalize(w.name || ' ' || coalesce(w.title,''))),lower($6))>0)
         ORDER BY w.created_at DESC,w.id LIMIT $7 OFFSET $8`,
       [organizationId, userId, page.includeArchived, page.state ?? null, page.repository ?? null, page.name ?? null, page.limit + 1, page.offset]));
     return rows.map(workspace);
