@@ -518,6 +518,8 @@ export function hydrateCloudRepository(workspace: CloudV2Workspace, canonicalRep
     `  clone_tmp=$(mktemp -d ${q(`${directory.slice(0, directory.lastIndexOf("/"))}/.zeros-clone.XXXXXXXX`)})`,
     `  trap 'rm -rf -- "$clone_tmp"' EXIT`,
     `  git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER clone -- ${q(url)} "$clone_tmp"`,
+    // A clean restore can recreate the branch before boot, so the clone itself requests setup.
+    '  touch -- "$clone_tmp/.git/zeros-setup-required"',
     // Same filesystem, atomic publication. A retry or another creator must
     // never replace an existing checkout, including a partially edited one.
     `  mv -T -n -- "$clone_tmp" ${q(directory)}`,

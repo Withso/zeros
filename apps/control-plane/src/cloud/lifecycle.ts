@@ -1663,15 +1663,15 @@ export class CloudV2Lifecycle {
     const start = this.deps.now?.() ?? Date.now();
     const source = this.deps.restoreSource ? await this.deps.restoreSource(workspace).catch(() => null) : null;
     let sandboxId: string | null = null;
+    let inheritedSetup = false;
     if (source) {
       try { ({ sandboxId } = await compute.fork(source, { key, ttlSeconds: CLOUD_V2_LEASE_SECONDS })); }
       catch (error) {
         if (!neverCreated(error)) throw error;
         this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
       }
-      if (sandboxId) await this.forkCheckoutsOrClone(workspace, sandboxId, source);
+      if (sandboxId) inheritedSetup = await this.forkCheckoutsOrClone(workspace, sandboxId, source);
     }
-    const forked = sandboxId !== null;
     if (!sandboxId) {
       // The organization's live Cloud Computer, as a backup restore uses (store.pinRestoreImage): never the
       // workspace's earlier build, whose snapshot is gone once a newer one is live.
@@ -1691,25 +1691,27 @@ export class CloudV2Lifecycle {
     if (lost && !this.unbacked(workspace)) await compute.delete(lost).catch(() => {});
     else if (lost) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
       `[cloud-v2] rebuilt a workspace whose machine is gone without a backup; the machine was kept workspace=${workspace.id.slice(0, 8)}`);
-    if (!await store.replaceLostSandbox(workspace.id, lost, sandboxId, new Date(this.deps.now?.() ?? Date.now()), forked)) return null;
+    if (!await store.replaceLostSandbox(workspace.id, lost, sandboxId, new Date(this.deps.now?.() ?? Date.now()), inheritedSetup)) return null;
     emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase: "checkpoint_restore",
       durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), checkpoint: "none" });
     return sandboxId;
   }
 
   /** A fork of a ready copy, read at once (a fork serves its archive's files from its first second): every checkout of the
-   * workspace there, or a direct clone of the missing ones (a copy's archive may lack what its build wrote). */
-  private async forkCheckoutsOrClone(workspace: CloudV2LifecycleWorkspace, sandboxId: string, source: string): Promise<void> {
+   * workspace there, or a direct clone of the missing ones (a copy's archive may lack what its build wrote).
+   * Returns whether the worker can use the build's setup for every checkout. */
+  private async forkCheckoutsOrClone(workspace: CloudV2LifecycleWorkspace, sandboxId: string, source: string): Promise<boolean> {
     // The copy's own record when there is one: every checkout at its recorded commit, and a copy that lacks one distrusted.
     const verified = await this.deps.readyCopies?.verifyMachine?.(source, sandboxId).catch(() => false);
-    if (verified === true) return;
-    if (verified === false) { await this.cloneDirectly(workspace, sandboxId); return; }
+    if (verified === true) return true;
+    if (verified === false) { await this.cloneDirectly(workspace, sandboxId); return false; }
     // No copy's record to read back by: every checkout must at least be there.
     const paths = [workspaceCheckoutPath(workspace), ...(await this.deps.repositories?.(workspace) ?? []).map(entry => `${CLOUD_V2_HOME}/${entry.checkoutFolder}`)];
     const read = await this.deps.compute.exec(sandboxId, `bash -c ${shellQuote(readyCopyCheckoutsCommand(paths).join("\n"))}`, 120).catch(() => null);
-    if (read && read.exitCode === 0 && !read.timedOut && checkoutsMatch(read.stdout, paths.map(() => ({ commit: null })))) return;
+    if (read && read.exitCode === 0 && !read.timedOut && checkoutsMatch(read.stdout, paths.map(() => ({ commit: null })))) return true;
     this.deps.logger?.warn(`[cloud-v2] ready copy fork lacks a checkout; cloning directly workspace=${workspace.id.slice(0, 8)}`);
     await this.cloneDirectly(workspace, sandboxId);
+    return false;
   }
 
   private async cloneDirectly(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> {
