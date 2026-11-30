@@ -8,7 +8,7 @@ import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useActiveOrganization, useTeams } from "../team/team-store";
 import { usableCloudOrganization } from "../team/personal-cloud";
-import { assertComputerOwner, computerKey, computers, MAX_REPOSITORIES, message, publishRecipe, useRecipeDraft } from "./cloud-computer-store";
+import { assertComputerOwner, computerKey, computers, MAX_REPOSITORIES, message, publishRecipe, useRecipeDraft, type CachedComputer } from "./cloud-computer-store";
 import { SettingsGroup, SettingsRow, SettingsSection } from "./settings-ui";
 import { BuildHistoryItem } from "./build-history";
 import { readyCopyFailureLine } from "./ready-copy-copy";
@@ -47,7 +47,7 @@ function CloudComputerScope({ userId, organizationId, organizationName, canManag
   onNewProject?(): void;
 }) {
   const key = computerKey(userId, organizationId);
-  const computer = useRecoveringRead(computers, canManage ? key : null, () => getCloudV2Computer(organizationId),
+  const computer = useRecoveringRead<CachedComputer>(computers, canManage ? key : null, () => getCloudV2Computer(organizationId),
     { enabled: active, maxAgeMs: 30_000 });
   const data = computer.data;
   const builds = data?.builds ?? [];
@@ -117,7 +117,7 @@ function CloudComputerScope({ userId, organizationId, organizationName, canManag
 
   if (!canManage)
     return <MemberComputer userId={userId} organizationId={organizationId} active={active} />;
-  const locked = busy || running;
+  const locked = busy || running || data?.recipeNeedsRefresh === true;
   const saveScript = (script: string) => run(async () => {
     await draft.settle();
     assertComputerOwner(key, organizationId);

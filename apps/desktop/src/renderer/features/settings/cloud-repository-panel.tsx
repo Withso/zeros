@@ -8,7 +8,7 @@ import { getCloudV2Computer } from "../../platform/cloud-v2";
 import { useActiveOrganization, useTeams } from "../team/team-store";
 import { usableCloudOrganization } from "../team/personal-cloud";
 import { editableRepositories } from "./cloud-computer-model";
-import { computers, computerKey, patchRepository, TYPING_SAVE_MS, useRecipeDraft } from "./cloud-computer-store";
+import { computers, computerKey, patchRepository, TYPING_SAVE_MS, useRecipeDraft, type CachedComputer } from "./cloud-computer-store";
 import { SettingsGroup, SettingsSection } from "./settings-ui";
 import { BuildSecretsSection } from "./build-secrets-section";
 import { useCloudProjectFor } from "./cloud-github-levels";
@@ -51,7 +51,7 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   onTabChange(tab: CloudRepositoryTab): void; onOpenComputer(): void; active: boolean; part?: "git" | "setup";
 }) {
   const key = computerKey(userId, organizationId);
-  const computer = useRecoveringRead(computers, canManage ? key : null, () => getCloudV2Computer(organizationId),
+  const computer = useRecoveringRead<CachedComputer>(computers, canManage ? key : null, () => getCloudV2Computer(organizationId),
     { enabled: active, maxAgeMs: 30_000 });
   const data = computer.data;
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +61,7 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   const activeBuild = builds.find(build => build.id === data?.activeBuildId);
   const configured = draft.local ?? data?.recipe?.repositories ?? editableRepositories(activeBuild);
   const row = configured.find(candidate => candidate.repository === repository);
-  const locked = builds[0]?.state === "queued" || builds[0]?.state === "building";
+  const locked = data?.recipeNeedsRefresh || builds[0]?.state === "queued" || builds[0]?.state === "building";
   const liveBranch = activeBuild?.recipe.repositories.find(candidate => candidate.repository.toLowerCase() === repository.toLowerCase())?.branch;
   // Projects: build secrets belong to the repository's one-repository project.
   const project = useCloudProjectFor(userId, organizationId, data?.readyCopies ? repository : null, active);

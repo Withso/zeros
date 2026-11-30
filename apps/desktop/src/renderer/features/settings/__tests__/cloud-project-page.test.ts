@@ -71,7 +71,7 @@ describe("a cloud project's page", () => {
 
   it("puts project deletion after This Mac for editors", () => {
     const page = render(project());
-    expect(page).toMatch(/This Mac.*Delete project.*Delete Zeros.*Its build is removed\. Workspaces already created from it keep working\./);
+    expect(page).toMatch(/This Mac.*Delete project.*Delete Zeros.*Removes it for everyone in Withso, with its build and build secrets\. Workspaces already created from it keep working\..*Delete cloud project/);
   });
 
   it("shows each repository's folder on this Mac, or offers a clone", () => {

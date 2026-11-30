@@ -51,6 +51,7 @@ describe("Cloud Computer repository settings", () => {
     const html = render("environment");
     expect(html).toContain('aria-label="fixture/repo workspace setup script"');
     expect(html).toContain('value="scripts/bootstrap.sh"');
+    expect(text(html)).toContain("Build validation command (e.g. pnpm install). Workspaces use the selected script below.");
     expect(text(html)).toContain("Tracked Bash script, relative to the repository");
   });
 

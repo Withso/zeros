@@ -7,7 +7,8 @@ import { CONTROL_PLANE_URL, ControlPlaneError } from "../team/control-plane";
 import { getCloudV2Computer, saveCloudV2ComputerRecipe, type CloudV2Computer, type CloudV2RepositoryDraft } from "../../platform/cloud-v2";
 import { editableRepositories, newerRecipe, RecipeSaveQueue } from "./cloud-computer-model";
 
-export const computers = new KeyedAsyncCache<CloudV2Computer>({ maxEntries: 16 });
+export type CachedComputer = CloudV2Computer & { recipeNeedsRefresh?: true };
+export const computers = new KeyedAsyncCache<CachedComputer>({ maxEntries: 16 });
 export const MAX_REPOSITORIES = 10;
 export const TYPING_SAVE_MS = 600;
 
@@ -25,6 +26,17 @@ export function prefetchCloudComputer(userId: string, organization: ComputerOwne
   if (!managesComputer(organization)) return;
   void computers.load(computerKey(userId, organization.id), () => getCloudV2Computer(organization.id), { maxAgeMs: 30_000 })
     .catch(() => undefined);
+}
+
+/** Keep the last confirmed display while an organization deletion makes its recipe unsafe to edit. */
+export function refreshCloudComputerRecipe(key: string, organizationId: string): void {
+  const current = computers.peekSnapshot(key).data;
+  if (current) computers.setData(key, { ...current, recipeNeedsRefresh: true });
+  else computers.invalidate(key);
+  void computers.load(key, () => {
+    assertComputerOwner(key, organizationId);
+    return getCloudV2Computer(organizationId);
+  }, { force: true }).catch(() => undefined);
 }
 
 type ComputerOwner = { id: string; isPersonal: boolean; role?: string; seat?: string; workspaceCapabilities?: { cloud: boolean } };
@@ -53,7 +65,9 @@ export function patchRepository(rows: readonly CloudV2RepositoryDraft[], reposit
 // Use the newest cached revision, including refreshes not yet reflected in React.
 export function publishRecipe(key: string, latest: { current: { data: CloudV2Computer | undefined; revision: number | undefined } },
   saved: { recipe: NonNullable<CloudV2Computer["recipe"]>; recipeRevision: number }): void {
-  const next = newerRecipe(computers.getSnapshot(key).data ?? latest.current.data, saved);
+  const current = computers.peekSnapshot(key).data;
+  if (current?.recipeNeedsRefresh) return;
+  const next = newerRecipe(current ?? latest.current.data, saved);
   if (!next) return;
   latest.current = { data: next, revision: saved.recipeRevision };
   computers.setData(key, next);

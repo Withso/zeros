@@ -69,7 +69,7 @@ export function CloudProjectPage({ project, organization, userKey, connections, 
   /** This Mac's registered folders, to show each repository's. */
   localProjects: readonly Project[];
   active: boolean; onChanged(next?: CloudProject): void;
-  onDeleted(project: Pick<CloudProject, "id" | "level">): Promise<void>;
+  onDeleted(project: Pick<CloudProject, "id" | "level">): void;
   onOpenFolder(folder: Project): void;
 }) {
   // Clone uses the shared Open GitHub project flow; harness pages may not mount it.
@@ -157,7 +157,8 @@ export function CloudProjectPage({ project, organization, userKey, connections, 
         </SettingsGroup>
       </SettingsPageSection>
 
-      <DeleteCloudProjectSection organizationId={organization.id} project={project} active={active} disabled={busy} onDeleted={onDeleted} />
+      <DeleteCloudProjectSection organization={organization} project={project} active={active} disabled={busy}
+        onDeleted={onDeleted} onDeleteFailed={onChanged} />
 
       <RepositorySheet project={project} entry={editingEntry} userKey={userKey} busy={busy} active={active}
         onClose={() => setEditing(null)}

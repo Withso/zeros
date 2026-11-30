@@ -13,8 +13,8 @@ import {
   warmLocalStorage,
 } from "./local-storage-store";
 import { CloudComputerPanel } from "./cloud-computer-panel";
-import { assertComputerOwner, computerKey, computers, prefetchCloudComputer, useCloudComputerRepositories } from "./cloud-computer-store";
-import { getCloudV2Computer } from "../../platform/cloud-v2";
+import { computerKey, prefetchCloudComputer, refreshCloudComputerRecipe, useCloudComputerRepositories } from "./cloud-computer-store";
+import { notifyCloudWorkspaceRefresh } from "../../state/cloud-workspace-catalog";
 import { CLOUD_REPOSITORY_TABS, CloudRepositoryPanel, type CloudRepositoryTab } from "./cloud-repository-panel";
 import { CloudGithubSection } from "./cloud-github-section";
 import { GithubConnectionGroups, PersonalProjectsSetting, evictCloudProject, patchCloudProject, useGithubLevels } from "./cloud-github-levels";
@@ -212,7 +212,7 @@ import { ProjectPage, settingsProjects, type SettingsProject } from "./project-p
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
 import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
 import { useLatestCallback } from "../../shared/lib/use-latest-callback";
-import { useCloudComputerV2CreateGate } from "./cloud-computer-v2-create-gate";
+import { refreshCloudComputerRepositories, useCloudComputerV2CreateGate } from "./cloud-computer-v2-create-gate";
 import { shellOpenUrl } from "../../platform/app";
 import { APP_BASE_URL, organizationDashboardUrl } from "../team/organization-links";
 import { CloudWorkspacePausedNotice } from "../team/cloud-workspace-pause";
@@ -647,21 +647,16 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
       setActive(userSelection(fallbackSection.id));
     }
   });
-  const recipeOwnerKey = me && cloudOrganization ? computerKey(me.user.id, cloudOrganization.id) : null;
-  const onCloudProjectDeleted = async (project: Pick<CloudProject, "id" | "level">) => {
-    // Organization deletions advance the recipe revision. Refresh it before
-    // closing confirmation so the next setup edit starts from the new recipe.
-    if (project.level === "organization" && recipeOwnerKey && cloudOrganization) {
-      const organizationId = cloudOrganization.id;
-      computers.invalidate(recipeOwnerKey);
-      await computers.load(recipeOwnerKey, () => {
-        assertComputerOwner(recipeOwnerKey, organizationId);
-        return getCloudV2Computer(organizationId);
-      }, { force: true }).catch(() => undefined);
-    }
+  const onCloudProjectDeleted = (project: Pick<CloudProject, "id" | "level">) => {
     leaveDeletedCloudProject(githubLevels.key, project.id);
     evictCloudProject(githubLevels.key, project.id);
     githubLevels.refresh();
+    if (cloudOrganization && me) {
+      const organizationId = cloudOrganization.id;
+      if (project.level === "organization") refreshCloudComputerRecipe(computerKey(me.user.id, organizationId), organizationId);
+      refreshCloudComputerRepositories(me.user.id, organizationId);
+      notifyCloudWorkspaceRefresh(new Set([organizationId]));
+    }
   };
   const availableSectionIds = useMemo(
     () => new Set(availableSections.map((section) => section.id)),
@@ -916,8 +911,8 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                       return found && cloudOrganization ? { organizationId: cloudOrganization.id, projectId: found.id } : null;
                     })()}
                     deleteCloudProject={joinedCloudProject?.canEdit && cloudOrganization && (
-                      <DeleteCloudProjectSection key={joinedCloudProject.id} organizationId={cloudOrganization.id} project={joinedCloudProject}
-                        active={pageActive} onDeleted={onCloudProjectDeleted} />
+                      <DeleteCloudProjectSection key={joinedCloudProject.id} organization={cloudOrganization} project={joinedCloudProject}
+                        active={pageActive} matchedMacFolder={currentProject.local.length > 0} onDeleted={onCloudProjectDeleted} onDeleteFailed={githubLevels.refresh} />
                     )}
                     onAddToCloud={() => setActive(userSelection(!githubLevels.connections ? "cloud-computer"
                       : organizationGithub ? "org-github" : "integrations"))}

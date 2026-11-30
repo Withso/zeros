@@ -15,7 +15,8 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
   const standalone = project(1, "Example app", true, [repository("example/repo"), repository("example/second")]);
   const readOnly = project(2, "Read-only app", false, [repository("example/read-only")]);
   const joined = project(3, "Cloud fixture for this Mac", true, [repository("example/cloud-settings")], "personal");
-  const projects = { projects: [standalone, readOnly, joined], personalAllowed: true, canCreateOrganization: true,
+  const remaining = project(4, "Remaining app", true, [repository("example/cloud-only")]);
+  const projects = { projects: [standalone, readOnly, joined, remaining], personalAllowed: true, canCreateOrganization: true,
     limits: { personal: 20, repositories: 10 } };
   const connections = { organization: [], personal: [], solo: false };
   const readyCopy = { status: { state: "ready", updatedAt: null, nextUpdateAt: null }, history: [], canBuild: true };
@@ -25,7 +26,10 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
   const firstDeletePending = new Promise(resolve => { releaseFirstDelete = resolve; });
   const recipeWrites = [];
   let recipeRevision = 1;
-  let recipe = { repositories: [{ repository: "example/cloud-settings", setup: "pnpm install" }, { repository: "example/cloud-only" }] };
+  let recipe = { repositories: [{ repository: "example/read-only", setup: "pnpm install" }, { repository: "example/cloud-only", setup: "pnpm install" }] };
+  let releaseRecipe;
+  let recipeRefresh;
+  const recipePending = new Promise(resolve => { releaseRecipe = resolve; });
   await page.addInitScript(() => {
     if (!location.pathname.endsWith("/harness-repo-settings.html")) return;
     window.__ZEROS_NATIVE__ = {
@@ -43,8 +47,16 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     const path = request.url().slice(api.length);
     if (path === "/cloud-projects") return route.fulfill({ json: projects });
     if (path === "/github/connections") return route.fulfill({ json: connections });
-    if (path === "/computer") return route.fulfill({ json: { activeBuildId: null, snapshotName: null, builds: [],
-      recipe, recipeRevision, readyCopies: true } });
+    if (path === "/computer/repositories") return route.fulfill({ json: { repositories: projects.projects
+      .filter(row => row.repositories.length === 1).map(row => ({ repository: row.repositories[0].repository, defaultBranch: null })) } });
+    if (path === "/computer") {
+      const reply = { activeBuildId: null, snapshotName: null, builds: [], recipe, recipeRevision, readyCopies: true };
+      if (recipeRevision === 2) {
+        recipeRefresh = recipePending.then(() => route.fulfill({ json: reply }));
+        return recipeRefresh;
+      }
+      return route.fulfill({ json: reply });
+    }
     if (path === "/computer/recipe" && request.method() === "PUT") {
       const input = request.postDataJSON();
       recipeWrites.push(input);
@@ -77,7 +89,7 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
       document.documentElement.dataset.theme = "dark";
       window.repoSettingsSeedProjects({ projects, connections, readyCopy, secrets: [], readable: {} });
     }, { projects, connections, readyCopy });
-    const button = scope => scope.getByRole("button", { name: "Delete project", exact: true });
+    const button = scope => scope.getByRole("button", { name: "Delete cloud project", exact: true });
 
     await page.evaluate(id => window.repoSettingsOpenSelection(`project:cloud:${id}`, "member"), readOnly.id);
     await expect(page.locator("[data-cloud-project]")).toHaveAttribute("data-cloud-project", readOnly.id);
@@ -94,7 +106,7 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
 
     await button(cloudPage).click();
     const confirm = page.getByRole("dialog", { name: `Delete ${standalone.name}?`, exact: true });
-    await expect(confirm).toContainText("Workspaces already created from it keep working.");
+    await expect(confirm).toContainText(/Removes it for everyone in .+, with its build and build secrets\. Workspaces already created from it keep working\./);
     const cancel = confirm.getByRole("button", { name: "Cancel", exact: true });
     await expect(cancel).toBeFocused();
     await cancel.click();
@@ -119,6 +131,9 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
 
     await page.getByRole("tab", { name: "cloud-only", exact: true }).click();
     const script = page.getByLabel("example/cloud-only workspace setup script", { exact: true });
+    await expect(script).toBeDisabled();
+    expect(recipeWrites).toEqual([]);
+    releaseRecipe();
     await script.fill("scripts/after-deletion.sh");
     await expect.poll(() => recipeWrites.length).toBe(1);
     expect(recipeWrites[0].revision).toBe(2);
@@ -128,15 +143,22 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     await page.getByRole("tab", { name: "cloud-settings", exact: true }).click();
     const macPage = page.locator('[data-project-page="github:example/cloud-settings"]');
     await expect(macPage.getByRole("heading", { level: 2 }).last()).toHaveText("Delete project");
+    await expect(macPage.getByText("On the Cloud Computer", { exact: true })).toBeVisible();
     await button(macPage).click();
-    await button(page.getByRole("dialog", { name: `Delete ${joined.name}?`, exact: true })).click();
+    const macConfirm = page.getByRole("dialog", { name: `Delete ${joined.name}?`, exact: true });
+    await expect(macConfirm).toContainText("Removes your project with its build and build secrets. Workspaces already created from it keep working. Your Mac folder isn't affected.");
+    await button(macConfirm).click();
     await expect(button(macPage)).toHaveCount(0);
+    await expect(macPage.getByText("On the Cloud Computer", { exact: true })).toHaveCount(0);
+    await expect(macPage.getByRole("button", { name: "Add to cloud", exact: true })).toBeVisible();
     await expect(macPage.getByText("/fixture/cloud-settings", { exact: true }).first()).toBeVisible();
     expect(requests).toEqual([standalone.id, standalone.id, joined.id]);
     check("Cloud project Settings explains setup, gates deletion by canEdit, confirms and retries deletion, and preserves a matched Mac folder", true);
   } finally {
     releaseFirstDelete();
+    releaseRecipe();
     await rejectedDelete;
+    await recipeRefresh;
     await page.unroute(endpoint, handle);
   }
 }

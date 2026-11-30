@@ -24,9 +24,9 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
   Promise<{ root?: string; repositories?: WorkerRepositoryConfig[]; firstSetup?: { setup?: string; setupScript?: string }; submodules?: WorkerSubmodule[] }> {
   if (!workspace.checkoutFolder) return {};
   // The submodules ride in this same statement: a workspace's hello costs no more for them (and a workspace with
-  // none costs nothing at all). The checkout plan survives project deletion, but the setup join does not.
+  // none costs nothing at all). Removed projects leave their setup on the workspace checkout rows.
   const { rows } = await tx.query<Row>(`SELECT r.position, r.repository, coalesce(r.repository_id, s.repository_id)::text AS repository_id, r.folder,
-      r.branch, r.base_branch, r.base_commit, p.setup, p.setup_script,
+      r.branch, r.base_branch, r.base_commit, coalesce(p.setup, r.setup) AS setup, coalesce(p.setup_script, r.setup_script) AS setup_script,
       (SELECT jsonb_agg(jsonb_build_object('path', m.path, 'repository', m.repository, 'commit', m.commit, 'gitDir', m.git_dir, 'public', m.public)
           ORDER BY char_length(m.git_dir), m.path)
         FROM cloud_v2_workspace_submodules m WHERE m.workspace_id=r.workspace_id AND m.position=r.position AND m.status='fetch') AS submodules

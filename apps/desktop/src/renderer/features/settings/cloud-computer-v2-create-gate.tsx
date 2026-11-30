@@ -45,6 +45,11 @@ export function prefetchCloudComputerRepositories(userId: string, organizationId
     .then(() => persistRepositories(key), () => undefined);
 }
 
+export function refreshCloudComputerRepositories(userId: string, organizationId: string): void {
+  cloudComputerRepositoriesCache.invalidate(cloudComputerRepositoriesKey(userId, organizationId));
+  void prefetchCloudComputerRepositories(userId, organizationId);
+}
+
 const visible = () => typeof document === "undefined" || document.visibilityState === "visible";
 function subscribeVisibility(listener: () => void) {
   document.addEventListener("visibilitychange", listener);
