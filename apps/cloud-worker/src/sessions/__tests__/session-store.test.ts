@@ -317,3 +317,51 @@ it("bounds remembered transcript changes across chats, keeps streaming to one en
   await store.delete("chat");
   expect(since("chat", 0)).toMatchObject({ reset: true });
 });
+
+describe("transcript change log memory", () => {
+  const message = (id: string, text = id) => ({ msgId: id, kind: "text", createdAt: 1, payload: JSON.stringify({ id, kind: "text", role: "user", text, createdAt: 1 }) });
+  type Internals = { messageLogs: Map<string, unknown>; messageChangeOrder: Array<{ change: { ids: string[] } }> };
+  const reachableIds = (store: SessionStore) => (store as unknown as Internals).messageChangeOrder.reduce((total, item) => total + item.change.ids.length, 0);
+
+  it("holds no IDs or logs for deleted chats, including one cut to empty first", async () => {
+    const { store } = await setup();
+    for (let index = 0; index < 12; index++) {
+      const id = `bulk-${index}`;
+      await store.upsert({ id, folder: workspace, agentId: "codex", title: id, createdAt: 1 });
+      await store.importMessages(id, Array.from({ length: 1000 }, (_, row) => message(`${id}-${row}`)));
+      await store.delete(id);
+    }
+    for (let index = 0; index < 16; index++) {
+      const id = `cut-${index}`;
+      await store.upsert({ id, folder: workspace, agentId: "codex", title: id, createdAt: 1 });
+      await store.importMessages(id, [message(`${id}-only`)]);
+      await store.truncateMessages(id, `${id}-only`);
+      await store.delete(id);
+    }
+    expect(reachableIds(store)).toBe(0);
+    expect([...(store as unknown as Internals).messageLogs.keys()].filter(id => id.startsWith("bulk-") || id.startsWith("cut-"))).toEqual([]);
+  });
+
+  it("evicts the oldest change, not a stream that was just edited again", async () => {
+    const { store } = await setup();
+    const stream = (text: string) => store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "live", content: { type: "text", text } } });
+    await stream("one");
+    await store.upsert({ id: "other", folder: workspace, agentId: "codex", title: "Other", createdAt: 1 });
+    for (let batch = 0; batch < 8; batch++) await store.importMessages("other", Array.from({ length: 1000 }, (_, row) => message(`o${batch}-${row}`)));
+    await store.importMessages("other", Array.from({ length: 191 }, (_, row) => message(`tail-${row}`)));
+    const behind = store.messageFeed("chat");
+    await stream(" two"); // the same row again: now the newest change
+    await store.upsert({ id: "third", folder: workspace, agentId: "codex", title: "Third", createdAt: 1 });
+    await store.importMessages("third", [message("pushes-past-the-bound")]);
+    expect(store.messageChangesSince("chat", behind.epoch, behind.sequence)).toMatchObject({ ids: expect.any(Array) });
+  });
+
+  it("answers reset rather than send a delta past the byte budget", async () => {
+    const { store } = await setup();
+    const stream = (text: string) => store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "big", content: { type: "text", text } } });
+    await stream("x");
+    const before = store.messageFeed("chat");
+    await stream("y".repeat(5 * 1024 * 1024));
+    expect(store.messageChangesSince("chat", before.epoch, before.sequence)).toMatchObject({ reset: true });
+  });
+});

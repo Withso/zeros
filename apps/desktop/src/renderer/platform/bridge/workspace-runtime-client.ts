@@ -705,9 +705,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (response.type !== "WORKSPACE_RESPONSE") return undefined;
     const changes = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
     const next = chatFeed(changes.messageFeed);
-    if (changes.reset === true || !next || next.epoch !== feed.epoch || next.sequence < feed.sequence ||
-        !Array.isArray(changes.ids) || !Array.isArray(changes.messages)) return undefined;
-    const rows = new Map<unknown, unknown>([...previous.messages, ...(previous.turnOpening ? [previous.turnOpening] : [])].map(row => [record(row).msgId, row]));
+    if (changes.reset === true || !next || next.epoch !== feed.epoch || next.sequence < feed.sequence) return undefined;
+    // History state follows the current reply's negotiation, including its absence.
+    const { turnOpening: heldOpening, historyState: _heldHistory, ...rest } = previous;
+    const history = changes.historyState ? { historyState: changes.historyState } : {};
+    if (changes.unchanged === true) return { ...rest, ...(heldOpening ? { turnOpening: heldOpening } : {}), messageFeed: next, ...history };
+    if (!Array.isArray(changes.ids) || !Array.isArray(changes.messages)) return undefined;
+    const rows = new Map<unknown, unknown>([...previous.messages, ...(heldOpening ? [heldOpening] : [])].map(row => [record(row).msgId, row]));
     for (const row of changes.messages) rows.set(record(row).msgId, row);
     const messages: unknown[] = [];
     for (const id of changes.ids) {
@@ -715,9 +719,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       if (row === undefined) return undefined;
       messages.push(row);
     }
-    const { turnOpening: _held, ...rest } = previous;
-    return { ...rest, messages, messageFeed: next, ...(changes.turnOpening ? { turnOpening: changes.turnOpening } : {}),
-      ...("historyState" in previous && changes.historyState ? { historyState: changes.historyState } : {}) };
+    let turnOpening: unknown;
+    if (typeof changes.turnOpeningId === "string") {
+      turnOpening = changes.turnOpening ?? rows.get(changes.turnOpeningId);
+      if (turnOpening === undefined) return undefined;
+    }
+    return { ...rest, messages, messageFeed: next, ...(turnOpening !== undefined ? { turnOpening } : {}), ...history };
   }
 
   private retryHistoryQuietly(cacheKey: string, read: () => Promise<unknown>): void {

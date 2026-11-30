@@ -25,7 +25,8 @@ async function realWorker() {
   const workerScope = new WorkspaceScope({ organizationId, id: workspaceId, checkoutPath: directory, repository: "owner/repo", branch: "main" } as never);
   const store = await SessionStore.open(join(directory, "state"), workerScope.key);
   cleanups.push(() => store.flush());
-  const service = new ChatService(store, workerScope, async () => {});
+  let historyReplacement = false;
+  const service = new ChatService(store, workerScope, async () => {}, undefined, { historyReplacement: () => historyReplacement });
   await store.upsert({ id: "c", folder: directory, createdAt: 1, agentId: "codex", title: "C" });
   const ops: string[] = [];
   const handlers = new Map<string, (message: unknown) => void>();
@@ -44,9 +45,10 @@ async function realWorker() {
   cleanups.push(() => client.dispose());
   client.on("DB_CHANGED", () => {});
   await client.warmWorkspace(scope);
-  const strip = (window: Record<string, unknown>) => ({ messages: window.messages, turnOpening: window.turnOpening, messageFeed: window.messageFeed });
+  const strip = (window: Record<string, unknown>) => ({ messages: window.messages, turnOpening: window.turnOpening, messageFeed: window.messageFeed,
+    historyState: window.historyState });
   return {
-    store, ops,
+    store, ops, setHistoryReplacement: (enabled: boolean) => { historyReplacement = enabled; },
     /** The bridge's read, after a messages notice. */
     async read(limit?: number, before?: number) {
       handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["messages"], chatIds: ["c"] });
@@ -117,4 +119,34 @@ it("reads the whole window after a cut and after its undo", async () => {
   await w.store.undoReset("c", "r");
   expect(await w.read()).toEqual(await w.oracle());
   expect(w.ops).toEqual(["messages.changes", "messages.window"]);
+});
+
+it("carries the history state the worker negotiates now, not what the held window had", async () => {
+  const w = await realWorker();
+  await w.store.importMessages("c", [text("u1", "user", "Hi"), text("a1", "agent", "Hello"), text("u2", "user", "Again")]);
+  await w.store.truncateMessages("c", "u2"); // history revision 1
+  expect(await w.read()).toEqual(await w.oracle());
+  w.setHistoryReplacement(true);
+  await w.store.importMessages("c", [text("u3", "user", "More")]);
+  const enabled = await w.read();
+  expect(enabled).toEqual(await w.oracle());
+  expect(enabled.historyState).toMatchObject({ revision: 1 });
+  w.setHistoryReplacement(false);
+  await w.store.importMessages("c", [text("u4", "user", "Even more")]);
+  const disabled = await w.read();
+  expect(disabled).toEqual(await w.oracle());
+  expect(disabled.historyState).toBeUndefined();
+});
+
+it("answers an up-to-date reader without rebuilding, and keeps a long turn's opening without resending it", async () => {
+  const w = await realWorker();
+  await w.store.importMessages("c", [text("u1", "user", "Start ".repeat(5000)), ...Array.from({ length: 1100 }, (_, index) => text(`a${index}`, "agent", `Step ${index}`))]);
+  expect(await w.read(20)).toEqual(await w.oracle(20));
+  expect(await w.read(20)).toEqual(await w.oracle(20));
+  expect(w.ops).toEqual(["messages.changes"]);
+  await w.stream("a1099", " more");
+  await w.store.importMessages("c", [text("a-next", "agent", "Next")]);
+  const read = await w.read(20);
+  expect(read).toEqual(await w.oracle(20));
+  expect(read.turnOpening).toMatchObject({ msgId: "u1" });
 });

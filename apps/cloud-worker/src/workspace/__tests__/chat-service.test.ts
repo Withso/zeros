@@ -115,11 +115,12 @@ it("answers what changed in a chat's transcript after the number its window was 
   await chat("a"); await chat("b");
   await store.importMessages("a", [row("u1", "user", "Hi"), row("a1", "agent", "Hello")]);
   type Feed = { epoch: string; sequence: number };
-  type Changes = { messageFeed: Feed; messages?: Array<{ msgId: string; payload: string }>; reset?: true };
+  type Changes = { messageFeed: Feed; messages?: Array<{ msgId: string; payload: string }>; reset?: true; unchanged?: true };
   const window = await service.handle("messages.window", { chatId: "a", limit: 200 }) as { messages: unknown[]; messageFeed: Feed };
   expect(window.messageFeed).toEqual({ epoch: expect.any(String), sequence: expect.any(Number) });
   const changes = (after: number, chatId = "a", epoch = window.messageFeed.epoch) => service.handle("messages.changes", { chatId, epoch, after }) as Promise<Changes>;
-  expect((await changes(window.messageFeed.sequence)).messages).toEqual([]);
+  // Up to date: no row bodies, no IDs, nothing to rebuild.
+  expect(await changes(window.messageFeed.sequence)).toEqual({ messageFeed: window.messageFeed, unchanged: true });
 
   // A streamed row is created, the window is read, then the row is edited in place and a new row follows.
   const stream = (text: string) => store.fold("a", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "streamed", content: { type: "text", text } } });
