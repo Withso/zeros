@@ -139,6 +139,14 @@ export async function workspaceOp(
   if (route.kind === "one") params = route.params;
   else if (route.kind === "each")
     return route.merge(await Promise.all(route.requests.map(request => workspaceOp(bridge, op, request.params, timeoutMs, connectedOnly))));
+  if (op === "git.status" && params.includeFirstPush === true && isCloudWorkspace(params.workspaceId)) {
+    // The relay only admits an execution context for the second request, when
+    // the worker cannot settle the push destination from its own checkout.
+    const local = await workspaceOp(bridge, op, { ...params, includeFirstPush: false, checkFirstPushLocally: true },
+      timeoutMs, connectedOnly) as StatusResult & { firstPushProbeNeeded?: boolean };
+    if (local?.firstPushProbeNeeded === false)
+      return { ...local, firstPush: null, firstPushRequired: false, firstPushProbeUnavailable: false };
+  }
   const tracked = GIT_OP_ANALYTICS[op];
   const request = { type: "WORKSPACE_REQUEST" as const, op, params };
   const resp = (await (connectedOnly

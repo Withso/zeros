@@ -62,6 +62,24 @@ it("publishes only the verified default branch for an empty GitHub origin", asyn
   await expect(service.handle("git.push", { firstCommitTo: "trunk" })).rejects.toMatchObject({ code: "FIRST_PUSH_RACE" });
 });
 
+it("determines whether first-push status needs a remote probe without contacting the remote", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  const run = vi.fn(commandRunner(root));
+  const service = new GitService(scope, { run });
+  const url = `https://github.com/${scope.workspace.repository}.git`;
+  await git("remote", "add", "origin", url);
+  const status = () => service.handle("git.status", { checkFirstPushLocally: true });
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
+  await git("update-ref", "refs/remotes/origin/trunk", "HEAD");
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: false });
+  await git("remote", "set-url", "--push", "origin", "https://github.com/example/mirror.git");
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
+  await git("remote", "set-url", "--push", "origin", url);
+  await git("symbolic-ref", "HEAD", "refs/heads/unborn");
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
+  expect(run.mock.calls.some(([program, args]) => program === "gh" || args[0] === "ls-remote")).toBe(false);
+});
+
 it.each(["GH006", "GH013"])("explains when GitHub rejects the first push with %s", async code => {
   const { root, scope, git } = await repositoryFixture();
   const destination = `https://github.com/${scope.workspace.repository}.git`;

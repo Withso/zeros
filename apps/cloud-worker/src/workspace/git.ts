@@ -73,15 +73,19 @@ export class GitService {
   }
   private literal(paths: string[]): string[] { return paths.map(path => `:(literal)${path}`); }
 
+  private async trackedPushUrl(remote: string): Promise<string | null> {
+    if (!await this.head() || !await this.probe(["for-each-ref", "--count=1", "--format=%(objectname)", `refs/remotes/${remote}`]))
+      return null;
+    return this.probe(["remote", "get-url", remote]);
+  }
+
   private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false, bestEffort = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null } | null> {
     try {
       const urls = (await this.probe(["remote", "get-url", "--push", "--all", remote]))?.split("\n") ?? [];
       const url = urls[0];
       if (!url || urls.some(value => !value || value.startsWith("-") || value.includes("\r"))) return null;
       if (urls.length > 1 && !allowMultiple) return null;
-      const trackedUrl = localRefsFirst && await this.head() &&
-        await this.probe(["for-each-ref", "--count=1", "--format=%(objectname)", `refs/remotes/${remote}`])
-        ? await this.probe(["remote", "get-url", remote]) : null;
+      const trackedUrl = localRefsFirst ? await this.trackedPushUrl(remote) : null;
       const list = (args: string[]) => this.git(["ls-remote", ...args], { readOnly: true, timeout: bestEffort ? 1_000 : 5_000 }).then(value => value.trim());
       const hasRefs = async (destination: string) => {
         if (destination === trackedUrl) return true;
@@ -130,11 +134,14 @@ export class GitService {
 
   private async status(params: Record<string, unknown> = {}) {
     const paths = params.paths === undefined ? [] : this.literal(this.paths(params.paths, 256));
-    const [raw, conflictState, tracking, shallow] = await Promise.all([
+    const [raw, conflictState, tracking, shallow, trackedUrl] = await Promise.all([
       this.git(["status", "--porcelain=v1", "-z", "-uall", ...(paths.length ? ["--", ...paths] : [])], { readOnly: true }),
       this.conflictState(), params.includeTracking === false ? { ahead: null, behind: null, upstream: null } : this.tracking(),
       this.probe(["rev-parse", "--is-shallow-repository"]),
+      params.checkFirstPushLocally === true ? this.trackedPushUrl("origin") : undefined,
     ]);
+    const firstPushProbeNeeded = trackedUrl === undefined ? undefined : !trackedUrl ||
+      (await this.probe(["remote", "get-url", "--push", "--all", "origin"])) !== trackedUrl;
     const destination = params.includeFirstPush === true
       ? await this.pushDestination("origin", { localRefsFirst: true, allowMultiple: true }) : undefined;
     const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
@@ -142,6 +149,7 @@ export class GitService {
       ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
       : null;
     return { ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
+      ...(firstPushProbeNeeded === undefined ? {} : { firstPushProbeNeeded }),
       ...(destination === undefined ? {} : { firstPush, firstPushRequired: destination?.empty === true, firstPushProbeUnavailable: destination === null }) };
   }
 
