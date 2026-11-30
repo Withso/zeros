@@ -8,7 +8,6 @@
 import { localWorkspaceOrigins } from "../db/local-orchestration";
 import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
-import { lstatSync } from "node:fs";
 import {
   mkdir,
   readdir,
