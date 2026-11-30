@@ -26,12 +26,14 @@ function secretOffset(value: string, offset: number): number {
   return offset;
 }
 
-function editMultilineValue(previous: string, next: string): string {
+function editMultilineValue(previous: string, next: string, caret: number): string {
   if (!previous.includes("\r")) return next;
   const shown = textareaValue(previous);
   let start = 0, end = shown.length, nextEnd = next.length;
+  // Match the unchanged run after the caret first so adjacent LF and CRLF
+  // stay on the correct sides of the edit even when they look identical.
+  while (end > 0 && nextEnd > caret && shown[end - 1] === next[nextEnd - 1]) { end--; nextEnd--; }
   while (start < end && start < nextEnd && shown[start] === next[start]) start++;
-  while (end > start && nextEnd > start && shown[end - 1] === next[nextEnd - 1]) { end--; nextEnd--; }
   return previous.slice(0, secretOffset(previous, start)) + next.slice(start, nextEnd) + previous.slice(secretOffset(previous, end));
 }
 
@@ -138,7 +140,11 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
           aria-describedby="cloud-environment-value-hint" autoComplete="new-password" autoCapitalize="off" autoCorrect="off"
           spellCheck={false} value={shownValue} disabled={busy}
           onCopy={event => event.preventDefault()} onCut={event => event.preventDefault()}
-          onChange={event => { setValue(editMultilineValue(value, event.target.value)); setSavedLines(0); }}
+          onChange={event => {
+            const input = event.currentTarget;
+            setValue(editMultilineValue(value, input.value, input.selectionStart));
+            setSavedLines(0);
+          }}
           onPaste={event => {
             const pasted = event.clipboardData.getData("text/plain");
             if (!pasted.includes("\r")) return;
