@@ -65,11 +65,12 @@ export function initializeLocalTerminalOutput(sessions: () => TerminalHistoryKey
   });
 }
 
-function captureOutput(term: Terminal, divider: RowRange | undefined, status: RowRange[]) {
-  const boundary = divider?.end?.line ?? -1;
+function captureOutput(term: Terminal, currentStart: IMarker | undefined, divider: RowRange | undefined, status: RowRange[]) {
+  const boundary = currentStart?.line ?? -1;
+  const dividerEnd = divider?.end?.line ?? -1;
   const dividerStart = divider?.start?.line ?? -1;
   return readTerminalHistoryCells(term.buffer.normal, (index) => {
-    if ((index >= dividerStart && index < boundary) ||
+    if ((index >= dividerStart && index < dividerEnd) ||
         status.some(({ start, end }) => start && end && index >= start.line && index < end.line)) return;
     return index < boundary ? "prefix" : "current";
   });
@@ -92,13 +93,14 @@ export function startLocalTerminalOutput(
   let quitPrepared = false;
   let readyForCapture = false;
   let attaching: Promise<void> | undefined;
+  let currentStart: IMarker | undefined;
   let divider: RowRange | undefined;
   let status: RowRange[] = [];
 
   const drain = () => new Promise<void>((resolve) => term.write("", resolve));
   function capture() {
     if (pid === undefined || !readyForCapture || !isTracked()) return;
-    const { prefix, current } = captureOutput(term, divider, status);
+    const { prefix, current } = captureOutput(term, currentStart, divider, status);
     return joinTerminalHistory(prefix, current, hasInput, pid);
   }
   async function remember(output?: TerminalHistoryOutput) {
@@ -135,6 +137,7 @@ export function startLocalTerminalOutput(
   }
 
   async function attach(info: { pid: number; reattached?: boolean; replay?: string }) {
+    const keepScrollback = pid !== undefined && !info.reattached;
     if (pid !== undefined) await drain();
     if (disposed) return;
     const captured = capture();
@@ -147,15 +150,29 @@ export function startLocalTerminalOutput(
     pid = info.pid;
     hasInput = info.reattached === true && (sameShell ? saved.hasInput : false);
     readyForCapture = false;
-    term.reset();
-    divider = undefined;
-    status = [];
-    if (history) {
-      const rows = stripTerminalControls(history).replaceAll("\n", "\r\n");
-      term.write(`\x1b[2m${rows}\r\n`);
-      divider = writeAppRow(`${RESTORE_LINE}\x1b[0m`);
+    if (keepScrollback) {
+      currentStart = term.registerMarker(0);
+    } else {
+      term.reset();
+      divider = undefined;
+      status = [];
+      currentStart = undefined;
+      if (history) {
+        const rows = stripTerminalControls(history).replaceAll("\n", "\r\n");
+        term.write(`\x1b[2m${rows}\r\n`);
+        divider = writeAppRow(`${RESTORE_LINE}\x1b[0m`);
+      }
     }
-    if (info.reattached && info.replay) term.write(info.replay);
+    if (info.reattached && info.replay) {
+      if (divider) {
+        await drain();
+        if (disposed) return;
+        // The mirror uses positions relative to the viewport. Move the dimmed
+        // rows into scrollback before replaying into an empty viewport.
+        term.write(`${"\r\n".repeat(term.rows - 1)}\x1b[H`);
+      }
+      term.write(info.replay);
+    }
     if (isTracked()) {
       // Record the new generation before unmount can race the queued screen writes.
       const initial = info.reattached && sameShell
@@ -163,7 +180,10 @@ export function startLocalTerminalOutput(
         : joinTerminalHistory(history, "", hasInput, pid);
       void remember(initial);
     }
-    term.write("", () => { readyForCapture = true; });
+    term.write("", () => {
+      if (!keepScrollback) currentStart = divider?.end;
+      readyForCapture = true;
+    });
   }
 
   return {

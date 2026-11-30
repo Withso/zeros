@@ -295,6 +295,7 @@ describe("Local terminal output at app restart", () => {
   it("updates the history boundary and PID after exit, key restart and live reload", async () => {
     const id = createSession(local);
     const term = await mount(local, id, { pid: 7 });
+    write(id, `\r\nlive scrollback above the persistence limit\r\n${"line\r\n".repeat(201)}`);
     write(id, "\r\nold shell output\r\n");
     transport.exit?.({ sessionId: id, exitCode: 0, signal: null });
     transport.create.mockImplementationOnce(async () => {
@@ -304,7 +305,7 @@ describe("Local terminal output at app restart", () => {
     term.sendKey("x");
     await vi.waitFor(() => expect(transport.create).toHaveBeenCalledTimes(2));
     write(id, "\r\nnew shell output\r\n");
-    await rendered(term);
+    expect(await rendered(term)).toContain("live scrollback above the persistence limit");
     const record = records.get(recordKey(local, id));
     expect(record?.pid).toBe(8);
     expect(record?.text.slice(0, record.prefixLength)).toContain("old shell output");
