@@ -64,6 +64,7 @@ import {
   designWorktreesRoot,
   migrateWorktreesToNewRoot,
 } from "..";
+import { adoptExistingWorktree } from "../cross-tool";
 import { upsertRepoByRoot } from "../../db/projects";
 import { openZerosDb } from "../../db/database";
 import { upsertChatMessage, windowChatMessages } from "../../db/messages";
@@ -4536,6 +4537,30 @@ printf ran > '${sentinel}'
     expect(getChat("chat_rebind")?.updatedAt).toBeGreaterThan(chat.updatedAt);
     // The squatter worktree is left intact at the original path.
     expect(existsSync(path.join(created.path, ".git"))).toBe(true);
+  });
+
+  it("retires a missing adopted worktree without mutating its Git registration", async () => {
+    const checkout = path.join(workdir, "external-checkout");
+    const branch = "feature/external";
+    await execFileAsync("git", ["worktree", "add", "-b", branch, checkout], { cwd: repoRoot });
+    const { workspaceId } = await adoptExistingWorktree({ repoRoot, worktreePath: checkout, branchName: branch });
+    const moved = `${checkout}-moved`;
+    await rename(checkout, moved);
+    expect(await getWorkspaceRecoveryInfo(workspaceId)).toMatchObject({ action: "none" });
+    await expect(deleteWorkspace({ workspaceId, includeBranch: false, missingOnly: true })).resolves.toBeUndefined();
+    expect(() => getWorkspace(workspaceId)).toThrow();
+    await rename(moved, checkout);
+    await expect(execFileAsync("git", ["branch", "--show-current"], { cwd: checkout }))
+      .resolves.toMatchObject({ stdout: `${branch}\n` });
+  });
+
+  it("preserves a missing workspace when its source exists but recovery cannot be verified", async () => {
+    const { workspaceId, path: checkout } = await createWorkspace({ repoRoot, runRepoScripts: false });
+    await rename(checkout, `${checkout}-offline`);
+    await rename(path.join(repoRoot, ".git"), path.join(repoRoot, ".git-hidden"));
+    await expect(getWorkspaceRecoveryInfo(workspaceId)).rejects.toThrow();
+    await expect(deleteWorkspace({ workspaceId, includeBranch: false, missingOnly: true })).rejects.toThrow();
+    expect(getWorkspace(workspaceId).path).toBe(checkout);
   });
 
   it("keeps a checkout that reappears after a missing-folder delete is offered", async () => {

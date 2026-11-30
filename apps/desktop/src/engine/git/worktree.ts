@@ -3683,6 +3683,7 @@ async function firstFreeBranchName(
 async function revParseCommitOrNull(
   cwd: string,
   ref: string,
+  strict = false,
 ): Promise<string | null> {
   try {
     const { stdout } = await runGit(cwd, [
@@ -3692,7 +3693,9 @@ async function revParseCommitOrNull(
       `${ref}^{commit}`,
     ]);
     return stdout.trim() || null;
-  } catch {
+  } catch (error) {
+    if (strict && !(isGitError(error) && error.context?.exitCode === 1 && !error.context.stderr))
+      throw error;
     return null;
   }
 }
@@ -3785,9 +3788,10 @@ export function restoreWorkspace(workspaceId: string): Promise<RestoreResult> {
 async function readableWorkspaceSnapshot(
   repoRoot: string,
   snapshot: string,
+  strict = false,
 ): Promise<boolean> {
   try {
-    if (!(await revParseCommitOrNull(repoRoot, snapshot))) return false;
+    if (!(await revParseCommitOrNull(repoRoot, snapshot, strict))) return false;
     const objects = await runGit(repoRoot, [
       "rev-list",
       "--objects",
@@ -3795,8 +3799,20 @@ async function readableWorkspaceSnapshot(
       `${snapshot}^{tree}`,
     ]);
     return !objects.stdout.split("\n").some((line) => line.startsWith("?"));
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return false;
+  }
+}
+
+function workspacePathIsAbsent(folder: string): boolean {
+  try {
+    lstatSync(folder);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return true;
+    throw error;
   }
 }
 
@@ -3809,12 +3825,16 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
   const none = { action: "none" as const, snapshotAt: null };
   if (isAdoptedWorkspace(ws.id) || !hasManagedWorkspaceLocation(ws))
     return none;
+  if (workspacePathIsAbsent(ws.repoRoot)) return none;
+  const registrations = await listWorktreeRegistrations(ws.repoRoot, { strict: true });
+  const hasFolder = !workspacePathIsAbsent(ws.path);
+  const canLocate = [...registrations.values()].includes(ws.branch) ||
+    (hasFolder && !!(await revParseCommitOrNull(ws.repoRoot, `refs/heads/${ws.branch}`, true)));
   try {
-    if (!(await isRepo(ws.repoRoot))) return none;
     if (
-      !existsSync(ws.path) &&
+      !hasFolder &&
       ws.archiveSnapshot &&
-      (await readableWorkspaceSnapshot(ws.repoRoot, ws.archiveSnapshot))
+      (await readableWorkspaceSnapshot(ws.repoRoot, ws.archiveSnapshot, true))
     ) {
       const date = await runGit(ws.repoRoot, [
         "show",
@@ -3827,21 +3847,11 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
         snapshotAt: Number(date.stdout.trim()) * 1000 || null,
       };
     }
-    const registrations = await listWorktreeRegistrations(ws.repoRoot, {
-      strict: true,
-    });
-    if (
-      [...registrations.values()].includes(ws.branch) ||
-      (existsSync(ws.path) &&
-        (await revParseCommitOrNull(ws.repoRoot, `refs/heads/${ws.branch}`)))
-    ) {
-      return { action: "locate", snapshotAt: null };
-    }
-  } catch {
-    // An unreadable source is not a verified recovery source. A later visible
-    // refresh can recheck it without discarding the workspace owner.
+  } catch (error) {
+    // An unreadable snapshot leaves recovery unknown unless Locate is verified.
+    if (!canLocate) throw error;
   }
-  return none;
+  return canLocate ? { action: "locate", snapshotAt: null } : none;
 }
 
 /** Reconnect the original linked checkout in place. No working file is copied,
@@ -4669,31 +4679,20 @@ async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> 
     code: "VALIDATION_FAILED",
     message: "The workspace is available for use or recovery. Refresh before deleting it.",
   });
-  if (
-    !hasManagedWorkspaceLocation(workspace) ||
-    isAdoptedWorkspace(workspaceId) ||
-    (await getWorkspaceRecoveryInfo(workspaceId)).action !== "none"
-  ) throw changed();
+  if ((await getWorkspaceRecoveryInfo(workspaceId)).action !== "none") throw changed();
   const current = getWorkspace(workspaceId);
   if (
     current.path !== workspace.path ||
     current.repoRoot !== workspace.repoRoot ||
     current.branch !== workspace.branch ||
-    getWorkspaceLifecycle(workspaceId)
+    getWorkspaceLifecycle(workspaceId) ||
+    !workspacePathIsAbsent(current.path)
   ) throw changed();
-  try {
-    lstatSync(current.path);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
-    // An external volume can reconnect even after this check. Retire only
-    // Zeros state here so the checkout and Git branch can't be removed.
-    deleteWorkspaceRow(workspaceId);
-    removeWorkspaceSettingsBackup(workspaceId);
-    removeWorktreeSeed(current.path);
-    return;
-  }
-  throw changed();
+  // An external volume can reconnect after this check. Retire only Zeros state
+  // so the checkout and Git branch survive.
+  deleteWorkspaceRow(workspaceId);
+  removeWorkspaceSettingsBackup(workspaceId);
+  removeWorktreeSeed(current.path);
 }
 
 /** Explicit snapshot disposal retains the workspace owner, conversations,
