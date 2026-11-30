@@ -213,7 +213,7 @@ describe("Local terminal output at app restart", () => {
     expect(visible).toContain("useful output");
   });
 
-  it("preserves real command output when it matches a previous session", async () => {
+  it.each([false, true])("preserves repeated command output with live reattach=%s", async (reattach) => {
     const id = createSession(local);
     const output = "printf example\r\nsame result\r\nfresh prompt $ ";
     await mount(local, id);
@@ -222,6 +222,10 @@ describe("Local terminal output at app restart", () => {
     const term = await mount(local, id);
     term.input("printf example\r");
     write(id, output);
+    if (reattach) {
+      await rendered(term);
+      await mount(local, id, { pid: 2, replay: `fresh prompt $ ${output}` });
+    }
     await quit();
     const visible = await rendered(await mount(local, id));
     expect(visible.match(/^same result$/gm)).toHaveLength(2);

@@ -12,6 +12,7 @@ interface SavedOutput {
   text: string;
   pid: number;
   restored?: string;
+  hasInput?: true;
 }
 
 function keyFor(folder: string, sessionId: string): string {
@@ -36,6 +37,7 @@ function readOutput(key: string): SavedOutput | undefined {
         ...(typeof value.restored === "string" && value.restored.length <= MAX_CHARS
           ? { restored: value.restored }
           : {}),
+        ...(value.hasInput === true ? { hasInput: true } : {}),
       };
     }
   } catch {
@@ -108,7 +110,12 @@ export function startLocalTerminalOutput(
     // must not resurrect the older history.
     if (!snapshot.hasRestoreLine) restored = "";
     const record = snapshot.text
-      ? JSON.stringify({ text: snapshot.text, pid, ...(restored ? { restored } : {}) })
+      ? JSON.stringify({
+        text: snapshot.text,
+        pid,
+        ...(restored ? { restored } : {}),
+        ...(hasInput ? { hasInput: true } : {}),
+      })
       : "";
     if (lastSaved === record) return;
     try {
@@ -144,7 +151,13 @@ export function startLocalTerminalOutput(
         // The live mirror supplies this shell's output. Keep only the history
         // that preceded it, so a remount never duplicates live scrollback.
         // A freshly launched native PTY reports 0 until the host assigns its PID.
-        restored = saved && (saved.pid === pid || saved.pid === 0) ? saved.restored ?? "" : "";
+        if (saved && (saved.pid === pid || saved.pid === 0)) {
+          restored = saved.restored ?? "";
+          // The new view has not seen input already sent to this live shell.
+          hasInput ||= saved.hasInput === true;
+        } else {
+          restored = "";
+        }
       } else {
         restored = saved?.text ?? "";
       }
