@@ -475,10 +475,28 @@ describe("transcript refreshes during an in-flight read", () => {
     useSessionsStore.getState().setSession("chat-r", { ...BLANK, cwd: "/repo", transcriptState: "resident", messages: [user("a")] });
     const h = harness();
     const refresh = h.reconcile("chat-r");
-    h.rereads.requested("chat-r"); // a change notice arrived while this read was out
+    h.rereads.noticed("chat-r"); // a change notice arrived while this read was out
     h.resolve({ messages: [user("a")], source: "local" });
     await refresh;
     expect(h.rerun).toHaveBeenCalledWith("chat-r");
+  });
+
+  it("hands a failed read's next attempt to the timer, still owing a change noticed during it", async () => {
+    vi.useFakeTimers();
+    try {
+      useSessionsStore.getState().setSession("chat-g", { ...BLANK, cwd: "/repo", transcriptState: "resident", messages: [user("a")] });
+      const h = harness();
+      h.read.mockRejectedValueOnce(new Error("Request timed out"));
+      const refresh = h.reconcile("chat-g");
+      h.rereads.noticed("chat-g"); // noticed while the failing read was out
+      await refresh;
+      // No immediate second read: the paced retry owns it, and the noticed change is still owed.
+      expect(h.rerun).not.toHaveBeenCalled();
+      expect(h.rereads.waiting("chat-g")).toBe(true);
+      expect(h.rereads.take("chat-g")).toBe(true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.rerun).toHaveBeenCalledWith("chat-g");
+    } finally { vi.useRealTimers(); }
   });
 
   it("retries a failed read, paced, without another notice", async () => {

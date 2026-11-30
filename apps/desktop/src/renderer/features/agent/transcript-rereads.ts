@@ -1,52 +1,61 @@
-/** A failed notice-driven transcript read is retried, backing off from REREAD_RETRY_MS to REREAD_MAX_MS, then at
- * that rate until a read succeeds or the transcript closes. */
+/** A failed transcript read is retried, backing off from REREAD_RETRY_MS to REREAD_MAX_MS, then at that rate until a
+ * read succeeds or the transcript closes. */
 export const REREAD_RETRY_MS = 1_000;
 export const REREAD_MAX_MS = 30_000;
 
 /**
- * Keeps a transcript refresh pending until a read that started after it succeeds.
+ * Keeps a transcript refresh owed until a read that started after the latest change notice succeeds.
  *
- * A change notice that arrives while a window read is in flight would otherwise share that read, which may predate
- * the change (or belong to a connection that just dropped). A failed read has one paced successor at a time; later
- * notices wait for it rather than reading again at once, and closing the transcript cancels it.
+ * Each notice counts a change. A read takes the count when it starts and, on success, settles only up to it; a notice
+ * that arrived while it was out (on a connection that may since have dropped) is still owed, so its completion reads
+ * again. A failed read hands the next attempt to one paced timer, which later notices wait for.
  */
 export class TranscriptRereads {
-  private readonly pending = new Set<string>();
+  /** Per chat: changes noticed, and the count the last successful read covered. */
+  private readonly noticedCount = new Map<string, number>();
+  private readonly settled = new Map<string, number>();
   private readonly attempts = new Map<string, number>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private disposed = false;
 
-  /** A refresh was asked for while a read of `chatId` was in flight. */
-  requested(chatId: string): void { this.pending.add(chatId); }
+  noticed(chatId: string): void { this.noticedCount.set(chatId, (this.noticedCount.get(chatId) ?? 0) + 1); }
 
-  /** The in-flight read finished (either way): whether a fresh one must follow. */
-  take(chatId: string): boolean { return this.pending.delete(chatId); }
+  /** A read is starting: the count it can show. */
+  started(chatId: string): number { return this.noticedCount.get(chatId) ?? 0; }
 
-  /** A paced retry is already scheduled: a new notice is covered by it. */
-  waiting(chatId: string): boolean { return this.timers.has(chatId); }
-
-  succeeded(chatId: string): void {
+  succeeded(chatId: string, generation: number): void {
+    this.settled.set(chatId, Math.max(this.settled.get(chatId) ?? 0, generation));
     this.attempts.delete(chatId);
     clearTimeout(this.timers.get(chatId));
     this.timers.delete(chatId);
   }
 
+  /** A change noticed after the last successful read began is still owed a read. */
+  take(chatId: string): boolean { return (this.noticedCount.get(chatId) ?? 0) > (this.settled.get(chatId) ?? 0); }
+
+  /** A paced retry is scheduled: it owns the next read. */
+  waiting(chatId: string): boolean { return this.timers.has(chatId); }
+
   /** Schedules the next paced retry. */
   failed(chatId: string, retry: () => void): void {
-    if (this.timers.has(chatId)) return;
+    if (this.disposed || this.timers.has(chatId)) return;
     const attempt = (this.attempts.get(chatId) ?? 0) + 1;
     this.attempts.set(chatId, attempt);
     this.timers.set(chatId, setTimeout(() => { this.timers.delete(chatId); retry(); },
       Math.min(REREAD_RETRY_MS * 2 ** (attempt - 1), REREAD_MAX_MS)));
   }
 
-  /** The transcript closed, was reset or deleted. */
+  /** The transcript closed, was reset, evicted or deleted. */
   forget(chatId: string): void {
-    this.pending.delete(chatId);
-    this.succeeded(chatId);
+    clearTimeout(this.timers.get(chatId));
+    for (const map of [this.noticedCount, this.settled, this.attempts, this.timers]) map.delete(chatId);
   }
 
   clear(): void {
     for (const timer of this.timers.values()) clearTimeout(timer);
-    this.timers.clear(); this.attempts.clear(); this.pending.clear();
+    for (const map of [this.noticedCount, this.settled, this.attempts, this.timers]) map.clear();
   }
+
+  /** The provider retired: nothing more is scheduled. */
+  dispose(): void { this.disposed = true; this.clear(); }
 }
