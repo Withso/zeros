@@ -8,6 +8,7 @@ import {
   type CodeReviewReplyInput, type CodeReviewSetResolvedInput, type CodeReviewDeleteCommentInput, type CodeReviewDeleteCommentResult,
 } from "./code-review-contract";
 import { CodeReviewError, parseCodeReviewInput } from "./code-review-errors";
+import { CODE_REVIEW_DELETION_SCHEMA } from "./code-review-schema";
 
 export interface CodeReviewDatabase {
   prepare(sql: string): {
@@ -22,6 +23,7 @@ export interface CodeReviewStoreRuntime {
   uuid(): string;
   encode(value: string): string;
   decode(value: string): string;
+  reviewMetadataDeferred?: boolean;
   beforeWrite?(db: CodeReviewDatabase, operation: "create" | "reply" | "setResolved", input: CodeReviewCreateInput | CodeReviewReplyInput | CodeReviewSetResolvedInput): void;
 }
 
@@ -33,7 +35,6 @@ interface ThreadRow {
 interface CommentRow {
   id: string; thread_id: string; seq: number; author_json: string; body: string; created_at: number;
 }
-interface DeletionState { version: number; highest_deleted_seq: number }
 const COMMENT_ROW_LIMIT = 64;
 const THREAD_BYTE_LIMIT = 256 * 1_024;
 const cursorSchema = z.object({
@@ -76,9 +77,22 @@ export class CodeReviewStoreCore {
       .get(threadId, through) as { count: number }).count;
   }
 
-  private deletionState(db: CodeReviewDatabase, threadId: string): DeletionState | undefined {
-    return db.prepare("SELECT version, highest_deleted_seq FROM code_review_deletion_state WHERE thread_id = ?")
-      .get(threadId) as DeletionState | undefined;
+  private hasReviewMetadata(db: CodeReviewDatabase): boolean {
+    return !this.runtime.reviewMetadataDeferred || !!db.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'code_review_deletion_state'",
+    ).get();
+  }
+
+  private createReviewMetadata(db: CodeReviewDatabase): void {
+    if (!this.hasReviewMetadata(db)) db.prepare(CODE_REVIEW_DELETION_SCHEMA).run();
+  }
+
+  private initializeSequence(db: CodeReviewDatabase, threadId: string, deletionVersion: number, increment: number): number {
+    // Seed from the stored cursor on first use or after an older runtime wrote replies.
+    return (db.prepare(`INSERT INTO code_review_deletion_state (thread_id, version, last_sequence)
+      SELECT ?, ?, MAX(seq) + ? FROM code_review_comments WHERE thread_id = ?
+      ON CONFLICT(thread_id) DO UPDATE SET last_sequence = excluded.last_sequence RETURNING last_sequence`)
+      .get(threadId, deletionVersion, increment, threadId) as { last_sequence: number }).last_sequence;
   }
 
   private comment(row: CommentRow, position: number): CodeReviewComment {
@@ -107,7 +121,10 @@ export class CodeReviewStoreCore {
 
   private chunk(db: CodeReviewDatabase, row: ThreadRow, after: number, byteLimit: number): { thread: CodeReviewThread; after: number } | undefined {
     const commentCount = this.count(db, row.id);
-    const deletionVersion = this.deletionState(db, row.id)?.version;
+    const deletionVersion = this.hasReviewMetadata(db)
+      ? (db.prepare("SELECT version FROM code_review_deletion_state WHERE thread_id = ? AND version > 0")
+          .get(row.id) as { version: number } | undefined)?.version
+      : undefined;
     // A cursor retains the immutable database key. Display order is the
     // contiguous rank of the comments still present.
     const prefixCount = after === 0 ? 0 : this.count(db, row.id, after);
@@ -235,11 +252,12 @@ export class CodeReviewStoreCore {
       const now = Math.max(Date.now(), current.updatedAt);
       db.prepare("UPDATE code_review_threads SET version = version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?")
         .run(now, input.workspaceId, input.threadId);
-      const tail = db.prepare("SELECT MAX(seq) AS seq FROM code_review_comments WHERE thread_id = ?")
-        .get(input.threadId) as { seq: number };
-      const deleted = this.deletionState(db, input.threadId);
-      // A cursor can still name a deleted tail. Status changes leave its sequence alone.
-      const sequence = Math.max(tail.seq, deleted?.highest_deleted_seq ?? 0) + 1;
+      this.createReviewMetadata(db);
+      const allocated = db.prepare(`UPDATE code_review_deletion_state SET last_sequence = last_sequence + 1
+        WHERE thread_id = ? AND NOT EXISTS (
+          SELECT 1 FROM code_review_comments WHERE thread_id = code_review_deletion_state.thread_id AND seq = last_sequence + 1
+        ) RETURNING last_sequence`).get(input.threadId) as { last_sequence: number } | undefined;
+      const sequence = allocated?.last_sequence ?? this.initializeSequence(db, input.threadId, 0, 1);
       db.prepare("INSERT INTO code_review_comments (id, thread_id, seq, author_json, body, created_at) VALUES (?, ?, ?, ?, ?, ?)")
         .run(this.runtime.uuid(), input.threadId, sequence, JSON.stringify(author), input.body, now);
       return this.thread(db, input.workspaceId, input.threadId);
@@ -271,9 +289,11 @@ export class CodeReviewStoreCore {
       if (actor.kind !== "human" || (author && (author.kind !== "human" || (author.id !== actor.id && author.id !== localActor?.id))))
         throw new CodeReviewError("CODE_REVIEW_AUTHORITY_REJECTED", "You can only delete your own review comments.");
       if (comment) {
-        db.prepare(`INSERT INTO code_review_deletion_state (thread_id, version, highest_deleted_seq) VALUES (?, 1, ?)
-          ON CONFLICT(thread_id) DO UPDATE SET version = version + 1,
-          highest_deleted_seq = MAX(highest_deleted_seq, excluded.highest_deleted_seq)`).run(input.threadId, comment.seq);
+        this.createReviewMetadata(db);
+        const updated = db.prepare(`UPDATE code_review_deletion_state
+          SET version = version + 1, last_sequence = MAX(last_sequence, ?) WHERE thread_id = ?`)
+          .run(comment.seq, input.threadId);
+        if (!updated.changes) this.initializeSequence(db, input.threadId, 1, 0);
         db.prepare("DELETE FROM code_review_comments WHERE thread_id = ? AND id = ?").run(input.threadId, input.commentId);
         db.prepare("UPDATE code_review_threads SET version = version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?")
           .run(Math.max(Date.now(), row.updated_at), input.workspaceId, input.threadId);

@@ -45,6 +45,6 @@ export const CODE_REVIEW_DELETION_SCHEMA = `
   CREATE TABLE IF NOT EXISTS code_review_deletion_state (
     thread_id TEXT PRIMARY KEY REFERENCES code_review_threads(id) ON DELETE CASCADE,
     version INTEGER NOT NULL,
-    highest_deleted_seq INTEGER NOT NULL
+    last_sequence INTEGER NOT NULL
   );
 `;
