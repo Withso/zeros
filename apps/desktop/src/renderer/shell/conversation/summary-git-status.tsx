@@ -89,6 +89,14 @@ export function SummaryGitStatus({
       ? "Nothing to PR yet — this branch has no changes"
       : undefined);
 
+  const disabledReason = (row: SummaryGitRow) => {
+    if (row.action === "view-pr") return undefined;
+    const ready = row.action === "ready-for-review";
+    if (agentWorking && !ready) return AGENT_WORKING_REASON;
+    return unavailable ?? row.disabledReason ??
+      (acting && !(ready && acting.behavior === "prompt") ? "Another Git action is running" : undefined);
+  };
+
   const run = async (row: SummaryGitRow) => {
     if (!active) return;
     if (row.action === "view-pr") {
@@ -96,7 +104,7 @@ export function SummaryGitStatus({
       onNavigate();
       return;
     }
-    if (agentWorking || unavailable || row.disabledReason || !facts) return;
+    if (disabledReason(row) || !facts) return;
     // Native Pull addresses the configured remote's same-named branch. A
     // differently configured upstream needs an explicit, inspected integration.
     const foreignUpstream =
@@ -198,14 +206,7 @@ export function SummaryGitStatus({
           </div>
         )}
       {rows.map((row) => {
-        const reason =
-          row.action === "view-pr"
-            ? undefined
-            : agentWorking
-              ? AGENT_WORKING_REASON
-              : (unavailable ??
-                row.disabledReason ??
-                (acting ? "Another Git action is running" : undefined));
+        const reason = disabledReason(row);
         return (
           <div
             key={row.id}

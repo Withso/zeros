@@ -28,6 +28,13 @@ import {
 
 import type { PR, PrLabel, PrPerson, PrTimelineItem } from "../../../platform/git";
 import {
+  GITHUB_MERGE_METHODS,
+  GITHUB_REVIEW_KEY,
+  readPreferredMergeMethod,
+  savePreferredMergeMethod,
+  selectMergeMethod,
+} from "../../../platform/pr-merge-method";
+import {
   Badge,
   Button,
   DropdownMenuContent,
@@ -47,6 +54,8 @@ import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import { STATUS_CARD } from "../../pr/git-status-card";
+import { prMergeDisabledReason } from "../../pr/pr-status";
+import type { WorkspaceGitActionClaim } from "../../pr/workspace-git-action-claims";
 import type { ReviewMergeMethod, ReviewProvider } from "../../pr/review-provider";
 import { AGENT_WORKING_REASON } from "../../pr/use-agent-working";
 import type { ReviewSubtab } from "../tab-model";
@@ -61,32 +70,6 @@ import {
   type ChecksSummary,
   type PrStatusView,
 } from "./review-model";
-
-// ── merge method memory ─────────────────────────────────────
-
-function mergeMethodKey(provider: ReviewProvider): string {
-  return `zeros.review.merge-method.${provider.cacheKey}`;
-}
-
-export function loadMergeMethod(provider: ReviewProvider): ReviewMergeMethod {
-  const fallback = provider.capabilities.mergeMethods[0]?.id ?? "squash";
-  try {
-    const saved = window.localStorage.getItem(mergeMethodKey(provider));
-    return provider.capabilities.mergeMethods.some((method) => method.id === saved)
-      ? (saved as ReviewMergeMethod)
-      : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function saveMergeMethod(provider: ReviewProvider, method: ReviewMergeMethod): void {
-  try {
-    window.localStorage.setItem(mergeMethodKey(provider), method);
-  } catch {
-    // Storage is a convenience; the method still applies to this merge.
-  }
-}
 
 // ── header ──────────────────────────────────────────────────
 
@@ -395,8 +378,10 @@ const BLOCKER_ICON: Record<string, { icon: typeof CircleX; className: string }> 
 export function PrStatusCard({
   view,
   provider,
+  pr,
   islandKind,
   agentWorking,
+  acting,
   busy,
   commitCount,
   baseBranch,
@@ -406,8 +391,10 @@ export function PrStatusCard({
 }: {
   view: PrStatusView;
   provider: ReviewProvider;
+  pr: PR;
   islandKind: string | null;
   agentWorking: boolean;
+  acting: WorkspaceGitActionClaim["behavior"] | null;
   busy: boolean;
   /** The PR's commits, for the merge menu's descriptions; null until read. */
   commitCount: number | null;
@@ -428,15 +415,22 @@ export function PrStatusCard({
         {view.action === "merge" ? (
           <MergeAction
             provider={provider}
-            islandKind={islandKind}
-            agentWorking={agentWorking}
+            allowedMethods={pr.allowedMergeMethods}
+            disabledReason={agentWorking ? AGENT_WORKING_REASON :
+              prMergeDisabledReason(pr) ?? reviewActionBlockReason(islandKind, "merge") ??
+              (acting && !busy ? "Another Git action is running" : null)}
             busy={busy}
             commitCount={commitCount}
             baseBranch={baseBranch}
             onMerge={onMerge}
           />
         ) : view.action === "ready" ? (
-          <ReadyAction islandKind={islandKind} agentWorking={agentWorking} busy={busy} onMarkReady={onMarkReady} />
+          <ReadyAction
+            reason={reviewActionBlockReason(islandKind, "ready") ??
+              (acting && acting !== "prompt" && !busy ? "Another Git action is running" : null)}
+            busy={busy}
+            onMarkReady={onMarkReady}
+          />
         ) : null}
       </div>
       {view.blockers.map((blocker) => {
@@ -479,28 +473,37 @@ function blockedTooltip(node: React.ReactElement, reason: string | null) {
   );
 }
 
-function MergeAction({
+export function MergeAction({
   provider,
-  islandKind,
-  agentWorking,
+  allowedMethods,
+  disabledReason,
   busy,
   commitCount,
   baseBranch,
   onMerge,
 }: {
   provider: ReviewProvider;
-  islandKind: string | null;
-  agentWorking: boolean;
+  allowedMethods: PR["allowedMergeMethods"];
+  disabledReason: string | null;
   busy: boolean;
   commitCount: number | null;
   baseBranch: string;
   onMerge: (method: ReviewMergeMethod) => void;
 }) {
-  const methods = provider.capabilities.mergeMethods;
-  const [method, setMethod] = useState<ReviewMergeMethod>(() => loadMergeMethod(provider));
-  const selected = methods.find((candidate) => candidate.id === method) ?? methods[0];
-  if (!selected) return null;
-  const reason = reviewActionBlockReason(islandKind, "merge") ?? (agentWorking ? AGENT_WORKING_REASON : null);
+  const methods = provider.capabilities.mergeMethods.filter(({ id }) =>
+    allowedMethods === undefined || allowedMethods.some((method) => method === id));
+  const [method, setMethod] = useState(() => readPreferredMergeMethod(provider.cacheKey));
+  const defaults = provider.cacheKey === GITHUB_REVIEW_KEY
+    ? GITHUB_MERGE_METHODS.map((id) => methods.find((candidate) => candidate.id === id))
+      .filter((candidate) => candidate !== undefined)
+    : methods;
+  const selectedId = selectMergeMethod(defaults.map(({ id }) => id), method);
+  const selected = defaults.find(({ id }) => id === selectedId);
+  if (!selected) return blockedTooltip(
+    <Button variant="secondary" disabled>Merge</Button>,
+    disabledReason ?? "This repository has no merge method enabled.",
+  );
+  const reason = disabledReason;
   return blockedTooltip(
     <SplitButton
       variant={reason ? "secondary" : "merge"}
@@ -515,8 +518,8 @@ function MergeAction({
           <DropdownMenuRadioGroup
             value={selected.id}
             onValueChange={(next) => {
-              setMethod(next as ReviewMergeMethod);
-              saveMergeMethod(provider, next as ReviewMergeMethod);
+              setMethod(next);
+              savePreferredMergeMethod(provider.cacheKey, next);
             }}
           >
             {methods.map((candidate) => {
@@ -541,17 +544,14 @@ function MergeAction({
 }
 
 function ReadyAction({
-  islandKind,
-  agentWorking,
+  reason,
   busy,
   onMarkReady,
 }: {
-  islandKind: string | null;
-  agentWorking: boolean;
+  reason: string | null;
   busy: boolean;
   onMarkReady: () => void;
 }) {
-  const reason = reviewActionBlockReason(islandKind, "ready") ?? (agentWorking ? AGENT_WORKING_REASON : null);
   return blockedTooltip(
     <Button variant="primary" disabled={!!reason} loading={busy} onClick={onMarkReady}>
       Ready for review

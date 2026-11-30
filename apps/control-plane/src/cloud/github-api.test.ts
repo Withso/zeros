@@ -64,6 +64,38 @@ function fixture(
 }
 
 describe("cloud GitHub API", () => {
+  it("reports the allowed merge method and selected identity's permission on the bound repository", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json({
+        ...repository,
+        allow_squash_merge: false,
+        allow_merge_commit: true,
+        allow_rebase_merge: false,
+        permissions: { pull: true, push: false },
+      });
+      expect(path).toBe("/repositories/42/pulls/7");
+      return Response.json({ ...pull, draft: false });
+    });
+    await expect(api.get(target, 7)).resolves.toMatchObject({
+      allowedMergeMethods: ["merge"],
+      canMerge: false,
+    });
+  });
+
+  it.each([true, false])("reports base repository privacy %s without inventing omitted merge settings", async (isPrivate) => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json({
+        ...repository,
+        private: isPrivate,
+        permissions: { pull: true, push: false },
+      });
+      return Response.json(pull);
+    });
+    const pr = await api.get(target, 7);
+    expect(pr).toMatchObject({ baseRepositoryPrivate: isPrivate, canMerge: false });
+    expect(pr).not.toHaveProperty("allowedMergeMethods");
+  });
+
   it("finds the open PR after a full page of newer closed PRs on a reused branch", async () => {
     const { api, fetch } = fixture((path) => {
       if (path === "/repositories/42") return Response.json(repository);
@@ -397,6 +429,24 @@ describe("cloud GitHub API", () => {
     });
     const result = await api.checks(target, 7);
     expect(result).not.toHaveProperty("expected");
+  });
+
+  it("counts a required deployment status that GitHub has already reported", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
+      if (path.includes("/statuses")) return Response.json([
+        { context: "Preview deployment", state: "success", target_url: null, description: null },
+      ]);
+      if (path.includes("/rules/branches/")) return Response.json([]);
+      if (path.includes("/branches/"))
+        return Response.json({ protection: { required_status_checks: { contexts: ["Preview deployment"] } } });
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(result.expected).toEqual([]);
+    expect(result.deployments).toMatchObject([{ environment: "Preview deployment", state: "success" }]);
+    expect(result.checks).toMatchObject([{ name: "Preview deployment", required: true, conclusion: "success" }]);
   });
   it("re-runs the failed Actions runs of the head it was asked about", async () => {
     const posted: string[] = [];

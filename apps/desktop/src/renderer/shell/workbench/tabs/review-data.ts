@@ -31,6 +31,7 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 import {
   isGitErrorShape,
+  preservePrMergeCapabilities,
   type PR,
   type PrChecksResult,
   type PrCommitSummary,
@@ -692,7 +693,9 @@ export function useReviewLiveData(args: {
       if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before continuing.");
       const pr = await provider.markReady(target);
       if (!currentReviewEntry(provider, target, key, entry)) return;
-      if (livePr(pr)) patchAuthoritative(key, { pr });
+      if (livePr(pr)) patchAuthoritative(key, {
+        pr: preservePrMergeCapabilities(pr, entry.snap.pr),
+      });
       void refresh();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key

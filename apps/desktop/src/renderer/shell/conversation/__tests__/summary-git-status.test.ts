@@ -8,12 +8,15 @@ const state = vi.hoisted(() => ({
   error: null as Error | null, persistentError: null as Error | null,
   readError: null as Error | null, connected: true,
   facts: undefined as SummaryGitFacts | undefined, refreshing: false,
+  agentWorking: false, acting: null as null | { behavior: string },
 }));
 afterEach(() => {
   state.error = state.persistentError = state.readError = null;
   state.connected = true;
   state.facts = undefined;
   state.refreshing = false;
+  state.agentWorking = false;
+  state.acting = null;
 });
 
 vi.mock("../../../platform/runtime", () => ({ useNativeRuntime: () => ({ ready: true }) }));
@@ -21,10 +24,13 @@ vi.mock("../../../platform/git", () => ({ gitPush: vi.fn(), gitPull: vi.fn(), gh
 vi.mock("../../use-git-refresh-key", () => ({ triggerGitRefresh: vi.fn() }));
 vi.mock("../../../features/settings/use-git-remote", () => ({ useGitRemote: () => "origin" }));
 vi.mock("../../../state/use-projects", () => ({ notifyWorkspacesChanged: vi.fn() }));
-vi.mock("../../pr/use-agent-working", () => ({ useWorkspaceAgentWorking: () => false }));
+vi.mock("../../pr/use-agent-working", () => ({
+  useWorkspaceAgentWorking: () => state.agentWorking,
+  AGENT_WORKING_REASON: "Agent is working",
+}));
 vi.mock("../../pr/use-send-to-active-chat", () => ({ useSendToActiveChat: () => vi.fn() }));
 vi.mock("../../pr/use-open-review-tab", () => ({ useShowReviewTab: () => vi.fn() }));
-vi.mock("../../pr/workspace-git-action-claims", () => ({ useWorkspaceGitActionClaim: () => null }));
+vi.mock("../../pr/workspace-git-action-claims", () => ({ useWorkspaceGitActionClaim: () => state.acting }));
 vi.mock("../summary-git-status-data", () => ({
   useSummaryGitStatus: () => ({
     git: { data: state.facts, error: state.error, refreshing: state.refreshing },
@@ -37,6 +43,26 @@ vi.mock("../../pr/create-pr-button", () => ({
 }));
 
 import { SummaryGitStatus } from "../summary-git-status";
+
+it("offers Ready for review over a prompt claim while keeping Push locked", () => {
+  const workspace = {
+    id: "local", path: "/personal/a", repoRoot: "/personal/a", branch: "feature",
+    baseBranch: "main", prNumber: 42, prState: "draft",
+  } as Workspace;
+  state.facts = {
+    all: 0, uncommitted: 0, conflicted: 0, operation: null,
+    ahead: 1, behind: 0, upstream: "origin/feature", branch: "feature",
+  };
+  state.agentWorking = true;
+  state.acting = { behavior: "prompt" };
+  const html = renderToStaticMarkup(React.createElement(SummaryGitStatus, {
+    workspace, originUrl: null, active: true, onNavigate: vi.fn(),
+  }));
+  const ready = html.match(/<button[^>]*aria-label="Ready for review"[^>]*>/)?.[0];
+  expect(ready).toBeDefined();
+  expect(ready).not.toContain('disabled=""');
+  expect(html.match(/<button[^>]*aria-label="Push"[^>]*>/)?.[0]).toContain('disabled=""');
+});
 
 it.each(["/personal/worktree", "/organizations/example/worktree"])("only offers GitHub PR creation in %s when a GitHub remote is known", path => {
   const workspace = { id: path, path, repoRoot: path, branch: "feature", baseBranch: "main", prNumber: null } as Workspace;

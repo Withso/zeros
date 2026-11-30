@@ -70,7 +70,7 @@ export function buildElectronRendererCsp(controlPlaneOrigin: string): string {
     "frame-src https: http: blob: data: zeros-design:",
     "worker-src 'self' blob:",
     "child-src 'self' blob:",
-    "media-src 'self' blob: data: zeros-media:",
+    "media-src 'self' blob: data: zeros-media: https://github.com/user-attachments/assets/ https://github-production-user-asset-6210df.s3.amazonaws.com",
   ].join("; ");
 }
 

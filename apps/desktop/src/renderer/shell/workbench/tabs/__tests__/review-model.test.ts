@@ -356,6 +356,18 @@ describe("latestReviewsByAuthor", () => {
 
 describe("derivePrStatusView", () => {
   const branch = "zeros/x";
+  it.each([[false, "Ready to merge"], [true, "Merge blocked"]] as const)(
+    "derives the unstable verdict with a failed check whose required flag is %s",
+    (required, title) => {
+      const view = derivePrStatusView({
+        pr: pr({ mergeableState: "unstable", isMergeable: true }),
+        branch,
+        checks: checks([check({ conclusion: "failure", required })]),
+        timeline: [],
+      });
+      expect(view).toMatchObject({ title, action: "merge" });
+    },
+  );
   it("blocks Merge on a failing check and requested changes, each with Add to chat", () => {
     const view = derivePrStatusView({
       pr: pr(),
