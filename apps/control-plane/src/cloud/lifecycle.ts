@@ -1671,6 +1671,7 @@ export class CloudV2Lifecycle {
       }
       if (sandboxId) await this.forkCheckoutsOrClone(workspace, sandboxId, source);
     }
+    const forked = sandboxId !== null;
     if (!sandboxId) {
       // The organization's live Cloud Computer, as a backup restore uses (store.pinRestoreImage): never the
       // workspace's earlier build, whose snapshot is gone once a newer one is live.
@@ -1690,7 +1691,7 @@ export class CloudV2Lifecycle {
     if (lost && !this.unbacked(workspace)) await compute.delete(lost).catch(() => {});
     else if (lost) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
       `[cloud-v2] rebuilt a workspace whose machine is gone without a backup; the machine was kept workspace=${workspace.id.slice(0, 8)}`);
-    if (!await store.replaceLostSandbox(workspace.id, lost, sandboxId, new Date(this.deps.now?.() ?? Date.now()))) return null;
+    if (!await store.replaceLostSandbox(workspace.id, lost, sandboxId, new Date(this.deps.now?.() ?? Date.now()), forked)) return null;
     emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase: "checkpoint_restore",
       durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), checkpoint: "none" });
     return sandboxId;

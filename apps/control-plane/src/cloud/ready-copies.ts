@@ -578,7 +578,12 @@ export class CloudV2ReadyCopies {
 
   /** Whether the current VM already has setup from a project build. */
   async isForkSandbox(workspace: Pick<ReadyCopyWorkspace, "id" | "boatSandboxId">): Promise<boolean> {
-    return workspace.boatSandboxId !== null && (await this.forkOf(workspace.id))?.sandboxId === workspace.boatSandboxId;
+    if (!workspace.boatSandboxId) return false;
+    const result = await this.tx(tx => tx.query(`SELECT 1 FROM cloud_v2_workspaces w
+      WHERE w.id=$1 AND w.boat_sandbox_id=$2 AND (w.ready_copy_restore_sandbox_id=$2 OR EXISTS (
+        SELECT 1 FROM cloud_v2_ready_copy_forks f WHERE f.workspace_id=w.id AND f.sandbox_id=$2
+      ))`, [workspace.id, workspace.boatSandboxId]));
+    return Boolean(result.rowCount);
   }
 
   /** Records the fork before Boat is asked, holding the copy row against a
