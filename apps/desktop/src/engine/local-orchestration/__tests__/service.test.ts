@@ -525,6 +525,24 @@ describe("Local CLI messages", () => {
     expect(ports.started).toHaveLength(1);
   });
 
+  it("retries a background-deferred message once with the same request id and content", async () => {
+    ports.startOutcome = () => ({ kind: "busy", executionId: "exec-s", activeTurnId: null, backgroundRestart: true });
+    const args = { chat: "s", message: "Review the changes" };
+    const requestId = "background-deferred";
+    expect(await call(parent, "message.send", args, requestId)).toMatchObject({
+      ok: false, error: { code: "BUSY", retryable: true },
+    });
+    expect(code(await call(parent, "message.send", { ...args, message: "Different content" }, requestId)))
+      .toBe("REQUEST_CONFLICT");
+    ports.startOutcome = (input) => ({ kind: "accepted", executionId: "exec-s", turnId: input.turnId });
+    const sent = ok<{ delivery: string; turnId: string }>(await call(parent, "message.send", args, requestId));
+    expect(sent.delivery).toBe("new_turn");
+    expect(ok(await call(parent, "message.send", args, requestId))).toMatchObject({
+      delivery: "new_turn", turnId: sent.turnId, replayed: true,
+    });
+    expect(ports.started).toHaveLength(2);
+  });
+
   it("steers a working chat and starts a turn in an idle one", async () => {
     ports.setLive("s", "turn-s");
     const steered = ok<{ steered: boolean }>(await call(parent, "message.send", { chat: "s", message: "use option B" }));

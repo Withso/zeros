@@ -227,7 +227,7 @@ describe("Local CLI engine ports", () => {
     engine.deferForBackground = true;
     const ports = createLocalEnginePorts(engine.host());
     expect(await ports.startTurn(turn("c3-background"))).toEqual({
-      kind: "busy", executionId: "exec-live", activeTurnId: null,
+      kind: "busy", executionId: "exec-live", activeTurnId: null, backgroundRestart: true,
     });
     expect(engine.prompts.has("exec-live")).toBe(false);
     engine.deferForBackground = false;
