@@ -188,6 +188,7 @@ export class TurnService {
       ...backgroundPaths ?? []].filter(path => { try { this.scope.path(path); return true; } catch { return false; } }));
     // Commits this turn's shell tools reported, kept only when they exist here.
     const commits = state ? await this.resolveCommits(commitShasFromMessages(messages)) : turn.commits;
+    const snapshotStartedAt = Date.now();
     const postSnapshot = turn.preSnapshot ? await this.snapshot(chatId, turnId, "post") : null;
     // Retain the terminal merge base when a background refresh captures later edits.
     const summaryOnly = !state && turn.endedAt !== null;
@@ -201,7 +202,7 @@ export class TurnService {
           paths.add(file.path);
           if (file.oldPath) paths.add(file.oldPath);
         }
-        const observedSince = turn.endedAt ?? turn.startedAt;
+        const observedSince = turn.snapshotStartedAt ?? turn.endedAt ?? turn.startedAt;
         const observedThrough = Date.now();
         if (inferPaths && !this.store.turnRecords().some(other =>
           other.chatId !== chatId && other.folder === turn.folder && other.startedAt <= observedThrough &&
@@ -223,6 +224,7 @@ export class TurnService {
           record.files = nextFiles.filter(file => authored.has(file.path));
           record.observation = record.files.length < nextFiles.length ? { postSnapshot, files: nextFiles } : undefined;
         }
+        record.snapshotStartedAt = snapshotStartedAt;
       }
       catch { /* A failed refresh retains the last confirmed comparison. */ }
     }

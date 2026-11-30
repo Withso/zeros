@@ -105,7 +105,7 @@ afterEach(() => {
 });
 
 describe("Local background file history", () => {
-  it.each(["while taking the checkpoint for", "during", "with a metadata-only command during", "after", "with an idle chat after", "with another active chat after", "with another chat settled after", "with another chat settled during"])("keeps a background write observed %s the follow-up on that turn", async (when) => {
+  it.each(["while taking the checkpoint for", "during", "with a metadata-only command during", "after", "with an idle chat after", "with another active chat after", "with another chat settled after", "with another chat settled during", "with opaque output and a sibling settled during", "with opaque output and a sibling settled after"])("keeps a background write observed %s the follow-up on that turn", async (when) => {
     execFileSync("git", ["init", "-q"], { cwd: root });
     writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
     const original = "before agent\nkeep one\nkeep two\nbefore manual\n";
@@ -114,8 +114,9 @@ describe("Local background file history", () => {
       writeFileSync(path.join(root, "follow-up.txt"), original);
     }
     const metadataOnly = when === "with a metadata-only command during";
-    const siblingSettlesDuring = when === "with another chat settled during";
-    const siblingSettlesAfter = when === "with another chat settled after";
+    const opaqueOverlap = when.startsWith("with opaque output");
+    const siblingSettlesDuring = when === "with another chat settled during" || when === "with opaque output and a sibling settled during";
+    const siblingSettlesAfter = when === "with another chat settled after" || when === "with opaque output and a sibling settled after";
     const finishesDuring = when === "during" || metadataOnly || siblingSettlesDuring;
     const manualAtCompletion = when === "after" || when === "during" || metadataOnly;
     if (manualAtCompletion) {
@@ -138,8 +139,9 @@ describe("Local background file history", () => {
           ? "touch -m manual-at-completion.txt; printf output > generated.txt"
           : "cp manual-at-completion.txt generated.txt",
       } : {}),
-      ...(taskId === "finite-task" && (siblingSettlesDuring || siblingSettlesAfter)
+      ...(taskId === "finite-task" && (siblingSettlesDuring || siblingSettlesAfter) && !opaqueOverlap
         ? { command: "printf output > generated.txt" } : {}),
+      ...(opaqueOverlap ? { command: "npm run dev" } : {}),
     });
     const tasks = (ids: string[]) => emit({ sessionUpdate: "background_tasks_update",
       tasks: ids.map(task), waiting: true, activity: { state: "idle", startedAt: 1 } });
@@ -209,7 +211,7 @@ describe("Local background file history", () => {
     } else await run("follow-up");
     const terminal = getTurn("a", "follow-up");
     if (!finishesDuring) expect(terminal?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
-    if (when === "with another chat settled after") await settleSibling();
+    if (siblingSettlesAfter) await settleSibling();
     if (when === "with an idle chat after" || when === "with another active chat after") {
       upsertChat({ ...chat("b", "claude"), folder: realpathSync(root) });
       const other = route("b", "claude");
@@ -227,8 +229,15 @@ describe("Local background file history", () => {
       writeFileSync(path.join(root, "follow-up.txt"), agentEdit.replace("before manual", "after manual"));
     }
     if (!finishesDuring && !takingCheckpoint) finishTask();
+    if (opaqueOverlap && siblingSettlesAfter) {
+      await expect.poll(() => getTurn("a", "follow-up")?.postSnapshot).not.toBe(terminal?.postSnapshot);
+      expect(getTurn("a", "follow-up")?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
+      writeFileSync(path.join(root, "later-generated.txt"), "uncontested background output\n");
+      tasks([]);
+    }
     await expect.poll(() => getTurn("a", "follow-up")?.files.map(file => file.path).sort())
-      .toEqual(takingCheckpoint ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt",
+      .toEqual(opaqueOverlap ? ["follow-up.txt", ...(siblingSettlesAfter ? ["later-generated.txt"] : [])]
+        : takingCheckpoint ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt",
         ...(manualAtCompletion ? ["manual-at-completion.txt"] : [])]);
     expect(getTurn("a", "follow-up")).toMatchObject({ endedAt: terminal?.endedAt, status: "completed", stopReason: "end_turn" });
     expect(getTurn("a", "opening")?.files.map(file => file.path)).toEqual(takingCheckpoint ? ["generated.txt"] : []);

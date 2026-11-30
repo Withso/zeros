@@ -132,13 +132,14 @@ it("refreshes the same turn after background edits without attributing the next 
   } finally { await close(); }
 });
 
-it.each(["before", "during checkpoint capture for", "alongside another writer during checkpoint capture for", "during", "with a metadata-only command during", "after", "alongside another chat's edit", "after another chat has finished editing alongside", "after another chat has settled during"] as const)("records dev-server edits that arrive %s the follow-up turn", async timing => {
+it.each(["before", "during checkpoint capture for", "alongside another writer during checkpoint capture for", "during", "with a metadata-only command during", "after", "alongside another chat's edit", "after another chat has finished editing alongside", "after another chat has settled during", "with opaque output and a sibling settled during", "with opaque output and a sibling settled after"] as const)("records dev-server edits that arrive %s the follow-up turn", async timing => {
   const { root, scope, state, git, store, driver, otherDriver, agents, client, sessionId, frames, send, completed, close } = await setup("claude");
   const concurrentCheckpoint = timing === "alongside another writer during checkpoint capture for";
   const takingCheckpoint = concurrentCheckpoint || timing === "during checkpoint capture for";
   const belongsToOpening = timing === "before" || takingCheckpoint;
-  const siblingSettlesDuringFollowUp = timing === "after another chat has settled during";
-  const siblingSettlesAfterFollowUp = timing === "after another chat has finished editing alongside";
+  const opaqueOverlap = timing.startsWith("with opaque output");
+  const siblingSettlesDuringFollowUp = timing === "after another chat has settled during" || timing === "with opaque output and a sibling settled during";
+  const siblingSettlesAfterFollowUp = timing === "after another chat has finished editing alongside" || timing === "with opaque output and a sibling settled after";
   const metadataOnly = timing === "with a metadata-only command during";
   const finishesDuring = timing === "during" || siblingSettlesDuringFollowUp || metadataOnly;
   const afterFollowUp = !belongsToOpening && !finishesDuring;
@@ -182,7 +183,7 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
     driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
       { taskId: "server", taskType: "local_bash", name: "Dev server",
         command: metadataOnly ? "touch -m readme.txt; printf output > generated.txt"
-          : siblingSettlesDuringFollowUp || siblingSettlesAfterFollowUp ? "printf output > generated.txt" : "npm run dev",
+          : (siblingSettlesDuringFollowUp || siblingSettlesAfterFollowUp) && !opaqueOverlap ? "printf output > generated.txt" : "npm run dev",
         startedAt: 1, updatedAt: 1 },
       ...(timing === "before" ? [] : [{ taskId: "other-server", taskType: "local_bash" as const, name: "Still running", startedAt: 1, updatedAt: 1 }]),
     ], waiting: true, activity: { state: "idle", startedAt: 1 } });
@@ -237,7 +238,7 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
     driver.complete();
     await expect.poll(() => frames.some(frame => frame.type === "AGENT_PROMPT_COMPLETE" && frame.requestId === next.id)).toBe(true);
     const recordedNext = store.turnRecord("chat", "next");
-    if (timing === "after another chat has finished editing alongside") {
+    if (siblingSettlesAfterFollowUp) {
       await startOtherWriter();
       otherDriver.complete();
       await expect.poll(() => store.turnRecord("other-chat", "other")?.files.map(file => file.path)).toEqual(["other.txt"]);
@@ -251,9 +252,17 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
       await writeFile(join(root, "follow-up.txt"), agentEdit.replace("before manual", "after manual"));
     }
     if (afterFollowUp) await finishBackground();
+    if (opaqueOverlap && siblingSettlesAfterFollowUp) {
+      await expect.poll(() => store.turnRecord("chat", "next")?.postSnapshot).not.toBe(recordedNext?.postSnapshot);
+      expect(paths("next")).toEqual(["follow-up.txt"]);
+      await writeFile(join(root, "later-generated.txt"), "uncontested background output\n");
+      driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+      await expect.poll(() => paths("next")?.toSorted()).toEqual(["follow-up.txt", "later-generated.txt"]);
+    }
 
     expect(paths("next")?.sort()).toEqual(
-      belongsToOpening ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt",
+      opaqueOverlap ? ["follow-up.txt", ...(siblingSettlesAfterFollowUp ? ["later-generated.txt"] : [])]
+        : belongsToOpening ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt",
         ...(timing === "after" ? ["manual-at-completion.txt"] : []),
         ...(metadataOnly ? ["readme.txt"] : [])],
     );

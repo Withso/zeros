@@ -354,6 +354,7 @@ interface TurnSnapshotContext {
   isGit: boolean;
   backgroundPaths?: Set<string>;
   observeBackgroundChanges?: boolean;
+  backgroundSnapshotStartedAt?: number;
   backgroundRefresh?: Promise<void>;
   finishing?: Promise<void>;
 }
@@ -7467,6 +7468,7 @@ export class ZerosEngine {
         ctx.root,
       );
       const liveBackground = !!this.sessionLoadResponses.get(ctx.sessionId)?.backgroundTasks?.tasks.length;
+      const snapshotStartedAt = Date.now();
       const post = ctx.isGit
         ? await snapshotWorkingTree(
             ctx.root,
@@ -7507,6 +7509,7 @@ export class ZerosEngine {
         usage: usage ?? null,
         commits,
       });
+      if (post) ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
       // Conversational, denied, failed-without-write, and net-zero turns remain
       // as lightweight timeline rows for duration/transcript reset, but their
       // whole-tree checkpoints serve no file operation. Drop those hidden refs
@@ -7592,10 +7595,11 @@ export class ZerosEngine {
         paths.add(file.path);
         if (file.oldPath) paths.add(file.oldPath);
       }
+      const snapshotStartedAt = Date.now();
       const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"));
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
-          !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, turn.endedAt, Date.now())) {
+          !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.backgroundSnapshotStartedAt ?? turn.endedAt, Date.now())) {
         const observed = await turnFileDiffs(ctx.root, turn.postSnapshot ?? ctx.pre, post);
         for (const file of observed) {
           paths.add(file.path);
@@ -7611,6 +7615,7 @@ export class ZerosEngine {
         postSnapshot: post, files,
         resetBaseline: reset, commits: settled.commits,
       });
+      ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
       const workspaceIds = dbChangedWorkspaceIds({ workspaceId: ctx.workspaceId }, null);
       this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"],
         ...(workspaceIds ? { workspaceIds } : {}) }));

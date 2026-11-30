@@ -60,7 +60,11 @@ export interface SteerReceipt extends Omit<PromptInput, "startedAt"> {
 }
 /** Worker-only reset authority. Legacy rows use their authored file list. */
 // Older workers read files and postSnapshot directly when resetting a turn.
-export type StoredTurn = TurnInfo & { observation?: Pick<TurnInfo, "postSnapshot" | "files"> };
+export type StoredTurn = TurnInfo & {
+  observation?: Pick<TurnInfo, "postSnapshot" | "files">;
+  /** Start of the snapshot used as the next background attribution baseline. */
+  snapshotStartedAt?: number;
+};
 
 export interface ResetUndo {
   resetId: string;
@@ -399,7 +403,7 @@ export class SessionStore {
     return turn ? structuredClone(turn) : undefined;
   }
 
-  private turnInfo({ observation, ...turn }: StoredTurn, resettableOnly = false): TurnInfo {
+  private turnInfo({ observation, snapshotStartedAt: _snapshotStartedAt, ...turn }: StoredTurn, resettableOnly = false): TurnInfo {
     return !resettableOnly && observation
       ? { ...turn, files: observation.files, postSnapshot: observation.postSnapshot }
       : turn;
