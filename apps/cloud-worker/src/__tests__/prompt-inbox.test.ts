@@ -826,30 +826,36 @@ it("R1 push-signals-v1: an accepted pushSignals config long-polls 60 s; without 
   expect(f.worker).toBeDefined();
 });
 
+/** Lets real I/O run under fake setTimeout (setImmediate is not faked) until `done`, never a fixed number of turns. */
+async function ioUntil(done: () => boolean): Promise<void> {
+  for (let turn = 0; !done(); turn++) {
+    if (turn > 100_000) throw new Error("Condition was not reached");
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+const chunk = { sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } } as const;
+
 it("announces streamed transcript changes at most every 250 ms per chat, ending with the latest", async () => {
   const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   const f = await setup({ relay });
   await until(() => f.driver.prompts.length).toBe(1);
   const notices = () => f.relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[]; chatIds?: string[] })
     .filter(frame => frame.kinds.length === 1 && frame.kinds[0] === "messages");
+  const updates = () => f.relay.bridge("AGENT_SESSION_UPDATE").length;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    const before = notices().length;
-    for (let i = 0; i < 50; i++) f.driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } });
-    // Folding a chunk waits on real I/O; setImmediate is not faked, so let it finish without advancing the window.
-    const io = () => new Promise(resolve => setImmediate(resolve));
-    for (let turn = 0; turn < 1000 && notices().length === before; turn++) await io();
-    const settle = async () => { for (let turn = 0; turn < 200; turn++) await io(); };
-    await settle();
+    const before = notices().length, updatesBefore = updates();
+    for (let i = 0; i < 50; i++) f.driver.emit(chunk);
+    // Each chunk is recorded before its live update is broadcast, so the 50th update means every change is in.
+    await ioUntil(() => updates() - updatesBefore >= 50);
     expect(notices().length - before).toBe(1);
     // The rest of the burst waits out the whole window, then is announced once, naming the chat.
-    await vi.advanceTimersByTimeAsync(249); await settle();
+    await vi.advanceTimersByTimeAsync(249);
     expect(notices().length - before).toBe(1);
     await vi.advanceTimersByTimeAsync(1);
-    for (let turn = 0; turn < 1000 && notices().length - before < 2; turn++) await io();
     expect(notices().length - before).toBe(2);
     expect(notices().at(-1)!.chatIds).toEqual(["chat"]);
-    await vi.advanceTimersByTimeAsync(1000); await settle();
+    await vi.advanceTimersByTimeAsync(1000);
     expect(notices().length - before).toBe(2);
   } finally { vi.useRealTimers(); }
   f.driver.complete();
@@ -862,21 +868,19 @@ it("does not announce a deleted chat's transcript again after its deletion", asy
   await relay.receive({ t: "open", clientId: CLIENT_A });
   const notices = () => f.relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[] })
     .filter(frame => frame.kinds.length === 1 && frame.kinds[0] === "messages");
-  const deletions = () => f.relay.bridge("DB_CHANGED").filter(entry => (entry.frame as unknown as { chatDeletions?: string[] }).chatDeletions);
+  const updates = () => f.relay.bridge("AGENT_SESSION_UPDATE").length;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    const io = () => new Promise(resolve => setImmediate(resolve));
-    const before = notices().length;
-    for (let i = 0; i < 20; i++) f.driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } });
-    for (let turn = 0; turn < 1000 && notices().length === before; turn++) await io();
-    for (let turn = 0; turn < 200; turn++) await io();
+    const updatesBefore = updates();
+    for (let i = 0; i < 20; i++) f.driver.emit(chunk);
+    await ioUntil(() => updates() - updatesBefore >= 20);
     // A trailing notice is now pending; deleting the chat announces it, so that notice must not follow.
-    void relay.request(CLIENT_A, browserFrame("WORKSPACE_REQUEST", { op: "chats.delete", params: { id: "chat" } }));
-    for (let turn = 0; turn < 2000 && !deletions().length; turn++) await io();
-    expect(deletions().length).toBe(1);
+    const remove = browserFrame("WORKSPACE_REQUEST", { op: "chats.delete", params: { id: "chat" } });
+    void relay.request(CLIENT_A, remove);
+    await ioUntil(() => !!relay.response(remove.id));
+    expect(relay.bridge("DB_CHANGED").filter(entry => (entry.frame as unknown as { chatDeletions?: string[] }).chatDeletions)).toHaveLength(1);
     const atDeletion = notices().length;
     await vi.advanceTimersByTimeAsync(1000);
-    for (let turn = 0; turn < 200; turn++) await io();
     expect(notices().length).toBe(atDeletion);
   } finally { vi.useRealTimers(); }
 });
