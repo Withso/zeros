@@ -1,7 +1,11 @@
 import { channel, schemeForChannel } from "../../../src/engine/runtime";
 import { controlPlaneFetch } from "../../control-plane-fetch";
 import { appBaseUrl } from "../../app-base-url";
-import { devWorkOSConfigurationIssue } from "../../dev-workos-auth-policy";
+import {
+  devWorkOSConfigurationIssue,
+  previewControlPlaneBase,
+  previewSignInAppBase,
+} from "../../dev-workos-auth-policy";
 import { desktopAuthConfig } from "../../workos-desktop-config";
 import {
   controlPlaneBaseUrl,
@@ -14,15 +18,39 @@ import { emitEvent } from "../events";
 import type { CommandHandler } from "../router";
 import { persistWorkOSSession } from "./auth-session";
 import { WorkOSDevCallbackRelay } from "../../workos-dev-callback-relay";
+import { localDevCallbackStore } from "../../local-dev-callback-store";
 
 let flow: WorkOSDesktopAuthorizationFlow | null = null;
 let callbackRelay: WorkOSDevCallbackRelay | null = null;
 
-/** Share callback routing only for Dev instances using the shared secret store. */
-function sharedDevCallbackRelay(): WorkOSDevCallbackRelay | null {
-  if (channel() !== "dev" || !process.env.ZEROS_SHARED_SECRETS_DIR?.trim())
+/** A Dev desktop's validated Zeros Dev preview router base, or null. */
+function previewControlPlane(): string | null {
+  if (channel() !== "dev") return null;
+  try {
+    return previewControlPlaneBase(new URL(controlPlaneBaseUrl()));
+  } catch {
     return null;
-  return (callbackRelay ??= new WorkOSDevCallbackRelay());
+  }
+}
+
+/** The app base that starts sign-in. A preview's lease is selected on the
+ * shared Dev app host by its router path, derived only from the validated
+ * control-plane base; every other build keeps its bare app origin. */
+function signInAppBase(): string {
+  const appOrigin = appBaseUrl();
+  const preview = previewControlPlane();
+  return (preview && previewSignInAppBase(appOrigin, preview)) || appOrigin;
+}
+
+/** Share callback routing only among Dev instances: through the shared secret
+ * store, or, for isolated copies of one Zeros Dev preview (which all claim
+ * zeros-dev://), through the callback-only mailbox that holds no session. */
+function sharedDevCallbackRelay(): WorkOSDevCallbackRelay | null {
+  if (channel() !== "dev") return null;
+  if (process.env.ZEROS_SHARED_SECRETS_DIR?.trim())
+    return (callbackRelay ??= new WorkOSDevCallbackRelay());
+  if (!previewControlPlane()) return null;
+  return (callbackRelay ??= new WorkOSDevCallbackRelay(localDevCallbackStore()));
 }
 
 /** Lazily bind the main-process authorization flow to browser, account lookup,
@@ -30,7 +58,7 @@ function sharedDevCallbackRelay(): WorkOSDevCallbackRelay | null {
 function workOSFlow(): WorkOSDesktopAuthorizationFlow {
   flow ??= new WorkOSDesktopAuthorizationFlow({
     client: workOSDesktopClientForMain(),
-    appOrigin: appBaseUrl(),
+    appOrigin: signInAppBase(),
     deepLinkScheme: schemeForChannel(channel()),
     openExternal: async (url) => {
       const { openDesktopAuthBrowser } = await import("../../deep-link");
@@ -60,7 +88,12 @@ export function acceptWorkOSDesktopCallback(input: {
   code?: string | null;
   error?: string | null;
 }): boolean {
-  const relay = sharedDevCallbackRelay();
+  let relay: WorkOSDevCallbackRelay | null = null;
+  try {
+    relay = sharedDevCallbackRelay();
+  } catch {
+    // An unusable mailbox must not stop this process finishing its own attempt.
+  }
   return relay?.deliver(input) || (flow?.acceptCallback(input) ?? false);
 }
 

@@ -1,3 +1,4 @@
+import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { IS_DEV } from "./runtime-mode";
 
 declare const __ZEROS_CONTROL_PLANE_URL_BAKED__: string | undefined;
@@ -119,6 +120,10 @@ export function controlPlaneBaseUrl(): string {
     (url.hostname === "127.0.0.1" ||
       url.hostname === "[::1]" ||
       url.hostname === "localhost");
+  // A Dev desktop may also use one Zeros Dev preview's exact router base;
+  // every caller joins its paths under it.
+  const preview = IS_DEV ? previewControlPlaneBase(url) : null;
+  if (preview) return preview;
   if (
     (url.protocol !== "https:" && !loopback) ||
     url.username ||

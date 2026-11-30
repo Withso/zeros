@@ -1,3 +1,4 @@
+import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { DevGithubConnectionSchema } from "./dev-github-reference";
 // Pure control-plane client for the desktop GitHub App flow.
 //
@@ -299,15 +300,18 @@ export class GithubAppClient {
       "GitHub control-plane URL",
       this.allowInsecureLoopback,
     );
+    // An origin, or a Zeros Dev preview's exact router base.
+    const preview = previewControlPlaneBase(controlPlaneUrl);
     if (
-      (controlPlaneUrl.pathname !== "/" &&
+      !preview &&
+      ((controlPlaneUrl.pathname !== "/" &&
         controlPlaneUrl.pathname !== "") ||
-      controlPlaneUrl.search ||
-      controlPlaneUrl.hash
+        controlPlaneUrl.search ||
+        controlPlaneUrl.hash)
     ) {
       throw new Error("GitHub control-plane URL must be an origin");
     }
-    this.baseUrl = controlPlaneUrl.origin;
+    this.baseUrl = preview ?? controlPlaneUrl.origin;
     this.fetchImpl = options.fetch ?? fetch;
     this.now = options.now ?? Date.now;
   }

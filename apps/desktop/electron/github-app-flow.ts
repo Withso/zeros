@@ -37,14 +37,14 @@ import { selectGithubAppConnection } from "./github-app-accounts";
 import { pushGithubCredentialToEngine } from "./sidecar";
 import { IS_DEV } from "./runtime-mode";
 import { controlPlaneFetch } from "./control-plane-fetch";
+// The one validated base: an origin, or a Dev desktop's Zeros Dev preview router base.
+import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { GithubDevCallbackRelay, GithubDevPendingHandoff } from "./github-dev-callback-relay";
 import { localDevCallbackStore } from "./local-dev-callback-store";
 import {
   CrossProcessLockTimeoutError,
   withCrossProcessFileLock,
 } from "./cross-process-lock";
-
-declare const __ZEROS_CONTROL_PLANE_URL_BAKED__: string | undefined;
 
 type GithubAppCredential = Extract<GithubCredential, { method: "github-app" }>;
 
@@ -67,18 +67,6 @@ function githubDevHandoff(): GithubDevPendingHandoff {
   }));
 }
 
-function controlPlaneBaseUrl(): string {
-  const baked =
-    typeof __ZEROS_CONTROL_PLANE_URL_BAKED__ === "string"
-      ? __ZEROS_CONTROL_PLANE_URL_BAKED__
-      : "";
-  return (
-    process.env.ZEROS_CONTROL_PLANE_URL?.trim() ||
-    process.env.VITE_CONTROL_PLANE_URL?.trim() ||
-    baked.trim() ||
-    "https://api.zeros.build"
-  );
-}
 
 function sameNonce(left: string, right: string): boolean {
   const a = Buffer.from(left);

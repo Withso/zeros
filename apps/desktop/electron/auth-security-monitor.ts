@@ -1,3 +1,4 @@
+import { previewControlPlaneBase } from "./dev-workos-auth-policy";
 import { logSignedOut, type SignedOutReason } from "./auth-signed-out-log";
 const SNAPSHOT_TIMEOUT_MS = 10_000;
 const SECURITY_SILENCE_MS = 60_000;
@@ -440,17 +441,20 @@ export class WorkOSDesktopSecurityMonitor {
     const loopback =
       url.protocol === "http:" &&
       ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+    // An origin, or a Zeros Dev preview's exact router base.
+    const preview = previewControlPlaneBase(url);
     if (
-      (url.protocol !== "https:" && !loopback) ||
-      url.username ||
-      url.password ||
-      url.pathname !== "/" ||
-      url.search ||
-      url.hash
+      !preview &&
+      ((url.protocol !== "https:" && !loopback) ||
+        url.username ||
+        url.password ||
+        url.pathname !== "/" ||
+        url.search ||
+        url.hash)
     ) {
       throw new Error("Desktop security monitor requires an HTTPS or loopback origin");
     }
-    this.baseUrl = url.origin;
+    this.baseUrl = preview ?? url.origin;
   }
 
   start(): void {
