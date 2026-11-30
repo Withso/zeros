@@ -693,9 +693,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const forWorker = async (batch: CloudV2PromptPullReply): Promise<CloudV2PromptPullReply> => {
         if (!features.has("chat-edit-v1")) { const { chatEdits: _edits, ...legacy } = batch; batch = legacy; }
         if (!features.has("session-name-v1")) batch = { ...batch, prompts: batch.prompts.map(({ sessionName: _name, ...item }) => item) };
-        if (features.has("agent-interactions-v1")) return batch;
         const prompts: CloudV2PromptPullReply["prompts"] = [];
         for (const item of batch.prompts) {
+          if (item.payload.planReview && (!features.has("plan-review-v1") || !features.has("agent-interactions-v1"))) {
+            await outbox.outcome(auth.token, auth.bootId, { userMessageId: item.payload.userMessageId, deliveryId: item.deliveryId, state: "failed" });
+            continue;
+          }
+          if (features.has("agent-interactions-v1")) { prompts.push(item); continue; }
           // Older workers reject unknown payload fields. Explicit Plan can
           // never be stripped into a full-access dispatch.
           if (item.payload.permissionMode === "plan") {

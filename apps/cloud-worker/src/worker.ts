@@ -13,6 +13,7 @@ import { CodeReviewError, CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { Agents, type AppClient, type DriverFactories } from "./agents";
 import { RECENT_ACTIVITY_MS } from "./activity";
+import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import type { TimingObserver } from "./agent-timings";
 import { CodexDriver } from "./drivers/codex/driver";
 import { ClaudeDriver } from "./drivers/claude/driver";
@@ -207,6 +208,7 @@ export class CloudWorker {
   private acceptedConfigurationRevision?: bigint;
   private configurationRevision?: bigint;
   private configuredReviewAvailable = false;
+  private planReviewAvailable = false;
   private environmentVersion?: string;
   private readonly environmentLifetime = new AbortController();
   private readonly environmentUpdates = new Map<string, string>();
@@ -677,6 +679,8 @@ export class CloudWorker {
     this.localCommandsEnabled = config.localCommands === 1;
     this.localCommandReason = config.localCommandReason === 1;
     this.notifyUserEnabled = config.notifyUser === 1;
+    const planReviewChanged = this.planReviewAvailable !== (config.agentInteractions === 1);
+    this.planReviewAvailable = config.agentInteractions === 1;
     if (this.configurationRevision !== revision) {
       this.tokens.invalidate(); this.githubCredentials.invalidate();
       for (const flight of this.repositoryGithub.values()) { flight.tokens.invalidate(); flight.recovery.invalidate(); }
@@ -756,7 +760,7 @@ export class CloudWorker {
       this.runtimeUpdater.setPushSignals(this.pushSignals);
       this.runtimeUpdater.start();
     }
-    if (!initial && reviewAvailable !== this.reviews?.enabled) await this.broadcast(this.readyFrame());
+    if (!initial && (reviewAvailable !== this.reviews?.enabled || planReviewChanged)) await this.broadcast(this.readyFrame());
     this.configuredReviewAvailable = this.reviews?.enabled === true;
     if (disconnects === this.disconnects) this.appliedSections = sections;
     // Readiness never waits for the history backfill: a cold wake's first client gets ENGINE_READY as soon as the
@@ -1301,6 +1305,12 @@ export class CloudWorker {
 
   private broadcast(frame: BridgeMessage): Promise<void> { return this.send({ t: "frame", clientId: "*", frame }).then(() => {}); }
   private readyFrame(): BridgeMessage {
+    const ready = this.baseReadyFrame();
+    return { ...ready, capabilities: [...(ready.capabilities ?? []), CLOUD_ANSWER_RECEIPTS_FEATURE,
+      ...(this.planReviewAvailable ? [CLOUD_PLAN_REVIEW_FEATURE] : [])] };
+  }
+
+  private baseReadyFrame() {
     return createMessage({ type: "ENGINE_READY", source: "engine", version: "0.0.0", root: "", framework: "cloud", port: 0,
       protocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL, instanceId: this.instanceId,
       capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY] });

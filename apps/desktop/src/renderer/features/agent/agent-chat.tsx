@@ -20,6 +20,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { useOpenChatPreviewInWorkbench } from "@/renderer/shell/workbench/use-open-browser";
 import { workspacePreviewAvailable } from "../../platform/cloud-workspace-access";
@@ -110,6 +111,8 @@ import { PlanReviewCard } from "./plan-review-card";
 import { GoalCard } from "./goal-card";
 import { QuestionCard } from "./question-card";
 import { readPlan, isPlanReviewRequest } from "./renderers/plan-body";
+import { readParkedCloudPlan } from "./cloud-plan-review";
+import { CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { WorkspaceDirectoryPicker } from "./workspace-directory-picker";
 import { useProjects } from "../../state/use-projects";
 import { turnGet } from "../../platform/turns";
@@ -273,7 +276,7 @@ import {
 import { invalidateCloudAgentRegistry, useWorkspaceAgents } from "./workspace-agent-registry";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
-import { cloudCatalogGeneration } from "../../state/cloud-workspace-catalog";
+import { canReadCloudWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 import { isRunnableAgent } from "./agent-runnable";
 import { requestProviderSettings, requestUserSettingsSection } from "../settings/settings-navigation";
 import { isSubscriptionProvider } from "../settings/subscription-connection";
@@ -622,10 +625,11 @@ function AgentChatBody({
   const respondToPermission = useCallback(
     (
       response: import("../../platform/bridge/agent-events").RequestPermissionResponse,
+      onAccepted?: () => void,
     ) => {
       if (transcriptReadOnly) return;
       if (chatThread?.folder) recordWorkspaceActivity(chatThread.folder);
-      session.respondToPermission(response);
+      session.respondToPermission(response, onAccepted);
     },
     [chatThread?.folder, session, transcriptReadOnly],
   );
@@ -881,6 +885,12 @@ function AgentChatBody({
   const agentsList = useWorkspaceAgents(chatThread?.folder, interactive);
   const agentSessions = useAgentSessions();
   const cloudComputerV2 = useCloudWorkspaceAccountAccess(parseCloudWorkspaceKey(chatThread?.folder)?.organizationId);
+  const cloudChatTarget = cloudComputerV2 ? parseCloudWorkspaceKey(chatThread?.folder) : null;
+  const cloudWorkspaceExists = useSyncExternalStore(
+    subscribeCloudWorkspaces,
+    () => cloudChatTarget ? canReadCloudWorkspace(cloudWorkspaceDocument(cloudChatTarget)) : undefined,
+    () => cloudChatTarget ? false : undefined,
+  );
   const retryTurn = useCallback(
     (prompt: AgentTextMessage, events: AgentMessage[], newChat: boolean) => {
       if (!chatId || !interactive) return Promise.resolve();
@@ -3185,11 +3195,27 @@ function AgentChatBody({
     if (!p) return null;
     return isPlanReviewRequest(p.request) ? p : null;
   }, [session.pendingPermission]);
+  const restoredPlanReview = useMemo(() => {
+    const parked = readParkedCloudPlan(session.cwd, session.messages);
+    return planReview && parked?.id !== planReview.permissionId ? null : parked;
+  }, [planReview, session.cwd, session.messages]);
+  const [dismissedPlanReview, setDismissedPlanReview] = useState<string | null>(null);
+  const olderPlanWorker = restoredPlanReview && historyFolder && session.cwd === historyFolder && historyConnection === "connected" &&
+    capabilitiesBridge?.supportsEngineCapability(CLOUD_PLAN_REVIEW_FEATURE, historyFolder) !== true;
+  useEffect(() => {
+    if (olderPlanWorker && restoredPlanReview) setDismissedPlanReview(restoredPlanReview.id);
+  }, [olderPlanWorker, restoredPlanReview]);
+  const parkedPlanReview = olderPlanWorker || restoredPlanReview?.id === dismissedPlanReview ? null : restoredPlanReview;
 
   // Approve the plan → allow the gate, then leave Plan mode (else the Plan pill
   // stays stuck on and the next turn re-plans instead of executing).
   const approvePlan = useCallback(() => {
-    const p = session.pendingPermission;
+    if (!interactive || transcriptReadOnly) return;
+    if (chatId && parkedPlanReview) {
+      agentSessions.resolveCloudPlanReview(chatId, parkedPlanReview.id, "approve");
+      return;
+    }
+    const p = planReview;
     if (!p) return;
     const opt =
       p.request.options.find((o) => o.kind === "allow_once") ??
@@ -3197,15 +3223,14 @@ function AgentChatBody({
     if (!opt) return;
     respondToPermission({
       outcome: { outcome: "selected", optionId: opt.optionId },
-    });
-    exitPlanMode();
-  }, [session.pendingPermission, respondToPermission, exitPlanMode]);
+    }, exitPlanMode);
+  }, [agentSessions, chatId, exitPlanMode, interactive, parkedPlanReview, planReview, respondToPermission, transcriptReadOnly]);
 
   // Typing a follow-up during plan review = "don't approve as-is." Deny the
   // gate WITHOUT interrupt (the adapter keeps Claude planning, doesn't kill the
   // turn), so the follow-up handleSend queues next lands as revision context.
   const denyPlanReview = useCallback(() => {
-    const p = session.pendingPermission;
+    const p = planReview;
     if (!p) return;
     const opt =
       p.request.options.find((o) => o.kind === "reject_once") ??
@@ -3215,7 +3240,13 @@ function AgentChatBody({
         ? { outcome: { outcome: "selected", optionId: opt.optionId } }
         : { outcome: { outcome: "cancelled" } },
     );
-  }, [session.pendingPermission, respondToPermission]);
+  }, [planReview, respondToPermission]);
+
+  const rejectPlan = useCallback(() => {
+    if (!interactive || transcriptReadOnly) return;
+    if (chatId && parkedPlanReview) agentSessions.resolveCloudPlanReview(chatId, parkedPlanReview.id, "reject");
+    else denyPlanReview();
+  }, [agentSessions, chatId, denyPlanReview, interactive, parkedPlanReview, transcriptReadOnly]);
 
   // During plan review the turn is PAUSED on the user, so the composer reads as
   // idle (Send a follow-up / Approve) rather than streaming (Stop).
@@ -3225,7 +3256,7 @@ function AgentChatBody({
   const composerStreaming = cloudPresentationRunning(session, pendingLocalTurnId) ?? (Boolean(isCloudWorkspace(session.cwd) && (session.cloudStop || session.cloudOutbox?.pendingCount && !session.cloudOutbox.waiting)) || !(isCloudWorkspace(session.cwd) && (session.cloudSendWait || session.cloudPromptPending)) && composerShowsStopControl({
     status: continuationBlocksComposer ? "streaming" : session.status,
     hasPendingLocalTurn: pendingLocalTurnId !== null,
-    planReview: Boolean(planReview),
+    planReview: Boolean(planReview || parkedPlanReview),
   }));
 
   // Mid-turn steering is advertised per session; an unsupported harness disables
@@ -3662,7 +3693,9 @@ function AgentChatBody({
       return;
     }
     const cloudTarget = cloudComputerV2 && chatId ? parseCloudWorkspaceKey(chatThread?.folder) : null;
-    if (cloudSubmission && chatId) {
+    const waitForCloudWorkspace = cloudTarget && workspaceProvisioning &&
+      override === undefined && !canReadCloudWorkspace(cloudWorkspaceDocument(cloudTarget));
+    if (cloudSubmission && chatId && !waitForCloudWorkspace) {
       if (!cloudTarget) throw new Error("The cloud workspace identity is unavailable. Reopen this workspace to send.");
       if (recordActivity && chatThread?.folder) recordWorkspaceActivity(chatThread.folder);
       const wakeIntent = bareCommand && !commandHasAttachments ? { id: crypto.randomUUID() } : undefined;
@@ -3689,6 +3722,7 @@ function AgentChatBody({
       const releaseSubmittedComposer = () => {
         if (composerReleased) return;
         composerReleased = true;
+        if (parkedPlanReview) setDismissedPlanReview(parkedPlanReview.id);
         extras?.onDurable?.();
         extras?.onCommitted?.();
         const unchanged = override === undefined && snapshot && isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
@@ -3698,18 +3732,15 @@ function AgentChatBody({
         if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!unchanged }))
           dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       };
-      await session.sendPrompt(queued.text, queued.displayText, queued.attachments, queued.bubbleAttachments, queued.segments, undefined, queued.cloudQueue, wakeIntent,
+      await session.sendPrompt(queued.text, queued.displayText, queued.attachments, queued.bubbleAttachments, queued.segments, releaseSubmittedComposer, queued.cloudQueue, wakeIntent,
         extras?.followUpBehavior ?? getFollowUpBehavior(), releaseSubmittedComposer);
-      // Legacy cloud senders release on return; durable sends release at their
-      // private commit and must not clear a newer draft when HTTPS settles.
-      releaseSubmittedComposer();
       pendingSendScrollCountRef.current += 1;
       return true;
     }
     // A prepared worktree has an identity but no usable cwd yet. Persist the exact
     // rich document and queue only this chat, so rapid creates keep independent
     // first messages and none spawns into a missing path.
-    if (workspaceProvisioning && chatId && override === undefined && snapshot) {
+    if ((cloudSubmission ? waitForCloudWorkspace : workspaceProvisioning) && chatId && override === undefined && snapshot) {
       designFrameContext.pin(submittedDesignFrame);
       if (recordActivity && chatThread?.folder) {
         recordWorkspaceActivity(chatThread.folder);
@@ -4360,7 +4391,7 @@ function AgentChatBody({
     // The store routes by activeChatId at enqueue time; this guard stops a double
     // send if two chats are ever mounted together.
     if (activeChatId !== chatId) return;
-    if (session.status !== "ready" || session.pendingPermission) return;
+    if (!(cloudWorkspaceExists ?? session.status === "ready") || session.pendingPermission) return;
     // A send is already being prepared, so handleSend would drop this one — and
     // the consume below would still retire it, losing the submission. Wait: this
     // effect re-runs when `sendPreparing` clears.
@@ -4370,7 +4401,8 @@ function AgentChatBody({
     // this, the user's imported context chips were dropped on the way
     // to the new chat AND the user-bubble's chip row was missing on
     // the seeded message.
-    handleSend(pendingSub.text, {
+    const consume = () => dispatch({ type: "CONSUME_CHAT_SUBMISSION", id: pendingSub.id });
+    const sending = handleSend(pendingSub.text, {
       imports: pendingSub.imports,
       stagedAttachments: pendingSub.composerAttachments as
         | ComposerAttachment[]
@@ -4382,13 +4414,16 @@ function AgentChatBody({
       bubbleSegments: pendingSub.segments as
         | MessageContentSegment[]
         | undefined,
+      ...(cloudWorkspaceExists ? { onCommitted: consume } : {}),
     });
-    dispatch({ type: "CONSUME_CHAT_SUBMISSION", id: pendingSub.id });
+    if (cloudWorkspaceExists) void sending.then(sent => { if (sent) consume(); });
+    else consume();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     pendingSub,
     session.status,
     session.pendingPermission,
+    cloudWorkspaceExists,
     chatId,
     activeChatId,
     interactive,
@@ -4417,16 +4452,15 @@ function AgentChatBody({
   }, [chatId, composerHasContent, dispatch, pendingAutoSend, readOnly]);
 
   // A dispatcher-seeded or typed first message waits for checkout. Once the exact
-  // lifecycle publishes and this chat's session is ready, submit its own rich
-  // document, independent of the current route; the exact id stops another pane
-  // from consuming it. Also the park's release site (queuedFirstTurnAction): a
-  // terminal spawn or an overlong wait hands the message back and says so.
+  // lifecycle publishes, send through the Cloud outbox or the ready Local session.
+  // A terminal spawn or an overlong wait returns the draft to the composer.
   useEffect(() => {
     if (readOnly || !chatId || pendingAutoSendAt === null) return;
     const decide = (): "wait" | "send" | "release" =>
       queuedFirstTurnAction({
         status: session.status,
         provisioning: workspaceProvisioning,
+        cloudWorkspaceExists,
         hasPermissionGate: !!session.pendingPermission,
         composerEmpty: !composerHasContent,
         // Don't retire the intent into a send that handleSend would drop
@@ -4484,6 +4518,7 @@ function AgentChatBody({
     readOnly,
     pendingAutoSendAt,
     workspaceProvisioning,
+    cloudWorkspaceExists,
     session.status,
     session.pendingPermission,
     chatId,
@@ -5026,11 +5061,11 @@ function AgentChatBody({
             still-live composer. Approve allows the gate + exits
             Plan mode; typing a follow-up below refines the plan (see
             handleSend's plan-review branch). */}
-          {planReview && !nativePermissionCardActive && (
+          {(planReview || parkedPlanReview) && !nativePermissionCardActive && (
             <PlanReviewCard
-              planText={readPlan(planReview.request.toolCall.rawInput)}
+              planText={parkedPlanReview?.text ?? readPlan(planReview?.request.toolCall.rawInput)}
               onApprove={approvePlan}
-              onReject={denyPlanReview}
+              onReject={rejectPlan}
             />
           )}
           {/* Provider (not a DOM wrapper): tells popover-bearing pills inside

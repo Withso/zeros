@@ -204,14 +204,21 @@ it("passes a secret answer to the native resolver without putting it in history 
   f.driver.complete();
 });
 
-it("cancels instead of delivering an answer whose durable write failed", async () => {
+it("returns a failed receipt and lets the same pending answer retry its durable write", async () => {
   const f = await fixture();
-  const pending = f.driver.opened!.onQuestion!(f.request);
+  const resolved = vi.fn();
+  const pending = f.driver.opened!.onQuestion!(f.request).then(answer => { resolved(answer); return answer; });
   await until(() => f.relay.bridge("AGENT_QUESTION_REQUEST").length).toBe(1);
   const write = vi.spyOn(SessionStore.prototype, "finishInteraction").mockRejectedValueOnce(new Error("fixture write failure"));
   await f.answer();
-  expect(await pending).toMatchObject({ outcome: { outcome: "dismissed" } });
-  await until(() => f.driver.interrupts).toBe(1);
+  expect(resolved).not.toHaveBeenCalled();
+  expect(f.relay.bridge("AGENT_QUESTION_SETTLED")).toHaveLength(0);
+  expect(f.relay.bridge("AGENT_ERROR")).toHaveLength(1);
+  await f.answer();
+  expect(await pending).toMatchObject({ outcome: { outcome: "answered" } });
+  expect(resolved).toHaveBeenCalledTimes(1);
+  expect(f.relay.bridge("WORKSPACE_RESPONSE").some(({ frame }) => "op" in frame && frame.op === "AGENT_QUESTION_RESPONSE")).toBe(true);
+  expect(f.driver.interrupts).toBe(0);
   write.mockRestore();
 });
 

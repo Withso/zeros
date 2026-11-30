@@ -114,8 +114,8 @@ export function useChatSession(
     cancel: () => ctx.cancel(chatId),
     stopBackgroundTask,
     openBoundaryPort: (portId: string) => ctx.openBoundaryPort(chatId, portId),
-    respondToPermission: (response) =>
-      ctx.respondToPermission(chatId, response),
+    respondToPermission: (response, onAccepted) =>
+      ctx.respondToPermission(chatId, response, onAccepted),
     respondToQuestion: (response) => ctx.respondToQuestion(chatId, response),
     setMode: (modeId: string) => ctx.setMode(chatId, modeId),
     setModel: (model: string) => ctx.setModel(chatId, model),

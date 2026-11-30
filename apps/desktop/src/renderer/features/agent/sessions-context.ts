@@ -159,12 +159,14 @@ export interface SessionsActions {
   respondToPermission(
     chatId: string,
     response: RequestPermissionResponse,
+    onAccepted?: () => void,
   ): void;
   respondToQuestion(
     chatId: string,
     response: QuestionResponse,
     options?: { deliveryWatchdog?: boolean },
   ): void;
+  resolveCloudPlanReview(chatId: string, id: string, decision: "approve" | "reject"): void;
   setMode(chatId: string, modeId: string): Promise<void>;
   /** Change a live session's model without rebuilding it. Fire-and-forget:
    *  the chat's persisted model is already updated via the store; this just
