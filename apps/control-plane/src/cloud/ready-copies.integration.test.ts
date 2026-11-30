@@ -1,11 +1,15 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { HttpError } from "../authz.js";
 import { grantTestPro } from "../test-pro.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
-import { CloudV2ComputerBuilder, CloudV2Computers, type CloudV2ComputerOptions } from "./computer.js";
+import { checkoutScript, CloudV2ComputerBuilder, CloudV2Computers, type CloudV2ComputerOptions } from "./computer.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import { CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks, readyCopyBaselineCommand, readyCopyLayout, READY_COPY_HISTORY_LIMIT, READY_COPY_REFRESH_STARTS, READY_COPY_RETRY_LIMIT,
@@ -24,6 +28,43 @@ import { insertWorkspaceSubmodules, lifecycleSubmoduleToken, resolveWorkspaceSub
 import { submoduleGitDirName } from "./submodules.js";
 import { CloudGithubPrStore } from "./github-pr-store.js";
 import { hashCloudV2Token } from "./tokens.js";
+import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
+
+it("builds and refreshes an empty source checkout until its first default-branch push", () => {
+  const root = mkdtempSync(join(tmpdir(), "ready-copy-empty-"));
+  const source = join(root, "source"), checkout = join(root, "checkout"), seed = join(root, "seed");
+  const repository = "example/empty";
+  const env = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${source}.insteadOf`, GIT_CONFIG_VALUE_0: `https://github.com/${repository}.git`,
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test",
+    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test" };
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  const build = (ref: string) => spawnSync("bash", ["-c", checkoutScript({ repository, ref }, checkout).join("\n")],
+    { env, encoding: "utf8", input: "Authorization: Basic synthetic\n" });
+  try {
+    git(root, "init", "-q", "--bare", "-b", "trunk", source);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = build("trunk");
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("zeros-build-branch=trunk");
+      expect(readdirSync(checkout)).toEqual([".git"]);
+      const probe = execFileSync("bash", ["-c", readyCopyCheckoutsCommand([checkout]).join("\n")], { env, encoding: "utf8" });
+      expect(checkoutsMatch(probe, [{ commit: null }])).toBe(true);
+    }
+    git(root, "clone", "-q", source, seed);
+    writeFileSync(join(seed, "README.md"), "First file\n");
+    git(seed, "add", "README.md");
+    git(seed, "commit", "-qm", "Initial source");
+    git(seed, "push", "-q", "origin", "HEAD:refs/heads/trunk");
+    expect(build("missing").status).not.toBe(0);
+    const result = build("trunk");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(git(seed, "rev-parse", "HEAD"));
+    expect(readdirSync(checkout)).toContain("README.md");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const DAY = 24 * 60 * 60_000;

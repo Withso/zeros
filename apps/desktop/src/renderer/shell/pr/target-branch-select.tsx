@@ -231,6 +231,7 @@ function TargetBranchPopover({
 
 interface TargetBranchButtonProps {
   workspace: Workspace;
+  emptyBranch?: string;
   /** Inert while the native bridge isn't ready (the popover needs it to list
    *  remote branches). */
   disabled?: boolean;
@@ -241,6 +242,7 @@ interface TargetBranchButtonProps {
 export function TargetBranchButton({
   workspace,
   disabled,
+  emptyBranch,
 }: TargetBranchButtonProps) {
   const [open, setOpen] = useState(false);
   const remote = useGitRemote(workspace.repoRoot);
@@ -259,11 +261,11 @@ export function TargetBranchButton({
         <button
           type="button"
           className={TRIGGER_CLS}
-          disabled={disabled}
+          disabled={disabled || !!emptyBranch}
           aria-label="Change target branch"
         >
           <span className="text-fg1 min-w-0 truncate font-medium tabular-nums">
-            {remote}/{workspace.baseBranch}
+            {emptyBranch ? `${emptyBranch} · empty` : `${remote}/${workspace.baseBranch}`}
           </span>
           <ChevronsUpDown className={SELECT_CHEVRON} />
         </button>

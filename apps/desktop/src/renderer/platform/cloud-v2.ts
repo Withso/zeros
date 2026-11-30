@@ -85,7 +85,6 @@ const ERRORS: Record<string, string> = {
   cloud_creator_access_lost: "Its creator no longer has cloud access, so this workspace was never created.",
   cloud_computer_changed: "The Cloud Computer was just rebuilt. Create the workspace again.",
   cloud_source_access_denied: "Your GitHub connection can no longer read this repository. Check repository access in Settings → GitHub, then create a new workspace.",
-  repository_empty: "This repository is empty. Add a first commit on GitHub, then create a new workspace.",
   repository_branch_not_found: "The base branch no longer exists on GitHub. Choose another branch and create a new workspace.",
   repository_not_installed: "This repository was removed from the Cloud Computer. Add it again, then create a new workspace.",
   cloud_source_review_required: "This repository's identity changed on GitHub. Create a new workspace from it.",

@@ -5,6 +5,7 @@ import { createCloudGithubServices } from "./github-composition.js";
 import { CloudGithubConnections } from "./github-connections.js";
 import { CloudGithubHttp } from "./github-http.js";
 import { CloudV2SourceAuthority } from "./source-authority.js";
+import { EMPTY_REPOSITORY_HEAD } from "./pending-create.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -20,21 +21,18 @@ describe("Cloud Create GitHub branch resolution", () => {
     });
     const http = new CloudGithubHttp({ apiBaseUrl: "https://api.example.test", token: "synthetic-github-session", assertCurrent, fetch });
     vi.spyOn(CloudGithubConnections.prototype, "access").mockResolvedValue({
-      assertCurrent, api: { http, repository: async () => entry },
+      assertCurrent, api: { http, repository: async () => ({ ...entry, defaultBranch: "main" }) },
     } as Awaited<ReturnType<CloudGithubConnections["access"]>>);
     vi.spyOn(CloudV2SourceAuthority.prototype, "targets").mockResolvedValue([] as never);
     return createCloudGithubServices({} as pg.Pool, null, { currentKeyVersion: 1, keys: {} },
       { get: vi.fn(), transition: vi.fn() });
   }
 
-  it.each(["project", "legacy"])("identifies a confirmed empty repository on the %s path", async placement => {
+  it("accepts a confirmed empty repository on the project and legacy paths", async () => {
     const services = fixture([]);
-    const result = placement === "project" ? services.projectAccess("org", "user", [entry])
-      : services.remoteHead("org", "user", entry.repository, entry.baseBranch, entry.repositoryId, true);
-    await expect(result).rejects.toMatchObject({
-      code: "repository_empty",
-      message: "Add a first commit to example/empty-repo on GitHub, then press Create again.",
-    });
+    await expect(services.projectAccess("org", "user", [entry])).resolves.toEqual([{ ...entry, baseCommit: null }]);
+    await expect(services.remoteHead("org", "user", entry.repository, entry.baseBranch, entry.repositoryId, true)).resolves.toBe(EMPTY_REPOSITORY_HEAD);
+    await expect(services.remoteHead("org", "user", entry.repository, "other", entry.repositoryId, true)).resolves.toBeNull();
   });
 
   it("keeps the missing-branch failure when the repository has another branch", async () => {

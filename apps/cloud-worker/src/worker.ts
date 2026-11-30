@@ -267,7 +267,8 @@ export class CloudWorker {
     if (this.acting && op === "codeReview.list" && client.userId)
       return operationEnvironment.run({ git: {}, zeros: {}, requester: { userId: client.userId } }, work);
     const operation = CloudV2ClientOperationSchema.safeParse(op);
-    if (!this.acting || !operation.success || (op === "git.repoBranchCatalog" && params.fetch !== true)) return work();
+    if (!this.acting || !operation.success || (op === "git.repoBranchCatalog" && params.fetch !== true) ||
+        (op === "git.status" && params.includeFirstPush !== true)) return work();
     if (!this.contexts || !client.userId) throw tagged(new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Reconnect to the workspace to make changes as yourself."), "no_person");
     let lease: CloudV2ClientLease;
     try { lease = await this.contexts.clientLease({ clientId: client.authorityId ?? client.id, requestId, operation: operation.data }); }

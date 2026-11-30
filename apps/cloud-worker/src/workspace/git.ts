@@ -73,6 +73,18 @@ export class GitService {
   }
   private literal(paths: string[]): string[] { return paths.map(path => `:(literal)${path}`); }
 
+  private async emptyPushDestination() {
+    try {
+      const url = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
+      const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
+      if (/\r|\n/.test(url) || githubRemoteRepository(url)?.toLowerCase() !== repository.toLowerCase()) return null;
+      if ((await this.git(["ls-remote", "--refs", "--", url], { readOnly: true, timeout: 5_000 })).trim()) return null;
+      const branch = safeRef((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout: 5_000 })).stdout.trim());
+      await this.git(["check-ref-format", `refs/heads/${branch}`], { readOnly: true });
+      return { url, branch };
+    } catch { return null; }
+  }
+
   async tracking(): Promise<{ ahead: number | null; behind: number | null; upstream: string | null }> {
     const upstream = await this.probe(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"]);
     if (!upstream) return { ahead: null, behind: null, upstream: null };
@@ -97,7 +109,10 @@ export class GitService {
       this.conflictState(), params.includeTracking === false ? { ahead: null, behind: null, upstream: null } : this.tracking(),
       this.probe(["rev-parse", "--is-shallow-repository"]),
     ]);
-    return { ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true" };
+    const destination = params.includeFirstPush === true ? await this.emptyPushDestination() : undefined;
+    const committed = destination ? Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) : false;
+    return { ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
+      ...(destination === undefined ? {} : { firstPush: destination ? { branch: destination.branch, committed } : null }) };
   }
 
   private async headOrEmpty(): Promise<string> {
@@ -411,6 +426,20 @@ export class GitService {
         return { sha: await this.head(), branch: await this.branch() };
       }
       case "git.push": {
+        if (params.firstCommitTo !== undefined) {
+          const destination = await this.emptyPushDestination();
+          if (!destination || destination.branch !== params.firstCommitTo || (params.remote !== undefined && params.remote !== "origin"))
+            throw invalid("The remote is no longer empty or its default branch changed. Refresh Git and try again.");
+          await this.requireBranch();
+          const head = await this.head();
+          if (!head || !await this.probe(["ls-tree", "--name-only", head]))
+            throw invalid("Commit your first file before pushing.");
+          const ref = `refs/heads/${destination.branch}`;
+          await this.git(["push", `--force-with-lease=${ref}:`, "--", destination.url, `${head}:${ref}`], { timeout: 120_000 });
+          await this.git(["fetch", "--no-tags", "--", destination.url, `${ref}:refs/remotes/origin/${destination.branch}`], { timeout: 10_000 }).catch(() => {});
+          if (this.baseBranch !== destination.branch) await this.options.setBaseBranch?.(destination.branch);
+          return { remoteRef: `origin/${destination.branch}`, ahead: 0, behind: 0 };
+        }
         const branch = await this.requireBranch(), remote = await this.remote(params.remote);
         await this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);

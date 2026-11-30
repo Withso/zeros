@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveRepoForGitOp } from "./worktree";
 import { runGit, runGitRead, assertSafeGitRef } from "./git-exec";
+import { emptyPushDestination } from "./first-push";
 import { resolveRepoGit } from "../settings/repo-git";
 import { isConflictEntry, parsePorcelainZ, type PorcelainEntry } from "./porcelain";
 import { getInProgressState } from "./repo";
@@ -60,6 +61,7 @@ export type ConflictState =
   | null;
 
 export interface StatusResult {
+  firstPush?: { branch: string; committed: boolean } | null;
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
@@ -85,6 +87,7 @@ export interface StatusResult {
 }
 
 export interface StatusOptions {
+  includeFirstPush?: boolean;
   /** Limit porcelain discovery to exact repo-relative paths. Used by per-file
    *  discard so a generated tree with tens of thousands of changes is not
    *  serialized merely to classify one selected path. */
@@ -385,6 +388,9 @@ export async function status(
       const summary = options.includeSummary
         ? { branch: observed.branch, base: await summaryBaseComparison(ws, remote, observed.head) }
         : undefined;
+      const destination = options.includeFirstPush ? await emptyPushDestination(ws.path, remote) : undefined;
+      const committed = destination && observed.head
+        ? Boolean((await runGitRead(ws.path, ["ls-tree", "--name-only", observed.head])).stdout.trim()) : false;
       return {
         staged: observed.parsed.staged.filter((entry) => !isInternal(entry.path)),
         unstaged: observed.parsed.unstaged.filter((entry) => !isInternal(entry.path)),
@@ -392,6 +398,7 @@ export async function status(
         conflicted: observed.parsed.conflicted.filter((entry) => !isInternal(entry.path)),
         conflictState, ...tracking,
         ...(summary === undefined ? {} : { summary }),
+        ...(destination === undefined ? {} : { firstPush: destination ? { branch: destination.branch, committed } : null }),
       };
     });
   }

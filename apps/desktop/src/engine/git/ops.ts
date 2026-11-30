@@ -34,6 +34,7 @@ import {
   type ExpectedCategory,
 } from "./git-exec";
 import { refExists } from "./default-branch";
+import { emptyPushDestination } from "./first-push";
 import { withStashLock } from "./stash-lock";
 import { isConflictEntry, parsePorcelainZ } from "./porcelain";
 import { getInProgressState } from "./repo";
@@ -774,6 +775,7 @@ export interface PushOptions {
    *  overwrite unexpected remote changes. */
   force?: boolean;
   remote?: string;
+  firstCommitTo?: string;
 }
 
 export interface PushResult {
@@ -811,6 +813,24 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   // so push honors the same "Remote origin" setting as create/fetch/PR.
   const remote = opts.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
   assertSafeGitRef(remote, "push.remote");
+  if (opts.firstCommitTo !== undefined) {
+    const destination = await emptyPushDestination(ws.path, remote);
+    if (!destination || destination.branch !== opts.firstCommitTo)
+      throw new GitError({ code: "VALIDATION_FAILED", message: "The remote is no longer empty or its default branch changed. Refresh Git and try again." });
+    const { stdout: head } = await runGit(ws.path, ["rev-parse", "--verify", "HEAD"], { readOnly: true });
+    if (!(await runGit(ws.path, ["ls-tree", "--name-only", head.trim()], { readOnly: true })).stdout.trim())
+      throw new GitError({ code: "VALIDATION_FAILED", message: "Commit your first file before pushing." });
+    const ref = `refs/heads/${destination.branch}`;
+    await runGit(ws.path, ["push", `--force-with-lease=${ref}:`, "--", destination.url, `${head.trim()}:${ref}`], {
+      timeoutMs: 60_000,
+      mapErrorCode: (stderr) => classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
+    });
+    await runGit(ws.path, ["fetch", "--no-tags", "--", destination.url, `${ref}:refs/remotes/${remote}/${destination.branch}`], {
+      timeoutMs: 10_000,
+    }).catch(() => {});
+    if (ws.baseBranch !== destination.branch) updateWorkspace(opts.workspaceId, { baseBranch: destination.branch });
+    return { remoteRef: `${remote}/${destination.branch}`, ahead: 0, behind: 0 };
+  }
   const args = ["push"];
   if (opts.setUpstream !== false) args.push("-u");
   if (opts.force) args.push("--force-with-lease");

@@ -15,6 +15,30 @@ it("computes each Changes scope independently for staged-then-deleted files", as
   expect(await service.handle("git.status", {})).toMatchObject({ staged: [{ path: "added then deleted.txt", status: "added" }], unstaged: [{ path: "added then deleted.txt", status: "deleted" }], untracked: [], conflicted: [], conflictState: null, ahead: null, behind: null, upstream: null });
 });
 
+it("publishes only the verified default branch for an empty GitHub origin", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  const destination = `https://github.com/${scope.workspace.repository}.git`;
+  const gitCommand = commandRunner(root);
+  let pushed = false;
+  const service = new GitService(scope, { run: async (program, args, options) => {
+    if (program === "gh") return { stdout: "trunk\n", code: 0 };
+    if (args[0] === "remote" && args[1] === "get-url") return { stdout: destination + "\n", code: 0 };
+    if (args[0] === "ls-remote") return { stdout: pushed ? "a\trefs/heads/trunk\n" : "", code: 0 };
+    if (args[0] === "push") {
+      expect(args).toEqual(["push", "--force-with-lease=refs/heads/trunk:", "--", destination,
+        `${await git("rev-parse", "HEAD")}:refs/heads/trunk`]);
+      pushed = true;
+      return { stdout: "", code: 0 };
+    }
+    if (args[0] === "fetch") return { stdout: "", code: 0 };
+    return gitCommand(program, args, options);
+  } });
+  expect(await service.handle("git.status", { includeFirstPush: true })).toMatchObject({ firstPush: { branch: "trunk", committed: true } });
+  await expect(service.handle("git.push", { firstCommitTo: "main" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  await expect(service.handle("git.push", { firstCommitTo: "trunk" })).resolves.toMatchObject({ remoteRef: "origin/trunk" });
+  await expect(service.handle("git.push", { firstCommitTo: "trunk" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+});
+
 it("includes committed, worktree and untracked changes from the fork point", async () => {
   const { root, scope, git } = await repositoryFixture(); const service = new GitService(scope);
   await writeFile(join(root, "committed.txt"), "one\n"); await git("add", "."); await git("commit", "-m", "work");

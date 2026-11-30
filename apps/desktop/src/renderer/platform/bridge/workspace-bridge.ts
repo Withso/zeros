@@ -1112,7 +1112,7 @@ export async function bridgeContextGraphScaffold(
 export async function bridgeGitStatus(
   bridge: RuntimeClient,
   workspaceId: string,
-  options: { paths?: string[]; includeTracking?: boolean; includeSummary?: boolean } = {},
+  options: { paths?: string[]; includeTracking?: boolean; includeSummary?: boolean; includeFirstPush?: boolean } = {},
 ): Promise<StatusResult> {
   return (await workspaceOp(
     bridge,
@@ -1122,6 +1122,7 @@ export async function bridgeGitStatus(
       paths: options.paths,
       includeTracking: options.includeTracking,
       ...(options.includeSummary === undefined ? {} : { includeSummary: options.includeSummary }),
+      ...(options.includeFirstPush === true ? { includeFirstPush: true } : {}),
     },
     GIT_READ_TIMEOUT_MS,
   )) as StatusResult;
@@ -1364,6 +1365,7 @@ export async function bridgeGitPush(
     setUpstream?: boolean;
     force?: boolean;
     remote?: string;
+    firstCommitTo?: string;
   },
 ): Promise<{ remoteRef: string; ahead: number; behind: number }> {
   return (await workspaceOp(
@@ -1374,6 +1376,7 @@ export async function bridgeGitPush(
       setUpstream: args.setUpstream,
       force: args.force,
       remote: args.remote,
+      ...(args.firstCommitTo === undefined ? {} : { firstCommitTo: args.firstCommitTo }),
     },
     NETWORK_GIT_TIMEOUT_MS,
   )) as { remoteRef: string; ahead: number; behind: number };

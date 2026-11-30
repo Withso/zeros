@@ -75,6 +75,18 @@ it("creates from the on-disk base before fetching, then fast-forwards an untouch
   expect(timing.mock.calls.map(([record]) => record.phase)).toEqual(["worker_checkout_switch", "worker_checkout_fetch"]);
 });
 
+it("opens an empty remote on the workspace branch without creating any commit", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-unborn-")); directories.push(root);
+  const source = join(root, "source"), checkout = join(root, "checkout");
+  await run("git", ["init", "--bare", "--initial-branch=trunk", source]);
+  await run("git", ["clone", "--", source, checkout]);
+  const result = await prepareCheckout({ ...config.workspace, baseBranch: "trunk", checkoutPath: checkout });
+  expect(result.createdBranch).toBe(true);
+  expect((await run("git", ["symbolic-ref", "--short", "HEAD"], { cwd: checkout })).stdout.trim()).toBe(config.workspace.branch);
+  expect((await run("git", ["show-ref"], { cwd: checkout }).catch(error => error)).code).toBe(1);
+  expect((await run("git", ["status", "--porcelain"], { cwd: checkout })).stdout).toBe("");
+});
+
 it("uses a locally present baseCommit and never advances it after fetching", async () => {
   const { checkout, git, workspace, advance } = await fixture();
   const baseCommit = await git(checkout, "rev-parse", "HEAD"), remote = await advance();

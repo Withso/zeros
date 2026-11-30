@@ -1324,6 +1324,7 @@ export async function dialogPickFolder(
 }
 
 export interface StatusResult {
+  firstPush?: { branch: string; committed: boolean } | null;
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
@@ -1357,7 +1358,7 @@ export interface ChangeLineCounts {
 
 export async function gitStatus(
   workspaceId: string,
-  options: { paths?: string[]; includeTracking?: boolean; includeSummary?: boolean } = {},
+  options: { paths?: string[]; includeTracking?: boolean; includeSummary?: boolean; includeFirstPush?: boolean } = {},
 ): Promise<StatusResult> {
   return bridgeGitStatus(
     requireBridge("read Git status"),
@@ -1693,6 +1694,7 @@ export async function gitPush(args: {
   setUpstream?: boolean;
   force?: boolean;
   remote?: string;
+  firstCommitTo?: string;
 }): Promise<{ remoteRef: string; ahead: number; behind: number }> {
   return bridgeGitPush(requireBridge("push Git changes"), args);
 }

@@ -20,15 +20,6 @@ export function showCloudCreateFailure(
   action?: { label: string; onClick: () => void },
 ) {
   const id = cloudCreateFailureToastId(workspaceId ?? repository);
-  if (error.code === "repository_empty") {
-    toast.error("This repository is empty", {
-      id,
-      description: error.message?.startsWith("Add a first commit to ") ? error.message
-        : `Add a first commit to ${repository} on GitHub, then press Create again.`,
-      action,
-    });
-    return;
-  }
   toast.error("Couldn't confirm cloud workspace creation", {
     id,
     description: error.code === "repository_branch_not_found"
@@ -55,7 +46,7 @@ export function rejectedCloudCreateInput(error: unknown): boolean {
 interface CloudCreateRecovery {
   revision: number;
   generation: number;
-  configuration: DispatcherComposerConfiguration;
+  configuration?: DispatcherComposerConfiguration;
   confirmVisible: () => void;
 }
 
@@ -79,19 +70,22 @@ createComposerDrafts.subscribe(key => {
 });
 
 export function watchCloudCreateOutcome({
-  target, repository, chatId, repoRoot, payload, projectId, backgroundOrganization,
+  target, repository, chatId, repoRoot, payload, emptyDraftKey, projectId, isShowingCreateDraft, backgroundOrganization,
 }: {
   target: CloudWorkspaceTarget;
   repository: string;
   chatId?: string;
   repoRoot?: string;
   payload?: DispatcherCreatePayload;
+  emptyDraftKey?: string;
   projectId?: string | null;
+  isShowingCreateDraft?: () => boolean;
   backgroundOrganization?: string;
 }) {
   const generation = getOrganizationStoreGeneration(), catalog = cloudCatalogGeneration();
   const folder = cloudWorkspaceKey(target);
   const submitted = payload?.draft;
+  const draftKey = submitted?.key ?? emptyDraftKey;
   const saved = submitted && createComposerDrafts.get(submitted.key);
   const snapshot = saved?.revision === submitted?.revision ? saved?.draft : undefined;
   const releaseSources = registerAttachmentSourceOwner(() => snapshot);
@@ -146,10 +140,10 @@ export function watchCloudCreateOutcome({
         });
       };
       clearWorkspaceSettling(folder);
-      if (submitted && draft && payload) {
-        const existing = createComposerDrafts.get(submitted.key);
-        const pendingKey = pendingCreateComposerDraftKey(submitted.key);
-        if ((existing && existing.revision !== submitted.revision) || (pendingKey && createComposerDrafts.get(pendingKey))) {
+      if (draftKey && draft) {
+        const existing = createComposerDrafts.get(draftKey);
+        const pendingKey = pendingCreateComposerDraftKey(draftKey);
+        if ((existing && existing.revision !== submitted?.revision) || (pendingKey && createComposerDrafts.get(pendingKey))) {
           retained("Another Create draft is open for this project. Your prompt is still in the failed chat.");
           return;
         }
@@ -158,17 +152,20 @@ export function watchCloudCreateOutcome({
           return;
         }
         try {
-          const restored = createComposerDrafts.set(submitted.key, draft);
+          const restored = createComposerDrafts.set(draftKey, draft);
           if (!restored || !createComposerDrafts.flush()) throw new Error("Create draft was not saved");
-          const { selection, effort, fast, permissionMode, lastModeId } = payload;
+          if (!showingFailedWorkspace && isShowingCreateDraft?.() === false) {
+            removeFailedWorkspace();
+            return;
+          }
           let confirmed = false;
           const navigationVersion = state.navigationVersion;
-          recoveries.set(submitted.key, {
-            revision: restored.revision, generation, configuration: { selection, effort, fast, permissionMode, lastModeId },
+          recoveries.set(draftKey, {
+            revision: restored.revision, generation, configuration: payload,
             confirmVisible: () => {
               const now = useWorkspaceStore.getState();
               if (confirmed || !currentAccount() || getActiveCloudOrganizationIdSnapshot() !== target.organizationId ||
-                  now.activePage !== "create" || createComposerDrafts.get(submitted.key)?.revision !== restored.revision) return;
+                  now.activePage !== "create" || createComposerDrafts.get(draftKey)?.revision !== restored.revision) return;
               // If the user left Create before it loaded, its old recovery
               // must never delete edits they could have since made in chat.
               if (now.navigationVersion !== (showingFailedWorkspace ? (navigationVersion ?? 0) + 1 : navigationVersion)) return;

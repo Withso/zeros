@@ -12,8 +12,8 @@ import type { CloudV2Workspace } from "./store.js";
 import { newCloudV2Token } from "./tokens.js";
 
 describe("relay read classification", () => {
-  it.each(CLOUD_V2_CLIENT_OPERATIONS)("keeps mutating %s behind execution admission", op => {
-    expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op, params: { fetch: true } })).toBe(false);
+  it.each(CLOUD_V2_CLIENT_OPERATIONS)("keeps credentialed %s behind execution admission", op => {
+    expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op, params: { fetch: true, includeFirstPush: true } })).toBe(false);
   });
 
   it("admits the chat changes after a number as a read", () => {
@@ -30,6 +30,12 @@ describe("relay read classification", () => {
     expect(cloudClientReadFrame(frame)).toBe(true);
     expect(cloudClientReadFrame({ ...frame, params: { fetch: false } })).toBe(true);
     expect(cloudClientReadFrame({ ...frame, params: { fetch: true } })).toBe(false);
+  });
+
+  it("requires acting-user admission for a remote first-push probe", () => {
+    const frame = { type: "WORKSPACE_REQUEST", id: "request", op: "git.status" };
+    expect(cloudClientReadFrame(frame)).toBe(true);
+    expect(cloudClientReadFrame({ ...frame, params: { includeFirstPush: true } })).toBe(false);
   });
 
   it.each([

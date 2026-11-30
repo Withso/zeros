@@ -43,6 +43,22 @@ it("only clears cloud startup validation with that workspace's confirmed chat sn
   expect(useWorkspaceStore.getState()).toMatchObject({ activeChatId: id, pendingWorkspaceValidationFolder: null });
 });
 
+it("only clears the exact pending workspace when it is the active or last folder", async () => {
+  const { useWorkspaceStore, selectActiveFolder } = await import("../workspace-store");
+  useWorkspaceStore.setState({ activeChatId: local.id, lastWorkspaceFolder: local.folder });
+  const { dispatch } = useWorkspaceStore.getState();
+  dispatch({ type: "CONFIRM_WORKSPACE_TARGET", folder: local.folder });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBe(folder);
+  dispatch({ type: "CONFIRM_WORKSPACE_TARGET", folder });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBe(folder);
+  dispatch({ type: "HYDRATE_CHATS", chats: [local, remote], activeChatId: local.id, confirmedCloudWorkspaces: [folder] });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBe(folder);
+  useWorkspaceStore.setState({ lastWorkspaceFolder: folder });
+  dispatch({ type: "CONFIRM_WORKSPACE_TARGET", folder });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBeNull();
+  expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(local.folder);
+});
+
 it("a late cloud hydrate preserves a newer Local selection", async () => {
   const { useWorkspaceStore, selectActiveFolder } = await import("../workspace-store");
   const { dispatch } = useWorkspaceStore.getState();

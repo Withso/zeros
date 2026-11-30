@@ -168,6 +168,12 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
       throw error;
     });
     const pinned = !exists && baseCommit !== undefined && await run(["cat-file", "-e", `${baseCommit}^{commit}`]).then(() => true, () => false);
+    if (!exists && baseCommit === undefined &&
+        !await run(["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false) &&
+        !(await run(["ls-remote", "--refs", "origin"])).trim()) {
+      await measureStartup("worker_checkout_switch", () => run(["symbolic-ref", "HEAD", `refs/heads/${branch}`]), timing);
+      return { createdBranch: true };
+    }
     const startCommit = exists ? undefined : pinned ? baseCommit
       : (await run(["rev-parse", "--verify", `refs/remotes/origin/${baseBranch}^{commit}`])).trim();
     // A resumed disk already has its branch checked out. A no-op switch would

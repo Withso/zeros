@@ -21,6 +21,7 @@ import type { ReactNode } from "react";
 // ──────────────────────────────────────────────────────────
 
 import React from "react";
+import { GitPullRequest } from "lucide-react";
 
 import { useNativeRuntime } from "@/renderer/platform/runtime";
 import { type Workspace } from "@/renderer/platform/git";
@@ -31,9 +32,11 @@ import { useWorkspaceHasChanges } from "./use-workspace-has-changes";
 import { isGithubDotComRemote } from "./github-url";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
+import { Button } from "@/renderer/shared/ui/primitives/button";
 import { useRepositoryRemote } from "../../features/repositories/use-repository-remote";
 import { useCloudGithubPrDocument } from "../../platform/use-cloud-github-pr";
 import type { CloudGithubUnavailableReason } from "@zeros/protocol/cloud-github-connection";
+import { useFirstPush } from "./use-first-push";
 
 const cloudUnavailableCopy: Record<CloudGithubUnavailableReason, string> = {
   "connection-required": "Connect GitHub in Settings → Integrations to use pull requests.",
@@ -73,6 +76,8 @@ export function PrStatusRow({
   const supported = document?.capabilities.githubPullRequests === 1;
   const hasChanges = useWorkspaceHasChanges(prWorkspace, active && (!cloud || cloudReady)) ?? false;
   const { remoteUrl } = useRepositoryRemote(prWorkspace?.repoRoot, originUrl, active && !cloud);
+  const canPush = cloud ? cloudReady && supported : nativeReady;
+  const firstPush = useFirstPush(prWorkspace?.prNumber == null ? prWorkspace : null, active && canPush);
 
   if (prWorkspace && cloud && !supported) {
     // Only a reason the person can act on earns a line; otherwise the row
@@ -110,11 +115,20 @@ export function PrStatusRow({
         <>
           {leading}
           {/* Left: pick the base branch (remote-only). Right: Create PR. */}
-          <TargetBranchButton workspace={prWorkspace} disabled={cloud ? !cloudReady : !nativeReady} />
+          <TargetBranchButton workspace={prWorkspace} disabled={cloud ? !cloudReady : !nativeReady} emptyBranch={firstPush.data?.branch} />
           <div className="flex-1" />
           {/* Project capability refresh discovers added/removed remotes. A
               missing remote must not advertise a GitHub-only action. */}
-          {(cloud ? supported : nativeReady) && isGithubDotComRemote(cloud ? originUrl : remoteUrl) && (
+          {firstPush.data ? (
+            <Button
+              size="compact"
+              disabled={!active || !canPush || firstPush.busy || (!hasChanges && !firstPush.data.committed)}
+              onClick={() => void firstPush.push()}
+            >
+              <GitPullRequest />
+              Push first commit to {firstPush.data.branch}
+            </Button>
+          ) : (cloud ? supported : nativeReady) && isGithubDotComRemote(cloud ? originUrl : remoteUrl) && (
             <CreatePrButton
               workspace={prWorkspace}
               originUrl={cloud ? originUrl : remoteUrl}

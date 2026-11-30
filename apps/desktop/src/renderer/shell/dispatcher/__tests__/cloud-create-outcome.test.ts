@@ -104,6 +104,31 @@ it("restores and then clears live chat edits when the initial receipt has alread
   expect(mocks.setLiveDraft).toHaveBeenCalledWith(chatId, null);
 });
 
+it("restores the draft typed in a prepared default chat after a prompt-free Create", async () => {
+  const edits = { ...original, text: "Typed in the prepared chat" };
+  const key = "empty-create";
+  mocks.getDraft.mockReset();
+  mocks.getLiveDraft.mockReturnValue(edits);
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", chatId, emptyDraftKey: key });
+  await Promise.resolve();
+  expect(mocks.setDraft).toHaveBeenCalledWith(key, edits);
+  expect(mocks.manage).not.toHaveBeenCalled();
+  mocks.page.mockReturnValue("create");
+  mocks.getDraft.mockReturnValue({ revision: 2, draft: edits });
+  outcome.getCloudCreateRecovery(key)?.confirmVisible();
+  expect(mocks.manage).toHaveBeenCalledWith(target, "delete");
+});
+
+it("saves the original project's draft and removes only its failed workspace while a different project is showing", async () => {
+  mocks.page.mockReturnValue("create");
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", chatId, payload, isShowingCreateDraft: () => false });
+  await Promise.resolve();
+  expect(mocks.setDraft).toHaveBeenCalledWith(payload.draft?.key, original);
+  expect(mocks.flush).toHaveBeenCalledOnce();
+  expect(mocks.manage).toHaveBeenCalledWith(target, "delete");
+  expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
+});
+
 it("lets an already mounted Create composer reload the recovered revision before removing the workspace", async () => {
   mocks.page.mockReturnValue("create");
   const restored = vi.fn();

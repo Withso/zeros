@@ -1322,11 +1322,21 @@ export function checkoutScript(entry: RecipeEntry, dir: string, canonicalReposit
     // Always prune, so a deleted branch is never recorded as a workspace base.
     `  git -C ${d} ${header} fetch --quiet --prune --force --tags origin`,
     `  git -C ${d} ${header} remote set-head origin --auto >/dev/null 2>&1 || true`,
-    ...target,
     "else",
     `  mkdir -p ${q(dir.slice(0, dir.lastIndexOf("/")))}`,
-    `  git ${header} clone ${entry.ref && !entry.commit ? `--branch ${q(entry.ref)} ` : ""}${q(`https://github.com/${canonicalRepository}.git`)} ${d}`,
+    `  git ${header} clone ${q(`https://github.com/${canonicalRepository}.git`)} ${d}`,
     "fi",
+    ...(!entry.commit ? [
+      `if [ -z "$(git -C ${d} for-each-ref --format='%(objectname)' refs/remotes/origin refs/tags)" ] && ! git -C ${d} rev-parse --verify --quiet HEAD >/dev/null; then`,
+      `  zeros_remote_refs=$(git -C ${d} ${header} ls-remote --refs origin)`,
+      '  if [ -z "$zeros_remote_refs" ]; then',
+      entry.ref ? `    git -C ${d} symbolic-ref HEAD ${q(`refs/heads/${entry.ref}`)}` : "    :",
+      `    printf '\\nzeros-build-branch=%s\\n' "$(git -C ${d} symbolic-ref --quiet --short HEAD)"`,
+      "    exit 0",
+      "  fi",
+      "fi",
+    ] : []),
+    ...target,
     ...pinned,
     // A pinned build's branch hint: its ref while that branch still exists,
     // else the default branch below. Otherwise HEAD's branch after checkout.
@@ -1718,12 +1728,13 @@ export class CloudV2ComputerBuilder {
       await log(`[zeros] clone ${entry.repository}: exit ${clone.exitCode}\n`);
       if (clone.exitCode !== 0) throw Object.assign(new Error("clone failed"), { code: "computer_clone_failed" });
       const commit = clone.stdout.trim().split("\n").pop() ?? "";
+      const hasCommit = /^[0-9a-f]{40}$/.test(commit);
       const branch = /(?:^|\n)zeros-build-branch=([^\r\n]*)/.exec(clone.stdout)?.[1];
       await current();
       assertHeld();
       if (!await computers.running(job.id)) return [];
       if (entry.setupScript) await log(`[zeros] workspace setup ${entry.repository}: ${entry.setupScript}\n`);
-      if (entry.setup) {
+      if (entry.setup && hasCommit) {
         assertHeld();
         const setup = await compute.execLong(sandboxId, `${asZeros([`cd ${shellQuote(dir)}`, entry.setup])} 2>&1`, 3600);
         await log(setup.stdout.slice(-64 * 1024) + `\n[zeros] setup ${entry.repository}: exit ${setup.exitCode}\n`);
@@ -1742,7 +1753,7 @@ export class CloudV2ComputerBuilder {
         }
       }
       const { branch: _previousBranch, ...recipe } = entry;
-      pinned.push({ ...recipe, ...(branch ? { branch } : {}), ...(/^[0-9a-f]{40}$/.test(commit) ? { commit } : {}) });
+      pinned.push({ ...recipe, ...(branch ? { branch } : {}), ...(hasCommit ? { commit } : {}) });
     }
     return pinned;
   }

@@ -1012,12 +1012,8 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
     case "CANCEL_LINKED_CHAT":
       return state.pendingLinkedChatId === action.id ? { ...state, pendingLinkedChatId: null } : state;
     case "CONFIRM_WORKSPACE_TARGET":
-      if (
-        state.pendingWorkspaceValidationFolder !== action.folder ||
-        selectActiveFolder(state) !== action.folder
-      ) {
-        return state;
-      }
+      if (state.pendingWorkspaceValidationFolder !== action.folder ||
+        (selectActiveFolder(state) !== action.folder && state.lastWorkspaceFolder !== action.folder)) return state;
       return { ...state, pendingWorkspaceValidationFolder: null };
     case "CLEAR_WORKSPACE_TARGET":
       if (
@@ -1339,7 +1335,6 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           activeChatId: null,
           newAgentFolder: null,
           lastWorkspaceFolder: null,
-          pendingWorkspaceValidationFolder: null,
           pendingChatHydrationFolder: null,
         } : {}),
       };
@@ -1350,6 +1345,9 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const chats = migrated.length === state.chats.length && migrated.every((chat, index) => chat === state.chats[index])
         ? state.chats : migrated;
       const pending = state.pendingWorkspaceValidationFolder;
+      const confirmsPendingTarget = pending &&
+        (selectActiveFolder(state) === pending || state.lastWorkspaceFolder === pending) &&
+        action.confirmedCloudWorkspaces?.includes(pending);
       const pendingChats = state.pendingChatHydrationFolder;
       const confirmed = action.confirmedCloudWorkspaces;
       const chatsConfirmed = !!(pendingChats && confirmed &&
@@ -1376,7 +1374,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         chats,
         activeChatId: linkedId ? linkedChat?.id ?? null : action.activeChatId,
         newAgentFolder: linkedChat ? null : state.newAgentFolder,
-        pendingWorkspaceValidationFolder: pending && confirmed?.includes(pending) ? null : pending,
+        pendingWorkspaceValidationFolder: confirmsPendingTarget ? null : pending,
         pendingChatHydrationFolder: chatsConfirmed ? null : pendingChats,
         pendingLinkedChatId: chatsConfirmed ? null : linkedId,
         workbenchByScope: retainBrowserTabsForConversations(

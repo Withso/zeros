@@ -30,6 +30,7 @@ import {
   stagePaths,
   stashPop,
   stashSave,
+  status,
   unstagePaths,
 } from "..";
 import { gitIndexFingerprint } from "../index-fingerprint";
@@ -701,6 +702,25 @@ describe("write ops", () => {
       `branch.${ws.branch}.remote`,
     ]);
     expect(stdout.trim()).toBe("origin");
+  });
+
+  it("pushes the first commit only to the remote's real default and never moves local main", async () => {
+    const bare = path.join(workdir, "empty.git");
+    const run = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+    await run(workdir, "init", "--bare", "--initial-branch=trunk", bare);
+    await run(repoRoot, "remote", "set-url", "origin", bare);
+    const ws = getWorkspace(workspaceId), originalMain = await run(repoRoot, "rev-parse", "main");
+    await writeFile(path.join(ws.path, "first.txt"), "first\n");
+    await stagePaths({ workspaceId, paths: ["first.txt"] });
+    await commit({ workspaceId, message: "first", files: ["first.txt"] });
+    expect(await status(workspaceId, { includeFirstPush: true })).toMatchObject({ firstPush: { branch: "trunk", committed: true } });
+    await expect(push({ workspaceId, firstCommitTo: "main" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    await expect(push({ workspaceId, firstCommitTo: "trunk" })).resolves.toMatchObject({ remoteRef: "origin/trunk" });
+    expect(await run(bare, "for-each-ref", "--format=%(refname)")).toBe("refs/heads/trunk");
+    expect(await run(bare, "rev-parse", "trunk")).toBe(await run(ws.path, "rev-parse", "HEAD"));
+    expect(await run(ws.path, "status", "--short")).toBe("");
+    expect(await run(repoRoot, "rev-parse", "main")).toBe(originalMain);
+    await expect(push({ workspaceId, firstCommitTo: "trunk" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   });
 
   it("pushes the branch actually checked out by an unrestricted native Git command", async () => {

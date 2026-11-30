@@ -4517,6 +4517,7 @@ export class WorkspaceService {
           paths: optStrArr(params, "paths"),
           includeTracking: optBool(params, "includeTracking"),
           includeSummary: optBool(params, "includeSummary"),
+          includeFirstPush: optBool(params, "includeFirstPush"),
         });
         if (!remote) return result;
         // (#1) Mirror the file.tree/read/diff secret boundary: a remote client
@@ -4753,6 +4754,7 @@ export class WorkspaceService {
           setUpstream: optBool(params, "setUpstream"),
           force: optBool(params, "force") ?? false,
           remote: optStr(params, "remote"),
+          firstCommitTo: optStr(params, "firstCommitTo"),
         });
       case "git.pull":
         return pull({
