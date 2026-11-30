@@ -21,16 +21,19 @@ export function cancelCloudChatLinkSelection(): void {
  * terminal, is unavailable. */
 export function selectCloudChatWhenLoaded(folder: string, chatId: string): void {
   cancelCloudChatLinkSelection();
+  const ownsPendingSelection = useWorkspaceStore.getState().pendingLinkedChatId === chatId;
   let done = false;
   /** True once the link is settled: selected, unavailable, or left behind. */
   const settle = (): boolean => {
     if (done) return true;
     const state = useWorkspaceStore.getState();
     if (state.activePage !== "workspace" || selectActiveFolder(state) !== folder) return (done = true);
-    if (state.pendingChatHydrationFolder === folder) return false;
+    if (state.pendingChatHydrationFolder === folder) {
+      return (done = ownsPendingSelection && state.pendingLinkedChatId !== chatId);
+    }
     done = true;
     const chat = state.chats.find((candidate) => candidate.id === chatId);
-    if (chat && !chat.archived && chat.kind !== "terminal") {
+    if (chat?.folder === folder && !chat.archived && chat.kind !== "terminal") {
       if (state.activeChatId !== chatId) state.dispatch({ type: "SET_ACTIVE_CHAT", id: chatId });
     } else {
       toast.error(CHAT_UNAVAILABLE);
@@ -41,19 +44,28 @@ export function selectCloudChatWhenLoaded(folder: string, chatId: string): void 
   // Store updates and the timer arrive only after this returns, so every
   // binding end() uses exists before it runs.
   const stop = useWorkspaceStore.subscribe(() => {
-    if (settle()) end();
+    if (settle()) {
+      end();
+      clearPendingLink();
+    }
   });
   const timer = setTimeout(() => {
     const state = useWorkspaceStore.getState();
     if (!done && state.activePage === "workspace" && selectActiveFolder(state) === folder) toast.error(CHAT_FAILED);
     done = true;
     end();
+    clearPendingLink();
   }, CLOUD_CHAT_LINK_WAIT_MS);
   const cancel = () => {
     done = true;
     end();
+    clearPendingLink();
   };
   waiting = cancel;
+  function clearPendingLink() {
+    const state = useWorkspaceStore.getState();
+    if (state.pendingLinkedChatId === chatId) state.dispatch({ type: "CANCEL_LINKED_CHAT", id: chatId });
+  }
   function end() {
     stop();
     clearTimeout(timer);

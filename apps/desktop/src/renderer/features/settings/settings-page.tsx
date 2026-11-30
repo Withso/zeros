@@ -21,6 +21,7 @@ import { GithubConnectionGroups, PersonalProjectsSetting, evictCloudProject, pat
 import { projectForRepository, shareCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
 import { EnvironmentPanel } from "./environment-panel";
 import { KeepAwakeSetting } from "./keep-awake-setting";
+import { AgentNotificationsSetting } from "./agent-notifications-setting";
 
 import React, {
   useCallback,
@@ -1083,6 +1084,7 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <ShowInBetweenMessagesRow />
         <KeepAwakeSetting />
         <ShowHiddenWorkspacesRow />
+        <AgentNotificationsSetting />
         <RestartOnUpdateRow />
       </SettingsGroup>
       <ComputerUseSettingsSection surfaceActive={surfaceActive} />
@@ -1103,6 +1105,7 @@ function PersonalGeneralPanel() {
       </SettingsGroup>
       <SettingsGroup title={<PlaceLabel place="mac" />}>
         <KeepAwakeSetting />
+        <AgentNotificationsSetting />
         <RestartOnUpdateRow />
         <AnalyticsRow />
       </SettingsGroup>

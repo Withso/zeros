@@ -16,6 +16,7 @@ import { PERSONAL_ORGANIZATION_ID } from "../features/team/personal-organization
 import {
   getActiveOrganizationIdSnapshot,
   getOrganizationStoreGeneration,
+  getTeamStoreState,
   useTeams,
 } from "../features/team/team-store";
 import { CONTROL_PLANE_URL } from "../features/team/control-plane";
@@ -23,7 +24,7 @@ import { getActiveBridge } from "../platform/bridge/active-bridge";
 import { useBridge, useBridgeStatus } from "../platform/bridge/use-bridge";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
 import { readLocalLinkSnapshot } from "../platform/local-link-snapshot";
-import { onLocalNavigation, type NavigationLink } from "../platform/local-links";
+import { onLocalNavigation, type LocalNotificationLink, type NavigationLink } from "../platform/local-links";
 import { isLocalDevelopment } from "../platform/runtime";
 import { toast } from "../shared/ui/primitives/elements";
 import { resolveLocalLinkDestination } from "../state/local-link-navigation";
@@ -83,7 +84,7 @@ export function observeLocalLinkNavigation(
 }
 
 export async function navigateLocalLink(
-  link: LocalLink,
+  link: LocalLink | LocalNotificationLink,
   options: {
     bridge: RuntimeClient;
     readChat: ReadChat;
@@ -92,6 +93,7 @@ export async function navigateLocalLink(
   },
 ): Promise<void> {
   const { bridge, current } = options;
+  const fromNotification = "source" in link && link.source === "notification";
   try {
     if (bridge.executionIdentity.kind !== "local") {
       if (current()) toast.info("This link opens a Local chat or workspace.");
@@ -108,7 +110,7 @@ export async function navigateLocalLink(
       if (
         !current() ||
         bridge.executionIdentity.kind !== "local" ||
-        !isAgentControlFeatureActive("localOrchestration")
+        (!fromNotification && !isAgentControlFeatureActive("localOrchestration"))
       )
         return;
       const state = useWorkspaceStore.getState();
@@ -124,6 +126,13 @@ export async function navigateLocalLink(
             ? "This link opens a Local chat or workspace."
             : "That chat or workspace couldn't be found.",
         );
+        return;
+      }
+      const ownerId = destination.workspace.organizationId;
+      const me = ownerId ? getTeamStoreState().me : null;
+      const owner = (me?.organizations ?? me?.teams)?.find(organization => organization.id === ownerId);
+      if (ownerId && !owner) {
+        toast.info("That chat or workspace couldn't be found.");
         return;
       }
       const existing =
@@ -146,7 +155,10 @@ export async function navigateLocalLink(
       // writes, engine re-root, archive restoration, or default-tab creation.
       // Local work shows under every owner with unified-workspaces, so the
       // selected organization stays.
-      if (!localWorkShowsEverywhere()) {
+      if (owner && !owner.isPersonal) {
+        setActiveOrganizationSelection(owner.id, false);
+        if (getActiveOrganizationIdSnapshot() !== owner.id) return;
+      } else if (owner || !localWorkShowsEverywhere()) {
         setActiveOrganizationSelection(PERSONAL_ORGANIZATION_ID, true);
         if (getActiveOrganizationIdSnapshot() != null) {
           toast.info("Select Local to open this link.");
@@ -258,7 +270,7 @@ export function LocalLinkNavigation({ readChat }: { readChat: ReadChat }) {
     }
     if (accessPending) return;
     const observation = observeLocalLinkNavigation(bridge, clear);
-    if (!enabled) {
+    if (!enabled && !("source" in link && link.source === "notification")) {
       toast.info(agentControlUnavailableReason("localOrchestration"));
       clear();
       return observation.dispose;
