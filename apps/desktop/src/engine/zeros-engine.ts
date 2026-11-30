@@ -4304,11 +4304,9 @@ export class ZerosEngine {
     }
   }
 
-  /** Resolve an agent's on-disk CLI binary for the embedded terminal. LOCAL
-   *  ONLY — a relay device must never be told a host filesystem path (and has
-   *  no embedded terminal to run it in). Only `claude` is wired today (its
-   *  terminal commands are the only ones classified); other agents resolve to
-   *  their bare binary name (login-shell PATH resolves it). Never throws. */
+  /** Host paths are available only to the Local desktop. Embedded Claude
+   * commands also discover installs, while terminal presets use explicit
+   * provider overrides so their own launch commands remain the fallback. */
   private async handleResolveAgentBinary(
     msg: Extract<EngineMessage, { type: "RESOLVE_AGENT_BINARY" }>,
     client: TransportClient,
@@ -4334,7 +4332,15 @@ export class ZerosEngine {
     let binPath = msg.agentId;
     let resolvedVia: "override" | "well-known" | "path" | "fallback" =
       "fallback";
-    if (msg.agentId.toLowerCase().includes("claude")) {
+    if (msg.configuredOnly) {
+      if (msg.agentId === "claude" || msg.agentId === "codex") {
+        const configured = applyUserProviderConfig(this.root, msg.agentId, {}).cliBinary;
+        if (configured) {
+          binPath = configured;
+          resolvedVia = "override";
+        }
+      }
+    } else if (msg.agentId.toLowerCase().includes("claude")) {
       const resolved = await resolveClaudeBinary();
       binPath = resolved.path;
       resolvedVia = resolved.source;

@@ -690,8 +690,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         const agent =
           !explicit && agentId ? resolveTerminalAgent(agentId) : null;
         const line = explicit || (agent
-          ? buildLaunchLine({ agent, useLocalExecutable: !isCloudWorkspace(cwd) })
+          ? await buildLaunchLine({ agent, useLocalExecutable: !isCloudWorkspace(cwd) })
           : "");
+        if (xtermRef.current !== term || !createdRef.current || exitedRef.current) return;
         if (line) {
           agentLaunchedRef.current = true;
           // Leading space: with HIST_IGNORE_SPACE (the ZDOTDIR wrapper in shell-setup.ts)

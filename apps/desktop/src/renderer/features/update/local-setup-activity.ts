@@ -24,12 +24,11 @@ export function useLocalSetupRunning(enabled: boolean): boolean | null {
     }
     let disposed = false;
     let timer = 0;
-    // Sample only while an update is staged. Setup can be admitting or
-    // retiring its process boundary without publishing a workspace-row change.
+    // Setup process transitions can occur without publishing a workspace-row change.
     const refresh = async () => {
       const next = await readLocalSetupRunning();
       if (disposed) return;
-      setRunning(next);
+      if (next !== null) setRunning(next);
       timer = window.setTimeout(refresh, 1_000);
     };
     void refresh();

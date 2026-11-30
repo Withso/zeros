@@ -7,7 +7,10 @@ const fixture = vi.hoisted(() => ({
   status: { kind: "idle", revision: 0 } as UpdaterStatus,
   enabled: false,
   working: false,
-  setup: false,
+  setup: false as boolean | null,
+  readSetup: vi.fn(),
+  readDeferredSetup: vi.fn(),
+  page: new EventTarget() as EventTarget & { visibilityState: DocumentVisibilityState },
   idleSeconds: 600,
   required: null as ClientUpgradeRequired | null,
   install: vi.fn(async () => {}),
@@ -42,6 +45,16 @@ vi.mock("react", async (original) => ({
     ];
   },
   useCallback: (callback: unknown) => callback,
+  useSyncExternalStore: (subscribe: (listener: () => void) => () => void, snapshot: () => unknown) => {
+    const index = fixture.effectIndex++;
+    if (fixture.effects[index]?.deps[0] !== subscribe) {
+      fixture.pendingEffects.push(() => {
+        fixture.effects[index]?.cleanup?.();
+        fixture.effects[index] = { deps: [subscribe], cleanup: subscribe(() => {}) };
+      });
+    }
+    return snapshot();
+  },
   useEffect: (effect: () => void | (() => void), deps: unknown[]) => {
     const index = fixture.effectIndex++;
     const previous = fixture.effects[index];
@@ -78,10 +91,20 @@ vi.mock("../../agent/sessions-store", () => ({
   anyAgentHasActiveWork: (state: { working: boolean }) => state.working,
   useSessionsStore: { getState: () => ({ working: fixture.working }) },
 }));
-vi.mock("../local-setup-activity", () => ({
-  useLocalSetupRunning: () => fixture.setup,
-  readLocalSetupRunning: async () => fixture.setup,
+vi.mock("../../../platform/bridge/active-bridge", () => {
+  const bridge = { executionIdentity: { kind: "local" } };
+  return { getActiveBridge: () => bridge };
+});
+vi.mock("../../../platform/bridge/workspace-bridge", () => ({
+  workspaceOp: fixture.readSetup,
 }));
+vi.mock("../local-setup-activity", async (original) => {
+  const actual = await original<typeof import("../local-setup-activity")>();
+  return {
+    ...actual,
+    readLocalSetupRunning: fixture.readDeferredSetup,
+  };
+});
 vi.mock("../../../shared/ui/primitives/elements", () => ({
   showUpdateToast: fixture.showToast,
   dismissUpdateToast: fixture.dismissToast,
@@ -134,9 +157,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
   vi.stubGlobal("window", { setTimeout, clearTimeout });
+  fixture.page.visibilityState = "visible";
+  vi.stubGlobal("document", fixture.page);
   fixture.status = { kind: "idle", revision: 0 };
   fixture.enabled = fixture.working = fixture.dirty = false;
   fixture.setup = false;
+  fixture.readSetup.mockImplementation(async () => ({ running: fixture.setup }));
+  fixture.readDeferredSetup.mockImplementation(async () => fixture.setup);
   fixture.required = null;
   fixture.idleSeconds = 600;
   fixture.invoke.mockImplementation(async (command: string) =>
@@ -153,9 +180,50 @@ afterEach(() => {
 });
 
 describe("optional automatic update restarts", () => {
+  it.each(["dismissed", "hidden"])("stops polling when the ready toast is %s", async (state) => {
+    ready();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fixture.readSetup).toHaveBeenCalledTimes(2);
+
+    if (state === "dismissed") {
+      fixture.showToast.mock.lastCall![0].onDismiss();
+    } else {
+      fixture.page.visibilityState = "hidden";
+      fixture.page.dispatchEvent(new Event("visibilitychange"));
+    }
+    render();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fixture.readSetup).toHaveBeenCalledTimes(2);
+
+    if (state === "hidden") {
+      fixture.page.visibilityState = "visible";
+      fixture.page.dispatchEvent(new Event("visibilitychange"));
+    } else {
+      await vi.advanceTimersByTimeAsync(4 * 60 * 60 * 1_000);
+    }
+    render();
+    expect(fixture.readSetup).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the confirmed toast activity when a refresh fails", async () => {
+    fixture.setup = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    fixture.readSetup.mockRejectedValueOnce(new Error("unavailable"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity: "Setup script running",
+      onRestartWhenIdle: expect.any(Function),
+    }));
+  });
+
   it("offers a quiet deferred restart while local setup is running", async () => {
     fixture.setup = true;
     ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
     expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
       description: "Version 1.2.3 is ready.",
       activity: "Setup script running",
@@ -166,8 +234,11 @@ describe("optional automatic update restarts", () => {
     expect(fixture.info).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fixture.install).not.toHaveBeenCalled();
+    expect(fixture.readSetup).toHaveBeenCalledTimes(1);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(12);
     fixture.setup = false;
-    render();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(13);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
   });
@@ -176,18 +247,37 @@ describe("optional automatic update restarts", () => {
     fixture.enabled = true;
     ready();
     fixture.setup = true;
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(fixture.readSetup).not.toHaveBeenCalled();
+    expect(fixture.readDeferredSetup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(1);
     expect(fixture.install).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fixture.readDeferredSetup).toHaveBeenCalledTimes(2);
   });
 
-  it("shows when both an agent and setup are active", () => {
+  it("does not block an automatic restart on an unavailable setup read", async () => {
+    fixture.enabled = true;
+    fixture.setup = null;
+    ready();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("shows when both an agent and setup are active", async () => {
     fixture.working = fixture.setup = true;
     ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
     expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
       activity: "Agents and setup running",
       onRestartWhenIdle: expect.any(Function),
     }));
     fixture.setup = false;
+    await vi.advanceTimersByTimeAsync(1_000);
     render();
     expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
       activity: "Agents running",
@@ -331,6 +421,15 @@ describe("optional automatic update restarts", () => {
     ready();
     fixture.showToast.mock.lastCall![0].onRestart();
     expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
+  it("stops polling when a manual restart hides the toast", async () => {
+    fixture.install.mockImplementationOnce(() => new Promise(() => {}));
+    ready();
+    fixture.showToast.mock.lastCall![0].onRestart();
+    render();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fixture.readSetup).toHaveBeenCalledOnce();
   });
 
   it("arms even if the user previously dismissed the ready toast", async () => {

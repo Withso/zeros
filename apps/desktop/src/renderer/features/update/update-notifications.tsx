@@ -31,6 +31,7 @@ import {
   nativeListen,
 } from "@/renderer/platform/runtime";
 import { useUpdater } from "@/renderer/platform/updater";
+import { useDocumentActive } from "@/renderer/state/use-document-active";
 import {
   anyAgentHasActiveWork,
   useAnyAgentRunning,
@@ -61,6 +62,7 @@ const RESHOW_INTERVAL_MS = 4 * 60 * 60 * 1000;
 // "Restart when idle" fires, so a brief gap between turns doesn't restart
 // mid-task.
 const IDLE_GRACE_MS = 30 * 1000;
+const SETUP_WAIT_POLL_MS = 5 * 1000;
 // The automatic preference restarts only once nobody has touched the Mac for
 // this long, so updates land while the user is away rather than mid-task.
 const USER_AWAY_SECONDS = 10 * 60;
@@ -96,10 +98,11 @@ export function UpdateNotifications(): ReactElement | null {
 
   // 0 = not suppressed. Otherwise the epoch-ms until which the toast is hidden.
   const [suppressedUntil, setSuppressedUntil] = useState(0);
-  const [restartWhenIdle, setRestartWhenIdle] = useState(false);
+  const [restartWhenIdle, setRestartWhenIdle] = useState<"idle" | "setup" | null>(null);
+  const [startingRestart, setStartingRestart] = useState(false);
   // Keep explicit one-time intent independent: disabling the preference only
   // cancels automatic restarts, not a restart the user separately requested.
-  const shouldRestartWhenIdle = restartWhenIdle || restartAutomatically;
+  const shouldRestartWhenIdle = restartWhenIdle !== null || restartAutomatically;
   // Last error-status message already toasted. Main publishes `error` only for
   // failures worth acting on (a user-initiated install that failed, or staging
   // aborted because the disk is full — which recurs on every retry until space
@@ -109,7 +112,9 @@ export function UpdateNotifications(): ReactElement | null {
 
   const ready = status.kind === "ready";
   const version = "version" in status ? status.version : "";
-  const setupRunning = useLocalSetupRunning(ready && !required);
+  const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
+    !shouldRestartWhenIdle && !startingRestart;
+  const setupRunning = useLocalSetupRunning(useDocumentActive(showReadyToast));
   const activity = anyAgentRunning
     ? (setupRunning ? "Agents and setup running" : "Agents running")
     : (setupRunning ? "Setup script running" : undefined);
@@ -139,7 +144,7 @@ export function UpdateNotifications(): ReactElement | null {
             // "show me the state now": lift both so the toast re-appears, or
             // acknowledge the automatic restart while keeping it armed.
             setSuppressedUntil(0);
-            setRestartWhenIdle(false);
+            setRestartWhenIdle(null);
             if (getRestartAutomaticallyOnUpdate()) {
               toast.info(
                 "Zeros will restart to update once agents and setup are idle and you've been away for 10 minutes.",
@@ -160,14 +165,15 @@ export function UpdateNotifications(): ReactElement | null {
 
   // ── Action handlers (stable identities) ──
   const handleRestart = useCallback(() => {
+    setStartingRestart(true);
     dismissUpdateToast();
-    void install();
+    void install().finally(() => setStartingRestart(false));
   }, [install]);
 
   const handleRestartWhenIdle = useCallback(() => {
-    setRestartWhenIdle(true);
+    setRestartWhenIdle(setupRunning ? "setup" : "idle");
     dismissUpdateToast();
-  }, []);
+  }, [setupRunning]);
 
   const handleDismiss = useCallback(() => {
     setSuppressedUntil(Date.now() + RESHOW_INTERVAL_MS);
@@ -175,8 +181,7 @@ export function UpdateNotifications(): ReactElement | null {
 
   // ── Show / update / hide the persistent toast ──
   useEffect(() => {
-    const suppressed = Date.now() < suppressedUntil;
-    if (required || !ready || suppressed || shouldRestartWhenIdle) {
+    if (!showReadyToast) {
       dismissUpdateToast();
       return;
     }
@@ -192,15 +197,12 @@ export function UpdateNotifications(): ReactElement | null {
       onDismiss: handleDismiss,
     });
   }, [
-    ready,
+    showReadyToast,
     version,
     activity,
-    suppressedUntil,
-    shouldRestartWhenIdle,
     handleRestart,
     handleRestartWhenIdle,
     handleDismiss,
-    required,
   ]);
 
   // ── Surface persistent, actionable update failures (e.g. disk full) ──
@@ -221,7 +223,7 @@ export function UpdateNotifications(): ReactElement | null {
   }, [suppressedUntil]);
 
   useEffect(() => {
-    if (required || !shouldRestartWhenIdle || anyAgentRunning || setupRunning !== false || !ready) return;
+    if (required || !shouldRestartWhenIdle || anyAgentRunning || !ready) return;
     let cancelled = false;
     let id = 0;
     // Work or opt-out can arrive before React runs this effect's cleanup, and
@@ -231,7 +233,17 @@ export function UpdateNotifications(): ReactElement | null {
       !anyAgentHasActiveWork(useSessionsStore.getState()) &&
       (restartWhenIdle || getRestartAutomaticallyOnUpdate()) &&
       !useRequiredUpdateStore.getState().required;
-    const attempt = async () => {
+    async function waitForSetup() {
+      if (!stillWanted()) return;
+      const setup = await readLocalSetupRunning();
+      if (!stillWanted()) return;
+      if (setup === true) {
+        id = window.setTimeout(waitForSetup, SETUP_WAIT_POLL_MS);
+      } else {
+        id = window.setTimeout(attempt, IDLE_GRACE_MS);
+      }
+    }
+    async function attempt() {
       if (!stillWanted()) return;
       if (!restartWhenIdle) {
         const idleSeconds = await readUserIdleSeconds();
@@ -243,19 +255,21 @@ export function UpdateNotifications(): ReactElement | null {
       }
       const setup = await readLocalSetupRunning();
       if (!stillWanted()) return;
-      if (setup !== false) {
-        id = window.setTimeout(attempt, IDLE_GRACE_MS);
+      if (setup === true) {
+        id = window.setTimeout(waitForSetup, SETUP_WAIT_POLL_MS);
         return;
       }
       // A stale ready snapshot must never arm main's install-on-download latch.
       void install({ requireReady: true });
-    };
-    id = window.setTimeout(attempt, IDLE_GRACE_MS);
+    }
+    id = restartWhenIdle === "setup"
+      ? window.setTimeout(waitForSetup, SETUP_WAIT_POLL_MS)
+      : window.setTimeout(attempt, IDLE_GRACE_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, setupRunning, ready, version, install]);
+  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, install]);
 
   return required ? <RequiredUpdateScreen required={required} status={status} install={install} /> : null;
 }

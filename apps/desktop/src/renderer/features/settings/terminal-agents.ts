@@ -3,7 +3,7 @@ import { subscribePreferenceCache } from "../../platform/personal-preferences";
 import { useCallback, useEffect, useState } from "react";
 
 import { getSetting, setSetting } from "../../platform/settings";
-import { getProviderPrefs } from "./provider-prefs";
+import { resolveConfiguredAgentBinary } from "../../platform/pty";
 
 export type PromptTransport = "interactive" | "prompt-arg" | "stdin";
 
@@ -232,10 +232,10 @@ export interface BuildLaunchLineOptions {
   useLocalExecutable?: boolean;
 }
 
-export function buildLaunchLine(opts: BuildLaunchLineOptions): string {
+export async function buildLaunchLine(opts: BuildLaunchLineOptions): Promise<string> {
   const { agent, prompt, useLocalExecutable } = opts;
   const preferred = useLocalExecutable && (agent.id === "claude" || agent.id === "codex")
-    ? getProviderPrefs(agent.id).binaryPath?.trim()
+    ? await resolveConfiguredAgentBinary(agent.id)
     : undefined;
   // PTY input is a line of shell source; a path must neither expand nor send
   // control input. Quote backslashes outside the literal for fish as well.
