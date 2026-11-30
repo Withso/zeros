@@ -921,10 +921,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           this.invalidateHistory(entry.scope);
           const { chats, chatDeletions, chatFeed: rawFeed, ...rest } = wire;
           const feed = chatFeed(rawFeed);
+          // A late notice the copy already covered (a catch-up got there first) changes nothing to trace.
+          const covered = !!feed && entry.chatFeed?.epoch === feed.epoch && feed.sequence <= entry.chatFeed.sequence;
           const appliedAt = this.applyChatDelta(entry, chats, chatDeletions, feed);
           this.settleChatRepair(entry);
           // Native rows stay inside this client; listeners re-read the scoped snapshot.
-          wire = { ...rest, ...chatChange(appliedAt === null ? "notify" : "delta", appliedAt ?? notifiedAt) };
+          wire = { ...rest, ...chatChange(appliedAt === null ? "notify" : "delta", appliedAt ?? notifiedAt),
+            // The change's worker number, so each Mac can log when it painted it (see ChatPaintTrace).
+            ...(feed && appliedAt !== null && !covered ? { chatChangeFeed: feed } : {}) };
           // The delta paints at once. A numbered change in order needs nothing more; a gap asks for what
           // was missed. An unnumbered change (an older worker) still reads the whole list to repair the rest.
           if (this.routing.readHistory && Array.isArray(wire.kinds) && wire.kinds.includes("chats")) {

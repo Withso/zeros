@@ -484,3 +484,23 @@ it("publishes the all-kinds refresh only for the latest of two overlapping recon
   await vi.waitFor(() => { expect(peer.chatCatchUp).toBeUndefined(); expect(peer.chatRepairTimer).toBeUndefined(); });
   expect(published.filter(message => message.kinds.includes("messages"))).toHaveLength(1);
 });
+
+it("passes an applied change's worker number to listeners, for paint traces", async () => {
+  const { worker, client } = await open();
+  const emitted: Array<Record<string, unknown>> = [];
+  client.on("DB_CHANGED", message => emitted.push(message as unknown as Record<string, unknown>));
+  const notice = worker.change("a", "A2");
+  worker.deliver(notice);
+  expect(emitted.at(-1)).toMatchObject({ chatChangeSource: "delta", chatChangeFeed: notice.chatFeed });
+});
+
+it("gives no change number to a late notice the copy already covers, so it is not traced as painted", async () => {
+  const { worker, client, titles } = await open();
+  const late = worker.change("a", "A2");
+  worker.reconnect(); // the catch-up covers the change before its notice arrives
+  await vi.waitFor(async () => expect((await titles()).a).toBe("A2"));
+  const emitted: Array<Record<string, unknown>> = [];
+  client.on("DB_CHANGED", message => emitted.push(message as unknown as Record<string, unknown>));
+  worker.deliver(late);
+  expect(emitted.at(-1)).not.toHaveProperty("chatChangeFeed");
+});

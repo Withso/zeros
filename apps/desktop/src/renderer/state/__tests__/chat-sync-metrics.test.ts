@@ -1,11 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatSyncMetrics, CHAT_SYNC_MAX_PUSHED_IDS, CHAT_SYNC_PENDING_EXPIRY_MS, CHAT_SYNC_WINDOW_MS, type ChatSyncWindow } from "../chat-sync-metrics";
-import { subscribeChatSnapshots } from "../chat-snapshot-subscription";
+import { subscribeChatSnapshots, type ChatPaintTrace } from "../chat-snapshot-subscription";
 import { chatsAheadOfEngine, persistedChatDiff, sameMirroredChat, samePersistedChat } from "../chat-reconciliation";
 import { RuntimeClient } from "../../platform/bridge/ws-client";
 import type { ChatThread } from "../store";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function clocked() {
   let now = 0;
@@ -181,4 +181,74 @@ it("writes back a cloud chat only for fields its worker stores, and a Local chat
   expect(chatsAheadOfEngine(bound, engine).map(chat => chat.id)).toEqual([local.id]);
   expect(chatsAheadOfEngine([{ ...cloud, title: "Renamed", updatedAt: 3 }], engine).map(chat => chat.title)).toEqual(["Renamed"]);
   expect(chatsAheadOfEngine([{ ...cloud, title: "Older", updatedAt: 1 }], engine)).toEqual([]);
+});
+
+it("traces when a numbered cloud change was painted, for pairing two Macs' logs", async () => {
+  const cloudKey = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  let readAt = -Infinity; // the snapshot's read time for this workspace; a change is painted only by a read at or after it
+  vi.spyOn(RuntimeClient.prototype, "request").mockImplementation(async () =>
+    ({ type: "WORKSPACE_RESPONSE", result: { chats: [], chatDeletions: [], cloudReadAt: { [cloudKey]: readAt } } }) as never);
+  const bridge = new RuntimeClient();
+  (bridge as unknown as { setStatus(next: string): void }).setStatus("connected");
+  const windows: ChatSyncWindow[] = [];
+  const traces: ChatPaintTrace[] = [];
+  const onSnapshot = vi.fn();
+  const off = subscribeChatSnapshots({ bridge, onSnapshot, onError: vi.fn(), onLocalReadinessChange: vi.fn(),
+    metrics: new ChatSyncMetrics(window => windows.push(window)), trace: line => traces.push(line) });
+  const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  const incoming = bridge as unknown as { handleIncoming(message: unknown): void };
+  const notice = (sequence: number) => { const at = performance.now(); incoming.handleIncoming({ type: "DB_CHANGED", kinds: ["chats"], cloudWorkspace: cloud,
+    chatChangeSource: "delta", chatChangeAt: at, chatChangeFeed: { epoch: "0123456789abcdef", sequence } }); return at; };
+  await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(1)); // the subscription's initial snapshot
+  // A snapshot whose read of this workspace predates the change did not paint it.
+  notice(41);
+  // Its snapshot has been applied and its frame has passed (two task turns cover the frame fallback), with no trace.
+  await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(2));
+  for (let turn = 0; turn < 2; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+  expect(traces).toEqual([]);
+  readAt = Number.MAX_SAFE_INTEGER;
+  notice(42);
+  await vi.waitFor(() => expect(traces.map(line => line.sequence)).toEqual([41, 42]));
+  traces.splice(0, 1);
+  expect(traces[0]).toMatchObject({ epoch: "01234567", sequence: 42, receivedAtMs: expect.any(Number), paintedAtMs: expect.any(Number) });
+  expect(traces[0]!.receiptToPaintMs).toBeGreaterThanOrEqual(0);
+  off();
+  expect(windows.at(-1)).toMatchObject({ paints: 2 });
+  bridge.dispose();
+});
+
+it("leaves a change applied after a frame starts for the next frame", async () => {
+  const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  const runFrames = () => { for (const frame of frames.splice(0)) frame(performance.now()); };
+  vi.spyOn(RuntimeClient.prototype, "request").mockImplementation(async () =>
+    ({ type: "WORKSPACE_RESPONSE", result: { chats: [], chatDeletions: [], cloudReadAt: { [cloud]: Number.MAX_SAFE_INTEGER } } }) as never);
+  const bridge = new RuntimeClient();
+  (bridge as unknown as { setStatus(next: string): void }).setStatus("connected");
+  const traces: ChatPaintTrace[] = [];
+  const onSnapshot = vi.fn();
+  const off = subscribeChatSnapshots({ bridge, onSnapshot, onError: vi.fn(), onLocalReadinessChange: vi.fn(),
+    metrics: new ChatSyncMetrics(() => {}), trace: line => traces.push(line) });
+  const incoming = bridge as unknown as { handleIncoming(message: unknown): void };
+  const notice = (sequence: number) => incoming.handleIncoming({ type: "DB_CHANGED", kinds: ["chats"], cloudWorkspace: cloud,
+    chatChangeSource: "delta", chatChangeAt: performance.now(), chatChangeFeed: { epoch: "0123456789abcdef", sequence } });
+  await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(1));
+  notice(50);
+  await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(2));
+  expect(frames).toHaveLength(1);
+  runFrames();
+  // The frame has started and its logging timer is queued; this change's snapshot is applied before that timer runs.
+  notice(51);
+  for (let turn = 0; turn < 20 && onSnapshot.mock.calls.length < 3; turn++) await Promise.resolve();
+  expect(onSnapshot).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expect(traces.map(line => line.sequence)).toEqual([50]));
+  // It waits for a frame of its own.
+  expect(frames).toHaveLength(1);
+  for (let turn = 0; turn < 2; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+  expect(traces.map(line => line.sequence)).toEqual([50]);
+  runFrames();
+  await vi.waitFor(() => expect(traces.map(line => line.sequence)).toEqual([50, 51]));
+  off();
+  bridge.dispose();
 });
