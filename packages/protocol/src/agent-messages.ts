@@ -441,6 +441,25 @@ function isQuestionField(value: unknown): boolean {
       value.answer.selectedOptionIds.every(isString) && optionalStrings(value.answer, ["freeText"]));
 }
 
+function isModelSettings(value: unknown): boolean {
+  return isRecord(value) && optionalStrings(value, ["effort"]) &&
+    (value.fast == null || typeof value.fast === "boolean");
+}
+
+function isModelFallback(value: unknown): boolean {
+  return isRecord(value) && (value.provider === "claude" || value.provider === "codex" || value.provider === "cursor") &&
+    isString(value.toModel) && optionalStrings(value, ["fromModel", "scope", "reason"]) &&
+    (value.fromSettings == null || isModelSettings(value.fromSettings)) &&
+    (value.toSettings == null || isModelSettings(value.toSettings));
+}
+
+function isTurnSummary(value: unknown): boolean {
+  return isRecord(value) && optionalStrings(value, ["agentId", "summary", "stopReason", "status"]) &&
+    optionalArray(value.files, file => isRecord(file) && isString(file.path) &&
+      isString(file.status) && isNumber(file.additions) && isNumber(file.deletions) && optionalStrings(file, ["oldPath"])) &&
+    optionalArray(value.commits, isString) && (value.usage == null || isRecord(value.usage));
+}
+
 function isStoredMessageShape(message: unknown): message is AgentMessage {
   if (!isRecord(message) || !isString(message.id) || !message.id || !isNumber(message.createdAt) ||
       message.updatedAt != null && !isNumber(message.updatedAt) ||
@@ -455,6 +474,10 @@ function isStoredMessageShape(message: unknown): message is AgentMessage {
       }) && optionalStrings(message, ["retryText", "steeredTurnId", "autoAction"]) &&
       (message.authRecovery == null || isRecord(message.authRecovery) && isString(message.authRecovery.text)) &&
       (message.recoveryFailure == null || isRecord(message.recoveryFailure) && isString(message.recoveryFailure.kind) && isString(message.recoveryFailure.message)) &&
+      (message.modelFallback == null || isModelFallback(message.modelFallback)) &&
+      (message.wakeupNotice == null || isRecord(message.wakeupNotice) && optionalStrings(message.wakeupNotice, ["source", "reason"]) &&
+        (message.wakeupNotice.scheduledFor == null || isNumber(message.wakeupNotice.scheduledFor))) &&
+      (message.turnSummary == null || isTurnSummary(message.turnSummary)) &&
       [message.localFrom, message.localNote].every(ref => ref == null || isRecord(ref) &&
         isString(ref.chatId) && isString(ref.title) && isString(ref.link) && optionalStrings(ref, ["agentId", "status", "cardId", "cardKind", "cardTitle"]));
     case "thinking": return isString(message.text);
@@ -477,23 +500,19 @@ function isStoredMessageShape(message: unknown): message is AgentMessage {
 }
 
 /** Keep an invalid saved row inspectable without putting it through a typed renderer. */
-export function normalizeStoredAgentMessage(rawPayload: unknown, id: string, createdAt: number): AgentMessage {
-  if (isStoredMessageShape(rawPayload)) return rawPayload;
+export function normalizeStoredAgentMessage(rawPayload: unknown, id: string, createdAt: number, kind?: string): AgentMessage {
+  if (isStoredMessageShape(rawPayload) && rawPayload.id === id && (kind === undefined || rawPayload.kind === kind)) return rawPayload;
   return { id, createdAt, kind: "unknown", rawPayload };
 }
 
-export function decodeStoredAgentMessage(row: { msgId: string; kind: string; createdAt: number; payload: string }): AgentMessage | null {
+export function decodeStoredAgentMessage(row: { msgId: string; kind: string; createdAt: number; payload: string }): AgentMessage {
   let rawPayload: unknown;
   try {
     rawPayload = JSON.parse(row.payload);
   } catch {
     rawPayload = row.payload;
   }
-  if (isRecord(rawPayload) && (
-    typeof rawPayload.id === "string" && rawPayload.id !== row.msgId ||
-    typeof rawPayload.kind === "string" && rawPayload.kind !== row.kind
-  )) return null;
-  return normalizeStoredAgentMessage(rawPayload, row.msgId, row.createdAt);
+  return normalizeStoredAgentMessage(rawPayload, row.msgId, row.createdAt, row.kind);
 }
 
 /** Durable resolution record on a question tool message's rawOutput (key

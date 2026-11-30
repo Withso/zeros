@@ -79,10 +79,17 @@ describe("native cached history and own receipt presentation", () => {
     expect(projectCloudPromptSession({ ...slot, cwd: "/fixture/local" }).messages).toEqual([message]);
   });
 
-  it("preserves a damaged native message, rejects conflicting IDs, and omits retired receipts", () => {
+  it("preserves damaged native messages and omits retired receipts", () => {
     expect(decodeNativeCloudTranscriptWindow({ range: { ...range, rows: [{ ...range.rows[0], payload: "{" }] }, pending }, owner, 3)?.messages)
       .toEqual([expect.objectContaining({ id: range.rows[0].msgId, kind: "unknown", rawPayload: "{" })]);
-    expect(decodeNativeCloudTranscriptWindow({ range: { ...range, rows: [{ ...range.rows[0], msgId: "wrong" }] }, pending }, owner, 3)).toBeNull();
+    const conflictingId = { ...range.rows[0], msgId: "damaged-id" };
+    const conflictingKind = { ...range.rows[0], kind: "tool", msgId: "damaged-kind",
+      payload: JSON.stringify({ ...message, id: "damaged-kind" }) };
+    expect(decodeNativeCloudTranscriptWindow({ range: { ...range, rows: [...range.rows, conflictingId, conflictingKind] }, pending }, owner, 3)?.messages)
+      .toEqual([message,
+        expect.objectContaining({ id: "damaged-id", kind: "unknown", rawPayload: message }),
+        expect.objectContaining({ id: "damaged-kind", kind: "unknown", rawPayload: { ...message, id: "damaged-kind" } }),
+      ]);
     const retired = decodeNativeCloudTranscriptWindow({ range: { ...range, historyState: { revision: 2, beforeEpoch: "3" } }, pending }, owner, 3);
     expect(retired?.cloudCache?.receiptRows ?? []).toEqual([]);
     const duplicate = { ...pending, items: [{ ...pending.items[0], receipt: { ...pending.items[0].receipt, userMessageId: "native" },

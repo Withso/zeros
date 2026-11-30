@@ -282,12 +282,7 @@ export function decodeNativeCloudTranscriptWindow(
   const range = snapshot.range;
   if (!range) return null;
   try {
-    const messages: AgentMessage[] = [];
-    for (const row of range.rows) {
-      const message = decodeStoredAgentMessage(row);
-      if (!message) return null;
-      messages.push(message);
-    }
+    const messages = range.rows.map(decodeStoredAgentMessage);
     const ids = new Set(messages.map(message => message.id));
     if (ids.size !== messages.length) return null;
     const opening = range.turnOpening ? decodeStoredAgentMessage(range.turnOpening) : null;

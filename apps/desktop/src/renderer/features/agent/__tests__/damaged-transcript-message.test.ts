@@ -27,6 +27,9 @@ it.each([
   ["invalid JSON", "text", "{invalid"],
   ["damaged tool body", "tool", JSON.stringify({ id: "broken", kind: "tool", createdAt: 1, content: {} })],
   ["damaged question body", "question", JSON.stringify({ id: "broken", kind: "question", createdAt: 1, questions: [null] })],
+  ["damaged wakeup reason", "text", JSON.stringify({ ...message("broken", "agent", "Wakeup"), wakeupNotice: { source: "loop_wakeup", reason: {} } })],
+  ["damaged model fallback", "text", JSON.stringify({ ...message("broken", "agent", "Fallback"), modelFallback: { provider: "codex", toModel: {} } })],
+  ["damaged turn files", "text", JSON.stringify({ ...message("broken", "user", "Change files"), turnSummary: { files: [null] } })],
 ])("keeps %s inspectable from its persisted envelope", (_description, kind, payload) => {
   expect(fromPersistedMessage({ msgId: "broken", kind, createdAt: 1, payload })).toMatchObject({
     id: "broken", kind: "unknown", createdAt: 1, rawPayload: expect.anything(),
