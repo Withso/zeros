@@ -663,8 +663,15 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const kept = this.historyRetries.get(cacheKey)?.timer ? this.history.peekSnapshot(cacheKey).data : undefined;
     if (kept) return kept;
     let snapshot: WireRecord;
-    // A mirror list this call fetched; it orders against worker copies only if the cache published this fetch.
-    let fetched: WireRecord | undefined, committed = false;
+    // A mirror list this call fetched; it orders against worker copies only if the cache published this fetch, and is
+    // stamped in the same step as that publication so no worker acceptance can fall in between.
+    let fetched: WireRecord | undefined;
+    const stampMirror = () => {
+      if (!fetched) return;
+      this.mirrorAcceptedAt.delete(cacheKey);
+      this.mirrorAcceptedAt.set(cacheKey, ++this.chatAcceptSequence);
+      while (this.mirrorAcceptedAt.size > 128) this.mirrorAcceptedAt.delete(this.mirrorAcceptedAt.keys().next().value!);
+    };
     try { snapshot = await this.history.load(cacheKey, async () => {
       assertAccess();
       let result: WireRecord;
@@ -699,18 +706,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       }
       return result;
     }, { maxAgeMs: Math.max(reuseMs, (this.historyIntents.get(cacheKey) ?? -1) >= performance.now() ? 15_000 : 1000),
-      onCommit: () => { committed = true; } }); }
+      onCommit: stampMirror }); }
     catch (error) {
       // Only a temporary GitHub verification failure can reuse a confirmed transcript and retry quietly.
       const confirmed = temporaryGithubFailure(error) ? this.history.peekSnapshot(cacheKey).data : undefined;
       if (!confirmed || this.closed) throw error;
       this.retryHistoryQuietly(cacheKey, () => this.readHistory(target, op, params));
       snapshot = confirmed;
-    }
-    if (fetched && committed) {
-      this.mirrorAcceptedAt.delete(cacheKey);
-      this.mirrorAcceptedAt.set(cacheKey, ++this.chatAcceptSequence);
-      while (this.mirrorAcceptedAt.size > 128) this.mirrorAcceptedAt.delete(this.mirrorAcceptedAt.keys().next().value!);
     }
     if (!this.historyRetries.get(cacheKey)?.timer) this.historyRetries.delete(cacheKey);
     assertAccess();
@@ -1049,7 +1051,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           entry.chatPublishedThrough = reconnects;
           this.invalidateHistory(entry.scope);
           this.changed(key);
-        } else if (entry.snapshot !== before) this.changed(key);
+        } else if (entry.snapshot !== before) this.changed(key, ["chats"]);
         // Done once nothing numbered waits past a gap; a whole-list read can still leave one when changes
         // arrived after its snapshot but before its reply, so that continues incrementally.
         if (!this.chatRepairNeeded(entry)) return;

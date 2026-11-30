@@ -5732,6 +5732,8 @@ export function AgentSessionsProvider({
           continue;
         }
         if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
+        // A paced retry already owns this transcript's next read; it will see this change too.
+        if (transcriptRereadsRef.current.waiting(id)) continue;
         // A read already in flight may predate this change (or belong to a dropped connection): read again after it.
         if (reconcileInFlightRef.current.has(id)) transcriptRereadsRef.current.requested(id);
         void reconcileChatMessages(id);
@@ -6384,6 +6386,7 @@ export function AgentSessionsProvider({
     pendingHydratesRef.current.clear();
     hydrateInFlightRef.current.clear();
     reconcileInFlightRef.current.clear();
+    transcriptRereadsRef.current.clear();
     capabilityRefreshInFlightRef.current.clear();
     loadFlightAdoptOnlyRef.current.clear();
     authPromptsRef.current.clear();
@@ -6715,6 +6718,7 @@ export function AgentSessionsProvider({
           settled.delete(chatId);
           invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
           invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+          transcriptRereadsRef.current.forget(chatId);
           pendingHydratesRef.current.delete(chatId);
           // Closed, reset or deleted: the engine's list is the only truth now.
           forgetLocalChatPrompt(chatId);

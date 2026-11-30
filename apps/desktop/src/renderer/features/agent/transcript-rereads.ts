@@ -1,13 +1,14 @@
-/** Retries for a failed notice-driven transcript read, backing off from REREAD_RETRY_MS. */
-export const REREAD_RETRIES = 3;
+/** A failed notice-driven transcript read is retried, backing off from REREAD_RETRY_MS to REREAD_MAX_MS, then at
+ * that rate until a read succeeds or the transcript closes. */
 export const REREAD_RETRY_MS = 1_000;
+export const REREAD_MAX_MS = 30_000;
 
 /**
  * Keeps a transcript refresh pending until a read that started after it succeeds.
  *
  * A change notice that arrives while a window read is in flight would otherwise share that read, which may predate
- * the change (or belong to a connection that just dropped). A failed read retries a few times, paced, instead of
- * leaving the transcript stale until some later notice.
+ * the change (or belong to a connection that just dropped). A failed read has one paced successor at a time; later
+ * notices wait for it rather than reading again at once, and closing the transcript cancels it.
  */
 export class TranscriptRereads {
   private readonly pending = new Set<string>();
@@ -20,19 +21,28 @@ export class TranscriptRereads {
   /** The in-flight read finished (either way): whether a fresh one must follow. */
   take(chatId: string): boolean { return this.pending.delete(chatId); }
 
+  /** A paced retry is already scheduled: a new notice is covered by it. */
+  waiting(chatId: string): boolean { return this.timers.has(chatId); }
+
   succeeded(chatId: string): void {
     this.attempts.delete(chatId);
     clearTimeout(this.timers.get(chatId));
     this.timers.delete(chatId);
   }
 
-  /** Schedules one paced retry, at most REREAD_RETRIES in a row. */
+  /** Schedules the next paced retry. */
   failed(chatId: string, retry: () => void): void {
     if (this.timers.has(chatId)) return;
     const attempt = (this.attempts.get(chatId) ?? 0) + 1;
-    if (attempt > REREAD_RETRIES) return;
     this.attempts.set(chatId, attempt);
-    this.timers.set(chatId, setTimeout(() => { this.timers.delete(chatId); retry(); }, REREAD_RETRY_MS * 2 ** (attempt - 1)));
+    this.timers.set(chatId, setTimeout(() => { this.timers.delete(chatId); retry(); },
+      Math.min(REREAD_RETRY_MS * 2 ** (attempt - 1), REREAD_MAX_MS)));
+  }
+
+  /** The transcript closed, was reset or deleted. */
+  forget(chatId: string): void {
+    this.pending.delete(chatId);
+    this.succeeded(chatId);
   }
 
   clear(): void {

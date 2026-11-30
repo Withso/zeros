@@ -457,3 +457,26 @@ it("handles two reconnects close together with one catch-up and one refresh for 
   expect(worker.ops).toEqual(["chats.changes", "chats.changes"]);
   expect(published.filter(message => message.kinds.includes("messages"))).toHaveLength(1);
 });
+
+it("publishes the all-kinds refresh only for the latest of two overlapping reconnects, even when the first changed a row", async () => {
+  const { worker, client, titles } = await open();
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+  const published: Array<{ kinds: string[] }> = [];
+  client.on("DB_CHANGED", message => published.push(message as unknown as { kinds: string[] }));
+  worker.change("a", "A2"); // missed before the first reconnect: the first round's reply changes a row
+  let release!: () => void;
+  request.mockImplementationOnce(async (message: Record<string, unknown>) => {
+    const reply = await numbered(message);
+    await new Promise<void>(resolve => { release = resolve; });
+    return reply;
+  });
+  worker.reconnect();
+  await vi.waitFor(() => expect(worker.ops).toEqual(["chats.changes"]));
+  worker.change("b", "B1");
+  worker.reconnect();
+  release();
+  await vi.waitFor(async () => expect(await titles()).toEqual({ a: "A2", b: "B1" }));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(published.filter(message => message.kinds.includes("messages"))).toHaveLength(1);
+});
