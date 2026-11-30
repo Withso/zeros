@@ -148,6 +148,24 @@ it("keeps the peer's reply draft attached to a deleted thread", async () => {
   expect(useCodeReview(input).threads).toEqual([]);
 });
 
+it("does not allocate draft records for deleted discussions without drafts", async () => {
+  f.available = true;
+  const { useCodeReview } = await import("../use-code-review");
+  const { codeReviewCache, codeReviewCacheKey } = await import("../review-cache");
+  const input = { cwd: folder, workspaceId: folder, active: true };
+  codeReviewCache.setData(codeReviewCacheKey(folder, folder), {
+    workspaceId: folder, threads: [], partial: false,
+    removedThreads: Array.from({ length: 128 }, (_, id) => ({ ...thread, id: String(id) })),
+  });
+  const review = useCodeReview(input);
+  const stop = review.drafts.subscribe("reply:workspace:live", () => {});
+  review.drafts.setBody("reply:workspace:live", "Unsent reply");
+  for (const subscribe of f.subscriptions.splice(0)) cleanups.push(subscribe(() => {}));
+  stop();
+  expect(review.drafts.getSnapshot("reply:workspace:live").body).toBe("Unsent reply");
+  expect(review.drafts.size).toBe(1);
+});
+
 it("publishes a new Cloud discussion after the worker's earlier DB_CHANGED", async () => {
   f.available = true;
   const { loadCodeReview, useCodeReview } = await import("../use-code-review");

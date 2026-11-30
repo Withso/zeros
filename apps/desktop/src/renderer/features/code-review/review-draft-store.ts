@@ -19,6 +19,7 @@ const EMPTY_DRAFT: ReviewDraftSnapshot = Object.freeze({
 /** Ephemeral, bounded drafts survive Pierre/CodeMirror virtual slot remounts. */
 export class ReviewDraftStore {
   private readonly records = new Map<string, DraftRecord>();
+  private readonly listeners = new Set<() => void>();
   constructor(private readonly maxEntries = 128) {}
   get size(): number {
     return this.records.size;
@@ -34,6 +35,11 @@ export class ReviewDraftStore {
       record.listeners.delete(listener);
       this.prune();
     };
+  };
+
+  subscribeChanges = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
   };
 
   setBody(key: string, body: string): void {
@@ -100,16 +106,21 @@ export class ReviewDraftStore {
   private publish(record: DraftRecord, snapshot: ReviewDraftSnapshot): void {
     record.snapshot = snapshot;
     for (const listener of record.listeners) listener();
+    for (const listener of this.listeners) listener();
   }
   private prune(protectedKey?: string): void {
+    let removedDraft = false;
     for (const [key, record] of this.records) {
       if (this.records.size <= this.maxEntries) break;
       if (
         key !== protectedKey &&
         !record.snapshot.busy &&
         record.listeners.size === 0
-      )
+      ) {
         this.records.delete(key);
+        removedDraft ||= !!record.snapshot.body || !!record.snapshot.error;
+      }
     }
+    if (removedDraft) for (const listener of this.listeners) listener();
   }
 }

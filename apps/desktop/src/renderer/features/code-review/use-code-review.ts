@@ -381,10 +381,11 @@ export function useCodeReview({
     [snapshot.data?.threads, workspaceCommentsAvailable],
   );
   const removedThreads = snapshot.data?.removedThreads;
-  const subscribeRemovedDrafts = useCallback((listener: () => void) => {
-    const stops = removedThreads?.map(({ id }) => drafts.subscribe(`reply:workspace:${id}`, listener));
-    return () => stops?.forEach(stop => stop());
-  }, [drafts, removedThreads]);
+  const hasRemovedThreads = !!removedThreads?.length;
+  const subscribeRemovedDrafts = useCallback(
+    (listener: () => void) => hasRemovedThreads ? drafts.subscribeChanges(listener) : () => {},
+    [drafts, hasRemovedThreads],
+  );
   const getRemovedDrafts = useCallback(() => JSON.stringify(
     removedThreads?.filter(({ id }) => {
       const draft = drafts.getSnapshot(`reply:workspace:${id}`);
