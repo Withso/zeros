@@ -83,6 +83,8 @@ import {
   worktreesRoot,
   legacyWorktreesRoot,
   isManagedWorktreePath,
+  hasManagedWorkspaceLocation,
+  LOCATED_WORKSPACE_PATH,
   WORKSPACE_OWNERSHIP_META_KEY,
 } from "./state";
 import {
@@ -196,17 +198,6 @@ const NO_COMMITS_MESSAGE =
 function isAdoptedWorkspace(workspaceId: string): boolean {
   return (
     getWorkspaceMeta(workspaceId, WORKSPACE_OWNERSHIP_META_KEY) === "adopted"
-  );
-}
-
-const LOCATED_WORKSPACE_PATH = "workspace.located-path.v1";
-
-/** Explicit Locate keeps ownership of the original verified checkout, even
- * when the user moved it outside the configured workspaces directory. */
-function hasManagedWorkspaceLocation(ws: Workspace): boolean {
-  return (
-    isManagedWorktreePath(ws.path) ||
-    getWorkspaceMeta(ws.id, LOCATED_WORKSPACE_PATH) === ws.path
   );
 }
 

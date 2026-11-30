@@ -1,7 +1,11 @@
-import { realpathSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
+import { rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { runFile } from "./git-exec";
-import { getWorkspaceMeta, isManagedWorktreePath, WORKSPACE_OWNERSHIP_META_KEY } from "./state";
+import {
+  getWorkspaceMeta, hasManagedWorkspaceLocation, WORKSPACE_OWNERSHIP_META_KEY, zerosStateRoot,
+} from "./state";
 import type { Workspace } from "./types";
 
 const KEY = "push.autoSetupRemote";
@@ -13,6 +17,20 @@ const PROBE_ENV_NAMES = new Set([
   "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 ]);
 
+async function pushDefaultConfigPath(): Promise<string> {
+  const config = path.join(zerosStateRoot(), "workspace-push-default-v1.gitconfig");
+  if (!existsSync(config)) {
+    const temporary = config + "." + randomUUID();
+    try {
+      await writeFile(temporary, "[push]\n\tautoSetupRemote = true\n", { mode: 0o600, flag: "wx" });
+      await rename(temporary, config);
+    } finally {
+      await rm(temporary, { force: true });
+    }
+  }
+  return config;
+}
+
 /** Supply the default to a Local managed workspace process after probing the
  * Git configuration it inherits. The main checkout shares repository config. */
 export async function workspacePushEnvironment(
@@ -22,7 +40,7 @@ export async function workspacePushEnvironment(
 ): Promise<Record<string, string>> {
   if (
     !workspace || workspace.placement === "cloud" ||
-    !isManagedWorktreePath(workspace.path) ||
+    !hasManagedWorkspaceLocation(workspace) ||
     getWorkspaceMeta(workspace.id, WORKSPACE_OWNERSHIP_META_KEY) === "adopted"
   ) return env;
 
@@ -35,11 +53,17 @@ export async function workspacePushEnvironment(
   Object.assign(probeEnv, Object.fromEntries(Object.entries(env).filter(([name]) =>
     PROBE_ENV_NAMES.has(name) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(name),
   )));
+  let root: string;
   try {
-    const root = realpathSync(workspace.path);
+    root = realpathSync(workspace.path);
     const repo = realpathSync(workspace.repoRoot);
     const folder = realpathSync(cwd);
     if (root === repo || (folder !== root && !folder.startsWith(root + path.sep))) return env;
+  } catch {
+    return env;
+  }
+
+  try {
     await runFile("git", ["config", "--includes", "--get", KEY], {
       cwd, env: probeEnv, timeoutMs: 2000, maxBufferBytes: 64 * 1024,
     });
@@ -51,10 +75,24 @@ export async function workspacePushEnvironment(
     if (failure.code !== 1 || failure.stderr !== "") return env;
   }
 
-  return {
-    ...env,
-    GIT_CONFIG_COUNT: String(count + 1),
-    [`GIT_CONFIG_KEY_${count}`]: KEY,
-    [`GIT_CONFIG_VALUE_${count}`]: "true",
-  };
+  try {
+    const { stdout } = await runFile("git", ["rev-parse", "--absolute-git-dir"], {
+      cwd: root,
+      env: { PATH: probeEnv.PATH },
+      timeoutMs: 2000,
+      maxBufferBytes: 64 * 1024,
+    });
+    const gitDir = realpathSync(stdout.replace(/\r?\n$/, ""));
+    if (gitDir === path.join(root, ".git")) return env;
+    // Match the linked worktree's Git directory even after cd or git -C.
+    const exactGitDir = gitDir.replace(/[\\*?[]/g, "\\$&");
+    return {
+      ...env,
+      GIT_CONFIG_COUNT: String(count + 1),
+      ["GIT_CONFIG_KEY_" + count]: "includeIf.gitdir:" + exactGitDir + ".path",
+      ["GIT_CONFIG_VALUE_" + count]: await pushDefaultConfigPath(),
+    };
+  } catch {
+    return env;
+  }
 }

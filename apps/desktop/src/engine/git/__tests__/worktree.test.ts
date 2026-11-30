@@ -1472,6 +1472,14 @@ printf ran > '${sentinel}'
     await expect(workspacePushEnvironment(cwd, baseEnv, null)).resolves.toBe(baseEnv);
     await expect(execFileAsync("git", ["push"], { cwd, env: baseEnv })).rejects.toThrow("has no upstream branch");
     const env = await workspacePushEnvironment(cwd, baseEnv, workspace);
+    await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd: repoRoot, env }))
+      .rejects.toMatchObject({ code: 1 });
+    const nested = path.join(cwd, "another-repository");
+    await mkdir(nested);
+    await execFileAsync("git", ["init", "-q"], { cwd: nested, env: baseEnv });
+    await execFileAsync("git", ["config", "push.autoSetupRemote", "false"], { cwd: nested, env: baseEnv });
+    await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd: nested, env }))
+      .resolves.toMatchObject({ stdout: "false\n" });
     await execFileAsync("git", ["push"], { cwd, env });
     const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd, env });
     expect(stdout.trim()).toBe(`origin/${created.branch}`);
@@ -1489,9 +1497,10 @@ printf ran > '${sentinel}'
       GIT_CONFIG_VALUE_0: "false",
     };
     const unrelated = { ...fromEnv, GIT_CONFIG_KEY_0: "push.default", GIT_CONFIG_VALUE_0: "simple" };
-    expect(await workspacePushEnvironment(cwd, unrelated, workspace)).toEqual({
-      ...unrelated, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_1: "push.autoSetupRemote", GIT_CONFIG_VALUE_1: "true",
-    });
+    const extra = await workspacePushEnvironment(cwd, unrelated, workspace);
+    expect(extra).toMatchObject({ ...unrelated, GIT_CONFIG_COUNT: "2" });
+    await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd, env: extra }))
+      .resolves.toMatchObject({ stdout: "true\n" });
     expect(await workspacePushEnvironment(cwd, fromEnv, workspace)).toBe(fromEnv);
     const legacyEnv = { ...env, GIT_CONFIG_PARAMETERS: "'push.autosetupremote'='false'" };
     expect(await workspacePushEnvironment(cwd, legacyEnv, workspace)).toBe(legacyEnv);
@@ -1505,6 +1514,16 @@ printf ran > '${sentinel}'
     expect(await workspacePushEnvironment(cwd, env, workspace)).toBe(env);
     await expect(execFileAsync("git", ["config", "--local", "--no-includes", "--get", "push.autoSetupRemote"], { cwd, env }))
       .rejects.toMatchObject({ code: 1 });
+  });
+
+  it("keeps the push default after Locate reconnects a workspace outside the managed root", async () => {
+    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
+    const cwd = path.join(workdir, "returned worktree");
+    await rename(created.path, cwd);
+    const { workspace } = await locateWorkspaceFolder(created.workspaceId, cwd);
+    const env = await workspacePushEnvironment(cwd, isolatedGitEnv(), workspace);
+    await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd, env }))
+      .resolves.toMatchObject({ stdout: "true\n" });
   });
 
   it("reconcileDesignModeTransition completes a crash-interrupted exit at boot", async () => {
