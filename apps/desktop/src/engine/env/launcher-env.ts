@@ -51,6 +51,30 @@
 
 import path from "node:path";
 
+const PROXY_NAMES = [
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+  "http_proxy", "https_proxy", "all_proxy",
+] as const;
+
+/** Host-wide entries cover dynamic engine/tool ports. HTTP clients disagree
+ * about brackets on IPv6 literals and about which variable takes precedence. */
+export function withLoopbackProxyBypass(env: Record<string, string>): Record<string, string> {
+  if (!PROXY_NAMES.some((key) => env[key]?.trim())) return env;
+  // Some clients recognize '*' only when it is the entire value.
+  const appendLoopback = (existing: string) => {
+    if (existing === "*") return existing;
+    const entries = existing.split(",").map((entry) => entry.trim()).filter(Boolean);
+    return [...new Set([...entries, "localhost", "127.0.0.1", "::1", "[::1]"])].join(",");
+  };
+  const upper = env.NO_PROXY?.trim() ?? "";
+  const lower = env.no_proxy?.trim() ?? "";
+  return {
+    ...env,
+    NO_PROXY: appendLoopback(upper || lower),
+    no_proxy: appendLoopback(lower || upper),
+  };
+}
+
 /** Vars ONLY a package-manager script run sets — the proof-of-launch markers.
  *  Deliberately excludes the npm_config_* family (see rule 1 above).
  *
@@ -398,13 +422,8 @@ export const SCRUBBED_COMMAND_ENV_NAMES = [
   "TZ",
   // Network reachability: proxies and the CA bundles a TLS-inspecting proxy
   // needs. Lower-case forms are the ones curl/git actually read.
-  "HTTP_PROXY",
-  "HTTPS_PROXY",
-  "ALL_PROXY",
+  ...PROXY_NAMES,
   "NO_PROXY",
-  "http_proxy",
-  "https_proxy",
-  "all_proxy",
   "no_proxy",
   "NODE_EXTRA_CA_CERTS",
   "SSL_CERT_FILE",
