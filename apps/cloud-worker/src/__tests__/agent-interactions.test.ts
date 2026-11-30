@@ -116,6 +116,32 @@ it("keeps an agent turn and its surviving background task busy across the sleep 
   await until(() => reports().at(-1)).toEqual({ t: "idle", idle: true });
 });
 
+it.each(["input wait", "completed turn"])("keeps a quiet workflow active with %s", async phase => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const timers = vi.spyOn(globalThis, "setInterval");
+  const f = await fixture();
+  const heartbeat = timers.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
+  const reports = () => f.relay.frames.filter(frame => frame.t === "idle");
+  const question = phase === "input wait" ? f.driver.opened!.onQuestion!(f.request) : undefined;
+  if (!question) f.driver.complete();
+  await until(() => reports().at(-1)).toEqual({ t: "idle", idle: true });
+
+  const startedAt = Date.now();
+  const workflow = { taskId: "workflow", name: "Quiet workflow", startedAt, phases: [] };
+  f.driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [{ ...workflow, status: "running", updatedAt: startedAt }] });
+  await until(() => reports().at(-1)).toEqual({ t: "idle", idle: false });
+
+  const count = reports().length;
+  vi.setSystemTime(startedAt + 25 * 60_000);
+  heartbeat();
+  await until(() => reports().length).toBe(count + 1);
+  expect(reports().at(-1)).toEqual({ t: "idle", idle: false });
+
+  f.driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [{ ...workflow, status: "completed", updatedAt: Date.now() }] });
+  await until(() => reports().at(-1)).toEqual({ t: "idle", idle: true });
+  if (question) { await f.answer(); await question; f.driver.complete(); }
+});
+
 it("dismisses on workspace shutdown and never restores a native resolver from disk", async () => {
   const f = await fixture(); expect(f.driver.opened?.onQuestion).toBeTypeOf("function");
   const pending = f.driver.opened!.onQuestion!(f.request);
