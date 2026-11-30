@@ -64,7 +64,7 @@ emit(
   userSettingsSchema,
   SCHEMA_URL_USER,
   "Zeros user settings",
-  "User-wide Zeros settings (~/.zeros/settings.toml). Includes user-only keys (models, workspaces, tool approvals) that repository settings may not set.",
+  "User-wide Zeros settings (~/.zeros/settings.toml). Includes user-only keys (models, tool approvals) that repository settings may not set.",
 );
 
 emit(

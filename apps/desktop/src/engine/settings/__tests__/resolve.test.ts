@@ -5,7 +5,7 @@ describe("resolveSettings — precedence", () => {
   it("returns defaults when no layers are given", () => {
     const r = resolveSettings({});
     expect(r.effective.git).toEqual({ remote: "origin", base_branch: "main" });
-    expect(r.effective.scripts).toEqual({ run_mode: "concurrent" });
+    expect(r.effective.scripts).toBeUndefined();
     expect(r.effective.browser).toEqual({
       enabled: true,
       claude_enabled: false,
@@ -30,7 +30,6 @@ describe("resolveSettings — precedence", () => {
     });
     expect(r.effective.design).toBeUndefined();
     expect(r.sources["git.remote"]).toBe("default");
-    expect(r.sources["scripts.run_mode"]).toBe("default");
     expect(r.warnings).toEqual([]);
   });
 
@@ -70,13 +69,11 @@ describe("resolveSettings — precedence", () => {
       base_branch: "main",
     });
     expect(r.effective.scripts).toEqual({
-      run_mode: "concurrent",
       run: "pnpm electron:dev",
     });
     expect(r.sources["git.remote"]).toBe("user");
     expect(r.sources["git.base_branch"]).toBe("managed");
     expect(r.sources["scripts.run"]).toBe("repo-local");
-    expect(r.sources["scripts.run_mode"]).toBe("default");
   });
 
   it("workspace-local overrides repository defaults below managed policy", () => {
@@ -94,7 +91,6 @@ describe("resolveSettings — precedence", () => {
       base_branch: "release",
     });
     expect(r.effective.scripts).toEqual({
-      run_mode: "concurrent",
       archive: "pnpm clean",
     });
     expect(r.sources["git.remote"]).toBe("workspace-local");
@@ -138,7 +134,6 @@ describe("resolveSettings — precedence", () => {
       },
     });
     expect(r.effective.scripts).toEqual({
-      run_mode: "concurrent",
       setup: "pnpm install",
       archive: "user-clean",
       run_actions: [{ id: "dev", name: "Dev", command: "pnpm dev" }],
@@ -151,19 +146,52 @@ describe("resolveSettings — precedence", () => {
 });
 
 describe("resolveSettings — layer hygiene", () => {
+  it("ignores retired settings in saved files and still resolves their supported siblings", () => {
+    const legacy = {
+      workspaces: { path: "/Volumes/Fixtures/Worktrees" },
+      git: { archive_on_merge: true, delete_branch_on_archive: true },
+      scripts: { auto_run_after_setup: true, run_mode: "nonconcurrent" },
+      models: { review: "old-review-model" },
+    };
+    const resolved = resolveSettings({
+      user: { ...legacy, models: { ...legacy.models, default: "fable-5" } },
+      team: { scripts: legacy.scripts, git: legacy.git },
+      repoLocal: {
+        ...legacy,
+        git: { ...legacy.git, base_branch: "develop" },
+        scripts: { ...legacy.scripts, setup: "pnpm install" },
+      },
+      workspaceLocal: { scripts: { ...legacy.scripts, archive: "pnpm clean" } },
+      managed: legacy,
+    });
+
+    expect(resolved.effective.workspaces).toBeUndefined();
+    expect(resolved.effective.git).toEqual({ remote: "origin", base_branch: "develop" });
+    expect(resolved.effective.scripts).toEqual({ setup: "pnpm install", archive: "pnpm clean" });
+    expect(resolved.effective.models).toEqual({ default: "fable-5" });
+    expect(resolved.sources["workspaces.path"]).toBeUndefined();
+    expect(resolved.sources["scripts.run_mode"]).toBeUndefined();
+    expect(resolved.sources["models.review"]).toBeUndefined();
+    expect(resolved.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining("user: models.review:"),
+      expect.stringContaining("team: git.archive_on_merge:"),
+      expect.stringContaining("repo-local: git.delete_branch_on_archive:"),
+      expect.stringContaining("repo-local: workspaces:"),
+      expect.stringContaining("workspace-local: scripts.run_mode:"),
+      expect.stringContaining("managed: scripts.auto_run_after_setup:"),
+    ]));
+  });
+
   it("keeps provider/model policy user-only while accepting personal repository preferences", () => {
     const r = resolveSettings({
       user: { models: { default: "fable-5" }, tool_approvals_enabled: true },
       repoLocal: {
         models: { default: "other" },
         tool_approvals_enabled: false,
-        workspaces: { path: "/tmp/x" },
       },
     });
     expect(r.effective.models).toEqual({ default: "fable-5" });
     expect(r.effective.tool_approvals_enabled).toBe(true);
-    expect(r.effective.workspaces).toEqual({ path: "/tmp/x" });
-    expect(r.sources["workspaces.path"]).toBe("repo-local");
     expect(r.warnings.some((w) => w.startsWith("repo-local: models"))).toBe(
       true,
     );
@@ -320,16 +348,12 @@ describe("resolveSettings — layer hygiene", () => {
   it("drops invalid leaves with warnings but keeps valid siblings", () => {
     const r = resolveSettings({
       repoLocal: {
-        scripts: { run: "pnpm dev", run_mode: "sometimes", setup: 42 },
+        scripts: { run: "pnpm dev", setup: 42 },
       },
       user: { env: { GOOD: "yes", BAD: 7 } },
     });
-    expect(r.effective.scripts).toEqual({
-      run: "pnpm dev",
-      run_mode: "concurrent",
-    });
+    expect(r.effective.scripts).toEqual({ run: "pnpm dev" });
     expect(r.effective.env).toEqual({ GOOD: "yes" });
-    expect(r.warnings.some((w) => w.includes("scripts.run_mode"))).toBe(true);
     expect(r.warnings.some((w) => w.includes("scripts.setup"))).toBe(true);
     expect(r.warnings.some((w) => w.includes("env.BAD"))).toBe(true);
   });
@@ -363,7 +387,6 @@ describe("resolveSettings — layer hygiene", () => {
       repoLocal: { scripts: { setup: "personal", run_actions: [] } },
     });
     expect(r.effective.scripts).toEqual({
-      run_mode: "concurrent",
       setup: "personal",
       run_actions: [],
     });
@@ -378,7 +401,7 @@ describe("resolveSettings — layer hygiene", () => {
     const r = resolveSettings({
       repoLocal: { scripts: "pnpm dev", git: { base_branch: "dev" } },
     });
-    expect(r.effective.scripts).toEqual({ run_mode: "concurrent" });
+    expect(r.effective.scripts).toBeUndefined();
     expect((r.effective.git as Record<string, unknown>).base_branch).toBe(
       "dev",
     );

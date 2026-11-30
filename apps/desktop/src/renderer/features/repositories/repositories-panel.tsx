@@ -21,7 +21,6 @@ import {
   Eye,
   EyeOff,
   Folder,
-  FolderOpen,
   GitBranch,
   Globe,
   KeyRound,
@@ -59,7 +58,6 @@ import type {
 /** Mask the engine sends for a secret-shaped env value over the relay. */
 const REDACTED = "<redacted>";
 import {
-  dialogPickFolder,
   gitRepoBranchCatalog,
   isGitErrorShape,
   workspaceDelete,
@@ -133,7 +131,6 @@ import { forgetRepositoryVisibility } from "../dashboard/workspace-visibility";
 import { forgetRepositoryCollapsed } from "../../shell/sidebar-collapsed-repositories";
 import { folderIsOwnedByProject } from "../../state/workspace-resolution";
 import {
-  isInheritedSource,
   ResetToInherited,
   SettingsActions,
   SettingsEmptyCard,
@@ -1703,43 +1700,7 @@ function ActionsSection({
   );
 }
 
-interface RepoLocalDoc {
-  workspaces?: { path?: string };
-}
-
 function PathsSection({ project }: { project: Project }) {
-  const resolved = useResolvedSettings(project.repoRoot);
-  const local = useSettingsLayer("repo-local", project.repoRoot);
-  const repoPath =
-    ((local.layer?.doc ?? {}) as RepoLocalDoc).workspaces?.path ?? "";
-  const effective = pick(resolved.resolved, "workspaces.path");
-
-  const [draft, setDraft] = useSyncedDraft(repoPath);
-
-  const handleSave = async () => {
-    const trimmed = draft.trim();
-    try {
-      await local.write({ workspaces: { path: trimmed || null } });
-      toast.success(
-        trimmed
-          ? "Workspaces path saved"
-          : "Workspaces path cleared — using the default",
-      );
-    } catch {
-      toast.error("Couldn't save the workspaces path");
-    }
-  };
-
-  const handleBrowse = async () => {
-    const picked = await dialogPickFolder({
-      title: "Choose a workspaces folder",
-      defaultPath: draft.trim() || asString(effective.value) || undefined,
-    });
-    if (picked) setDraft(picked);
-  };
-
-  const inherited = isInheritedSource(effective.source) && draft.trim() === "";
-
   return (
     <div className="flex flex-col gap-8">
       <SettingsSection title="Identity">
@@ -1775,54 +1736,6 @@ function PathsSection({ project }: { project: Project }) {
           </SettingsRow>
         </SettingsList>
       </SettingsSection>
-
-      {project.isGitRepository !== false && (
-        <SettingsSection
-          title="Workspaces"
-          description="Where new worktrees are created. Personal to this Mac (.zeros/settings.local.toml, kept out of git)."
-        >
-          <SettingsField
-            htmlFor={`workspaces-${project.id}`}
-            label={
-              <span className="flex items-center gap-2">
-                Workspaces path
-                {inherited && <SourceTag source={effective.source} />}
-              </span>
-            }
-          >
-            <div className="flex flex-row gap-2">
-              <Input
-                id={`workspaces-${project.id}`}
-                type="text"
-                spellCheck={false}
-                autoComplete="off"
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder={
-                  asString(effective.value) ||
-                  `~/zeros/workspaces/${project.repoSlug || "<slug>"}`
-                }
-                className="flex-1 font-mono text-sm"
-                aria-label="Workspaces path"
-              />
-              <Button
-                variant="secondary"
-                onClick={() => void handleBrowse()}
-              >
-                <FolderOpen className="size-3.5" aria-hidden="true" />
-                Browse
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={() => void handleSave()}
-                disabled={local.loading || draft.trim() === repoPath}
-              >
-                Save
-              </Button>
-            </div>
-          </SettingsField>
-        </SettingsSection>
-      )}
 
       <RemoveRepositorySection project={project} />
     </div>

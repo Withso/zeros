@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://zeros.build/schemas/settings.schema.json",
   "title": "Zeros user settings",
-  "description": "User-wide Zeros settings (~/.zeros/settings.toml). Includes user-only keys (models, workspaces, tool approvals) that repository settings may not set.",
+  "description": "User-wide Zeros settings (~/.zeros/settings.toml). Includes user-only keys (models, tool approvals) that repository settings may not set.",
   "type": "object",
   "properties": {
     "$schema": {
@@ -90,18 +90,6 @@
           "minimum": 1,
           "maximum": 3600,
           "description": "Archive script deadline in seconds (1–3600). Defaults to 30."
-        },
-        "run_mode": {
-          "type": "string",
-          "enum": [
-            "concurrent",
-            "nonconcurrent"
-          ],
-          "description": "Whether run scripts of multiple workspaces may run at once."
-        },
-        "auto_run_after_setup": {
-          "type": "boolean",
-          "description": "Start the run script automatically after setup."
         }
       }
     },
@@ -129,14 +117,6 @@
         "branch_prefix": {
           "type": "string",
           "description": "The namespace used when branch_prefix_type = \"custom\". Joined to the workspace name with a single `/`, so `acme` gives `acme/Cream`. A leading or trailing slash is optional and ignored."
-        },
-        "delete_branch_on_archive": {
-          "type": "boolean",
-          "description": "Delete the branch when archiving."
-        },
-        "archive_on_merge": {
-          "type": "boolean",
-          "description": "Archive a workspace automatically when its PR merges."
         },
         "fetch_submodules": {
           "type": "boolean",
@@ -687,10 +667,6 @@
           "type": "string",
           "description": "Agent the default model belongs to. Disambiguates a model id that's shared across agents or whose value embeds another family's name."
         },
-        "review": {
-          "type": "string",
-          "description": "Model used for code reviews."
-        },
         "default_fast_mode": {
           "type": "boolean",
           "description": "Legacy global Fast default (migration input for the selected model)."
@@ -892,15 +868,6 @@
             }
           },
           "description": "Codex-specific model defaults."
-        }
-      }
-    },
-    "workspaces": {
-      "type": "object",
-      "properties": {
-        "path": {
-          "type": "string",
-          "description": "Root folder where new worktrees are created."
         }
       }
     },

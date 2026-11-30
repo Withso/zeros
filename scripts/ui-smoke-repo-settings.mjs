@@ -67,6 +67,14 @@ export async function runRepoSettingsSmoke({ page, check }) {
   }
 
   await selectRepo("Local");
+  await tab("Paths").click();
+  await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Workspaces path" })).toHaveCount(0);
+  await selectRepo("Organization local");
+  await expect(tab("Paths")).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("textbox", { name: "Workspaces path" })).toHaveCount(0);
+  check("Repository Paths omits the retired workspace path for both Local owners", true);
+  await selectRepo("Local");
   await tab("Workspaces").click();
   await tab("Workspaces").focus();
   await page.keyboard.press("ArrowRight");

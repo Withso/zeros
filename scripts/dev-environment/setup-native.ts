@@ -34,7 +34,6 @@ export function installNativeDevScripts(root: string) {
     archive: archiveCommand, archive_required: true, archive_timeout_seconds: 1800,
   };
   if (!scripts.setup) patch.setup = setupCommand;
-  if (!scripts.run_mode) patch.run_mode = "concurrent";
   if (!scripts.run && !scripts.run_actions) {
     patch.run_actions = [
       { id: "zeros-dev", name: "Zeros Dev", command: runCommand("dev"), platforms: ["mac"], default: true, icon: "play" },
