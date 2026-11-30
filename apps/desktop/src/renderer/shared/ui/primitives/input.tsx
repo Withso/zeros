@@ -14,8 +14,8 @@ const inputVariants = cva(
   {
     variants: {
       // Standard is 28px like Button and the Select trigger; compact is the
-      // 24px field for inspectors and tables.
-      size: { standard: "h-7", compact: "h-6" },
+      // 24px field for inspectors and tables. Inline matches the 20px row action.
+      size: { standard: "h-7", compact: "h-6", inline: "h-5" },
       // Inline is the rename look: no resting edge and a hover fill, so the
       // text reads as text until it is being edited.
       appearance: {

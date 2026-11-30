@@ -1,5 +1,6 @@
 // Mirrors packages/protocol/src/workspace-display-name.ts for the standalone image.
 export const WORKSPACE_NAME_LIMIT = 200;
+export const WORKSPACE_TITLE_CODE_POINTS_FEATURE = "workspace-title-code-points";
 export const UNSUPPORTED_WORKSPACE_NAME = "Names can't contain line breaks or invisible characters.";
 const invalidLength = `A workspace name is 1 to ${WORKSPACE_NAME_LIMIT} characters.`;
 

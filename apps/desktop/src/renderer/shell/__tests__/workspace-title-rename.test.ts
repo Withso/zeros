@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import { gitListBranches, gitRenameBranch, workspaceInspectFolder } from "../../platform/git";
 import { TooltipProvider } from "../../shared/ui/primitives";
+import { inputVariants } from "../../shared/ui/primitives/input";
 import { CloudWorkspaceDetailsCard } from "../conversation/cloud-workspace-details";
 import { LocalWorkspaceDetailsCard } from "../conversation/local-workspace-details";
 import { renameCheckedOutBranch, useCheckedOutBranch, WorkspaceBranchLabel } from "../conversation/workspace-branch-label";
@@ -75,6 +76,17 @@ function edit() {
   expect(input).not.toBeNull();
   return input!;
 }
+
+it("uses the shared 20px inline size in both rename editors", () => {
+  expect(inputVariants({ size: "inline", appearance: "inline" }).split(" ")).toContain("h-5");
+  render("Local");
+  expect(edit().classList.contains("h-5")).toBe(true);
+  render("Cloud");
+  const branch = host.querySelector<HTMLButtonElement>('[aria-label="Rename branch"]');
+  expect(branch).not.toBeNull();
+  act(() => branch!.click());
+  expect(host.querySelector('input[aria-label="Branch name"]')?.classList.contains("h-5")).toBe(true);
+});
 
 function type(input: HTMLInputElement, text: string) {
   act(() => {

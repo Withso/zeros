@@ -48,7 +48,7 @@ export function WorkspaceTitle({ title, onRename }: {
   }
 
   if (onRename && editing !== null) return (
-    <Input autoFocus appearance="inline" size="compact" className="mb-3 h-5" aria-label="Workspace name" value={editing} disabled={busy}
+    <Input autoFocus appearance="inline" size="inline" className="mb-3" aria-label="Workspace name" value={editing} disabled={busy}
       {...imeEvents}
       onChange={event => setEditing(event.target.value)}
       onBlur={event => commit(event.currentTarget.value)}

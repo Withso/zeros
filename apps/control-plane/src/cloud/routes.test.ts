@@ -84,6 +84,23 @@ describe("cloud workspace rename", () => {
     rename.mockRejectedValueOnce(new HttpError(404, "not_found", "Cloud workspace not found"));
     expect((await post("Another title")).status).toBe(404);
   });
+
+  it.each([false, true])("keeps the catalog readable for older desktop clients (team opt-in: %s)", async team => {
+    const title = "a" + "🙂".repeat(199);
+    const workspace = { id, organizationId: org, title };
+    const list = vi.fn(async () => [workspace]);
+    const teamSharing = { list: vi.fn(async () => ({ workspaces: [workspace], teamSharing: 1 })) };
+    const { app } = fixture(undefined, { store: { list }, teamSharing } as unknown as Partial<CloudV2RouteDeps>);
+    const get = (features?: string) => app.request(`/v1/cloud-v2/workspaces?organizationId=${org}`, {
+      headers: { ...(team ? { [TEAM_SHARING_HEADER]: "1" } : {}), ...(features ? { "X-Zeros-Client-Features": features } : {}) },
+    });
+    const legacy = await get();
+    expect(legacy.status).toBe(200);
+    expect(await legacy.json()).toMatchObject({ workspaces: [{ id, title: "a" + "🙂".repeat(99) }] });
+    const current = await get("workspace-title-code-points");
+    expect(current.status).toBe(200);
+    expect(await current.json()).toMatchObject({ workspaces: [{ id, title }] });
+  });
 });
 
 describe("cloud v2 creation", () => {

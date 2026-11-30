@@ -42,6 +42,7 @@ import { createCloudLocalDeviceRoutes, type CloudLocalDeviceRoutes } from "./loc
 import { createCloudTeamRoutes } from "./team-sharing/routes.js";
 import type { CloudTeamSharing } from "./team-sharing/store.js";
 import { TEAM_SHARING_HEADER, TEAM_OWNERSHIP_HEADER, teamOwnershipRequired } from "./team-sharing/contract.js";
+import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "./workspace-display-name.js";
 
 export type CloudGithubWorkspaceDocument = CloudV2Workspace & {
   checkoutPath?: string;
@@ -141,8 +142,15 @@ export type CloudV2RouteDeps = {
   runtimeCanaryStatus?(userId: string, grantId: string): Promise<RuntimeCanaryStatus | null>;
 };
 
-function workspaceDocument(workspace: CloudGithubWorkspaceDocument, promptOutbox: boolean, chatEdits: boolean) {
+function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, promptOutbox: boolean, chatEdits: boolean) {
+  // Released desktop decoders reject the whole document above 200 UTF-16 units.
+  const clientFeatures = c.req.header("X-Zeros-Client-Features")?.split(",").map(value => value.trim());
+  const legacyTitle = workspace.title && workspace.title.length > WORKSPACE_NAME_LIMIT &&
+    !clientFeatures?.includes(WORKSPACE_TITLE_CODE_POINTS_FEATURE)
+    ? workspace.title.slice(0, WORKSPACE_NAME_LIMIT).replace(/[\uD800-\uDBFF]$/, "")
+    : workspace.title;
   return { ...workspace, placement: "cloud" as const, version: 2 as const,
+    ...(legacyTitle !== workspace.title ? { title: legacyTitle } : {}),
     ...(chatEdits ? { chatEdits: 1 as const } : {}),
     capabilities: { ...CLOUD_V2_CAPABILITIES, ...(promptOutbox ? { promptOutbox: 1 as const } : {}), ...(workspace.github ? { githubPullRequests: 1 as const } : {}) } };
 }
@@ -177,7 +185,9 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     }
     return pending;
   };
-  if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,value => workspaceDocument(value,deps.promptOutbox === true,!!chatEdits),
+  const toWorkspaceDocument = (c: Context, workspace: CloudGithubWorkspaceDocument) =>
+    workspaceDocument(c, workspace, deps.promptOutbox === true, !!chatEdits);
+  if (deps.teamSharing) app.route("/",createCloudTeamRoutes(deps.teamSharing,toWorkspaceDocument,
     async (c,id) => c.req.path.endsWith("/connect") ? Boolean(await connectionWorkspace(c,id)) : activeWorkspace(c,id)));
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync));
@@ -185,10 +195,10 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));
   if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections));
   if (deps.projectRoutes) app.route("/", createProjectRoutes(deps.projectRoutes));
-  const documents = async (workspaces: readonly CloudV2Workspace[]) =>
-    (deps.github ? await deps.github.documents(workspaces) : workspaces).map(workspace => workspaceDocument(workspace, deps.promptOutbox === true, !!chatEdits));
-  const document = async (workspace: CloudV2Workspace) => {
-    const value = (await documents([workspace]))[0];
+  const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>
+    (deps.github ? await deps.github.documents(workspaces) : workspaces).map(workspace => toWorkspaceDocument(c, workspace));
+  const document = async (c: Context, workspace: CloudV2Workspace) => {
+    const value = (await documents(c, [workspace]))[0];
     if (!value) throw new HttpError(404, "not_found", "Cloud workspace not found");
     return value;
   };
@@ -243,8 +253,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
     const result = await createWorkspace(c.get("user").id, parsed.data, {
       key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER),
-      receiptDocument: workspace => ({ workspace: workspaceDocument(workspace, deps.promptOutbox === true, !!chatEdits) }),
-      document: async workspace => ({ workspace: await document(workspace) }),
+      receiptDocument: workspace => ({ workspace: toWorkspaceDocument(c, workspace) }),
+      document: async workspace => ({ workspace: await document(c, workspace) }),
     });
     return c.json(result.response, result.status);
   });
@@ -253,7 +263,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     const organizationId = uuid.safeParse(c.req.query("organizationId"));
     if (!organizationId.success) throw new HttpError(400, "invalid_request", "organizationId is required");
     const workspaces = await deps.store.list(organizationId.data, c.get("user").id);
-    return c.json({ workspaces: await documents(workspaces), ...cloudV2RetentionListSignal() });
+    return c.json({ workspaces: await documents(c, workspaces), ...cloudV2RetentionListSignal() });
   });
 
   /** The workspace page's read by its shareable address, `<slug>/w/<n>`. */
@@ -261,7 +271,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     const organization = c.req.param("organization").toLowerCase(), number = c.req.param("number");
     if (!deps.store.getByNumber || !ORGANIZATION_SLUG.test(organization) || !WORKSPACE_NUMBER.test(number) || Number(number) > MAX_WORKSPACE_NUMBER)
       throw new HttpError(404, "not_found", "Cloud workspace not found");
-    try { return c.json({ workspace: await document(await deps.store.getByNumber(organization, Number(number), c.get("user").id)) }); }
+    try { return c.json({ workspace: await document(c, await deps.store.getByNumber(organization, Number(number), c.get("user").id)) }); }
     catch (error) {
       if (error instanceof HttpError && error.status === 404)
         await deps.teamSharing?.requireOwnershipAfterHiddenRead(c.get("user"), { organization, number: Number(number) });
@@ -272,7 +282,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
   app.get("/v1/cloud-v2/workspaces/:id", async c => {
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
-    try { return c.json({ workspace: await document(await deps.store.get(id.data, c.get("user").id)) }); }
+    try { return c.json({ workspace: await document(c, await deps.store.get(id.data, c.get("user").id)) }); }
     catch (error) {
       if (error instanceof HttpError && error.status === 404)
         await deps.teamSharing?.requireOwnershipAfterHiddenRead(c.get("user"), { id: id.data });
@@ -291,7 +301,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     const { name } = apiInput(ApiRenameSchema, await c.req.json().catch(() => null));
     const workspace = await deps.store.rename(id.data, c.get("user").id, name);
     await personActivity(id.data);
-    return c.json({ workspace: await document(workspace) });
+    return c.json({ workspace: await document(c, workspace) });
   });
 
   /** A one-use, one-minute ticket. Passive reconnects keep stopped VMs stopped;
@@ -359,7 +369,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
     const workspace = await deps.store.dismissLostWork!(id.data, c.get("user").id);
     await personActivity(workspace.id);
-    return c.json({ workspace: await document(workspace) });
+    return c.json({ workspace: await document(c, workspace) });
   });
 
   /** Retention S3: Keep exempts a workspace that is not archived from automatic archive. Anyone who can use
@@ -369,7 +379,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     app[method]("/v1/cloud-v2/workspaces/:id/keep", rateLimit("cloud-workspace-keep", 12, 60_000), async c => {
       const id = uuid.safeParse(c.req.param("id"));
       if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
-      return c.json({ workspace: await document(await deps.store.setKeep!(id.data, c.get("user").id, keep)) });
+      return c.json({ workspace: await document(c, await deps.store.setKeep!(id.data, c.get("user").id, keep)) });
     });
 
   /** History reads from the control plane's mirror; never wakes the VM. */
@@ -389,11 +399,11 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
       const { workspace, moved } = active ? await deps.store.requestExecutionLifecycle!(id.data, user.id, action, undefined, user, false, ownership)
         : await deps.store.requestLifecycle(id.data, user.id, action);
       if (active && ownership && deps.teamSharing) return c.json({
-        workspace: workspaceDocument(await deps.teamSharing.lifecycleDocument(id.data,user),deps.promptOutbox === true,!!chatEdits),
+        workspace: toWorkspaceDocument(c, await deps.teamSharing.lifecycleDocument(id.data, user)),
         teamSharing: 1,teamOwnership: 1,
       },moved || action === "restart" ? 202 : 200);
       if (workspace.creatorUserId === null) throw teamOwnershipRequired();
-      return c.json({ workspace: await document(workspace) }, moved || action === "restart" ? 202 : 200);
+      return c.json({ workspace: await document(c, workspace) }, moved || action === "restart" ? 202 : 200);
     });
   }
 
@@ -406,11 +416,11 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     const ownership = c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
     const { workspace } = await deps.store.recoverFailedWorkspace!(id.data, user.id, active ? { user, ownership } : {});
     if (active && ownership && deps.teamSharing) return c.json({
-      workspace: workspaceDocument(await deps.teamSharing.lifecycleDocument(id.data, user), deps.promptOutbox === true, !!chatEdits),
+      workspace: toWorkspaceDocument(c, await deps.teamSharing.lifecycleDocument(id.data, user)),
       teamSharing: 1, teamOwnership: 1,
     }, 202);
     if (workspace.creatorUserId === null) throw teamOwnershipRequired();
-    return c.json({ workspace: await document(workspace) }, 202);
+    return c.json({ workspace: await document(c, workspace) }, 202);
   });
 
   app.delete("/v1/cloud-v2/workspaces/:id", async c => {
@@ -419,7 +429,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     const workspace = await deps.store.get(id.data, c.get("user").id);
     const moved = await deps.store.transition(workspace.id,
       ["creating", "running", "stopping", "stopped", "starting", "failed"], "deleting");
-    return c.json({ workspace: await document(moved ?? workspace) }, 202);
+    return c.json({ workspace: await document(c, moved ?? workspace) }, 202);
   });
 
   const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);

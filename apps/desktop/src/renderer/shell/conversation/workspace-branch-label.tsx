@@ -70,7 +70,7 @@ export function WorkspaceBranchLabel({ branch, checkedOutBranch, onRename, class
     }
   };
   if (canRename && editing !== null) return (
-    <Input autoFocus appearance="inline" size="compact" className="h-5" aria-label="Branch name" value={editing}
+    <Input autoFocus appearance="inline" size="inline" aria-label="Branch name" value={editing}
       {...imeEvents}
       onChange={event => setEditing(event.target.value)}
       onBlur={event => { void commit(event.currentTarget.value); }}

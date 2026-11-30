@@ -23,7 +23,7 @@ async function body<T>(c: Context, schema: z.ZodType<T>, optional = false): Prom
 }
 const empty = z.object({}).strict();
 
-export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (value: Awaited<ReturnType<CloudTeamSharing["get"]>>) => unknown,
+export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: Context, value: Awaited<ReturnType<CloudTeamSharing["get"]>>) => unknown,
   executionActive?: (c: Context, workspaceId: string) => Promise<boolean>): Hono {
   const app = new Hono(), path = "/v1/cloud-v2/workspaces/:id";
   const owns = (c: Context) => c.req.header(TEAM_SHARING_HEADER) === "1" && c.req.header(TEAM_OWNERSHIP_HEADER) === "1";
@@ -59,14 +59,14 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (valu
     const parsed = TeamListSchema.safeParse(c.req.query());
     if (!parsed.success) throw new HttpError(400,"invalid_request","Invalid workspace filters");
     const result = await sharing.list(c.get("user"),parsed.data,owns(c));
-    return c.json({ ...result,workspaces: result.workspaces.map(document),...cloudV2RetentionListSignal() });
+    return c.json({ ...result,workspaces: result.workspaces.map(workspace => document(c, workspace)),...cloudV2RetentionListSignal() });
   }));
   app.get("/v1/cloud-v2/workspaces/by-number/:organization/:number",share(async c => {
     const slug = c.req.param("organization")!, number = c.req.param("number")!;
     if (!/^[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?$/.test(slug) || !/^[1-9][0-9]{0,9}$/.test(number) || Number(number)>2_147_483_647) throw teamNotFound();
-    return c.json({ workspace: document(await sharing.byNumber(slug,Number(number),c.get("user"),owns(c))),teamSharing: 1,...marker(c) });
+    return c.json({ workspace: document(c, await sharing.byNumber(slug,Number(number),c.get("user"),owns(c))),teamSharing: 1,...marker(c) });
   }));
-  app.get(path,share(async c => c.json({ workspace: document(await sharing.get(uuid(c.req.param("id")!),c.get("user"),owns(c))),teamSharing: 1,...marker(c) })));
+  app.get(path,share(async c => c.json({ workspace: document(c, await sharing.get(uuid(c.req.param("id")!),c.get("user"),owns(c))),teamSharing: 1,...marker(c) })));
   app.get(`${path}/reassign-candidates`,ownership(async c => {
     const page = TeamCandidatesQuerySchema.safeParse(c.req.query());
     if (!page.success) throw new HttpError(400,"invalid_request","Invalid candidates page");
@@ -81,7 +81,7 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (valu
     return rateLimit("cloud-team-reassign",10,60_000,() => `${user.id}:${proof.view.workspace.organizationId}`)(c,async () => {
       const result = await sharing.ownership.reassign(id,user,input);
       await touched(id);
-      c.res = c.json({ ...result,workspace: document(result.workspace) });
+      c.res = c.json({ ...result,workspace: document(c, result.workspace) });
     });
   }));
   app.get(`${path}/events`,share(c => sharing.events.open(c,uuid(c.req.param("id")!))));
@@ -115,19 +115,19 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (valu
     const id = uuid(c.req.param("id")!), user = c.get("user");
     if (action === "stop" && (executionActive ? await executionActive(c,id) : await sharing.workspaces.prompts.execution?.active(id,undefined,user.id))) return next();
     const result = await sharing.manage(id,user,action);
-    return c.json({ workspace: document(await sharing.get(id,user,owns(c))),teamSharing: 1,...marker(c) },result.moved ? 202 : 200);
+    return c.json({ workspace: document(c, await sharing.get(id,user,owns(c))),teamSharing: 1,...marker(c) },result.moved ? 202 : 200);
   }));
   app.post(`${path}/rename`,share(async c => {
     const input = await body(c,ApiRenameSchema), id = uuid(c.req.param("id")!), user = c.get("user");
     await sharing.manage(id,user,"rename",input.name);
     await touched(id);
-    return c.json({ workspace: document(await sharing.get(id,user,owns(c))),teamSharing: 1,...marker(c) });
+    return c.json({ workspace: document(c, await sharing.get(id,user,owns(c))),teamSharing: 1,...marker(c) });
   }));
   app.delete(path,share(async c => {
     await body(c,empty,true);
     const id = uuid(c.req.param("id")!), user = c.get("user");
     await sharing.manage(id,user,"delete");
-    return c.json({ workspace: document(await sharing.get(id,user,owns(c))),teamSharing: 1,...marker(c) },202);
+    return c.json({ workspace: document(c, await sharing.get(id,user,owns(c))),teamSharing: 1,...marker(c) },202);
   }));
   app.post(`${path}/chats/:chatId/edit`,share(async c => {
     const parsed = CloudV2PromptIdSchema.safeParse(c.req.param("chatId"));

@@ -1,5 +1,5 @@
 import { beforeAll, expect, it } from "vitest";
-import { parseWorkspaceDisplayName, WORKSPACE_NAME_LIMIT } from "./workspace-display-name.js";
+import { parseWorkspaceDisplayName, WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "./workspace-display-name.js";
 
 let protocol: typeof import("./workspace-display-name.js");
 beforeAll(async () => {
@@ -9,6 +9,7 @@ beforeAll(async () => {
 
 it("mirrors the protocol display-name limit, normalization and validation", () => {
   expect(WORKSPACE_NAME_LIMIT).toBe(protocol.WORKSPACE_NAME_LIMIT);
+  expect(WORKSPACE_TITLE_CODE_POINTS_FEATURE).toBe(protocol.WORKSPACE_TITLE_CODE_POINTS_FEATURE);
   for (const name of [
     "", " ", "line\nbreak", "x\u200By", "\u3164\u115F\u1160\uFFA0\u2800", "\u200D\u200C",
     "  Cafe\u0301  ", "கோடு".normalize("NFD"), "కోడ్", "അവന്\u200D", "উদ্\u200Cযাপন",
