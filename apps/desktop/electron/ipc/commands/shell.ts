@@ -12,7 +12,7 @@
 
 import { shell } from "electron";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
@@ -38,6 +38,18 @@ function runFinderHelper(executable: string, args: string[]): Promise<string> {
   });
 }
 
+function checkFinderRevealPath(absolutePath: string): void {
+  if (/^\/(?:net|Network)(?:\/|$)/i.test(absolutePath))
+    throw new Error("Finder cannot reveal a network automount path.");
+  const volume = /^\/Volumes\/([^/]+)/i.exec(absolutePath)?.[1];
+  if (!volume) return;
+  // Inspect the mount point itself before touching anything below it. A plain
+  // directory on the parent device is not a mounted volume.
+  const mount = lstatSync(`/Volumes/${volume}`, { throwIfNoEntry: false });
+  if (!mount?.isDirectory() || mount.dev === lstatSync("/Volumes").dev)
+    throw new Error("Finder requires a mounted volume.");
+}
+
 /** Reveal an item, or explicitly open a regular workspace folder in Finder. */
 export const revealInFinder: CommandHandler = async (args) => {
   const rawPath = typeof args.path === "string" ? args.path : "";
@@ -49,12 +61,11 @@ export const revealInFinder: CommandHandler = async (args) => {
   if (!p) throw new Error("reveal_in_finder: missing path");
   if (args.open !== true) {
     if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute path.");
-    const networkPath = /^\/(?:net|Volumes)(?:\/|$)/i;
-    if (networkPath.test(path.normalize(p)))
-      throw new Error("Finder cannot reveal a network path.");
+    const normalized = path.normalize(p);
+    checkFinderRevealPath(normalized);
     if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-    if (networkPath.test(realpathSync(p)))
-      throw new Error("Finder cannot reveal a network path.");
+    const resolved = realpathSync(p);
+    if (resolved !== normalized) checkFinderRevealPath(resolved);
     shell.showItemInFolder(p);
     return;
   }
