@@ -863,7 +863,7 @@ export class CloudWorker {
           ...(this.options.onSync ? { log: this.options.onSync } : {}) });
       workspace = await measureStartup("worker_services_workspace", () => WorkspaceService.open(scope, this.options.directory, {
         onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
-        onHeadAvailable: () => this.resumeRepositorySetup(setup),
+        onHeadChanged: () => this.resumeRepositorySetup(setup),
         historyDiff: params => agents!.turns.historyDiff(params),
         ...this.options.workspaceServices,
         codeReview: reviews,
@@ -1211,7 +1211,7 @@ export class CloudWorker {
         const run = commandRunner(repositoryScope.root, this.gitEnvironment);
         runtime.service = await WorkspaceService.open(repositoryScope, directory, {
           onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
-          onHeadAvailable: () => this.resumeRepositorySetup(runtime.setup),
+          onHeadChanged: () => this.resumeRepositorySetup(runtime.setup),
           pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
           activity: () => this.runtimeGate.activity(),
           run: async (program, args, options) => {

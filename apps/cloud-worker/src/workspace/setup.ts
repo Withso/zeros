@@ -140,6 +140,7 @@ export class WorkspaceSetup {
   private noop = false;
   private noopRecorded = false;
   private deferredStart?: Promise<void>;
+  private deferredRequested = false;
 
   /** Whether this workspace has a setup to run (a selected script or command, or Git LFS). A workspace without one has
    * no setup admission, so its restore marker is cleared by the restored history delivery instead. */
@@ -172,7 +173,16 @@ export class WorkspaceSetup {
 
   /** Resume a setup skipped solely because this checkout started unborn. */
   startDeferred(): Promise<void> {
-    this.deferredStart ??= this.resumeDeferred().finally(() => { this.deferredStart = undefined; });
+    this.deferredRequested = true;
+    this.deferredStart ??= (async () => {
+      try {
+        // A newer HEAD can arrive while Git is still checking the previous one.
+        while (this.deferredRequested) {
+          this.deferredRequested = false;
+          await this.resumeDeferred();
+        }
+      } finally { this.deferredStart = undefined; }
+    })();
     return this.deferredStart;
   }
 
@@ -180,15 +190,22 @@ export class WorkspaceSetup {
     await this.done();
     if (this.controller.signal.aborted || !(await this.readStatus())?.deferred) return;
     const run = commandRunner(this.options.workspace.checkoutPath, this.options.gitEnvironment);
-    const head = await run("git", ["rev-parse", "--verify", "HEAD"], { readOnly: true }).catch(() => null);
+    const head = await run("git", ["rev-parse", "--verify", "HEAD^{commit}"], { readOnly: true })
+      .then(result => result.stdout.trim(), () => null);
     if (!head || this.controller.signal.aborted) return;
     this.selection = selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
+    if (this.selection?.kind === "script") {
+      const entry = await run("git", ["--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", head, "--", this.selection.path],
+        { readOnly: true, timeout: 5_000, maxBuffer: 4096 }).catch(() => null);
+      if (!entry?.stdout || this.controller.signal.aborted) return;
+    }
     this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
     if (!this.selection && !this.lfs) return;
     this.noop = false;
     this.bootstrap = undefined;
     this.running = true; this.options.activity();
-    this.operation = this.execute(true).finally(() => { this.running = false; this.options.activity(); });
+    // Read the script from the commit we checked even if HEAD moves during admission.
+    this.operation = this.execute(head).finally(() => { this.running = false; this.options.activity(); });
   }
 
   /** Settles when the started run (if any) has ended. */
@@ -290,8 +307,9 @@ export class WorkspaceSetup {
     finally { await file?.close(); }
   }
 
-  private async execute(deferred = false): Promise<void> {
+  private async execute(deferredHead?: string): Promise<void> {
     const { workspace } = this.options;
+    const deferred = deferredHead !== undefined;
     const directory = join(this.options.directory, "workspace-setup");
     let statusFile: FileHandle | undefined, log: FileHandle | undefined, snapshot: FileHandle | undefined, source: RepositorySetupSource | undefined;
     let writes = Promise.resolve(), bytes = 0, received = 0, truncated = false;
@@ -337,7 +355,8 @@ export class WorkspaceSetup {
         deadline.unref();
         try {
           if (this.selection?.kind === "script") {
-            source = await RepositorySetupSource.read(workspace.checkoutPath, this.selection.path, this.options.gitEnvironment, this.controller.signal);
+            source = await RepositorySetupSource.read(workspace.checkoutPath, this.selection.path, this.options.gitEnvironment,
+              this.controller.signal, deferredHead);
             source.assertCurrent();
             // Bash syntax errors can quote the source line even without tracing.
             const body = source.bytes.toString("utf8");

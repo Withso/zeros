@@ -21,7 +21,7 @@ interface State { workspaceId: string; root: string; baseBranch: string; configu
 export interface WorkspaceServiceOptions {
   /** Order 3: the watcher saw content change, or lost events. */
   onContentChange?(): void;
-  onHeadAvailable?(): void;
+  onHeadChanged?(): void;
   onWatchLossy?(): void;
   /** Watch `.context` too (a Mac is syncing). */
   watchContext?(): boolean;
@@ -159,9 +159,9 @@ export class WorkspaceService {
     if (this.disposed) return;
     const signature = JSON.stringify([branch, head, refs]), refsChanged = this.signature !== undefined && signature !== this.signature;
     this.signature = signature;
-    const firstHead = this.observedHead === null && head !== null;
+    const headChanged = head !== null && this.observedHead !== undefined && head !== this.observedHead;
     this.observedHead = head;
-    if (firstHead) this.options.onHeadAvailable?.();
+    if (headChanged) this.options.onHeadChanged?.();
     if (refsChanged) this.invalidatePr();
     if (refsChanged || content) this.publish(false);
     if (content) this.options.onContentChange?.();
