@@ -66,6 +66,7 @@ vi.mock("../../team/organization-switcher", () => ({ OrganizationSwitcher: () =>
 vi.mock("../../team/join-team-dialog", () => ({ JoinTeamDialog: () => null }));
 vi.mock("../cloud-computer-panel", () => ({ CloudComputerPanel: () => "cloud-computer-fixture" }));
 vi.mock("../cloud-computer-store", () => ({
+  computerKey: (userId: string, organizationId: string) => JSON.stringify([userId, organizationId]),
   prefetchCloudComputer: () => {},
   useCloudComputerRepositories: () => state.cloudRepositories,
 }));
