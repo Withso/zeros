@@ -407,8 +407,8 @@ export function CreateFromSource({
               </TabsTrigger>
             </Tooltip>
           </TabsList>
-          <div className="min-h-0 overflow-y-auto overscroll-contain">
-            <TabsContent value="local" className="m-0 max-h-[300px]">
+          <div className="flex min-h-0 flex-col">
+            <TabsContent value="local" className="m-0 min-h-0 max-h-[300px] flex-col data-[state=active]:flex">
               <ReadState
                 loading={branchesRead.loading}
                 error={!branchesRead.data ? branchesRead.error : null}
@@ -439,7 +439,7 @@ export function CreateFromSource({
                 />
               </ReadState>
             </TabsContent>
-            <TabsContent value="remote" className="m-0 max-h-[300px]">
+            <TabsContent value="remote" className="m-0 min-h-0 max-h-[300px] flex-col data-[state=active]:flex">
               <ReadState
                 loading={!catalog && catalogRead.loading}
                 error={!catalog ? catalogRead.error : null}
@@ -472,7 +472,7 @@ export function CreateFromSource({
                 />
               </ReadState>
             </TabsContent>
-            <TabsContent value="prs" className="m-0 max-h-[300px]">
+            <TabsContent value="prs" className="m-0 min-h-0 max-h-[300px] overflow-y-auto overscroll-contain">
               <ReadState
                 loading={prsRead.loading}
                 error={!prsRead.data ? prsRead.error : null}
@@ -652,7 +652,7 @@ export function BaseList({
   return (
     <div
       ref={viewport}
-      className={virtualizeBranches ? "min-h-0 max-h-[300px] overflow-y-auto overscroll-contain" : undefined}
+      className={virtualizeBranches ? "min-h-0 overflow-y-auto overscroll-contain" : undefined}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setFocusedIndex(null);
       }}

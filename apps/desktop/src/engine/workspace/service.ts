@@ -2853,6 +2853,7 @@ export class WorkspaceService {
           // and caller-supplied copy/symlink paths remain dropped. Repository
           // lifecycle bytes are safe to honor now: setup/run-on-create execute
           // under the repo-code-task boundary, never with engine authority.
+          // Drop basePullRequest here so a relay client cannot trigger a PR fetch.
           if (!isKnownRepoRoot(repoRoot)) {
             throw new GitError({
               code: "WORKSPACE_NOT_FOUND",
