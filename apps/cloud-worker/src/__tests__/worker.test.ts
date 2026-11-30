@@ -580,6 +580,33 @@ describe("worker bridge routing through a fake relay", () => {
     expect(drivers[0].prompts).toHaveLength(1);
   });
 
+  it("ignores Local prompt and capability control fields on the worker relay", async () => {
+    const { relay, drivers, chat, prompt } = await setup();
+    const sessionId = await chat();
+    const request = prompt(sessionId);
+    await relay.request(CLIENT_A, request);
+    await expect.poll(() => drivers[0].prompts.length).toBe(1);
+    const followUp = { ...prompt(sessionId), localBackgroundOverride: true };
+    await relay.request(CLIENT_A, followUp);
+    expect(drivers[0].prompts).toHaveLength(1);
+    expect(drivers[0].interrupts).toBe(0);
+    const close = browserFrame("AGENT_CLOSE_SESSION", { agentId: "codex", sessionId, chatId: "chat", localCapabilityRefresh: true });
+    await relay.request(CLIENT_A, close);
+    expect(relay.response(close.id)).toMatchObject({ type: "AGENT_SESSION_CLOSED" });
+    expect(drivers[0].disposed).toBe(false);
+    drivers[0].complete();
+    await expect.poll(() => relay.response(request.id)?.type).toBe("AGENT_PROMPT_COMPLETE");
+    await expect.poll(() => drivers[0].prompts.length).toBe(2);
+    drivers[0].complete();
+    await expect.poll(() => relay.response(followUp.id)?.type).toBe("AGENT_PROMPT_COMPLETE");
+    for (const { frame } of relay.bridge()) {
+      expect(frame).not.toHaveProperty("localBackgroundOverride");
+      expect(frame).not.toHaveProperty("localCapabilityRefresh");
+      expect(frame).not.toHaveProperty("localPromptDeferred");
+      expect(frame).not.toHaveProperty("localCapabilityRefreshDeferred");
+    }
+  });
+
   it("view close leaves shared work running; explicit user Stop closes the execution", async () => {
     const { relay, drivers, chat, prompt } = await setup();
     const sessionId = await chat();

@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +8,7 @@ import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT, type TurnCommitLink } from "
 import { changesHistorySchema, turnHistoryCursorSchema } from "@zeros/protocol/changes-history";
 import { applyTurnSpanReset, undoTurnReset, type TurnInfo, type TurnResetHost } from "@zeros/protocol/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
-import type { InboxEntry, SessionStore } from "../sessions/session-store";
+import type { InboxEntry, SessionStore, StoredTurn } from "../sessions/session-store";
 import { boundedInteger, commandRunner, type CommandOptions, type CommandRunner } from "./commands";
 import { parseNameStatus, parseNumstat, parseUnifiedDiff, type DiffFileSummary } from "./git-parsers";
 import { reqString, unsupported, WorkspaceError, WorkspaceScope } from "./scope";
@@ -16,11 +16,18 @@ import { turnResetHost } from "./turn-reset";
 
 const order = (a: TurnInfo, b: Pick<TurnInfo, "startedAt" | "chatId" | "turnId">) =>
   b.startedAt - a.startedAt || b.chatId.localeCompare(a.chatId) || b.turnId.localeCompare(a.turnId);
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const refPrefix = (chatId: string) => `refs/zeros/turns/${hash(chatId)}/`;
-const ref = (chatId: string, turnId: string, phase: "pre" | "post") =>
-  `${refPrefix(chatId)}${hash(turnId)}/${phase}`;
+const ref = (chatId: string, turnId: string, phase: "pre" | "post" | "observed") => {
+  // Checkpoints archive pre/post refs. Give observations a separate post slot
+  // using a byte that cannot start any UTF-8 turn ID.
+  const observed = phase === "observed";
+  const key = observed ? Buffer.concat([Buffer.from([0xff]), Buffer.from(turnId)]) : turnId;
+  return `${refPrefix(chatId)}${hash(key)}/${observed ? "post" : phase}`;
+};
 const MAX_PATCH_BYTES = 6 * 1024 * 1024;
+const TURN_REF_SUFFIX = /^[a-f0-9]{64}\/(?:pre|post)$/;
+const RESET_REF_SUFFIX = /^[0-9]{1,16}-([a-f0-9-]{36})\/(pre|post)$/;
 
 /** One repository the turn history reads and writes: its folder in the project
  * folder (empty for a workspace of one), its own scope and Git. */
@@ -139,9 +146,20 @@ export class TurnService {
     finally { if (directory) await rm(directory, { recursive: true, force: true }); }
   }
 
-  async begin(chatId: string, entry: InboxEntry, agentId: string): Promise<void> {
-    if (this.store.turnRecord(chatId, entry.userMessageId)) return;
-    const preSnapshot = await this.snapshot(chatId, entry.userMessageId, "pre");
+  async begin(chatId: string, entry: InboxEntry, agentId: string, backgroundRefresh?: () => Promise<void> | undefined, onCheckpoint?: () => void): Promise<void> {
+    if (this.store.turnRecord(chatId, entry.userMessageId)) {
+      onCheckpoint?.();
+      return;
+    }
+    let refresh: Promise<void> | undefined, preSnapshot: string | null;
+    // Keep the old checkpoint current while any refresh observed during
+    // capture is settling. Publish the new checkpoint without another await.
+    do {
+      refresh = backgroundRefresh?.();
+      if (refresh) await refresh;
+      preSnapshot = await this.snapshot(chatId, entry.userMessageId, "pre");
+    } while (refresh !== backgroundRefresh?.());
+    onCheckpoint?.();
     if (!preSnapshot) return;
     await this.store.saveTurn({ chatId, turnId: entry.userMessageId, workspaceId: this.scope.workspace.id,
       folder: this.scope.root, agentId, ord: this.store.turnRecords(chatId).length + 1,
@@ -149,41 +167,68 @@ export class TurnService {
       startedAt: entry.startedAt, endedAt: null, status: "running", stopReason: null, preSnapshot, postSnapshot: null, files: [] });
   }
 
-  finish(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage">): Promise<AgentTextMessage | undefined> {
+  finish(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage">, backgroundPaths?: ReadonlySet<string>, inferPaths = false): Promise<AgentTextMessage | undefined> {
     // A background completion can overlap the first terminal capture. Read the
     // record only after its prior capture commits, so a refresh cannot restore
     // running status or replace a newer comparison with an older tree.
     const key = JSON.stringify([chatId, turnId]);
     const next = (this.finishing.get(key) ?? Promise.resolve()).catch(() => undefined)
-      .then(() => this.finishTurn(chatId, turnId, state));
+      .then(() => this.finishTurn(chatId, turnId, state, backgroundPaths, inferPaths));
     this.finishing.set(key, next);
     const release = () => { if (this.finishing.get(key) === next) this.finishing.delete(key); };
     void next.then(release, release);
     return next;
   }
 
-  private async finishTurn(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage">): Promise<AgentTextMessage | undefined> {
-    const turn = this.store.turnRecord(chatId, turnId);
+  private async finishTurn(chatId: string, turnId: string, state: Pick<TurnInfo, "status" | "stopReason" | "usage"> | undefined, backgroundPaths: ReadonlySet<string> | undefined, inferPaths: boolean): Promise<AgentTextMessage | undefined> {
+    const turn = this.store.storedTurn(chatId, turnId);
     if (!turn) return;
     const messages = this.store.messagesForTurn(chatId, turnId);
-    const paths = authoredPathsFromMessages(messages, this.scope.root)
-      .map(file => file.path).filter(path => { try { this.scope.path(path); return true; } catch { return false; } });
+    const authored = new Set([...turn.files.map(file => file.path), ...authoredPathsFromMessages(messages, this.scope.root).map(file => file.path),
+      ...backgroundPaths ?? []].filter(path => { try { this.scope.path(path); return true; } catch { return false; } }));
     // Commits this turn's shell tools reported, kept only when they exist here.
     const commits = state ? await this.resolveCommits(commitShasFromMessages(messages)) : turn.commits;
+    const snapshotStartedAt = Date.now();
     const postSnapshot = turn.preSnapshot ? await this.snapshot(chatId, turnId, "post") : null;
-    let files = turn.files;
-    let confirmedPost = turn.postSnapshot;
+    // Retain the terminal merge base when a background refresh captures later edits.
+    const summaryOnly = !state && turn.endedAt !== null;
+    const lastObservation = turn.observation ?? turn;
+    const record: StoredTurn = { ...turn, ...state, endedAt: state ? Date.now() : turn.endedAt,
+      ...(commits?.length ? { commits } : {}) };
     if (turn.preSnapshot && postSnapshot) {
       try {
-        const nextFiles = (await this.metadata(turn.preSnapshot, postSnapshot, paths)).map(({ path, oldPath, status, additions, deletions }) =>
+        const paths = new Set(authored);
+        for (const file of lastObservation.files) {
+          paths.add(file.path);
+          if (file.oldPath) paths.add(file.oldPath);
+        }
+        const observedSince = turn.snapshotStartedAt ?? turn.endedAt ?? turn.startedAt;
+        const observedThrough = Date.now();
+        if (inferPaths && !this.store.turnRecords().some(other =>
+          other.chatId !== chatId && other.folder === turn.folder && other.startedAt <= observedThrough &&
+          (other.endedAt === null || other.endedAt >= observedSince))) {
+          const observed = await this.metadata(lastObservation.postSnapshot ?? turn.preSnapshot, postSnapshot);
+          for (const file of observed) {
+            paths.add(file.path);
+            if (file.oldPath) paths.add(file.oldPath);
+          }
+        }
+        const nextFiles = (await this.metadata(turn.preSnapshot, postSnapshot, [...paths])).map(({ path, oldPath, status, additions, deletions }) =>
           ({ path, oldPath, status: status as TurnInfo["files"][number]["status"], additions, deletions }));
-        await this.pin(ref(chatId, turnId, "post"), postSnapshot);
-        files = nextFiles; confirmedPost = postSnapshot;
+        if (summaryOnly) {
+          if (postSnapshot !== turn.postSnapshot) await this.pin(ref(chatId, turnId, "observed"), postSnapshot);
+          record.observation = { postSnapshot, files: nextFiles };
+        } else {
+          await this.pin(ref(chatId, turnId, "post"), postSnapshot);
+          record.postSnapshot = postSnapshot;
+          record.files = nextFiles.filter(file => authored.has(file.path));
+          record.observation = record.files.length < nextFiles.length ? { postSnapshot, files: nextFiles } : undefined;
+        }
+        record.snapshotStartedAt = snapshotStartedAt;
       }
       catch { /* A failed refresh retains the last confirmed comparison. */ }
     }
-    return this.store.saveTurn({ ...turn, ...state, endedAt: state ? Date.now() : turn.endedAt,
-      postSnapshot: confirmedPost, files, ...(commits?.length ? { commits } : {}) });
+    return this.store.saveTurn(record);
   }
 
   private async resolveCommits(candidates: string[]): Promise<string[]> {
@@ -227,8 +272,8 @@ export class TurnService {
     }
   }
 
-  async reset(chatId: string, turns: TurnInfo[]) {
-    const reset = `${Date.now()}-${randomUUID()}`;
+  async reset(chatId: string, resetUuid: string, turns: TurnInfo[]) {
+    const reset = `${Date.now()}-${resetUuid}`;
     return applyTurnSpanReset(this.resetHost(phase => this.capture(`refs/zeros/resets/${hash(chatId)}/${reset}/${phase}`)),
       turns.filter(turn => turn.files.length).map(turn => ({ paths: turn.files.map(file => file.path),
         preSnapshot: turn.preSnapshot, postSnapshot: turn.postSnapshot })));
@@ -280,28 +325,67 @@ export class TurnService {
 
   async prune(chatId: string): Promise<void> {
     const session = this.store.snapshot(chatId);
-    const kept = [
-      ...(session?.turns ?? []).flatMap(turn => [turn.preSnapshot, turn.postSnapshot]),
-      ...(session?.resets ?? []).flatMap(reset => [reset.snapshot, reset.postSnapshot,
-        ...reset.turns.flatMap(turn => [turn.preSnapshot, turn.postSnapshot])]),
-    ].filter((value): value is string => !!value);
+    const resets = new Map((session?.resets ?? []).map(reset => [reset.resetId, reset]));
+    const turns = [...session?.turns ?? [], ...[...resets.values()].flatMap(reset => reset.turns)];
+    const owned = new Map<string, string>();
+    for (const turn of turns) {
+      if (turn.preSnapshot) owned.set(ref(chatId, turn.turnId, "pre"), turn.preSnapshot);
+      if (turn.postSnapshot) owned.set(ref(chatId, turn.turnId, "post"), turn.postSnapshot);
+      const observed = turn.observation?.postSnapshot;
+      if (observed && observed !== turn.postSnapshot) owned.set(ref(chatId, turn.turnId, "observed"), observed);
+    }
+    const turnPrefix = refPrefix(chatId), resetPrefix = `refs/zeros/resets/${hash(chatId)}/`;
     for (const repository of this.repositories) {
-      // Each repository keeps the trees its records name.
-      const keep = new Set(kept.flatMap(snapshot => { const tree = this.trees(snapshot).get(repository.folder); return tree ? [tree] : []; }));
-      const refs = (await this.git(repository, ["for-each-ref", "--format=%(objectname) %(refname)", refPrefix(chatId), `refs/zeros/resets/${hash(chatId)}/`]))
-        .split("\n").filter(Boolean).map(line => line.split(" "));
-      // Records address trees by object ID. One owned pin per retained tree is
-      // enough; repeated resets must not retain every alias of the same object.
-      const removed = refs.filter(([object, name]) =>
-        /^refs\/zeros\/(?:turns\/[a-f0-9]{64}\/[a-f0-9]{64}|resets\/[a-f0-9]{64}\/[0-9]{1,16}-[a-f0-9-]{36})\/(?:pre|post)$/.test(name!) && !keep.delete(object));
-      if (removed.length) await this.git(repository, ["update-ref", "--no-deref", "--stdin"], { input: removed.map(([object, name]) => `delete ${name} ${object}\n`).join("") });
+      const treeFor = (snapshot: string | null | undefined) => snapshot ? this.trees(snapshot).get(repository.folder) : undefined;
+      const legacyUndoTrees = new Set([...resets.values()].flatMap(reset => [treeFor(reset.snapshot), treeFor(reset.postSnapshot)]));
+      const liveTrees = new Set([...owned.values()].map(treeFor));
+      for (const tree of legacyUndoTrees) liveTrees.add(tree);
+      const refs = (await this.git(repository, ["for-each-ref", "--format=%(objectname) %(refname)", turnPrefix, resetPrefix]))
+        .split("\n").filter(Boolean).map(line => line.split(" ") as [string, string]);
+      // Several refs can point at one tree. Keep each live turn and Undo pin by name.
+      const pinned = new Set<string>();
+      const candidates = [];
+      for (const [object, name] of refs) {
+        if (name.startsWith(turnPrefix) && TURN_REF_SUFFIX.test(name.slice(turnPrefix.length))) {
+          if (treeFor(owned.get(name)) === object) {
+            pinned.add(name);
+            liveTrees.delete(object);
+          }
+          candidates.push({ object, name, undo: false });
+        } else if (name.startsWith(resetPrefix)) {
+          const match = RESET_REF_SUFFIX.exec(name.slice(resetPrefix.length));
+          if (!match) continue;
+          const reset = resets.get(`reset-${match[1]}`);
+          const snapshot = match[2] === "pre" ? reset?.snapshot : reset?.postSnapshot;
+          if (treeFor(snapshot) === object) {
+            pinned.add(name);
+            legacyUndoTrees.delete(object);
+            liveTrees.delete(object);
+          }
+          candidates.push({ object, name, undo: true });
+        }
+      }
+      // Older Undo records used an unrelated UUID in their snapshot refs.
+      for (const { object, name, undo } of candidates) {
+        if (undo && legacyUndoTrees.delete(object)) {
+          pinned.add(name);
+          liveTrees.delete(object);
+        }
+      }
+      // Older pruning could deduplicate a retained turn's pin by tree ID.
+      for (const { object, name } of candidates) {
+        if (liveTrees.delete(object)) pinned.add(name);
+      }
+      const removed = candidates.filter(({ name }) => !pinned.has(name));
+      if (removed.length) await this.git(repository, ["update-ref", "--no-deref", "--stdin"], { input: removed.map(({ object, name }) => `delete ${name} ${object}\n`).join("") });
     }
   }
 
-  private async metadata(pre: string, post: string, paths: string[]): Promise<DiffFileSummary[]> {
-    if (!paths.length) return [];
+  private async metadata(pre: string, post: string, paths?: string[]): Promise<DiffFileSummary[]> {
+    if (paths?.length === 0) return [];
     const files: DiffFileSummary[] = [];
-    for (const [repository, inside] of this.byRepository(paths)) {
+    const targets = paths ? this.byRepository(paths) : this.repositories.map(repository => [repository, []] as const);
+    for (const [repository, inside] of targets) {
       const from = this.trees(pre).get(repository.folder), to = this.trees(post).get(repository.folder);
       if (!from || !to) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");
       const args = ["--no-ext-diff", "--no-textconv", "--no-renames", "-z", from, to, "--", ...inside.map(path => `:(literal)${path}`)];

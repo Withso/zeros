@@ -15,6 +15,7 @@ import type { DriverMcpServers } from "./mcp/gateway";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
+import { authoredPathsFromMessages, backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
 import { providerAvailability, providerFailure } from "./provider-failure";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { parseEnv } from "node:util";
@@ -47,6 +48,7 @@ interface Runtime {
   resumedFresh?: boolean;
   cancelling?: Promise<"succeeded" | "failed" | "cancelled">;
   active?: InboxEntry; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
+  workflowRunning?: boolean;
   pumping?: Promise<void>; events: Promise<void>; stopping: number; closed: boolean;
   settling?: Promise<void>; steers: Map<string, Promise<SteerReceipt>>;
   waiters: Map<string, Waiter[]>;
@@ -54,6 +56,10 @@ interface Runtime {
   turnFailureNotice?: BridgeAgentFailure;
   outboxSteering?: Promise<void>;
   checkpointTurnId?: string;
+  backgroundCheckpointTurnId?: string;
+  backgroundPaths?: Set<string>;
+  observeBackgroundChanges?: boolean;
+  backgroundRefresh?: Promise<void>;
   mcpExecutionId?: string;
   mcpFailures?: Set<string>;
   workspaceTools?: WorkspaceToolGrant;
@@ -823,16 +829,41 @@ export class Agents {
             active: tool.status ? tool.status === "pending" || tool.status === "in_progress" : prior?.active ?? true });
           this.activity();
         }
-        const hadBackground = this.hasBackground(route);
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
             !notification.update.recoverable && notification.update.severity === "error" &&
             (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = providerFailure(route.agentId,
               { cloud: notification.update.cloud }, "prompt", notification.update.failureKind);
+        let backgroundTurnId: string | undefined;
+        if (notification.update.sessionUpdate === "workflow_progress_update")
+          route.workflowRunning = notification.update.workflows.some(workflow => workflow.status === "running");
         if (notification.update.sessionUpdate === "background_tasks_update") {
+          const hadBackground = this.hasBackground(route);
+          const previousTasks = route.background?.tasks;
           route.background = notification.update; this.activity();
+          const hasBackground = this.hasBackground(route);
+          if (!hadBackground && hasBackground) route.backgroundCheckpointTurnId = route.checkpointTurnId;
+          const checkpoint = route.checkpointTurnId;
+          const legacy = !!this.acting || !!route.context;
+          const ended = legacy ? [] : (previousTasks ?? []).filter(task =>
+            !route.background?.tasks.some(next => next.taskId === task.taskId));
+          if (checkpoint && ended.length) {
+            route.observeBackgroundChanges = (route.observeBackgroundChanges ?? true) && !this.hasOtherWorkspaceWriter(route);
+            const paths = route.backgroundPaths ??= new Set();
+            for (const task of ended) {
+              if (task.taskType !== "local_bash" || !task.command) continue;
+              for (const file of backgroundWritePathsFromShellCommand(task.command, this.scope.root, this.scope.root)) paths.add(file.path);
+            }
+          }
+          if ((ended.length || hadBackground && !hasBackground) && !route.nativeRunning &&
+              (!legacy || (!active || active.userMessageId === checkpoint) && route.backgroundCheckpointTurnId === checkpoint)) {
+            backgroundTurnId = checkpoint;
+          }
+          if (hadBackground && !hasBackground) {
+            route.backgroundCheckpointTurnId = undefined;
+          }
         }
-        const backgroundTurnId = hadBackground && notification.update.sessionUpdate === "background_tasks_update" &&
-          !this.hasBackground(route) && !route.nativeRunning ? route.checkpointTurnId : undefined;
+        const backgroundPaths = route.backgroundPaths;
+        const inferPaths = route.observeBackgroundChanges;
         route.events = route.events.then(async () => {
           // A replacement must not inherit queued events from the old agent.
           // Stop of this same execution still saves everything already received.
@@ -851,11 +882,20 @@ export class Agents {
           await this.store.fold(route.chatId, notification);
           await this.update(route, notification);
           if (backgroundTurnId) {
-            const prompt = await this.turns.finish(route.chatId, backgroundTurnId);
+            const paths = new Set(backgroundPaths);
+            // The inbox can persist the next user message before its Git
+            // checkpoint. Tool events in that gap still belong to this turn.
+            if (active && active.userMessageId !== backgroundTurnId) {
+              const messages = this.store.messagesForTurn(route.chatId, active.userMessageId);
+              for (const file of authoredPathsFromMessages(messages, this.scope.root)) paths.add(file.path);
+            }
+            const prompt = await this.turns.finish(route.chatId, backgroundTurnId, undefined, paths,
+              inferPaths && !this.hasOtherWorkspaceWriter(route));
             await this.publishRecordedTurn(route, prompt);
           }
         }).catch(() => { if (!route.closed) this.cancelForInput(route, INPUT_CANCELLED); });
-        if (!this.hasBackground(route) && !route.active) this.pump(route);
+        if (backgroundTurnId && !this.acting && !route.context) route.backgroundRefresh = route.events;
+        if (!route.active) this.pump(route);
       });
       try {
         const mcpServers = await (context ? this.mcpProviders?.(route.mcpExecutionId, { contextId: context.id, servers: context.lease.mcpServers ?? [] })
@@ -898,7 +938,16 @@ export class Agents {
           if (this.store.canRebind(route.chatId)) route.pendingNative = native.nativeSessionId;
           else await this.store.bind(route.chatId, route.agentId, native.nativeSessionId);
         }
-      } catch (error) { const tools = this.retireWorkspaceTools(route); route.mcpExecutionId = undefined; route.unsubscribe?.(); await driver.dispose(); await tools; route.driver = undefined; throw error; }
+      } catch (error) {
+        const tools = this.retireWorkspaceTools(route);
+        route.mcpExecutionId = undefined;
+        route.unsubscribe?.();
+        await driver.dispose();
+        await tools;
+        route.driver = undefined;
+        await this.clearDriverBackground(route);
+        throw error;
+      }
     })();
     try { await route.opening; } finally { route.opening = undefined; }
   }
@@ -1052,24 +1101,28 @@ export class Agents {
     await route.driver?.dispose().catch(() => {});
     await tools;
     route.driver = undefined; route.login = undefined; route.mcpExecutionId = undefined; route.interactions = undefined;
-    // The driver took its background work with it; clients stop showing it.
-    if (this.hasBackground(route)) {
-      route.background = undefined;
-      await this.update(route, { sessionId: route.id, update: { sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null } }).catch(() => {});
-    }
+    await this.clearDriverBackground(route);
     if (this.contexts) await retireContext(this.contexts, context.id, context.ended === "expired" ? "expired" : context.ended ? "revoked" : "outcome", { personal: this.personal, signal: this.lifetime.signal });
   }
 
+  private async clearDriverBackground(route: Runtime): Promise<void> {
+    const hadBackground = this.hasBackground(route);
+    route.workflowRunning = undefined;
+    route.background = undefined;
+    if (hadBackground) await this.update(route, { sessionId: route.id, update: { sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null } }).catch(() => {});
+  }
+
   private pump(route: Runtime): void {
-    if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || this.hasBackground(route)) return;
+    if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || this.backgroundBlocksPrompt(route)) return;
+    const canClaim = (entry: InboxEntry) => !this.backgroundBlocksPrompt(route, entry);
     route.pumping = (async () => {
-      while (!route.closed && !route.cancelling && !route.stopInFlight && !this.hasBackground(route)) {
+      while (!route.closed && !route.cancelling && !route.stopInFlight && !this.backgroundBlocksPrompt(route)) {
         await route.events;
-        if (route.closed || route.cancelling || route.stopInFlight || this.hasBackground(route)) break;
+        if (route.closed || route.cancelling || route.stopInFlight || this.backgroundBlocksPrompt(route)) break;
         // The finished turn's person leaves with its driver before anyone else's turn starts.
         if (route.context) await this.retireContext(route);
         const stopping = route.stopping;
-        let entry = await this.store.claim(route.chatId);
+        let entry = await this.store.claim(route.chatId, canClaim);
         if (!entry) break;
         route.turnTiming = agentTiming(route.agentId, route.chatId, "turn", this.onTiming, route.waiters.get(entry.requestId)?.[0]?.receivedAt);
         route.idleInputStop = false; route.blockedInputTools = undefined;
@@ -1146,8 +1199,14 @@ export class Agents {
             }
             if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
             else if (!response) {
-              await this.turns.begin(route.chatId, entry, route.agentId);
-              route.checkpointTurnId = entry.userMessageId;
+              await route.events;
+              const turnId = entry.userMessageId;
+              await this.turns.begin(route.chatId, entry, route.agentId, () => route.backgroundRefresh, () => {
+                route.checkpointTurnId = turnId;
+                route.backgroundPaths = undefined;
+                route.observeBackgroundChanges = undefined;
+                route.backgroundRefresh = undefined;
+              });
               // Stop can arrive while the pre-turn snapshot is being captured.
               if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
               else {
@@ -1204,7 +1263,7 @@ export class Agents {
             stopReason: receipt.response?.stopReason ?? null,
             // Rides turnSummary on the mirrored prompt row; the control plane totals it per workspace.
             ...(receipt.response?.usage ? { usage: receipt.response.usage } : {}),
-          });
+          }, route.backgroundPaths, route.observeBackgroundChanges && !this.hasOtherWorkspaceWriter(route));
           await this.publishRecordedTurn(route, recordedPrompt);
           if (notice && receipt.state === "failed") await this.update(route, notice);
           route.turnTiming?.mark("turn_done"); route.turnTiming = undefined;
@@ -1232,8 +1291,8 @@ export class Agents {
     }).finally(() => {
       route.pumping = undefined;
       if (route.context && !route.active && (!this.hasBackground(route) || route.context.ended) && !route.cancelling && !route.stopInFlight)
-        void this.retireContext(route).finally(() => { if (this.store.hasQueued(route.chatId)) this.pump(route); });
-      else if (this.store.hasQueued(route.chatId)) this.pump(route);
+        void this.retireContext(route).finally(() => { if (this.store.hasQueued(route.chatId, canClaim)) this.pump(route); });
+      else if (this.store.hasQueued(route.chatId, canClaim)) this.pump(route);
     });
   }
 
@@ -1368,6 +1427,23 @@ export class Agents {
   }
 
   private hasBackground(route: Runtime): boolean { return !!route.background && (route.background.tasks.length > 0 || (!!route.background.activity && route.background.activity.state !== "idle")); }
+
+  private backgroundBlocksPrompt(route: Runtime, entry?: InboxEntry): boolean {
+    // Shared execution must retire the previous person's context before a new turn.
+    if (this.acting || route.context) return this.hasBackground(route);
+    if (route.workflowRunning) return true;
+    const background = route.background;
+    return !!background && (
+      (!!background.activity && background.activity.state !== "idle") ||
+      (background.tasks.length > 0 && (
+        route.driver?.promptRequiresRestart === true ||
+        (!!entry?.outbox && (
+          entry.outbox.model !== route.model || entry.outbox.effort !== route.effort ||
+          (entry.outbox.permissionMode !== undefined && entry.outbox.permissionMode !== (route.permissionMode ?? "bypass"))
+        ))
+      ))
+    );
+  }
   private update(route: Runtime, notification: SessionNotification): Promise<void> {
     return this.broadcast(createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", agentId: route.agentId, executionId: route.id, chatId: route.chatId, notification }));
   }
@@ -1378,6 +1454,12 @@ export class Agents {
     // including one without the chat open, needs the completed history now.
     await this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"], workspaceIds: [this.scope.workspace.id] }));
   }
+
+  private hasOtherWorkspaceWriter(route: Runtime): boolean {
+    return [...this.chats.values()].some(other =>
+      other !== route && !other.closed && (!!other.active || this.hasBackground(other) || other.workflowRunning));
+  }
+
   private turnState(route: Runtime, entry: InboxEntry, state: "running" | "completed" | "failed" | "cancelled", stopReason?: PromptResponse["stopReason"]): Promise<void> {
     const actingUserId = state === "running" && this.acting ? route.context?.lease.userId : undefined;
     return this.update(route, { sessionId: route.id, update: { sessionUpdate: "turn_state", turnId: entry.userMessageId, state, startedAt: entry.startedAt,

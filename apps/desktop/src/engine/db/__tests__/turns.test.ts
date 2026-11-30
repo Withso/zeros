@@ -14,6 +14,7 @@ import {
   listTurnsForWorkspace,
   listTurnsForChat,
   listRunningTurns,
+  listUnattributedFinishedTurns,
   deleteTurnsFrom,
   deleteTurnsForChat,
   turnsWithSnapshotsBeyond,
@@ -84,6 +85,14 @@ describe("turns table", () => {
         ],
       });
     }
+    startTurn({ chatId: "empty", turnId: "empty", workspaceId: "workspace", folder: "/repo",
+      agentId: null, summary: null, startedAt: 2, preSnapshot: "pre" });
+    finishTurn("empty", "empty", {
+      endedAt: 3, status: "completed", stopReason: null, postSnapshot: "empty-observation", files: [],
+      resetBaseline: { postSnapshot: "empty-terminal", files: [] },
+    });
+    expect(listUnattributedFinishedTurns().find(({ turn }) => turn.turnId === "empty")?.turn.postSnapshot)
+      .toBe("empty-terminal");
     const page = listTurnsForWorkspace("workspace", 2);
     expect(page.map((turn) => turn.turnId)).toEqual(["d", "c"]);
     deleteTurnsForChat("d");

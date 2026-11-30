@@ -68,6 +68,8 @@ export interface Driver {
   effectiveMode?(modeId: string): string | null;
   /** Optional native live settings; credentials never enter this courier. */
   updateConfig?(config: { model?: string; effort?: string; fast: boolean }): Promise<void>;
+  /** The next prompt would replace the process that owns background work. */
+  readonly promptRequiresRestart?: boolean;
   interrupt(): Promise<void>;
   onEvent(emit: (event: SessionNotification) => void): () => void;
   dispose(): Promise<void>;

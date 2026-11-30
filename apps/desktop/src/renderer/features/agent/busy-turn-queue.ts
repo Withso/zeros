@@ -25,6 +25,24 @@ export function queueBehindRunningTurn(input: {
   editable: boolean;
   activeTurn: { turnId: string; startedAt: number };
 }): QueuedBehindTurn | null {
+  const messages = returnPromptToQueue(input);
+  if (!messages) return null;
+  return {
+    messages,
+    status: "streaming",
+    error: null,
+    failure: null,
+    lastStopReason: null,
+    foregroundTurnId: input.activeTurn.turnId,
+    activeTurnStartedAt: input.activeTurn.startedAt,
+  };
+}
+
+export function returnPromptToQueue(input: {
+  messages: AgentMessage[];
+  bubbleId: string;
+  editable: boolean;
+}): AgentMessage[] | null {
   const index = input.messages.findIndex(
     (message) => message.kind === "text" && message.role === "user" && message.id === input.bubbleId,
   );
@@ -39,13 +57,5 @@ export function queueBehindRunningTurn(input: {
   };
   const messages = [...input.messages];
   messages[index] = queued;
-  return {
-    messages,
-    status: "streaming",
-    error: null,
-    failure: null,
-    lastStopReason: null,
-    foregroundTurnId: input.activeTurn.turnId,
-    activeTurnStartedAt: input.activeTurn.startedAt,
-  };
+  return messages;
 }

@@ -83,6 +83,7 @@ import { textFileAttachment } from "./composer-editor/attachment-io";
 import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
 import { ChatSelectionPopup, stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
+import { backgroundBlocksPrompt } from "./background-task-state";
 import { EmbeddedTerminalCommand } from "./embedded-terminal-command";
 import { AddedDirectories } from "./added-directories";
 import { PermissionCard } from "./permission-card";
@@ -278,6 +279,7 @@ import { requestProviderSettings, requestUserSettingsSection } from "../settings
 import { isSubscriptionProvider } from "../settings/subscription-connection";
 import { latestAuthenticationRecoveryTurn } from "./auth-prompt-recovery";
 import { useAgentSessions } from "./sessions-hooks";
+import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
@@ -3217,8 +3219,11 @@ function AgentChatBody({
 
   // During plan review the turn is PAUSED on the user, so the composer reads as
   // idle (Send a follow-up / Approve) rather than streaming (Stop).
+  // A scheduled wake-up can keep its transcript card while Send is available.
+  const continuationBlocksComposer = backgroundContinuationActive &&
+    (activity !== "waiting" || backgroundBlocksPrompt(session));
   const composerStreaming = cloudPresentationRunning(session, pendingLocalTurnId) ?? (Boolean(isCloudWorkspace(session.cwd) && (session.cloudStop || session.cloudOutbox?.pendingCount && !session.cloudOutbox.waiting)) || !(isCloudWorkspace(session.cwd) && (session.cloudSendWait || session.cloudPromptPending)) && composerShowsStopControl({
-    status: backgroundContinuationActive ? "streaming" : session.status,
+    status: continuationBlocksComposer ? "streaming" : session.status,
     hasPendingLocalTurn: pendingLocalTurnId !== null,
     planReview: Boolean(planReview),
   }));
@@ -4981,7 +4986,9 @@ function AgentChatBody({
             onDelete={deleteQueued}
             onSendNow={(id) => void sendNowQueued(id)}
             steeringSupported={steeringSupported}
-            streaming={composerStreaming}
+            streaming={composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null)}
+            mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" &&
+              (!!session.backgroundTasks?.length || queuedMessages.some(message => (message as LocalQueuedPrompt).localBackgroundRestart))}
             paused={session.queuePaused}
             waiting={isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending"))}
             notSent={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}

@@ -28,6 +28,7 @@ import {
   repairTurnFiles,
   type TurnFile,
   type TurnRow,
+  type UnattributedTurn,
 } from "../db/turns";
 import { getChatMessagesFrom } from "../db/messages";
 import { getChatLocation } from "../db/chats";
@@ -146,9 +147,10 @@ const REPAIR_BUDGET_MS = 1_000;
  * in one place — a skipped row that never advanced the cursor is exactly the
  * row that would be re-read on every boot. */
 async function repairOneTurn(
-  row: TurnRow,
+  candidate: UnattributedTurn,
   siblings: readonly TurnRow[],
 ): Promise<boolean> {
+  const { turn: row, observation } = candidate;
   if (!row.folder || !row.preSnapshot || !row.postSnapshot) return false;
   // Parse the persisted transcript before starting any Git process. Most
   // empty-attribution rows are legitimate conversational/concurrent turns;
@@ -169,7 +171,18 @@ async function repairOneTurn(
     authored.map((candidate) => candidate.path),
   )) as TurnFile[];
   if (files.length === 0) return false;
-  return repairTurnFiles(row.chatId, row.turnId, files);
+  let repairedObservation = observation;
+  if (observation?.postSnapshot) {
+    const observedPaths = new Set(observation.files.map(file => file.path));
+    const missing = files.filter(file => !observedPaths.has(file.path));
+    // An authored file can have changed again or been reverted in the public tree.
+    const visible = observation.postSnapshot === row.postSnapshot ? missing :
+      await turnFileDiffs(row.folder, row.preSnapshot, observation.postSnapshot, missing.map(file => file.path));
+    repairedObservation = { ...observation,
+      files: [...observation.files, ...visible].sort((a, b) => a.path.localeCompare(b.path)) as TurnFile[],
+    };
+  }
+  return repairTurnFiles(candidate, files, repairedObservation);
 }
 
 /** Repair finished turns from older builds whose provider wrote files through
@@ -214,9 +227,9 @@ export async function repairUnattributedFinishedTurns(): Promise<number> {
     if (page.length === 0) break;
     let examinedRev = cursor;
     let budgetSpent = false;
-    for (const { turn: row, rev } of page) {
+    for (const candidate of page) {
       try {
-        if (await repairOneTurn(row, siblingsFor(row.chatId))) repaired += 1;
+        if (await repairOneTurn(candidate, siblingsFor(candidate.turn.chatId))) repaired += 1;
       } catch {
         // One missing worktree/ref or malformed legacy message must not block
         // the remaining repairs or engine startup. The row still counts as
@@ -226,7 +239,7 @@ export async function repairUnattributedFinishedTurns(): Promise<number> {
       // EVERY row this pass looked at advances the cursor, including the ones
       // it deliberately left alone — those are the majority and the whole point
       // of the cursor. A budget cut therefore resumes exactly where it stopped.
-      examinedRev = Math.max(examinedRev, rev);
+      examinedRev = Math.max(examinedRev, candidate.rev);
       if (Date.now() - startedAt >= REPAIR_BUDGET_MS) {
         budgetSpent = true;
         break;

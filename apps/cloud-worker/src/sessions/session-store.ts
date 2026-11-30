@@ -58,13 +58,21 @@ export interface SteerReceipt extends Omit<PromptInput, "startedAt"> {
   outcome: SteerOutcome | "pending";
   historyRemoved?: true;
 }
+/** Worker-only reset authority. Legacy rows use their authored file list. */
+// Older workers read files and postSnapshot directly when resetting a turn.
+export type StoredTurn = TurnInfo & {
+  observation?: Pick<TurnInfo, "postSnapshot" | "files">;
+  /** Start of the snapshot used as the next background attribution baseline. */
+  snapshotStartedAt?: number;
+};
+
 export interface ResetUndo {
   resetId: string;
   snapshot: string | null;
   postSnapshot: string | null;
   paths: string[];
   rows: CloudV2MessageRow[];
-  turns: TurnInfo[];
+  turns: StoredTurn[];
   cutRevision?: number;
   continuation?: number;
 }
@@ -87,7 +95,7 @@ export interface SessionData {
   inbox: InboxEntry[];
   steers: SteerReceipt[];
   /** Worker-owned Git authority; imported transcript rows cannot replace it. */
-  turns?: TurnInfo[];
+  turns?: StoredTurn[];
   pendingInteractions?: SavedInteraction[];
   resets?: ResetUndo[];
   historyRevision?: number;
@@ -122,6 +130,11 @@ const established = (data: SessionData | undefined): boolean => !!data && !!(
 const pendingInput = (data: SessionData | undefined): boolean => !!data && (
   data.inbox.some(entry => entry.state === "queued") || data.steers.some(steer => steer.outcome === "pending")
 );
+
+function claimableHead(data: SessionData | undefined): InboxEntry | undefined {
+  const entry = data?.chat && data.inbox.find(item => item.state === "queued" && (!data.paused || !!item.outbox));
+  return entry && (!entry.outbox || entry.outbox.acknowledged) ? entry : undefined;
+}
 
 export function userMessage(input: PromptInput, steeredTurnId?: string): AgentTextMessage {
   const { bubble } = input;
@@ -162,13 +175,13 @@ async function readSavedSession(path: string): Promise<SessionData | null> {
   }
 }
 
-function recordedPrompt(message: AgentTextMessage, turn?: TurnInfo, previous?: AgentMessage): AgentTextMessage {
+function recordedPrompt(message: AgentTextMessage, turn?: StoredTurn, previous?: AgentMessage): AgentTextMessage {
   const prompt = { ...message };
   delete prompt.turnSummary;
   if (turn) {
     // Keep transport identities and Git object IDs out of mirrored payloads.
     const { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage } = turn;
-    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage };
+    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files: turn.observation?.files ?? files, usage };
     // Replaying or importing a prompt cannot change the worker summary's
     // freshness. Keep the stamp paired with the saved summary, even if absent
     // on a legacy row, rather than accepting an imported clock value.
@@ -374,14 +387,26 @@ export class SessionStore {
     }
   }
 
-  turnRecords(chatId?: string): TurnInfo[] {
+  turnRecords(chatId?: string, options?: { resettableOnly: boolean }): TurnInfo[] {
     return structuredClone([...this.sessions.values()].filter(session => session.chat && (!chatId || session.chatId === chatId))
-      .flatMap(session => session.turns ?? []));
+      .flatMap(session => (session.turns ?? []).map(turn => this.turnInfo(turn, options?.resettableOnly))));
   }
 
-  turnRecord(chatId: string, turnId: string): TurnInfo | undefined {
+  turnRecord(chatId: string, turnId: string, options?: { resettableOnly: boolean }): TurnInfo | undefined {
+    const turn = this.storedTurn(chatId, turnId);
+    return turn ? this.turnInfo(turn, options?.resettableOnly) : undefined;
+  }
+
+  storedTurn(chatId: string, turnId: string): StoredTurn | undefined {
     const session = this.sessions.get(chatId);
-    return session?.chat ? structuredClone(session.turns?.find(turn => turn.turnId === turnId)) : undefined;
+    const turn = session?.chat && session.turns?.find(turn => turn.turnId === turnId);
+    return turn ? structuredClone(turn) : undefined;
+  }
+
+  private turnInfo({ observation, snapshotStartedAt: _snapshotStartedAt, ...turn }: StoredTurn, resettableOnly = false): TurnInfo {
+    return !resettableOnly && observation
+      ? { ...turn, files: observation.files, postSnapshot: observation.postSnapshot }
+      : turn;
   }
 
   resetRecord(resetId: string): { chatId: string; record: ResetUndo } | undefined {
@@ -451,7 +476,7 @@ export class SessionStore {
     return messages.slice(start + 1, next < 0 ? undefined : next);
   }
 
-  async saveTurn(turn: TurnInfo): Promise<AgentTextMessage | undefined> {
+  async saveTurn(turn: StoredTurn): Promise<AgentTextMessage | undefined> {
     let prompt: AgentTextMessage | undefined;
     await this.update(turn.chatId, draft => {
       const opening = draft.messages.find(message => message.id === turn.turnId);
@@ -478,10 +503,9 @@ export class SessionStore {
     return data?.chat !== null && !established(data);
   }
 
-  hasQueued(chatId: string): boolean {
-    const value = this.sessions.get(chatId);
-    const entry = value?.chat && value.inbox.find(entry => entry.state === "queued" && (!value.paused || !!entry.outbox));
-    return !!entry && (!entry.outbox || entry.outbox.acknowledged);
+  hasQueued(chatId: string, canClaim?: (entry: InboxEntry) => boolean): boolean {
+    const entry = claimableHead(this.sessions.get(chatId));
+    return !!entry && (!canClaim || canClaim(entry));
   }
 
   receipt(chatId: string, requestId: string): InboxEntry | undefined {
@@ -799,12 +823,12 @@ export class SessionStore {
     });
   }
 
-  async claim(chatId: string): Promise<InboxEntry | undefined> {
+  async claim(chatId: string, canClaim?: (entry: InboxEntry) => boolean): Promise<InboxEntry | undefined> {
     return this.change(chatId, (draft) => {
       if (draft.inbox.some((entry) => entry.state === "running")) return undefined;
-      const entry = draft.inbox.find((entry) => entry.state === "queued" && (!draft.paused || !!entry.outbox));
-      if (entry?.outbox) return entry.outbox.acknowledged ? entry : undefined;
-      if (entry) { entry.state = "running"; recordUser(draft, entry); }
+      const entry = claimableHead(draft);
+      if (!entry || canClaim && !canClaim(entry)) return undefined;
+      if (!entry.outbox) { entry.state = "running"; recordUser(draft, entry); }
       return entry;
     });
   }

@@ -210,6 +210,18 @@ export async function runCodexTranscriptSmoke({ page, check, captureDirectory })
   const chatTab = background.locator("#background-chat-tab");
   const workspaceTab = background.locator("#background-workspace-tab");
   await background.scrollIntoViewIfNeeded();
+  const task = backgroundTranscript.getByRole("button", { name: "Background Task Full test suite", exact: true });
+  await expect(task).toBeVisible();
+  await task.click();
+  await expect(backgroundTranscript.getByText("running", { exact: true })).toBeVisible();
+  await task.click();
+  await expect(waitingLoader(backgroundTranscript)).toHaveCount(0);
+  await expect(waitingLoader(chatTab)).toHaveCount(0);
+  await expect(waitingLoader(workspaceTab)).toHaveCount(0);
+  await expect(backgroundTranscript.getByText("The implementation is ready. Tests are still running.")).toBeVisible();
+  check("Claude retains a running task row after the reply with no waiting indicator", true);
+
+  await background.getByRole("button", { name: "Hold SDK result", exact: true }).click();
   await expect(waitingLoader(backgroundTranscript)).toBeVisible();
   await expect(waitingLoader(chatTab)).toBeVisible();
   await expect(waitingLoader(workspaceTab)).toBeVisible();
@@ -263,12 +275,17 @@ export async function runCodexTranscriptSmoke({ page, check, captureDirectory })
   await expect(workingLoader(backgroundTranscript)).toHaveCount(0);
   await expect(chatTab.getByRole("status")).toHaveCount(0);
   await expect(workspaceTab.getByRole("status")).toHaveCount(0);
+  await expect(task).toBeVisible();
+  await task.click();
+  await expect(backgroundTranscript.getByText("completed", { exact: true })).toBeVisible();
+  await expect(backgroundTranscript.getByText("Tests passed", { exact: true })).toBeVisible();
+  check("Claude retains the hold and resume clock until the SDK result settles, then shows the task result", true);
   await background.getByRole("button", { name: "Wait again", exact: true }).click();
+  await background.getByRole("button", { name: "Hold SDK result", exact: true }).click();
   await expect(waitingLoader(backgroundTranscript)).toBeVisible();
   await background.getByRole("button", { name: "Stop background work", exact: true }).click();
   await expect(waitingLoader(backgroundTranscript)).toHaveCount(0);
   await expect(chatTab.getByRole("status")).toHaveCount(0);
-  check("Claude waiting/resume retains its clock, child updates stay quiet, and both tabs clear on completion or Stop", true);
   // These smokes share this page: each must leave it still for the next.
   for (const [name, run] of [
     ["tool presentation", () => runToolPresentationSmoke({ page, check })],

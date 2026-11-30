@@ -55,7 +55,12 @@ const queueTurns = new Map<string, (reason: "cancelled" | "end_turn") => void>()
 const queueSteers = new Map<string, (outcome: string) => void>();
 const queuePrompts: string[] = [];
 const queueReplayRequests: boolean[] = [];
-if (queueFixture) Object.assign(window, { __queueReplayRequests: queueReplayRequests });
+let queueBackgroundActive = false;
+let queueProviderRestartRequired = false;
+if (queueFixture) Object.assign(window, {
+  __queueReplayRequests: queueReplayRequests,
+  __queueRequireProviderRestart: () => { queueProviderRestartRequired = true; },
+});
 const queueBridgeListeners = new Map<string, Set<(message: BridgeMessage) => void>>();
 const usageFixture = ids.find((id) => id === params.get("usage"));
 const apiKeyFixture = ids.find((id) => id === params.get("apiKey"));
@@ -462,6 +467,15 @@ RuntimeClient.prototype.request = async function <
     params: Record<string, unknown>;
   };
   if (queueFixture && request.type === "AGENT_PROMPT") {
+    if (queueProviderRestartRequired && queueBackgroundActive &&
+        (!("localBackgroundOverride" in message) || message.localBackgroundOverride !== true)) {
+      return createMessage({
+        type: "AGENT_PROMPT_FAILED", source: "engine", agentId: request.agentId,
+        requestId: message.id ?? "fixture-prompt", sessionId: request.sessionId,
+        executionId: request.sessionId, error: "Changing provider settings must wait for background work to finish.",
+        localPromptDeferred: "background-restart",
+      }) as unknown as T;
+    }
     // A resumed fresh thread can prepend history before the user's text.
     queuePrompts.push(request.prompt.at(-1)?.text ?? "");
     queueReplayRequests.push(request.prompt.some((block) =>
@@ -842,6 +856,7 @@ createRoot(document.getElementById("root")!).render(
         {queueFixture ? <QueueFixture provider={queueFixture} prompts={queuePrompts}
           finish={(sessionId) => queueTurns.get(sessionId)?.("end_turn")}
           background={(sessionId, active) => {
+            queueBackgroundActive = active;
             const notification = createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", agentId: queueFixture,
               notification: { sessionId, update: { sessionUpdate: "background_tasks_update", waiting: active,
                 activity: { state: "idle", startedAt: 1 }, tasks: active

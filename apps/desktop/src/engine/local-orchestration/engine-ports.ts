@@ -219,6 +219,10 @@ export function createLocalEnginePorts(host: LocalEngineHost): LocalEnginePorts 
       const kind = failureKind(reply);
       if (kind === "session-expired") return "expired";
       const text = failureText(reply);
+      if (reply?.type === "AGENT_PROMPT_FAILED" &&
+          reply.localPromptDeferred === "background-restart") {
+        return { kind: "busy", executionId: input.executionId, activeTurnId: null, backgroundRestart: true };
+      }
       if (/already responding/i.test(text)) {
         const active = host.activePrompt(input.executionId);
         return { kind: "busy", executionId: input.executionId, activeTurnId: active?.turnId ?? null };

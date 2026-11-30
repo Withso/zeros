@@ -128,7 +128,7 @@ export function useChatSession(
     getQueuedDraft: (messageId: string) => ctx.getQueuedDraft(chatId, messageId),
     editQueued: (messageId: string, payload: QueuedEditPayload) =>
       ctx.editQueued(chatId, messageId, payload),
-    steerQueued: (messageId: string) => ctx.steerQueued(chatId, messageId),
+    steerQueued: (messageId: string) => ctx.steerQueued(chatId, messageId, true),
     holdQueue: () => ctx.holdQueue(chatId),
     releaseQueue: () => ctx.releaseQueue(chatId),
     reset: () => ctx.reset(chatId),

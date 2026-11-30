@@ -6,9 +6,11 @@ import { SendQueue } from "../send-queue";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
-import { hasBackgroundAgentWork } from "../background-task-state";
+import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../../state/cloud-workspace-catalog";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
 import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
+import { restoreDeferredLocalPrompt, takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import type { LocalQueueJournal } from "../local-queue-journal";
 // Loaded lazily so this suite still runs (and fails on its assertions) on a
 // tree without the journal, which is how its zstack replay proves the bug.
@@ -73,7 +75,7 @@ const code = ts.transpileModule(
 ).outputText;
 
 function setup(agentId = "claude", status = "streaming", journal: LocalQueueJournal = createMemoryLocalQueueJournal()) {
-  type Entry = { bubbleId: string; args: unknown[]; steerRequest?: unknown };
+  type Entry = { bubbleId: string; args: unknown[]; steerRequest?: unknown; backgroundRestartExecution?: string };
   const queue = new SendQueue<Entry>();
   const requests: Array<{
     message: Record<string, unknown>;
@@ -115,7 +117,8 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     "chat",
     messages.map((m) => ({ bubbleId: m.id, args: ["chat", m.text] })),
   );
-  const flush = new Map<string, string>();
+  const flush = new Map<string, QueuedPromptDispatch>();
+  const dispatches: QueuedPromptDispatch[] = [];
   const context: any = {
     cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
     localQueueJournal: () => journal,
@@ -124,7 +127,10 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     parseCloudScopedId: () => null,
     localQueueReadRef: { current: new Set<string>() },
     ...lifecycle,
+    backgroundBlocksPrompt,
     hasBackgroundAgentWork,
+    takeQueuedPromptDispatch,
+    restoreDeferredLocalPrompt,
     definitiveCloudStopFailure,
     isCloudWorkspace,
     parseCloudWorkspaceKey,
@@ -166,15 +172,16 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
         sent.push(args);
         sending.add("chat");
         store.sessions.chat.status = "streaming";
-        const id = flush.get("chat");
-        flush.delete("chat");
+        const dispatch = takeQueuedPromptDispatch(flush, "chat");
+        if (dispatch) dispatches.push(dispatch);
         store.sessions.chat.messages = store.sessions.chat.messages.map(
-          (m: { id: string }) => (m.id === id ? { ...m, queued: false } : m),
+          (m: { id: string }) => (m.id === dispatch?.bubbleId ? { ...m, queued: false } : m),
         );
       },
     },
     steerQueuedRef: { current: null },
     bridge: {
+      executionIdentity: { kind: "local" },
       request: (
         message: Record<string, unknown>,
         options: { timeoutMs?: number } = {},
@@ -219,6 +226,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     queue,
     requests,
     sent,
+    dispatches,
     store,
     actions: context.actions,
     finish,
@@ -227,6 +235,17 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
 }
 
 afterEach(() => vi.useRealTimers());
+
+it.each([true, false])("overrides an exact-execution restart deferral on Send now with visible tasks: %s", async (visible) => {
+  const h = setup("claude", "ready");
+  if (visible) h.store.sessions.chat.backgroundTasks = [{ taskId: "task", status: "running" }];
+  h.queue.get("chat")![0]!.backgroundRestartExecution = "execution";
+  h.actions.drainNextQueued("chat");
+  expect(h.sent).toEqual([]);
+  await h.actions.steerQueued("chat", "B", true);
+  expect(h.sent).toHaveLength(1);
+  expect(h.dispatches).toEqual([{ bubbleId: "B", localBackgroundOverride: true }]);
+});
 
 describe.each(["claude", "codex", "cursor"])("%s follow-up submission", agentId => {
   it.each(["/personal/project", "/organization/project", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])(
@@ -352,16 +371,59 @@ describe("cloud steering preparation ownership", () => {
 describe.each(["/repo", "/organization/repo", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])(
   "background queue ownership in %s",
   cwd => {
+    it.each(["npm run dev -- --port 3000", "pnpm test src/server/router.test.ts", "pnpm build --filter server", undefined])(
+      "drains the follow-up while the background command %s remains live", async command => {
+      const h = setup("claude", "ready");
+      const slot = h.store.sessions.chat;
+      slot.cwd = cwd;
+      slot.backgroundTasks = [{ taskId: "task", taskType: "local_bash", name: "Background task",
+        command, startedAt: 1, updatedAt: 1 }];
+      slot.waitingForBackgroundTasks = true;
+      slot.backgroundActivity = { state: "idle", startedAt: 1 };
+
+      const cloud = parseCloudWorkspaceKey(cwd);
+      if (cloud) {
+        const { organizationId, workspaceId } = cloud;
+        const sharing = { createdByUserId: organizationId, viewerRole: "creator" as const, readOnly: false,
+          canManage: true, following: false, pinned: false, followerIds: [], followerCount: 0 };
+        const doc = { id: workspaceId, organizationId, teamId: organizationId, createdBy: organizationId,
+          name: "Fixture", placement: "cloud" as const, status: "ready" as const, version: 1,
+          createdAt: "2026-09-26T00:00:00Z", updatedAt: "2026-09-26T00:00:00Z", deletedAt: null, error: null,
+          capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null },
+          repository: { forge: "github.com" as const, owner: "example", name: "fixture", revision: "main" },
+          generation: { number: 1, architecture: "x86_64" as const,
+            resources: { cpuMillicores: 2000, memoryMiB: 4096, storageMiB: 20480 }, observedState: "running" as const, lastObservedAt: null } };
+
+        expect(backgroundBlocksPrompt(slot)).toBe(true);
+        acceptCloudWorkspaceDocument({ ...doc, sharing: { ...sharing, teamWriting: true, canExecute: true } });
+        expect(backgroundBlocksPrompt(slot)).toBe(true);
+        acceptCloudWorkspaceDocument({ ...doc, version: 2, sharing });
+      }
+
+      try {
+        h.actions.drainNextQueued("chat");
+        await Promise.resolve();
+
+        expect(h.sent).toEqual([["chat", "B"]]);
+        expect(slot.messages.find((message: { id: string }) => message.id === "B").queued).toBe(false);
+        expect(slot.backgroundTasks).toHaveLength(1);
+        expect(hasBackgroundAgentWork(slot)).toBe(true);
+      } finally {
+        if (cloud) clearCloudWorkspaceCatalog();
+      }
+    });
+
     it("accepts a new follow-up into the queue while only background work remains", () => {
       expect(lifecycle.shouldQueuePrompt({ status: "ready", hasLocalSend: false,
         hasQueuedSends: false, queueHeld: false, flushing: false, hasBackgroundWork: true })).toBe(true);
     });
 
-    it("keeps follow-ups queued after the foreground reply while Claude still has background tasks", async () => {
+    it("keeps follow-ups queued while Claude is requesting action in the background", async () => {
       const h = setup("claude", "ready");
       h.store.sessions.chat.cwd = cwd;
       h.store.sessions.chat.backgroundTasks = [{ taskId: "child", status: "running", description: "Verify changes", startedAt: 1 }];
       h.store.sessions.chat.waitingForBackgroundTasks = true;
+      h.store.sessions.chat.backgroundActivity = { state: "requires_action", startedAt: 1 };
       h.actions.drainNextQueued("chat");
       await Promise.resolve();
       expect(h.sent).toEqual([]);
@@ -369,6 +431,7 @@ describe.each(["/repo", "/organization/repo", "cloud://11111111-1111-4111-8111-1
 
       h.store.sessions.chat.backgroundTasks = [];
       h.store.sessions.chat.waitingForBackgroundTasks = false;
+      h.store.sessions.chat.backgroundActivity = null;
       h.actions.drainNextQueued("chat");
       await Promise.resolve();
       expect(h.sent).toEqual([["chat", "B"]]);

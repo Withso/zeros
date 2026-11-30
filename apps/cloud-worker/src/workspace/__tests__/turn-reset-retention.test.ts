@@ -32,6 +32,12 @@ it.each([false, true])("bounds private references to five Undo records (repeated
   expect(store.resetRecord(resetIds[0]!)).toBeUndefined();
   const refs = (await f.git("for-each-ref", "--format=%(refname)", "refs/zeros/turns/", "refs/zeros/resets/"))
     .split("\n").filter(Boolean);
+  const undoRefs = refs.filter(name => name.startsWith("refs/zeros/resets/"));
+  for (const id of resetIds.slice(0, -5)) expect(undoRefs.some(name => name.includes(id.slice("reset-".length)))).toBe(false);
+  for (const id of resetIds.slice(-5)) {
+    const uuid = id.slice("reset-".length);
+    expect(undoRefs.filter(name => name.includes(uuid)).map(name => name.split("/").at(-1))).toEqual(["post", "pre"]);
+  }
   expect.soft(refs.length).toBeLessThanOrEqual(20);
   await turns.prune("chat");
   expect((await f.git("for-each-ref", "--format=%(refname)", "refs/zeros/turns/", "refs/zeros/resets/")).split("\n").filter(Boolean)).toEqual(refs);

@@ -152,6 +152,73 @@ it("repairs a missed hint with the outbound long poll and leaves legacy configur
   expect(legacy.relay.calls).toEqual([]);
 });
 
+it.each(["npm run dev -- --port 3000", "pnpm test src/server/router.test.ts", "pnpm build --filter server", undefined])(
+  "admits an outbox follow-up on the same Claude driver while %s runs", async command => {
+  const f = await setup({ agent: "claude" });
+  const opening = delivery(randomUUID(), "chat", "0", "1", "claude");
+  const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
+  f.relay.enqueue({ prompts: [opening], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+    { taskId: "task", taskType: "local_bash", name: "Background task", command, startedAt: 1, updatedAt: 1 },
+  ], waiting: true, activity: { state: "idle", startedAt: 1 } });
+  f.driver.complete();
+  await until(() => f.relay.calls.some(call => call.op === "outcome" &&
+    call.body.userMessageId === opening.payload.userMessageId && call.body.state === "completed")).toBe(true);
+
+  f.relay.enqueue({ prompts: [followUp], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(2);
+  expect(f.driver.disposed).toBe(false);
+  expect(f.driver.interrupts).toBe(0);
+  f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  f.driver.complete();
+  await until(() => f.relay.calls.some(call => call.op === "outcome" &&
+    call.body.userMessageId === followUp.payload.userMessageId && call.body.state === "completed")).toBe(true);
+});
+
+it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
+  const drivers: FakeDriver[] = [];
+  const f = await setup({ agent: "claude", interactions: true, createDriver: () => {
+    const driver = new FakeDriver(); drivers.push(driver); return driver;
+  } });
+  const opening = delivery(randomUUID(), "chat", "0", "1", "claude");
+  const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
+  const later = delivery(randomUUID(), "chat", "0", "3", "claude");
+  const payload = { ...followUp.payload,
+    ...(reason === "settings" ? { model: "claude-opus-4-7", effort: "max" } : {}),
+    ...(reason === "plan" ? { permissionMode: "plan" as const } : {}),
+  };
+  const isCompleted = (item: Delivery) => f.relay.calls.some(call => call.op === "outcome" &&
+    call.body.userMessageId === item.payload.userMessageId && call.body.state === "completed");
+  f.relay.enqueue({ prompts: [opening], stops: [] });
+  await until(() => drivers[0]?.prompts.length).toBe(1);
+  const driver = drivers[0]!;
+  driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+    { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
+  ], waiting: true, activity: { state: "idle", startedAt: 1 } });
+  if (reason === "workflow") driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [
+    { taskId: "workflow", name: "Verify", status: "running", startedAt: 1, updatedAt: 1, phases: [] },
+  ] });
+  driver.complete();
+  await until(() => isCompleted(opening)).toBe(true);
+
+  f.relay.enqueue({ prompts: [{ ...followUp, payload }, later], stops: [] });
+  await until(() => f.relay.calls.filter(call => call.op === "ack").length).toBe(3);
+  await expect(until(() => f.relay.calls.filter(call => call.op === "begin").length).toBeGreaterThan(1)).rejects.toThrow();
+  expect(driver.prompts).toHaveLength(1);
+  expect(driver.disposed).toBe(false);
+
+  if (reason === "workflow") driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [] });
+  else driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  await until(() => drivers.reduce((sum, current) => sum + current.prompts.length, 0)).toBe(2);
+  expect(f.relay.calls.filter(call => call.op === "begin").at(-1)?.body.userMessageId).toBe(followUp.payload.userMessageId);
+  const nextDriver = drivers.at(-1)!;
+  if (reason === "settings") expect(nextDriver.opened).toMatchObject({ model: payload.model, effort: payload.effort });
+  if (reason === "plan") expect(nextDriver.modes).toContain("plan");
+  nextDriver.complete();
+  await until(() => isCompleted(followUp)).toBe(true);
+});
+
 it("does not call the provider when Stop wins the dispatch fence", async () => {
   const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   relay.onBegin = async () => ({ dispatch: false, state: "cancelled" });
@@ -306,6 +373,27 @@ it("settles a cold-start failure without a dispatch permit and saves a safe fail
   expect(disk.rows.some((row: { payload: string }) => JSON.parse(row.payload).kind === "error_notice")).toBe(true);
   expect(JSON.stringify(disk)).not.toContain("private diagnostic");
   expect(driver.prompts).toHaveLength(0);
+});
+
+it("clears background and workflow state when a driver fails to open", async () => {
+  const driver = new FakeDriver();
+  const open = driver.open.bind(driver);
+  driver.open = async input => {
+    await open(input);
+    driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+      { taskId: "server", taskType: "local_bash", name: "Dev server", startedAt: 1, updatedAt: 1 },
+    ], waiting: true, activity: null });
+    driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [
+      { taskId: "workflow", name: "Verify", status: "running", startedAt: 1, updatedAt: 1, phases: [] },
+    ] });
+    throw new Error("open failed");
+  };
+  const { worker, relay } = await setup({ driver, agent: "claude" });
+  relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "1", "claude")], stops: [] });
+  await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  const { agents } = worker as unknown as { agents: { chats: Map<string, unknown> } };
+  expect(driver.disposed).toBe(true);
+  expect(agents.chats.get("chat")).toMatchObject({ workflowRunning: undefined, background: undefined });
 });
 
 it.each(["open", "prompt"] as const)("keeps a failed %s outcome unreported until its notice is durable", async stage => {

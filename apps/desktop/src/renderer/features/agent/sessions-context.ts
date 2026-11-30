@@ -227,7 +227,7 @@ export interface SessionsActions {
    *  promotes its bubble into the transcript; while idle (queue parked),
    *  flushes it out of FIFO order as a normal send. Resolves false when the
    *  steer was refused/failed — the message then STAYS queued. */
-  steerQueued(chatId: string, messageId: string): Promise<boolean>;
+  steerQueued(chatId: string, messageId: string, explicit?: boolean): Promise<boolean>;
   /** Park the send queue (the user is editing a queued message): a turn
    *  completing while held leaves the queue in place instead of draining it,
    *  so the edit target can't be yanked mid-edit. */
@@ -251,7 +251,8 @@ export interface SessionsActions {
    * boot-scoped, so a settings transition needs this narrow refresh to become
    * effective without replacing the conversation. Returns false while work is
    * active so the caller can retry after the slot settles. */
-  refreshProviderCapabilities(chatId: string): Promise<boolean>;
+  /** Null when there is no bridge to refresh through. */
+  refreshProviderCapabilities(chatId: string): Promise<boolean | null>;
   /** Load an explicitly cold transcript from disk. Idempotent and shared per
    *  exact chat; resident slots only receive a background reconcile, while a
    *  retained cold slot publishes `loading` until its authoritative window is

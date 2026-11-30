@@ -1483,6 +1483,12 @@ export interface NewAgentSessionOptions {
   admissionSignal?: AbortSignal;
 }
 
+type LocalPromptReservation = {
+  kind: "reserved";
+  settled: Promise<void>;
+  release: () => void;
+};
+
 export class AgentGateway {
   private readonly projectRoot: string;
   private readonly events: AgentGatewayEvents;
@@ -1519,6 +1525,7 @@ export class AgentGateway {
     string,
     Promise<string | undefined>
   >();
+  private readonly localPromptReservations = new Map<string, LocalPromptReservation>();
   /** Stop belongs to each accepted send, including time spent adopting a
    * connection before the adapter has a native session to cancel. */
   private readonly promptCancellations = new Map<string, Set<AbortController>>();
@@ -6391,6 +6398,50 @@ export class AgentGateway {
     }
   }
 
+  private browserEnabled(agentId: string, sessionId: string): boolean {
+    const cwd = this.executionToCwd.get(sessionId);
+    if (!cwd) return false;
+    try {
+      return claudeChromeEnabledForWorkspace(cwd, this.executionToMainRepoRoot.get(sessionId));
+    } catch (error) {
+      // A transient settings read fails the external browser capability closed.
+      this.events.onAgentStderr(agentId, `[zeros-browser] capability unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
+
+  private localBackgroundPromptAdmission(agentId: string, sessionId: string): "reuse" | "restart" | undefined {
+    if (this.executionToAgent.get(sessionId) !== agentId) return;
+    const adapter = this.adapterForSession(sessionId, agentId, { requireLiveRoute: true });
+    const ports = resolveAgentCapabilityPorts(adapter);
+    return ports.backgroundWork?.promptAdmission?.({
+      sessionId,
+      browserEnabled: !!ports.browser?.updateUse && this.browserEnabled(agentId, sessionId),
+    });
+  }
+
+  admitLocalPrompt(agentId: string, sessionId: string): LocalPromptReservation | { kind: "deferred" | "unrestricted" } {
+    const admission = this.localBackgroundPromptAdmission(agentId, sessionId);
+    if (!admission) return { kind: "unrestricted" };
+    if (admission === "restart" || this.connectionAdoptionNeeded(agentId, sessionId)) return { kind: "deferred" };
+    let resolve!: () => void;
+    const settled = new Promise<void>(done => { resolve = done; });
+    const reservation: LocalPromptReservation = {
+      kind: "reserved", settled,
+      release: () => {
+        if (this.localPromptReservations.get(sessionId) === reservation) this.localPromptReservations.delete(sessionId);
+        resolve();
+      },
+    };
+    this.localPromptReservations.set(sessionId, reservation);
+    return reservation;
+  }
+
+  blocksLocalCapabilityRefresh(agentId: string, sessionId: string): boolean {
+    if (this.executionToAgent.get(sessionId) !== agentId) return false;
+    return this.localPromptReservations.has(sessionId) || !!this.localBackgroundPromptAdmission(agentId, sessionId);
+  }
+
   async prompt(
     agentId: string,
     sessionId: string,
@@ -6398,6 +6449,7 @@ export class AgentGateway {
     turnId?: string,
     onNativePromptStage?: (stage: NativePromptStage) => void,
     onNativeOutput?: (kind: NativePromptOutputKind, receivedAtMs?: number) => void,
+    reservation?: LocalPromptReservation,
   ): Promise<PromptResponse> {
     const cancellation = new AbortController();
     const prompts = this.promptCancellations.get(sessionId) ?? new Set<AbortController>();
@@ -6405,8 +6457,9 @@ export class AgentGateway {
     prompts.add(cancellation);
     try {
       this.sessionTools.beginPrompt(sessionId);
-      return await this.promptAfterBegin(agentId, sessionId, prompt, cancellation.signal, turnId, onNativePromptStage, onNativeOutput);
+      return await this.promptAfterBegin(agentId, sessionId, prompt, cancellation.signal, turnId, onNativePromptStage, onNativeOutput, reservation);
     } finally {
+      reservation?.release();
       prompts.delete(cancellation);
       if (!prompts.size && this.promptCancellations.get(sessionId) === prompts)
         this.promptCancellations.delete(sessionId);
@@ -6424,6 +6477,7 @@ export class AgentGateway {
     turnId?: string,
     onNativePromptStage?: (stage: NativePromptStage) => void,
     onNativeOutput?: (kind: NativePromptOutputKind, receivedAtMs?: number) => void,
+    reservation?: LocalPromptReservation,
   ): Promise<PromptResponse> {
     await this.awaitAdapterStartupSettled(sessionId);
     const boundary = this.executionBoundaries.get(sessionId);
@@ -6434,7 +6488,7 @@ export class AgentGateway {
       requireLiveRoute: true,
     });
     let authFingerprint = this.executionAuthFingerprint.get(sessionId);
-    if (this.connectionAdoptionNeeded(agentId, sessionId)) {
+    if (!reservation && this.connectionAdoptionNeeded(agentId, sessionId)) {
       try {
         authFingerprint = await this.adoptProviderConnection(
           agentId, sessionId, adapter, { retireUnsupported: true },
@@ -6447,26 +6501,9 @@ export class AgentGateway {
     if (signal.aborted) return { stopReason: "cancelled" };
     const updateBrowserUse =
       resolveAgentCapabilityPorts(adapter).browser?.updateUse;
-    if (updateBrowserUse) {
-      const cwd = this.executionToCwd.get(sessionId);
-      if (cwd) {
-        let enabled = false;
-        try {
-          enabled = claudeChromeEnabledForWorkspace(
-            cwd,
-            this.executionToMainRepoRoot.get(sessionId),
-          );
-        } catch (error) {
-          // Browser is optional. A malformed/transient settings read must not
-          // block an ordinary Claude turn, but it must fail the external,
-          // signed-in browser capability closed for this query generation.
-          this.events.onAgentStderr(
-            adapter.agentId,
-            `[zeros-browser] capability unavailable: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        }
+    if (!reservation && updateBrowserUse) {
+      if (this.executionToCwd.has(sessionId)) {
+        const enabled = this.browserEnabled(agentId, sessionId);
         await this.raceBoundaryAttestation(
           sessionId,
           Promise.resolve(
@@ -6492,11 +6529,12 @@ export class AgentGateway {
         ? [{ type: "text", text: productInstruction }, ...prompt] : prompt),
     );
     let nativeObservationActive = true;
-    const observeNativeStage = onNativePromptStage ? (stage: NativePromptStage) => {
+    const observeNativeStage = (onNativePromptStage || reservation) ? (stage: NativePromptStage) => {
       if (!nativeObservationActive || this.executionBoundaries.get(sessionId) !== boundary ||
           this.executionToAgent.get(sessionId) !== agentId ||
           !["native_write", "native_acceptance_ack", "sdk_run_created"].includes(stage)) return;
-      try { void Promise.resolve(onNativePromptStage(stage)).catch(() => {}); } catch { /* observation is inert */ }
+      if (stage === "native_write" || stage === "native_acceptance_ack") reservation?.release();
+      try { void Promise.resolve(onNativePromptStage?.(stage)).catch(() => {}); } catch { /* observation is inert */ }
     } : undefined;
     const observeNativeOutput = onNativeOutput ? (kind: NativePromptOutputKind, receivedAtMs?: number) => {
       if (!nativeObservationActive || this.executionBoundaries.get(sessionId) !== boundary ||
@@ -6617,6 +6655,8 @@ export class AgentGateway {
     sessionId: string,
     modeId: string,
   ): Promise<void> {
+    const reservation = this.localPromptReservations.get(sessionId);
+    if (reservation) await reservation.settled;
     const adapter = this.adapterForSession(sessionId, agentId);
     const setMode = resolveAgentCapabilityPorts(adapter).turnControl?.setMode;
     if (!setMode) {
@@ -6647,6 +6687,8 @@ export class AgentGateway {
     sessionId: string,
     model: string,
   ): Promise<void> {
+    const reservation = this.localPromptReservations.get(sessionId);
+    if (reservation) await reservation.settled;
     const adapter = this.adapterForSession(sessionId, agentId);
     const setModel =
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.setModel;
@@ -6664,6 +6706,8 @@ export class AgentGateway {
     sessionId: string,
     env: Record<string, string>,
   ): Promise<void> {
+    const reservation = this.localPromptReservations.get(sessionId);
+    if (reservation) await reservation.settled;
     const adapter = this.adapterForSession(sessionId, agentId);
     const updateConfig =
       resolveAgentCapabilityPorts(adapter).runtimeConfiguration?.updateConfig;
@@ -6834,9 +6878,12 @@ export class AgentGateway {
     sessionId: string,
     cwd: string,
   ): Promise<unknown> | null {
+    if (this.localPromptReservations.has(sessionId)) return null;
     if (!this.connectionAdoptionNeeded(agentId, sessionId)) return null;
     const { adapter, port } = this.sessionToolsPort(agentId, sessionId, cwd);
     if (!port) return null;
+    const background = resolveAgentCapabilityPorts(adapter).backgroundWork;
+    if (background?.promptAdmission?.({ sessionId, browserEnabled: false })) return null;
     return this.adoptProviderConnection(agentId, sessionId, adapter, {
       retireUnsupported: false,
     }).catch(() => undefined);

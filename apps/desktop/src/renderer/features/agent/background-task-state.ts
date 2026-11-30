@@ -1,18 +1,39 @@
 import type { BackgroundTasksUpdate } from "@zeros/protocol/agent-events";
+import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
 import type { AgentSessionState } from "./use-agent-session";
 
-/** A foreground result does not finish a conversation's background work.
- * Use the live process snapshot, never historical task rows in the transcript. */
-export function hasBackgroundAgentWork(
-  slot: Partial<Pick<AgentSessionState,
-    "backgroundTasks" | "backgroundActivity" | "waitingForBackgroundTasks" | "workflows"
-  >> | undefined,
-): boolean {
-  return (slot?.backgroundTasks?.length ?? 0) > 0 ||
-    slot?.waitingForBackgroundTasks === true ||
-    slot?.backgroundActivity?.state === "running" ||
+type BackgroundSlot = Partial<Pick<AgentSessionState,
+  "cwd" | "backgroundTasks" | "backgroundActivity" | "waitingForBackgroundTasks" | "workflows"
+>>;
+
+function hasActiveBackgroundAgent(slot?: BackgroundSlot): boolean {
+  return slot?.backgroundActivity?.state === "running" ||
     slot?.backgroundActivity?.state === "requires_action" ||
     slot?.workflows?.some(workflow => workflow.status === "running") === true;
+}
+
+/** Process ownership remains active for Stop even after the foreground reply. */
+export function hasBackgroundAgentWork(
+  slot?: BackgroundSlot,
+  { forLocalRestart = false } = {},
+): boolean {
+  return !!slot?.backgroundTasks?.length ||
+    slot?.waitingForBackgroundTasks === true ||
+    hasActiveBackgroundAgent(slot) ||
+    (forLocalRestart && !isCloudWorkspace(slot?.cwd) &&
+      slot?.workflows?.some(workflow => workflow.status === "paused") === true);
+}
+
+export function backgroundBlocksPrompt(slot?: BackgroundSlot): boolean {
+  if (hasActiveBackgroundAgent(slot)) return true;
+  const tasks = slot?.backgroundTasks;
+  if (!tasks?.length) return slot?.waitingForBackgroundTasks === true;
+  if (!isCloudWorkspace(slot?.cwd)) return false;
+  // An activated cloud worker keeps the sender's lease while its tasks live.
+  const target = parseCloudWorkspaceKey(slot?.cwd);
+  const workspace = target && cloudWorkspaceDocument(target);
+  return !workspace || workspace.sharing?.teamWriting === true;
 }
 
 /** Bounded snapshots received while the renderer is still binding a route.

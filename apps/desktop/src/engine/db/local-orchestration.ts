@@ -554,6 +554,14 @@ export function claimLocalRequest(input: {
       if (existing.command !== input.command || existing.payloadHash !== input.payloadHash) {
         return { conflict: existing } as const;
       }
+      const error = existing.error as { details?: { reason?: string } } | null;
+      // This refusal comes from pre-persistence admission, so no turn was started.
+      if (input.command === "message.send" && existing.state === "refused" && error?.details?.reason === "background-restart") {
+        updateLocalRequest(input.requesterChatId, input.requestId, {
+          state: "accepted", targetChatId: null, turnId: null, error: null,
+        }, now);
+        return { fresh: true } as const;
+      }
       return { fresh: false, existing } as const;
     }
     db.prepare(

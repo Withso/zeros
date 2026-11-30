@@ -47,6 +47,7 @@ export function ClaudeBackgroundFixture({ ctx }: { ctx: RendererContext }) {
           name: "Full test suite",
           command: "pnpm test:git",
         },
+        rawOutput: { status: "running" },
       },
     ];
     useSessionsStore.getState().setSession(CHAT, {
@@ -133,6 +134,13 @@ export function ClaudeBackgroundFixture({ ctx }: { ctx: RendererContext }) {
         />
       </div>
       <div className="flex flex-wrap gap-2">
+        <Button
+          onClick={() =>
+            useSessionsStore.getState().patchSession(CHAT, { status: "streaming" })
+          }
+        >
+          Hold SDK result
+        </Button>
         <Button
           onClick={() =>
             update(
@@ -301,6 +309,7 @@ export function ClaudeBackgroundFixture({ ctx }: { ctx: RendererContext }) {
               .getState()
               .patchSession(CHAT, {
                 ...loadedBackgroundTaskState(),
+                status: "ready",
                 lastStopReason: "cancelled",
               })
           }

@@ -35,6 +35,7 @@ let preparations = 0;
 let modelRefreshes = 0;
 const followUpFixture = new URLSearchParams(location.search).has("follow-up");
 const cloudFeedback = new URLSearchParams(location.search).has("cloud-feedback");
+const scheduledWakeup = new URLSearchParams(location.search).has("scheduled-wakeup");
 const followUps: Array<{ chatId: string; behavior: string | undefined }> = [];
 
 window.__ZEROS_NATIVE__ = { on: () => () => {}, async invoke<T>(command: string): Promise<T> {
@@ -72,7 +73,13 @@ const chats = placements.map((cwd, index) => ({ id: cloudFeedback && index === 0
 useWorkspaceStore.setState({ chats, activeChatId: chats[0].id, activePage: "workspace" });
 for (const chat of chats) useSessionsStore.getState().setSession(chat.id, { ...BLANK, agentId: "codex", agentName: "Codex",
   cwd: chat.folder, status: "ready", transcriptState: "resident",
-  sessionId: cloudFeedback ? chat.id : "fixture-session", executionId: cloudFeedback ? chat.id : "fixture-session" });
+  sessionId: cloudFeedback ? chat.id : "fixture-session", executionId: cloudFeedback ? chat.id : "fixture-session",
+  ...(scheduledWakeup && chat !== chats[0] ? {
+    agentId: "claude", agentName: "Claude Code", waitingForBackgroundTasks: true,
+    backgroundActivity: { state: "idle", startedAt: 1 },
+    backgroundTasks: [{ taskId: "wakeup", taskType: "scheduled_wakeup", name: "Scheduled task", startedAt: 1, updatedAt: 1 }],
+  } : {}),
+});
 const cloudRuntime = cloudFeedback ? new CloudPromptRuntime() : null;
 const stopRuntime = cloudRuntime?.start();
 

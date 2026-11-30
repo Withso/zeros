@@ -506,6 +506,13 @@ export interface CodexSession {
 export class CodexAppServerAdapter implements AgentAdapter {
   readonly agentId = AGENT_ID;
   readonly capabilityPorts = {
+    backgroundWork: {
+      promptAdmission: ({ sessionId }) => {
+        const session = this.sessions.get(sessionId);
+        if (!session?.backgroundTasks.size) return;
+        return session.pendingConnection || !session.runtimeAlive ? "restart" : "reuse";
+      },
+    },
     sessionTools: {
       inventory: async ({ sessionId }) => {
         const session = this.requireSession(sessionId);

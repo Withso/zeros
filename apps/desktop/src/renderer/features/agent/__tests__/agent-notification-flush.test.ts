@@ -106,7 +106,7 @@ function harness() {
     questionChatRef: { current: new Map() }, answerAcksRef: { current: new Map() },
     retriedAnswersRef: { current: new Set() }, getClaudeIdleTimeoutMinutes: () => 60,
     isClaudeWakeupBeyondIdleTimeout: () => false, toast: { info: vi.fn() }, openClaudeModelsSettings: vi.fn(),
-    providerQuotaCache: { setData: vi.fn() }, hasBackgroundAgentWork: () => false, cloudSessionMetadata: () => null,
+    providerQuotaCache: { setData: vi.fn() }, backgroundBlocksPrompt: () => false, cloudSessionMetadata: () => null,
     requestAnimationFrame, cancelAnimationFrame, queueMicrotask,
     setTimeout: (callback: () => void, delay?: number) => setTimeout(callback, delay),
     clearTimeout: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),

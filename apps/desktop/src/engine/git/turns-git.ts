@@ -113,7 +113,7 @@ function sanitize(component: string): string {
   return s.length > 0 ? s : "x";
 }
 
-export type SnapshotWhich = "pre" | "post";
+export type SnapshotWhich = "pre" | "post" | "observed";
 
 export function snapshotRef(
   chatId: string,
@@ -323,7 +323,7 @@ export async function deleteSnapshotRefs(
   turnIds: string[],
 ): Promise<void> {
   for (const turnId of turnIds) {
-    for (const which of ["pre", "post"] as SnapshotWhich[]) {
+    for (const which of ["pre", "post", "observed"] as const) {
       await runGit(cwd, [
         "update-ref",
         "-d",
@@ -770,10 +770,10 @@ export async function turnFileDiffs(
   cwd: string,
   pre: string,
   post: string,
-  paths: string[],
+  paths?: string[],
 ): Promise<TurnFileDiff[]> {
-  if (paths.length === 0) return [];
-  const pathArgs = ["--", ...paths];
+  if (paths?.length === 0) return [];
+  const pathArgs = ["--", ...(paths ?? []).map((file) => `:(literal)${file}`)];
   // name-status: A/M/D/R<score>. -z makes rename emit old\0new.
   const statusByPath = new Map<
     string,
