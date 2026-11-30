@@ -4,6 +4,7 @@ import {
   type AgentMessage,
   type AgentTextMessage,
   type AgentToolMessage,
+  type AgentUnknownMessage,
 } from "../agent-messages";
 import type { SessionNotification } from "../agent-events";
 
@@ -45,6 +46,60 @@ function userChunk(text: string, messageId?: string): SessionNotification {
 }
 
 describe("applyUpdate — shared agent-message coalescer", () => {
+  describe("damaged saved rows", () => {
+    const damaged: AgentUnknownMessage = Object.freeze({
+      id: "damaged",
+      kind: "unknown",
+      createdAt: 1,
+      parentToolId: "original-parent",
+      rawPayload: Object.freeze({ text: 42 }),
+    });
+    const reply: AgentTextMessage = {
+      id: "reply",
+      messageId: "provider-reply",
+      kind: "text",
+      role: "agent",
+      text: "Reply",
+      createdAt: 2,
+      parentToolId: "original-parent",
+    };
+
+    it("keeps the damaged row when a user message is recorded with the same ID", () => {
+      const messages = [damaged, reply];
+      const next = applyUpdate(messages, {
+        sessionId: "s",
+        update: {
+          sessionUpdate: "user_message_recorded",
+          message: { id: damaged.id, kind: "text", role: "user", text: "Replacement", createdAt: 3 },
+        },
+      });
+      expect(next).toBe(messages);
+      expect(next[0]).toBe(damaged);
+    });
+
+    it("keeps the damaged row under its original parent during parent updates", () => {
+      const next = applyUpdate([damaged, reply], {
+        sessionId: "s",
+        update: {
+          sessionUpdate: "message_parent_update",
+          messageIds: [damaged.id, "provider-reply"],
+          parentToolId: "new-parent",
+        },
+      });
+      expect(next[0]).toBe(damaged);
+      expect(next[1]).toMatchObject({ id: reply.id, parentToolId: "new-parent" });
+    });
+
+    it("keeps the damaged row when its parent is retracted", () => {
+      const next = applyUpdate([damaged, reply], {
+        sessionId: "s",
+        update: { sessionUpdate: "message_retraction", messageIds: ["original-parent"] },
+      });
+      expect(next[0]).toBe(damaged);
+      expect(next[1]).toMatchObject({ id: reply.id, retracted: true });
+    });
+  });
+
   it("records the last actual text update without moving the clock on completion replay", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
     try {
