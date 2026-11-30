@@ -182,7 +182,8 @@ import {
   takePrebindDirty,
 } from "./session-reload-lifecycle";
 import { queueBehindRunningTurn, returnPromptToQueue } from "./busy-turn-queue";
-import { isLocalPromptDeferred, type LocalPromptOverride } from "./local-prompt-admission";
+import { isLocalPromptDeferred, type LocalCapabilityRefreshDeferred, type LocalCapabilityRefreshRequest,
+  type LocalPromptOverride, type LocalQueuedPrompt } from "./local-prompt-admission";
 import {
   trackAgentSessionStarted,
   trackAgentTurnStarted,
@@ -1675,6 +1676,7 @@ export function AgentSessionsProvider({
         prepared?: boolean;
         waitStartedAt?: number;
         retryAdmission?: boolean;
+        backgroundRestartExecution?: string;
       },
       allowBackgroundWork = false,
       explicitOverride = false,
@@ -1712,7 +1714,9 @@ export function AgentSessionsProvider({
         sendQueueRef.current.release(chatId, entry.bubbleId);
         flushBubbleRef.current.set(chatId, entry.bubbleId);
         if (explicitOverride && !entry.cloud && bridge?.executionIdentity?.kind === "local" &&
-            !isCloudWorkspace(slot.cwd) && hasBackgroundAgentWork(slot)) {
+            !isCloudWorkspace(slot.cwd) && (hasBackgroundAgentWork(slot) ||
+              !!entry.backgroundRestartExecution &&
+              entry.backgroundRestartExecution === (slot.executionId ?? slot.sessionId))) {
           localOverrideFlushRef.current.add(chatId);
         }
         if (entry.cloud) cloudFlushRef.current.set(chatId, entry);
@@ -3672,7 +3676,12 @@ export function AgentSessionsProvider({
               });
               sendQueueRef.current.set(chatId, queue);
               getStore().patchSession(chatId, {
-                messages, status: "ready", lastStopReason: null,
+                messages: messages.map(message => {
+                  if (message.kind !== "text" || message.id !== userMessage.id) return message;
+                  const marked: LocalQueuedPrompt = { ...message, localBackgroundRestart: true };
+                  return marked;
+                }),
+                status: "ready", lastStopReason: null,
                 activeTurnStartedAt: null,
               });
               return;
@@ -6334,6 +6343,8 @@ export function AgentSessionsProvider({
           failure: null,
         });
         try {
+          const localRefresh: Partial<LocalCapabilityRefreshRequest> =
+            bridge.executionIdentity?.kind === "local" ? { localCapabilityRefresh: true } : {};
           const closed = await bridge.request<
             AgentSessionClosedMessage | AgentErrorMessage
           >(
@@ -6343,10 +6354,21 @@ export function AgentSessionsProvider({
               chatId,
               executionId,
               sessionId: executionId,
+              ...localRefresh,
             },
             { timeoutMs: 30_000 },
           );
           if (closed.type === "AGENT_ERROR") {
+            if (localRefresh.localCapabilityRefresh &&
+                (closed as Partial<LocalCapabilityRefreshDeferred>).localCapabilityRefreshDeferred) {
+              const slot = getStore().sessions[chatId];
+              if (slot?.status === "warming" && slot.agentId === agentId &&
+                  (slot.executionId ?? slot.sessionId) === executionId) {
+                getStore().patchSession(chatId, { status: "ready" });
+                drainOrDropQueue(chatId);
+              }
+              return false;
+            }
             throw new Error(closed.message);
           }
 

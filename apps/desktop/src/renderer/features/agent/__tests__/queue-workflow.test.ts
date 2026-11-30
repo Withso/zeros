@@ -232,9 +232,9 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
 
 afterEach(() => vi.useRealTimers());
 
-it("holds an exact-execution Local restart deferral and allows explicit Send now", async () => {
+it.each([true, false])("overrides an exact-execution restart deferral on Send now with visible tasks: %s", async (visible) => {
   const h = setup("claude", "ready");
-  h.store.sessions.chat.backgroundTasks = [{ taskId: "task", status: "running" }];
+  if (visible) h.store.sessions.chat.backgroundTasks = [{ taskId: "task", status: "running" }];
   h.queue.get("chat")![0]!.backgroundRestartExecution = "execution";
   h.actions.drainNextQueued("chat");
   expect(h.sent).toEqual([]);

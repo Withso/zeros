@@ -14,7 +14,8 @@ function setup(capabilityPorts?: AgentAdapter["capabilityPorts"]) {
   gateways.push(gateway);
   const prompt = vi.fn<AgentAdapter["prompt"]>();
   const internal = gateway as unknown as { adapters: Map<string, AgentAdapter>; executionToAgent: Map<string, string>;
-    executionBoundaries: Map<string, PreparedBoundary> };
+    executionBoundaries: Map<string, PreparedBoundary>; executionToCwd: Map<string, string>;
+    browserEnabled(agentId: string, executionId: string): boolean };
   const unused = async () => { throw new Error("Unexpected adapter startup in prompt fixture"); };
   const adapter: AgentAdapter = { agentId: "fixture", capabilityPorts, initialize: unused, newSession: unused, loadSession: unused, listSessions: unused,
     cancel: async () => {}, prompt, disposeSession: async () => {}, dispose: async () => {} };
@@ -23,6 +24,29 @@ function setup(capabilityPorts?: AgentAdapter["capabilityPorts"]) {
   return { gateway, prompt, internal };
 }
 describe("Local background prompt handoff", () => {
+  it("keeps the admitted browser setting and blocks an automatic refresh during handoff", async () => {
+    const updateUse = vi.fn();
+    let processOwnsTask = true;
+    const { gateway, prompt, internal } = setup({
+      browser: { updateUse, nativeSession: true },
+      backgroundWork: { promptAdmission: ({ browserEnabled }) =>
+        processOwnsTask ? browserEnabled ? "restart" : "reuse" : undefined },
+    });
+    internal.executionToCwd.set("execution", "/tmp/zeros-output-fixture");
+    const browser = vi.spyOn(internal, "browserEnabled").mockReturnValue(false);
+    const admission = gateway.admitLocalPrompt("fixture", "execution");
+    if (admission.kind !== "reserved") throw new Error("Expected a handoff reservation");
+    browser.mockReturnValue(true);
+    expect(gateway.blocksLocalCapabilityRefresh("fixture", "execution")).toBe(true);
+    prompt.mockResolvedValue(completed);
+    await gateway.prompt("fixture", "execution", blocks, "turn", undefined, undefined, admission);
+    expect(updateUse).not.toHaveBeenCalled();
+    expect(gateway.admitLocalPrompt("fixture", "execution").kind).toBe("deferred");
+    expect(gateway.blocksLocalCapabilityRefresh("fixture", "execution")).toBe(true);
+    processOwnsTask = false;
+    expect(gateway.blocksLocalCapabilityRefresh("fixture", "execution")).toBe(false);
+  });
+
   it.each(["native_write", "native_acceptance_ack"] as const)("holds a restart-setting mutation until %s", async (stage) => {
     let restart = false;
     const setMode = vi.fn(async () => { restart = true; });

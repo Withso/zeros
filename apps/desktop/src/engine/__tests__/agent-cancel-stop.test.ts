@@ -64,6 +64,7 @@ interface TestEngineInternals {
     newSession: (...args: unknown[]) => Promise<unknown>;
     prompt: (...args: unknown[]) => Promise<unknown>;
     admitLocalPrompt: (...args: unknown[]) => { kind: "deferred" };
+    blocksLocalCapabilityRefresh: (...args: unknown[]) => boolean;
     cancel: (...args: unknown[]) => Promise<void>;
     endSession: (...args: unknown[]) => Promise<void>;
     loadSession: (...args: unknown[]) => Promise<unknown>;
@@ -246,6 +247,42 @@ afterEach(() => {
 });
 
 describe("prompt start time continuity", () => {
+  it("defers an automatic Local capability close when the provider owns background work", async () => {
+    const { state } = testEngine(29_945);
+    const { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "claude");
+    state.sessionChat.set("session-1", "chat-1");
+    // Only the provider knows about the hidden monitor.
+    const background = vi.spyOn(state.agents, "blocksLocalCapabilityRefresh").mockReturnValue(true);
+    const end = vi.spyOn(state.agents, "endSession").mockResolvedValue(undefined);
+    const close = { type: "AGENT_CLOSE_SESSION", source: "browser", id: "refresh", timestamp: 1,
+      agentId: "claude", chatId: "chat-1", sessionId: "session-1" } as const;
+    await state.handleMessage({ ...close, localCapabilityRefresh: true } as EngineMessage, client);
+    expect(messages).toContainEqual(expect.objectContaining({
+      requestId: "refresh", localCapabilityRefreshDeferred: true,
+    }));
+    expect(end).not.toHaveBeenCalled();
+    expect(background).toHaveBeenCalledExactlyOnceWith("claude", "session-1");
+    await state.handleMessage({ ...close, id: "explicit-close" }, client);
+    expect(end).toHaveBeenCalledWith("claude", "session-1");
+  });
+  it("does not use a stale Local capability refresh to close a replacement execution", async () => {
+    const { state } = testEngine(29_946);
+    const { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("replacement", "claude");
+    state.sessionChat.set("replacement", "chat-1");
+    const end = vi.spyOn(state.agents, "endSession").mockResolvedValue(undefined);
+    await state.handleMessage({
+      type: "AGENT_CLOSE_SESSION", source: "browser", id: "stale-refresh", timestamp: 1,
+      agentId: "claude", chatId: "chat-1", sessionId: "previous", localCapabilityRefresh: true,
+    } as EngineMessage, client);
+    expect(messages).toContainEqual(expect.objectContaining({
+      requestId: "stale-refresh", localCapabilityRefreshDeferred: true,
+    }));
+    expect(end).not.toHaveBeenCalled();
+  });
   it.each([
     ["local", false, true],
     ["local", true, false],

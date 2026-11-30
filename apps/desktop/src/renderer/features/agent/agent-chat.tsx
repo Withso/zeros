@@ -278,6 +278,7 @@ import { requestProviderSettings, requestUserSettingsSection } from "../settings
 import { isSubscriptionProvider } from "../settings/subscription-connection";
 import { latestAuthenticationRecoveryTurn } from "./auth-prompt-recovery";
 import { useAgentSessions } from "./sessions-hooks";
+import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
@@ -4982,7 +4983,8 @@ function AgentChatBody({
             onSendNow={(id) => void sendNowQueued(id)}
             steeringSupported={steeringSupported}
             streaming={composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null)}
-            mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" && !!session.backgroundTasks?.length}
+            mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" &&
+              (!!session.backgroundTasks?.length || queuedMessages.some(message => (message as LocalQueuedPrompt).localBackgroundRestart))}
             paused={session.queuePaused}
             waiting={isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending"))}
             notSent={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}

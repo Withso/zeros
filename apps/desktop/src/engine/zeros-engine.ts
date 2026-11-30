@@ -250,7 +250,7 @@ import {
   type Framework,
 } from "./framework-detector";
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
-import type { LocalPromptDeferred, LocalPromptOverride } from "../renderer/features/agent/local-prompt-admission";
+import type { LocalCapabilityRefreshDeferred, LocalCapabilityRefreshRequest, LocalPromptDeferred, LocalPromptOverride } from "../renderer/features/agent/local-prompt-admission";
 import { scrubError } from "@zeros/protocol/scrub";
 import { authoredPathsFromShellCommand } from "@zeros/protocol/turn-attribution";
 import {
@@ -5467,6 +5467,23 @@ export class ZerosEngine {
           for (const executionId of candidateExecutionIds) {
             if (this.remoteMayNotActOnSession(executionId, client, false)) {
               this.refuseSessionAccess(msg.id, msg.agentId, client);
+              return;
+            }
+          }
+          if (client.kind === "local" &&
+              (msg as Partial<LocalCapabilityRefreshRequest>).localCapabilityRefresh === true) {
+            // A settings refresh owns one execution, unlike a user's conversation close.
+            const current = msg.chatId && requestedExecutionId && candidateExecutionIds.size === 1 &&
+              this.sessionChat.get(requestedExecutionId) === msg.chatId &&
+              this.sessionAgent.get(requestedExecutionId) === msg.agentId;
+            if (!current || this.promptSessions.has(requestedExecutionId) ||
+                this.agents.blocksLocalCapabilityRefresh(msg.agentId, requestedExecutionId)) {
+              const deferred: LocalCapabilityRefreshDeferred = { localCapabilityRefreshDeferred: true };
+              client.send({
+                ...createMessage({ type: "AGENT_ERROR", source: "engine", requestId: msg.id, agentId: msg.agentId,
+                  code: "CAPABILITY_REFRESH_DEFERRED", message: "Agent capabilities cannot be refreshed on this execution yet." }),
+                ...deferred,
+              });
               return;
             }
           }

@@ -6410,14 +6410,18 @@ export class AgentGateway {
     }
   }
 
-  admitLocalPrompt(agentId: string, sessionId: string): LocalPromptReservation | { kind: "deferred" | "unrestricted" } {
-    if (this.executionToAgent.get(sessionId) !== agentId) return { kind: "unrestricted" };
+  private localBackgroundPromptAdmission(agentId: string, sessionId: string): "reuse" | "restart" | undefined {
+    if (this.executionToAgent.get(sessionId) !== agentId) return;
     const adapter = this.adapterForSession(sessionId, agentId, { requireLiveRoute: true });
     const ports = resolveAgentCapabilityPorts(adapter);
-    const admission = ports.backgroundWork?.promptAdmission?.({
+    return ports.backgroundWork?.promptAdmission?.({
       sessionId,
       browserEnabled: !!ports.browser?.updateUse && this.browserEnabled(agentId, sessionId),
     });
+  }
+
+  admitLocalPrompt(agentId: string, sessionId: string): LocalPromptReservation | { kind: "deferred" | "unrestricted" } {
+    const admission = this.localBackgroundPromptAdmission(agentId, sessionId);
     if (!admission) return { kind: "unrestricted" };
     if (admission === "restart" || this.connectionAdoptionNeeded(agentId, sessionId)) return { kind: "deferred" };
     let resolve!: () => void;
@@ -6431,6 +6435,11 @@ export class AgentGateway {
     };
     this.localPromptReservations.set(sessionId, reservation);
     return reservation;
+  }
+
+  blocksLocalCapabilityRefresh(agentId: string, sessionId: string): boolean {
+    if (this.executionToAgent.get(sessionId) !== agentId) return false;
+    return this.localPromptReservations.has(sessionId) || !!this.localBackgroundPromptAdmission(agentId, sessionId);
   }
 
   async prompt(
