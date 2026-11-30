@@ -1685,6 +1685,8 @@ export function AgentSessionsProvider({
     ): Promise<boolean> => {
       if (!sendQueueRef.current.claim(chatId, entry.bubbleId)) return false;
       const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
+      const local = !entry.cloud && !isCloudWorkspace(getStore().sessions[chatId]?.cwd);
+      const stopped = () => cancelledSince(cancelGenerationsRef.current, chatId, generation);
       const ownsEntry = () =>
         sendQueueRef.current.get(chatId)?.includes(entry) === true;
       markQueuedDelivery(chatId, entry.bubbleId, "sending");
@@ -1700,7 +1702,7 @@ export function AgentSessionsProvider({
         if (
           !ownsEntry() ||
           !send ||
-          cancelledSince(cancelGenerationsRef.current, chatId, generation) ||
+          stopped() ||
           sendQueueRef.current.isPaused(chatId) ||
           queueHeldRef.current.has(chatId) ||
           sendingChatsRef.current.has(chatId) ||
@@ -1725,7 +1727,7 @@ export function AgentSessionsProvider({
         void send(...entry.args);
         return true;
       } catch (error) {
-        if (ownsEntry()) {
+        if (ownsEntry() && !(local && stopped())) {
           if (entry.cloud) {
             entry.prepared = false;
             beginCloudSendWaitRef.current?.(chatId);
@@ -1741,6 +1743,11 @@ export function AgentSessionsProvider({
         // Release even if Stop removed an admission placeholder during resolution.
         sendQueueRef.current.release(chatId, entry.bubbleId);
         if (ownsEntry()) markQueuedDelivery(chatId, entry.bubbleId, undefined);
+        // An explicit Send after Stop may have been waiting on this old claim.
+        const slot = getStore().sessions[chatId];
+        if (local && stopped() && slot?.status === "ready" && !isCloudWorkspace(slot.cwd)) {
+          releaseQueueRef.current(chatId);
+        }
       }
     },
     [bridge, getStore, markQueuedDelivery, pauseQueue, refreshQueuedAttachments],
@@ -5193,6 +5200,8 @@ export function AgentSessionsProvider({
       if (!slot.sessionId && !entry.steerRequest) return false;
       resumeQueue(chatId);
       const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
+      const stoppedLocalSteer = () => !isCloudWorkspace(slot.cwd) &&
+        cancelledSince(cancelGenerationsRef.current, chatId, generation);
       // A request whose reply was lost is retried with this SAME identity. The
       // engine's receipt ledger returns its outcome without injecting again.
       const retryingReceipt = entry.steerRequest != null;
@@ -5213,7 +5222,7 @@ export function AgentSessionsProvider({
           if (!(await refreshQueuedAttachments(chatId, entry)) ||
               cancelledSince(cancelGenerationsRef.current, chatId, generation)) return false;
         } catch (error) {
-          if (ownsEntry()) {
+          if (ownsEntry() && !stoppedLocalSteer()) {
             pauseQueue(chatId);
             toast.error("Queued message wasn't sent", {
               description: error instanceof Error ? error.message : String(error),
@@ -5223,6 +5232,7 @@ export function AgentSessionsProvider({
         } finally {
           sendQueueRef.current.release(chatId, messageId);
           if (ownsEntry()) markQueuedDelivery(chatId, messageId, undefined);
+          if (stoppedLocalSteer()) drainNextQueued(chatId);
         }
         const current = getStore().sessions[chatId];
         if (!ownsEntry() || current?.status !== "streaming" ||
@@ -5300,7 +5310,7 @@ export function AgentSessionsProvider({
           // receipt retry says nothing about the original delivery, so retain
           // its identity and uncertainty across access/admission failures.
           if (!retryingReceipt) delete entry.steerRequest;
-          pauseQueue(chatId);
+          if (!stoppedLocalSteer()) pauseQueue(chatId);
           return false;
         }
         delete entry.steerRequest;
@@ -5331,7 +5341,7 @@ export function AgentSessionsProvider({
       } catch {
         // The engine may still be delivering. Keep the request identity and
         // pause instead of turning an unknown acknowledgement into a duplicate.
-        if (ownsEntry()) pauseQueue(chatId);
+        if (ownsEntry() && !stoppedLocalSteer()) pauseQueue(chatId);
         return false;
       } finally {
         if (ownsEntry()) {

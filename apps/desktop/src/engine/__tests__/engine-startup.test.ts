@@ -61,6 +61,7 @@ function fixture() {
     mcpHost: { close: vi.fn() }, vaultConfirmation: { close: vi.fn() },
     launchedMcp: { stop: vi.fn() }, organizationMcp: { reset: vi.fn() },
     mcpProbes: new Map<string, AbortController>(),
+    pendingPermissionRequests: new Map(),
     agents: { revokeSessionTools: vi.fn(), dispose: vi.fn() },
     workspace: { stopDesignPreviews: vi.fn() },
     pty: { killAll: vi.fn() }, terminals: { clear: vi.fn() }, watcher: { stop: vi.fn() },

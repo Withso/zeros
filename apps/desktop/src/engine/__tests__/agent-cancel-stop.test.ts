@@ -25,12 +25,13 @@ import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { LoadSessionResponse } from "@zeros/protocol/agent-events";
+import type { LoadSessionResponse, RequestPermissionRequest, SessionNotification } from "@zeros/protocol/agent-events";
 import type { EngineMessage } from "../types";
 import { ZerosEngine } from "../index";
 import { AgentFailureError } from "../agents/types";
 import { CLAUDE_ORGANIZATION_STARTUP_MESSAGES } from "@zeros/protocol/claude-startup-notice";
 import { closeZerosDb, openZerosDb, setZerosDbPathForTesting } from "../db";
+import { windowChatMessages } from "../db/messages";
 import { engineRuntimeDir, zerosDbPath } from "../db/paths";
 import { openSqlite } from "../db/sqlite";
 import { MessageRouter } from "../transport/router";
@@ -58,14 +59,21 @@ interface TurnSnapshotRecord {
 }
 
 interface TestEngineInternals {
+  running: boolean;
+  transports: [];
   router: MessageRouter;
   agents: {
+    events: {
+      onPermissionRequest(agentId: string, permissionId: string, request: RequestPermissionRequest): void;
+      onSessionUpdate(agentId: string, notification: SessionNotification): void;
+    };
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
     newSession: (...args: unknown[]) => Promise<unknown>;
     prompt: (...args: unknown[]) => Promise<unknown>;
     admitLocalPrompt: (...args: unknown[]) => { kind: "deferred" };
     blocksLocalCapabilityRefresh: (...args: unknown[]) => boolean;
     cancel: (...args: unknown[]) => Promise<void>;
+    dispose: () => Promise<void>;
     endSession: (...args: unknown[]) => Promise<void>;
     loadSession: (...args: unknown[]) => Promise<unknown>;
     retirePooledUtilityBoundaries: (...args: unknown[]) => Promise<void>;
@@ -143,13 +151,13 @@ function promptMessage(overrides: Partial<EngineMessage> = {}): EngineMessage {
   } as EngineMessage;
 }
 
-function cancelMessage(): EngineMessage {
+function cancelMessage(agentId = "cursor"): EngineMessage {
   return {
     type: "AGENT_CANCEL",
     id: "cancel-req-1",
     source: "browser",
     timestamp: 2,
-    agentId: "cursor",
+    agentId,
     sessionId: "session-1",
   } as EngineMessage;
 }
@@ -244,6 +252,104 @@ afterEach(() => {
     fs.rmSync(engineRuntimeDir(root), { recursive: true, force: true });
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+describe("dismissed Local plan history", () => {
+  it.each([
+    { boundary: "Stop", reason: "dismissed when the turn stopped", hasToolRow: false },
+    { boundary: "Stop", reason: "dismissed when the turn stopped", hasToolRow: true },
+    { boundary: "quit", reason: "dismissed when Zeros quit", hasToolRow: true },
+  ])("keeps one readable plan on disk after $boundary (existing row: $hasToolRow)", async ({ boundary, reason, hasToolRow }) => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-dismissed-plan-"));
+    setZerosDbPathForTesting(path.join(dbDir, "zeros.db"));
+    try {
+      openZerosDb().prepare("INSERT INTO chats (id, folder, agent_id, title) VALUES (?, ?, ?, ?)")
+        .run("chat-1", process.cwd(), "claude", "Plan the redirect");
+      const { engine, state } = testEngine(30_059);
+      const { client } = testClient();
+      state.router.register(client);
+      state.sessionAgent.set("session-1", "claude");
+      state.sessionChat.set("session-1", "chat-1");
+      const plan = "1. Keep the return path.\n2. Redirect after sign-in.";
+      if (hasToolRow) {
+        state.agents.events.onSessionUpdate("claude", {
+          sessionId: "session-1",
+          update: { sessionUpdate: "tool_call", toolCallId: "engine-plan", nativeToolCallId: "native-plan",
+            title: "ExitPlanMode", kind: "switch_mode", status: "in_progress" },
+        });
+      }
+      state.agents.events.onPermissionRequest("claude", "plan-review", {
+        sessionId: "session-1",
+        toolCall: { toolCallId: "native-plan", title: "ExitPlanMode", kind: "other", rawInput: { plan } },
+        options: [],
+      });
+      state.agents.events.onPermissionRequest("claude", "write-review", {
+        sessionId: "session-1",
+        toolCall: { toolCallId: "native-write", title: "Write", kind: "edit" },
+        options: [],
+      });
+      const emitLateResult = async () => {
+        state.agents.events.onSessionUpdate("claude", {
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: hasToolRow ? "tool_call_update" : "tool_call",
+            toolCallId: "engine-plan",
+            nativeToolCallId: "native-plan",
+            title: "ExitPlanMode",
+            kind: "switch_mode",
+            status: "completed",
+            rawInput: { plan: "Stale provider text" },
+            rawOutput: "Provider aborted",
+          },
+        });
+      };
+      if (boundary === "Stop") {
+        vi.spyOn(state.agents, "cancel").mockImplementation(emitLateResult);
+        await state.handleMessage(cancelMessage("claude"), client);
+      } else {
+        vi.spyOn(state.agents, "dispose").mockImplementation(emitLateResult);
+        state.transports = [];
+        state.running = true;
+        await engine.stop();
+      }
+      closeZerosDb();
+      expect(openZerosDb().prepare("SELECT count(*) AS total FROM chat_messages WHERE chat_id = ?").get("chat-1"))
+        .toEqual({ total: 1 });
+      const rows = windowChatMessages("chat-1", 10).map((row) => JSON.parse(row.payload));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        toolCallId: hasToolRow ? "engine-plan" : "dismissed-plan-plan-review",
+        nativeToolCallId: "native-plan",
+        toolKind: "switch_mode",
+        status: "failed",
+        rawInput: { plan },
+        rawOutput: { zerosInputDismissal: reason },
+      });
+      if (boundary === "Stop" && hasToolRow) {
+        state.agents.events.onSessionUpdate("claude", {
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "new-engine-plan",
+            nativeToolCallId: "native-plan",
+            title: "ExitPlanMode",
+            kind: "switch_mode",
+            status: "in_progress",
+            rawInput: { plan: "Next plan" },
+          },
+        });
+        const next = windowChatMessages("chat-1", 10).map((row) => JSON.parse(row.payload));
+        expect(next).toEqual([
+          rows[0],
+          expect.objectContaining({ toolCallId: "new-engine-plan", status: "in_progress", rawInput: { plan: "Next plan" } }),
+        ]);
+      }
+    } finally {
+      closeZerosDb();
+      setZerosDbPathForTesting(null);
+      fs.rmSync(dbDir, { force: true, recursive: true });
+    }
+  });
 });
 
 describe("prompt start time continuity", () => {

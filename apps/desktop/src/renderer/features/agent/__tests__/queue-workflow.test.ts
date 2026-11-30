@@ -143,6 +143,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     prepareForSend: vi.fn(() => null),
     persistAuthPrompt: vi.fn(),
     drainOrDropQueue: vi.fn(),
+    releaseQueueRef: { current: (chatId: string) => context.actions.drainNextQueued(chatId) },
     retryCloudQueuedPrompt: vi.fn(),
     notifyAgentSendFailure: vi.fn(),
     refreshModelCatalog: vi.fn(),
@@ -328,6 +329,46 @@ describe("undispatched cloud cancellation", () => {
     expect(h.context.cloudSendWaitRef.current.cancel).toHaveBeenCalledExactlyOnceWith("chat");
     h.actions.drainNextQueued("chat");
     expect(h.sent).toEqual([]);
+  });
+});
+
+describe.each(["/personal/project", "/organization/project"])("Local Stop in %s", (cwd) => {
+  it("sends a new instruction after the stopped attachment flush releases its claim", async () => {
+    const h = setup("claude", "ready");
+    h.store.sessions.chat.cwd = cwd;
+    h.queue.get("chat")![0]!.args[4] = [{ delivery: "reference" }];
+    let resolveAttachment!: (attachment: object) => void;
+    h.context.refreshPromptAttachments.mockReturnValueOnce(new Promise<object>((resolve) => {
+      resolveAttachment = resolve;
+    }));
+    h.actions.drainNextQueued("chat");
+    expect(h.queue.isSending("chat", "B")).toBe(true);
+
+    await h.actions.cancel("chat");
+    h.actions.holdQueue("chat");
+    await h.actions.sendPrompt("chat", "After Stop");
+    h.actions.releaseQueue("chat");
+    expect(h.sent).toEqual([]);
+
+    resolveAttachment({});
+    await vi.waitFor(() => expect(h.sent.map((args) => args[1])).toEqual(["After Stop"]));
+    expect(h.queue.get("chat")!.map((entry) => entry.bubbleId)).toEqual(["B", "C", "D"]);
+  });
+
+  it("does not let a stopped turn's late steer error pause a new instruction", async () => {
+    const h = setup("claude");
+    h.store.sessions.chat.cwd = cwd;
+    const steer = h.actions.steerQueued("chat", "B");
+    expect(h.requests).toHaveLength(1);
+    await h.actions.cancel("chat");
+    await h.actions.sendPrompt("chat", "After Stop");
+    await h.finish();
+    expect(h.sent).toEqual([]);
+
+    h.requests[0]!.reject(new Error("The old provider disconnected"));
+    await steer;
+    await vi.waitFor(() => expect(h.sent.map((args) => args[1])).toEqual(["After Stop"]));
+    expect(h.queue.get("chat")![0]).toMatchObject({ bubbleId: "B", steerRequest: expect.any(Object) });
   });
 });
 
