@@ -561,6 +561,7 @@ function ActiveDispatcherPage({
         // "Create from…" forks the new worktree off the chosen PR/branch;
         // no selection ⇒ the engine resolves the repo's default branch.
         ...(baseBranch ? { baseBranch } : {}),
+        ...(base?.localPullRequest ? { basePullRequest: base.localPullRequest } : {}),
         ...(payload.serialized
           ? { prompt: payload.serialized.displayText }
           : {}),

@@ -6,6 +6,7 @@
 // This makes the engine module trivial to unit-test against a tmpdir repo.
 
 import { localWorkspaceOrigins } from "../db/local-orchestration";
+import { randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import {
   mkdir,
@@ -377,6 +378,54 @@ async function currentBranchName(repoRoot: string): Promise<string> {
   return name;
 }
 
+async function resolvePullRequestBase(
+  repoRoot: string,
+  { number, remote, headSha, targetBranch }: NonNullable<CreateWorkspaceInput["basePullRequest"]>,
+): Promise<{ baseRef: string; baseBranch: string }> {
+  if (!Number.isSafeInteger(number) || number < 1) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "Invalid pull request number",
+    });
+  }
+  const ref = `refs/pull/${number}/head`;
+  const fetchedRef = `refs/zeros/create-pr/${randomUUID()}`;
+  try {
+    if (
+      !/^[a-f0-9]{40}$/i.test(headSha) ||
+      !(await repoHasRemote(repoRoot, remote))
+    ) {
+      throw new Error("Unverified pull request source");
+    }
+    const target = assertSafeGitRef(targetBranch, "pull request target branch");
+    await runGit(repoRoot, ["check-ref-format", `refs/heads/${target}`]);
+    // An isolated ref keeps simultaneous creates and ordinary fetches from
+    // replacing the selected commit while this request verifies it.
+    await runGit(
+      repoRoot,
+      [
+        "fetch", "--no-tags", "--no-prune", "--no-write-fetch-head",
+        "--no-recurse-submodules", "--refmap=", "--", remote, `${ref}:${fetchedRef}`,
+      ],
+      { timeoutMs: 15_000 },
+    );
+    const { stdout } = await runGit(repoRoot, [
+      "rev-parse", "--verify", `${fetchedRef}^{commit}`,
+    ]);
+    const commit = stdout.trim();
+    if (commit !== headSha.toLowerCase()) throw new Error("Pull request head changed");
+    return { baseRef: commit, baseBranch: targetBranch };
+  } catch {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: `Couldn't open pull request #${number}`,
+      remediation: "Refresh sources and try again. Check that the pull request is open and the repository is reachable.",
+    });
+  } finally {
+    await runGit(repoRoot, ["update-ref", "--no-deref", "-d", fetchedRef]).catch(() => {});
+  }
+}
+
 /** Resolve the start point for a new worktree.
  *
  *  - An explicit caller `baseBranch` (the relay create path, or a future base
@@ -412,6 +461,9 @@ async function resolveWorktreeBase(
     }
     // A mutable branch could advance between export and materialization.
     return { baseRef: commit, baseBranch: commit };
+  }
+  if (input.basePullRequest) {
+    return resolvePullRequestBase(input.repoRoot, input.basePullRequest);
   }
   // Explicit caller base wins, without fetching. The source picker uses full
   // refs to distinguish an unpushed local branch from its remote namesake.
@@ -658,6 +710,7 @@ export interface CreateWorkspaceInput extends CreateWorkspaceOptions {
   /** Absolute path to the repo root (the "main" working tree). Required
    *  — the engine doesn't guess the repo location for the caller. */
   repoRoot: string;
+  basePullRequest?: { number: number; remote: string; headSha: string; targetBranch: string };
   /** Run the repo's resolved `scripts.setup` after the worktree is created.
    *  Defaults to true (local desktop). The REMOTE create path sets this false:
    *  a relay client must not be able to trigger host shell execution from the

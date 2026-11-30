@@ -271,7 +271,7 @@ export function CloudComputerSourcePicker({
             </TabsTrigger>
           </TabsList>
           <div className="min-h-0 overflow-y-auto overscroll-contain">
-            <TabsContent value="branches" className="m-0 max-h-[300px]">
+            <TabsContent value="branches" className="m-0 max-h-[300px] flex-col data-[state=active]:flex">
               {branches.data && branches.error && (
                 <p className="text-fg3 px-3 py-2 text-xs" role="status">
                   {branches.error.message}
@@ -283,6 +283,8 @@ export function CloudComputerSourcePicker({
                 onRetry={branches.refresh}
               >
                 <BaseList
+                  key={JSON.stringify([readKey, q])}
+                  virtualizeBranches
                   rows={branchRows.map((row) => ({
                     base: computerBranchBase(row.name),
                     selected:

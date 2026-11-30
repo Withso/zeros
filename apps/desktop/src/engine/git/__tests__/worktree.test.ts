@@ -175,6 +175,41 @@ describe("worktree lifecycle (integration)", () => {
     }
   });
 
+  it("creates from the selected fork PR when the base repository also has main", async () => {
+    const git = (args: string[], cwd = repoRoot) => execFileAsync("git", args, { cwd });
+    const origin = path.join(workdir, "remote");
+    const fork = path.join(workdir, "fork");
+    await git(["clone", "-q", origin, fork]);
+    await writeFile(path.join(fork, "fork-only.txt"), "Fork PR head\n");
+    await git(["add", "fork-only.txt"], fork);
+    await git(["-c", "user.name=test", "-c", "user.email=test@test", "commit", "-qm", "fork change"], fork);
+    const { stdout } = await git(["rev-parse", "refs/heads/main"], fork);
+    const headSha = stdout.trim();
+    await git(["push", "-q", origin, "refs/heads/main:refs/pull/58/head"], fork);
+
+    const result = await createWorkspace({
+      repoRoot,
+      baseBranch: "refs/heads/main",
+      basePullRequest: { number: 58, remote: "origin", headSha, targetBranch: "main" },
+    });
+
+    expect((await git(["rev-parse", "HEAD"], result.path)).stdout.trim()).toBe(headSha);
+    expect(await readFile(path.join(result.path, "fork-only.txt"), "utf8")).toBe("Fork PR head\n");
+    expect(getWorkspace(result.workspaceId)?.baseBranch).toBe("main");
+    const { stdout: prRefs } = await git(["for-each-ref", "refs/zeros/create-pr", "refs/pull"]);
+    expect(prRefs).toBe("");
+  });
+
+  it("fails closed when the selected PR head cannot be fetched", async () => {
+    const headSha = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoRoot })).stdout.trim();
+    await expect(createWorkspace({
+      repoRoot,
+      baseBranch: "refs/heads/main",
+      basePullRequest: { number: 58, remote: "origin", headSha, targetBranch: "main" },
+    })).rejects.toThrow("Couldn't open pull request #58");
+    expect(listWorkspaces()).toHaveLength(0);
+  });
+
   it("creates a design-at-birth workspace as a full territorial checkout with the code pipeline", async () => {
     upsertRepoByRoot({ repoRoot, repoSlug: "repo", name: "Odocs" });
     await mkdir(path.join(repoRoot, "src"), { recursive: true });
