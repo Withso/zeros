@@ -146,6 +146,7 @@ export type Action =
        * exact repository workspace snapshot confirms it. */
       validationPending?: boolean;
       chatHydrationPending?: boolean;
+      linkedChatId?: string;
       /** Repoint the active workspace without leaving the current page, so removing
        *  it from a full-window Home page keeps the user there. */
       preservePage?: boolean;
@@ -153,6 +154,7 @@ export type Action =
       workspaceListFilter?: WorkspaceListFilter;
     }
   | { type: "CONFIRM_WORKSPACE_TARGET"; folder: string }
+  | { type: "CANCEL_LINKED_CHAT"; id: string }
   /** Clear a disappearing workspace before destructive owner teardown. */
   | { type: "CLEAR_WORKSPACE_TARGET" }
   // One action, so activePage is never "repo" while activeRepoId still names the
@@ -550,6 +552,7 @@ const initialState: WorkspaceState = {
     bootChats.find(chat => chat.id === bootActiveChatId)?.folder ||
     cloudFolderForChatId(bootActiveChatId) ||
     persistedUiState.newAgentFolder || persistedUiState.lastWorkspaceFolder || null,
+  pendingLinkedChatId: null,
   activeChatByFolder: persistedUiState.activeChatByFolder ?? {},
   projectGeneration: 0,
   chatComposerDrafts: persistedDrafts.chats,
@@ -955,6 +958,8 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const newAgentFolder = action.chatId ? null : action.folder;
       const pendingChatHydrationFolder = action.chatHydrationPending ||
         state.pendingChatHydrationFolder === action.folder ? action.folder : null;
+      const pendingLinkedChatId = action.chatId === null && pendingChatHydrationFolder
+        ? action.linkedChatId ?? null : null;
       const pendingWorkspaceValidationFolder = action.validationPending
         ? action.folder
         : null;
@@ -983,12 +988,13 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         state.pendingWorkspaceValidationFolder ===
           pendingWorkspaceValidationFolder &&
         state.pendingChatHydrationFolder === pendingChatHydrationFolder &&
+        state.pendingLinkedChatId === pendingLinkedChatId &&
         state.localLinkNavigation === action.localLinkNavigation &&
         state.workspaceListFilter === workspaceListFilter
       ) {
-        return state;
+        return action.linkedChatId ? activateHostingTab(state, action.chatId) : state;
       }
-      return {
+      const opened = {
         ...state,
         activePage: nextActivePage,
         localLinkNavigation: action.localLinkNavigation,
@@ -999,8 +1005,12 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         workspaceListFilter,
         pendingWorkspaceValidationFolder,
         pendingChatHydrationFolder,
+        pendingLinkedChatId,
       };
+      return action.linkedChatId ? activateHostingTab(opened, action.chatId) : opened;
     }
+    case "CANCEL_LINKED_CHAT":
+      return state.pendingLinkedChatId === action.id ? { ...state, pendingLinkedChatId: null } : state;
     case "CONFIRM_WORKSPACE_TARGET":
       if (
         state.pendingWorkspaceValidationFolder !== action.folder ||
@@ -1342,6 +1352,14 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       const pending = state.pendingWorkspaceValidationFolder;
       const pendingChats = state.pendingChatHydrationFolder;
       const confirmed = action.confirmedCloudWorkspaces;
+      const chatsConfirmed = !!(pendingChats && confirmed &&
+        (isCloudWorkspace(pendingChats) ? confirmed.includes(pendingChats) : action.confirmedLocalChats !== false));
+      // An exact link owns selection until this workspace's list confirms.
+      const linkedId = state.activePage === "workspace" && pendingChats && selectActiveFolder(state) === pendingChats
+        ? state.pendingLinkedChatId : null;
+      const linkedChat = linkedId && chatsConfirmed
+        ? chats.find(chat => chat.id === linkedId && chat.folder === pendingChats && !chat.archived && chat.kind !== "terminal")
+        : undefined;
       const conversationIds = new Set(chats.map((chat) => chat.id));
       // A Local refresh cannot prune another backend's Browser tabs while its
       // authorized conversation list has not arrived yet.
@@ -1353,18 +1371,20 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           if (owner && !folder && action.confirmedLocalChats === false) conversationIds.add(owner);
         }
       }
-      return {
+      const hydrated = {
         ...state,
         chats,
-        activeChatId: action.activeChatId,
+        activeChatId: linkedId ? linkedChat?.id ?? null : action.activeChatId,
+        newAgentFolder: linkedChat ? null : state.newAgentFolder,
         pendingWorkspaceValidationFolder: pending && confirmed?.includes(pending) ? null : pending,
-        pendingChatHydrationFolder: pendingChats && confirmed &&
-          (isCloudWorkspace(pendingChats) ? confirmed.includes(pendingChats) : action.confirmedLocalChats !== false) ? null : pendingChats,
+        pendingChatHydrationFolder: chatsConfirmed ? null : pendingChats,
+        pendingLinkedChatId: chatsConfirmed ? null : linkedId,
         workbenchByScope: retainBrowserTabsForConversations(
           state.workbenchByScope,
           conversationIds,
         ),
       };
+      return linkedChat ? activateHostingTab(hydrated, linkedChat.id) : hydrated;
     }
     case "MERGE_CHATS": {
       // Cross-device sync: add missing chats and refresh older copies without touching
@@ -1429,6 +1449,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       return activateHostingTab({
         ...state,
         activeChatId: action.id,
+        pendingLinkedChatId: action.id === null ? state.pendingLinkedChatId : null,
         newAgentFolder: action.id === null ? state.newAgentFolder : null,
       }, action.id);
     case "OPEN_SIDE_CHAT": {

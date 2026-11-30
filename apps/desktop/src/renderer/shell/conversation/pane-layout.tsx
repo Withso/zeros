@@ -194,6 +194,7 @@ interface PaneCtx {
   chatsByPane: Map<string, ChatThread[]>;
   focusedPaneId: string;
   globalActiveChatId: string | null;
+  awaitingChat: boolean;
   workspaceHasChats: boolean;
   paneCount: number;
   onSelectChat: (chatId: string) => void;
@@ -321,6 +322,8 @@ export function ConversationPaneLayout({
   const selectedChatId = readOnly
     ? historySessionId(allChats, activeChatId)
     : activeIsHosted ? columnSelection : activeChatId;
+  const awaitingChat = useWorkspaceStore(state =>
+    state.pendingLinkedChatId !== null && state.pendingChatHydrationFolder === layoutFolder);
 
   const visibleChats = useMemo(
     () =>
@@ -432,7 +435,7 @@ export function ConversationPaneLayout({
   // chat but not what any pane shows, so it is no context switch: the panes'
   // edges and dims and the composer's Ask pill keep their motion.
   const displayedChatIds = leafIds(layout.root).map(
-    (paneId) => resolvePaneActiveChatId(layout, paneId, selectedChatId, chatsByPane.get(paneId) ?? EMPTY_CHATS) ?? "none",
+    (paneId) => awaitingChat ? "none" : resolvePaneActiveChatId(layout, paneId, selectedChatId, chatsByPane.get(paneId) ?? EMPTY_CHATS) ?? "none",
   );
   const activeOffPane = selectedChatId && !displayedChatIds.includes(selectedChatId) ? selectedChatId : "";
   useInstantViewSwitch(
@@ -771,6 +774,7 @@ export function ConversationPaneLayout({
       chatsByPane,
       focusedPaneId,
       globalActiveChatId: selectedChatId,
+      awaitingChat,
       workspaceHasChats: visibleChats.length > 0,
       paneCount: paneCountValue,
       onSelectChat: handleSelectChat,
@@ -790,6 +794,7 @@ export function ConversationPaneLayout({
       chatsByPane,
       focusedPaneId,
       selectedChatId,
+      awaitingChat,
       visibleChats.length,
       paneCountValue,
       handleSelectChat,
@@ -1121,7 +1126,7 @@ function ChatPane({ paneId, ctx }: { paneId: string; ctx: PaneCtx }) {
   const setSlot = usePanePortalsStore((s) => s.setSlot);
   const getOrCreateHost = usePanePortalsStore((s) => s.getOrCreateHost);
   const paneChats = ctx.chatsByPane.get(paneId) ?? EMPTY_CHATS;
-  const paneActiveChatId = resolvePaneActiveChatId(
+  const paneActiveChatId = ctx.awaitingChat ? null : resolvePaneActiveChatId(
     ctx.layout,
     paneId,
     ctx.globalActiveChatId,

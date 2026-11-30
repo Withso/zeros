@@ -108,6 +108,7 @@ export function useOpenWorkspace(): (
         folder: workspace.path,
         repoRoot: workspace.repoRoot,
         chatId: fallbackId,
+        ...(linkedChatId ? { linkedChatId } : {}),
         ...(chatHydrationPending ? { chatHydrationPending: true } : {}),
         validationPending: workspace.validationPending,
         workspaceListFilter: options?.workspaceListFilter,

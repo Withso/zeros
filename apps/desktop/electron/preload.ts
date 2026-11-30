@@ -58,6 +58,8 @@ const ALLOWED_COMMANDS = new Set<string>([
   "notify_user_attention",
   "notify_user_agent",
   "notify_user_enabled",
+  "notify_user_permission",
+  "notify_user_open_settings",
   "notify_user_view",
   "notify_user_take_open",
   "workspace_sync_statuses",

@@ -1,29 +1,33 @@
-import { BrowserWindow, Notification, type IpcMainInvokeEvent } from "electron";
+import { BrowserWindow, Notification, shell, type IpcMainInvokeEvent } from "electron";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
 import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import { getAppSetting, setAppSetting } from "../ipc/commands/app";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, type AgentNotificationKind, type NotifyUserChat } from "../../shared/notify-user";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat } from "../../shared/notify-user";
+import { macNotificationPermission } from "./mac-permission";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHOWN_LIMIT = 20;
 const SETTING = "agent-notifications";
 const agentMessages = {
-  approval: { suffix: "needs you", body: "The agent needs your approval." },
-  answer: { suffix: "needs you", body: "The agent has a question." },
-  finished: { suffix: "finished", body: "The agent finished working." },
-  failed: { suffix: "stopped with an error", body: "Open the chat to see what happened." },
-} satisfies Record<AgentNotificationKind, { suffix: string; body: string }>;
+  approval: "Needs your approval",
+  answer: "Has a question",
+  finished: "Agent finished",
+  failed: "Agent stopped with an error",
+} satisfies Record<AgentNotificationKind, string>;
 
 export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): void; dispose(): void } {
   // Keep each shown notification referenced, or its click handler can be collected.
-  const shown: Notification[] = [];
+  const shown = new Map<string, Notification>();
+  const pending = new Map<string, symbol>();
+  const closeShown = () => {
+    pending.clear();
+    for (const notification of shown.values()) notification.close();
+    shown.clear();
+  };
   let enabled = getAppSetting(SETTING) !== "false";
-  // Electron requests macOS authorization when it first initializes the
-  // presenter. Start that before an agent needs to deliver its first alert.
-  let supported = enabled && Notification.isSupported();
   let pendingOpen: NotifyUserChat | null = null;
   const open = (target: NotifyUserChat) => {
     pendingOpen = target;
@@ -33,19 +37,33 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     window.show(); window.focus();
     emitEvent(NOTIFY_USER_OPEN_EVENT, null);
   };
-  const show = ({ title, body, onClick }: { title: string; body: string; onClick(): void }) => {
-    if (!enabled || !supported) return;
-    const notification = new Notification({ title, body });
-    notification.on("click", () => { if (shown.includes(notification)) onClick(); });
-    shown.push(notification);
-    if (shown.length > SHOWN_LIMIT) shown.shift()?.close();
-    notification.show();
+  const show = (target: NotifyUserChat, workspaceName: string, body: string) => {
+    if (!enabled || center.isInFocusedView(target)) return;
+    const key = notifyUserViewKey(target);
+    const attempt = Symbol();
+    pending.set(key, attempt);
+    void macNotificationPermission(true).catch(() => "unknown").then(permission => {
+      if (pending.get(key) !== attempt) return;
+      pending.delete(key);
+      if (permission === "denied" || center.isInFocusedView(target) || !Notification.isSupported()) return;
+      const title = `Zeros · ${workspaceName.trim() || "Workspace"}`;
+      const notification = new Notification({ id: key, groupId: key, title, body });
+      notification.on("click", () => { if (shown.get(key) === notification) open(target); });
+      shown.get(key)?.close();
+      shown.delete(key);
+      shown.set(key, notification);
+      if (shown.size > SHOWN_LIMIT) {
+        const oldest = shown.keys().next().value!;
+        shown.get(oldest)?.close();
+        shown.delete(oldest);
+      }
+      notification.show();
+    });
   };
   const center = new NotifyUserCenter({
     now: () => Date.now(),
     focused: () => !!BrowserWindow.getFocusedWindow() && BrowserWindow.getFocusedWindow() === getMainWindow(),
     show,
-    open,
     attention: arrival => emitEvent(NOTIFY_USER_ATTENTION_EVENT, { workspaceId: arrival.workspaceId, chatId: arrival.chatId } satisfies NotifyUserChat),
   });
 
@@ -56,7 +74,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     const next = getSessionUserForMain()?.accountId ?? null;
     if (next === account) return;
     account = next;
-    for (const notification of shown.splice(0)) notification.close();
+    closeShown();
     pendingOpen = null;
   });
 
@@ -75,10 +93,17 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     if (args.enabled !== undefined && args.enabled !== enabled) {
       setAppSetting(SETTING, args.enabled ? "" : "false");
       enabled = args.enabled;
-      if (enabled) supported = Notification.isSupported();
-      else for (const notification of shown.splice(0)) notification.close();
+      if (!enabled) closeShown();
     }
     return enabled;
+  });
+  setCommand("notify_user_permission", (_args, event) => {
+    requireMainFrame(event);
+    return macNotificationPermission();
+  });
+  setCommand("notify_user_open_settings", (_args, event) => {
+    requireMainFrame(event);
+    return shell.openExternal("x-apple.systempreferences:com.apple.Notifications-Settings.extension");
   });
   setCommand("notify_user_agent", (args, event) => {
     requireMainFrame(event);
@@ -92,10 +117,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
           typeof args.organizationId !== "string" || !UUID.test(args.organizationId)) throw new Error("Invalid notification.");
       target = { chatId, workspaceId: args.workspaceId, organizationId: args.organizationId };
     }
-    if ((kind === "approval" || kind === "answer") && center.isInFocusedView(target)) return;
-    const chatTitle = text(args.chatTitle, 4096, true).trim().slice(0, 175) || "A chat";
-    const { suffix, body } = agentMessages[kind];
-    show({ title: `${chatTitle} · ${suffix}`, body, onClick: () => open(target) });
+    show(target, text(args.workspaceName, 120, true), agentMessages[kind]);
   });
   /** The bridge path: an attached app saw the worker's `attention` update. */
   setCommand("notify_user_attention", (args, event) => {
@@ -105,9 +127,10 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     const organizationId = args.organizationId;
     if (organizationId !== undefined && (typeof organizationId !== "string" || !UUID.test(organizationId)))
       throw new Error("Invalid notification.");
+    if (args.kind !== "review" && args.kind !== "blocked") throw new Error("Invalid notification.");
     return center.receive("app", { notificationId: args.notificationId, workspaceId: args.workspaceId, chatId: text(args.chatId, 256),
       ...(organizationId ? { organizationId } : {}),
-      chatTitle: text(args.chatTitle, 4096, true).slice(0, 200), title: text(args.title, 80) });
+      workspaceName: text(args.workspaceName, 120, true), kind: args.kind });
   });
   /** Worker chat keys on screen in the window; replaced whole on every change. */
   setCommand("notify_user_view", (args, event) => {
@@ -128,8 +151,8 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       console.info(`[notify-user] received id=${event.notificationId.slice(0, 8)} workspace=${event.workspace.id.slice(0, 8)} kind=${event.kind}`);
       const createdAt = Date.parse(event.createdAt);
       center.receive("device", { notificationId: event.notificationId, workspaceId: event.workspace.id, chatId: event.chat.id,
-        chatTitle: event.chat.title, title: event.title, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
+        workspaceName: event.workspace.name, kind: event.kind, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
     },
-    dispose: () => { stopSessionWatch(); for (const notification of shown.splice(0)) notification.close(); },
+    dispose: () => { stopSessionWatch(); closeShown(); },
   };
 }

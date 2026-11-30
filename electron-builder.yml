@@ -60,6 +60,8 @@ files:
 # it as an extra resource. Renderer code at runtime reaches it via
 # process.resourcesPath/zeros-engine (handled in apps/desktop/electron/sidecar.ts).
 extraResources:
+  - from: binaries/notification-permission.node
+    to: notification-permission.node
   - from: binaries/zeros-engine-aarch64-apple-darwin
     to: zeros-engine
     filter:

@@ -2,13 +2,35 @@ import { isAttentionUpdate } from "@zeros/protocol/agent-events";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey,
   type AgentNotificationKind, type NotifyUserChat } from "../../../shared/notify-user";
 import { finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
+import { chatAgentActivity } from "../features/agent/agent-activity";
+import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import { toast } from "../shared/ui/primitives/elements";
 import { cloudWorkspaceDocumentById, refreshCloudWorkspaceCatalog } from "../state/cloud-workspace-catalog";
-import { useWorkspaceStore } from "../state/workspace-store";
+import { peekLiveWorkspaceUnion } from "../state/use-projects";
 import { cloudScopedId, parseCloudScopedId } from "./bridge/cloud-workspace-key";
 import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./local-links";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
+import { myUserId } from "./team-sharing-state";
+
+const alertedTurns = new Set<string>();
+
+function claimTurn(chatId: string): boolean {
+  if (alertedTurns.has(chatId)) return false;
+  alertedTurns.add(chatId);
+  return true;
+}
+
+function isOwnTurn(actor: string | null | undefined): boolean {
+  return !actor || actor === myUserId();
+}
+
+function claimActiveTurn(chatId: string): boolean {
+  const { sessions, pendingLocalTurns } = useSessionsStore.getState();
+  const slot = sessions[chatId];
+  if (!isOwnTurn(slot?.actingUserId)) return false;
+  return !chatAgentActivity(slot, pendingLocalTurns[chatId]) || claimTurn(chatId);
+}
 
 /** The renderer marks the chat unread; main decides whether the attached worker update merits an OS notification. */
 export function noteAttention(scopedChatId: string, update: unknown): boolean {
@@ -16,10 +38,9 @@ export function noteAttention(scopedChatId: string, update: unknown): boolean {
   const chat = parseCloudScopedId(scopedChatId);
   if (!chat) return true;
   noteChatsFinished([scopedChatId]);
-  if (isElectron()) {
-    const chatTitle = useWorkspaceStore.getState().chats.find(thread => thread.id === scopedChatId)?.title ?? "";
+  if (isElectron() && claimActiveTurn(scopedChatId)) {
     void nativeInvoke("notify_user_attention", { notificationId: update.notificationId, organizationId: chat.organizationId, workspaceId: chat.workspaceId, chatId: chat.id,
-      chatTitle, title: update.title }).catch(() => {});
+      kind: update.kind, workspaceName: cloudWorkspaceDocumentById(chat.workspaceId)?.name ?? "" }).catch(() => {});
   }
   return true;
 }
@@ -49,40 +70,44 @@ function notificationTarget(chatId: string): NotifyUserChat {
   return cloud ? { organizationId: cloud.organizationId, workspaceId: cloud.workspaceId, chatId: cloud.id } : { chatId };
 }
 
-function notifyAgent(chatId: string, kind: AgentNotificationKind): void {
-  const chatTitle = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.title ?? "";
-  void nativeInvoke("notify_user_agent", { ...notificationTarget(chatId), chatTitle: chatTitle.slice(0, 175), kind }).catch(() => {});
+function notifyAgent(chatId: string, cwd: string | null | undefined, kind: AgentNotificationKind): void {
+  if (!claimTurn(chatId)) return;
+  const target = notificationTarget(chatId);
+  // Workspace titles can also come from prompts. Use the catalog name or
+  // worktree branch so the lock screen never contains a chat-derived title.
+  const workspaceName = target.workspaceId
+    ? cloudWorkspaceDocumentById(target.workspaceId)?.name
+    : peekLiveWorkspaceUnion().find(workspace => workspace.path === cwd)?.branch;
+  void nativeInvoke("notify_user_agent", { ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", kind }).catch(() => {});
 }
 
 function subscribeAgentNotifications(): () => void {
   return useSessionsStore.subscribe((next, previous) => {
-    if (next.sessions !== previous.sessions) {
+    if (next.sessions !== previous.sessions || next.pendingLocalTurns !== previous.pendingLocalTurns) {
+      for (const id of alertedTurns) if (!next.sessions[id]) alertedTurns.delete(id);
       for (const [id, slot] of Object.entries(next.sessions)) {
         const before = previous.sessions[id];
-        if (!before || before === slot) continue;
-        const permission = slot.pendingPermission;
-        const priorPermission = before.pendingPermission;
-        if (permission && permission.permissionId !== priorPermission?.permissionId &&
-            (permission.request.nativeRequestId === undefined ||
-              permission.request.nativeRequestId !== priorPermission?.request.nativeRequestId) &&
-            !before.pendingPermissions.some(entry => entry.permissionId === permission.permissionId)) {
-          notifyAgent(id, "approval");
+        const previousPending = previous.pendingLocalTurns[id];
+        const pending = next.pendingLocalTurns[id];
+        if (!before || (before === slot && previousPending === pending)) continue;
+        const priorId = previousPending ?? before.foregroundTurnId;
+        const turnId = pending ?? slot.foregroundTurnId;
+        if (chatAgentActivity(slot, pending) !== null &&
+            (chatAgentActivity(before, previousPending) === null || (priorId && turnId && priorId !== turnId))) {
+          alertedTurns.delete(id);
         }
-        if (slot.pendingQuestions !== before.pendingQuestions &&
-            slot.pendingQuestions.some(question => question.request.blocking &&
-              !before.pendingQuestions.some(prior => prior.request.blocking &&
-                (prior.questionId === question.questionId ||
-                  (question.request.nativeRequestId !== undefined &&
-                    prior.request.nativeRequestId === question.request.nativeRequestId))))) {
-          notifyAgent(id, "answer");
-        }
+        if (!isOwnTurn(slot.actingUserId ?? before.actingUserId) ||
+            next.cancellingChats.has(id) || slot.lastStopReason === "cancelled") continue;
+        if (slot.pendingPermission && !before.pendingPermission) notifyAgent(id, slot.cwd, "approval");
+        else if (slot.pendingQuestions.some(question => question.request.blocking) &&
+            !before.pendingQuestions.some(question => question.request.blocking)) notifyAgent(id, slot.cwd, "answer");
       }
-    }
-    if (next.sessions !== previous.sessions || next.pendingLocalTurns !== previous.pendingLocalTurns) {
       for (const id of finishedChats(previous, next)) {
         const slot = next.sessions[id];
+        if (!isOwnTurn(slot.actingUserId ?? previous.sessions[id]?.actingUserId)) continue;
         if (!slot.pendingPermission && !slot.pendingQuestions.some(question => question.request.blocking)) {
-          notifyAgent(id, slot.status === "failed" ? "failed" : "finished");
+          const failed = slot.status === "failed" || cloudTurnEnding(slot)?.status === "failed";
+          notifyAgent(id, slot.cwd, failed ? "failed" : "finished");
         }
       }
     }
@@ -95,8 +120,11 @@ export function startNotifyUser(): () => void {
   const stops: Array<() => void> = [];
   const markUnread = async ({ workspaceId, chatId }: NotifyUserChat) => {
     if (!workspaceId) return;
-    const doc = await documentFor(workspaceId);
-    if (doc && !stopped) noteChatsFinished([cloudScopedId({ organizationId: doc.organizationId, workspaceId }, chatId)]);
+    const doc = cloudWorkspaceDocumentById(workspaceId) ?? await documentFor(workspaceId);
+    if (!doc || stopped) return;
+    const id = cloudScopedId({ organizationId: doc.organizationId, workspaceId }, chatId);
+    claimActiveTurn(id);
+    noteChatsFinished([id]);
   };
   const takeOpen = () => {
     void nativeInvoke<NotifyUserChat | null>("notify_user_take_open").then(target => {
@@ -122,5 +150,5 @@ export function startNotifyUser(): () => void {
     // Consume any notification click saved while no window existed, after subscribing to live clicks.
     takeOpen();
   }, () => {});
-  return () => { stopped = true; for (const stop of stops.splice(0)) stop(); };
+  return () => { stopped = true; for (const stop of stops.splice(0)) stop(); alertedTurns.clear(); };
 }

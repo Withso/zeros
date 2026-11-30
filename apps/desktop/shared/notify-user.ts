@@ -9,6 +9,7 @@ export type NotifyUserChat = { chatId: string } & (
 );
 
 export type AgentNotificationKind = "approval" | "answer" | "finished" | "failed";
+export type MacNotificationPermission = "not-determined" | "denied" | "authorized" | "unknown";
 
 export function notifyUserViewKey({ workspaceId, chatId }: NotifyUserChat): string {
   return workspaceId ? `${workspaceId}/${chatId}` : `local:${chatId}`;

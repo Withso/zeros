@@ -1,4 +1,4 @@
-import { NOTIFY_USER_LIMITS } from "@zeros/protocol/notify-user";
+import { NOTIFY_USER_LIMITS, type NotifyUserKind } from "@zeros/protocol/notify-user";
 import { notifyUserViewKey, type NotifyUserChat } from "../../shared/notify-user";
 
 /** One NotifyUser, from the device channel or an attached app's bridge. */
@@ -8,14 +8,11 @@ export interface NotifyUserArrival {
   organizationId?: string;
   /** The worker's chat id (not the renderer's scoped id). */
   chatId: string;
-  chatTitle: string;
-  /** The agent's title: the only agent text a notification shows. */
-  title: string;
+  workspaceName: string;
+  kind: NotifyUserKind;
   /** Device events carry it; a stale one is dropped. */
   createdAt?: number;
 }
-export type NotifyUserTarget = Pick<NotifyUserArrival, "workspaceId" | "organizationId" | "chatId">;
-
 const SEEN_LIMIT = 256;
 
 /** Main owns de-duplication and the OS notification: both delivery paths
@@ -27,8 +24,7 @@ export class NotifyUserCenter {
     now(): number;
     /** A focused app window; a chat on screen there needs no notification. */
     focused(): boolean;
-    show(notification: { title: string; body: string; onClick(): void }): void;
-    open(target: NotifyUserTarget): void;
+    show(target: NotifyUserChat, workspaceName: string, body: string): void;
     /** Device arrivals only: the renderer marks the chat unread. */
     attention(arrival: NotifyUserArrival): void;
   }) {}
@@ -48,11 +44,9 @@ export class NotifyUserCenter {
     if (this.seen.size > SEEN_LIMIT) this.seen.delete(this.seen.keys().next().value!);
     if (source === "device") this.deps.attention(arrival);
     if (this.isInFocusedView(arrival)) return true;
-    // A lock screen can show this: the chat's title and the agent's title only.
     const { organizationId, workspaceId, chatId } = arrival;
     const target = { workspaceId, chatId, ...(organizationId ? { organizationId } : {}) };
-    this.deps.show({ title: `${arrival.chatTitle.trim() || "A chat"} · needs you`.slice(0, 200), body: arrival.title,
-      onClick: () => this.deps.open(target) });
+    this.deps.show(target, arrival.workspaceName, arrival.kind === "review" ? "Ready for review" : "Needs your approval");
     return true;
   }
 }

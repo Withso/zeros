@@ -1,0 +1,42 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({ invoke: vi.fn(), ready: true }));
+vi.mock("../../../platform/runtime", () => ({
+  nativeInvoke: h.invoke,
+  useNativeRuntime: () => ({ ready: h.ready }),
+}));
+vi.mock("../settings-ui", () => ({
+  SettingsRow: (props: { label: string; hint: string; children: React.ReactNode }) =>
+    createElement("div", null, props.label, props.hint, props.children),
+}));
+
+import { AgentNotificationsSetting } from "../agent-notifications-setting";
+import { getAgentNotificationSettings, refreshAgentNotificationSettings, setAgentNotifications } from "../agent-notifications-settings";
+
+const render = () => renderToStaticMarkup(createElement(AgentNotificationsSetting));
+
+it("renders loading, persisted off, denied and retry states with the last good preference", async () => {
+  h.ready = false;
+  expect(render()).toBe("");
+  h.ready = true;
+  expect(render()).toContain("Agent notifications");
+  expect(render()).toContain('disabled=""');
+  expect(render()).toContain("Get a Mac notification when an agent finishes or needs your approval.");
+
+  h.invoke.mockResolvedValueOnce(false).mockResolvedValueOnce("denied");
+  await refreshAgentNotificationSettings();
+  expect(render()).toContain('aria-checked="false"');
+  expect(render()).toContain("Notifications are off for Zeros in macOS System Settings");
+  expect(render()).toContain("Open System Settings");
+
+  h.invoke.mockRejectedValueOnce(new Error("write failed"));
+  await setAgentNotifications(true);
+  expect(render()).toContain("Couldn&#x27;t update the agent notifications setting.");
+  expect(render()).toContain("Retry");
+  expect(render()).toContain('aria-checked="false"');
+  h.invoke.mockResolvedValueOnce(true);
+  await getAgentNotificationSettings().error?.retry();
+  expect(render()).toContain('aria-checked="true"');
+});
