@@ -1059,6 +1059,9 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         chatIds={
           chatIdsByWorkspace.get(item.workspace.id) ?? EMPTY_WORKSPACE_CHAT_IDS
         }
+        activityChatIds={
+          activityIdsByWorkspace.get(item.workspace.id) ?? EMPTY_WORKSPACE_CHAT_IDS
+        }
         draftChatIds={
           draftIdsByWorkspace.get(item.workspace.id) ?? EMPTY_WORKSPACE_CHAT_IDS
         }
