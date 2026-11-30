@@ -18,6 +18,7 @@ import { GITHUB_HTTP_TIMEOUT_MS } from "./credentials/github-failure";
 import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, CloudV2SetupStatusSchema, CloudV2RepositorySetupStatusSchema, type CloudEnvironmentReport, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
 import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdateReplySchema, type CloudRecoveryReply, type CloudRecoveryRequest, type CloudRuntimeUpdateRequest, type CloudRuntimeUpdateReply } from "@zeros/protocol/cloud-v2-relay";
 import { PUSH_SIGNALS_REPORT_MS } from "@zeros/protocol/cloud-v2-relay";
+import { joinBasePath } from "./base-url";
 
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type HybridStatus = "connected" | "disconnected" | "credential-unavailable" | "unauthorized" | "stopped" | "protocol-error";
@@ -117,7 +118,7 @@ export class HybridTransport implements Transport {
     let url: URL;
     try { url = new URL(options.apiUrl); } catch { throw new Error("Invalid worker API URL"); }
     if ((url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "127.0.0.1")) ||
-        url.username || url.password || url.search || url.hash || url.pathname !== "/") throw new Error("Invalid worker API URL");
+        url.username || url.password || url.search || url.hash) throw new Error("Invalid worker API URL");
     if (!/^[a-f0-9]{64}$/.test(options.runtimeSha256)) throw new Error("Invalid worker runtime pin");
     this.listener = new InboundBridge({ workspaceId: options.workspaceId, bootId: this.bootId,
       // The worker's execution contexts, once it sets them (sync-context-v1); until then nothing is required or admitted.
@@ -699,7 +700,7 @@ export class HybridTransport implements Transport {
       if (deadline <= Date.now()) throw new Error("Worker request timed out.");
       const payload = body === undefined ? undefined : JSON.stringify(body);
       if (payload && Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES) throw new Error("Worker payload too large.");
-      const response = await (this.options.fetch ?? fetch)(new URL(`/v2/cloud/worker/${path}`, this.options.apiUrl), {
+      const response = await (this.options.fetch ?? fetch)(joinBasePath(this.options.apiUrl, `/v2/cloud/worker/${path}`), {
         method: payload === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeros-Worker-Boot": this.bootId,
           // An HTTP header is ignored by older control planes; adding a JSON
           // field would break their strict hello schema before configuration.

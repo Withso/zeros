@@ -8,6 +8,7 @@ import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { openMcpMaterial, sealMcpMaterial, type McpEnvelope } from "./envelope.js";
 import { McpOAuthProvider, MCP_CALLBACK_PATH, MCP_CLIENT_PATH, type OAuthMaterial } from "./oauth-provider.js";
+import { joinBasePath } from "../base-url.js";
 import { mcpPublicUrl, safeMcpFetch, withMcpSignal } from "./safe-fetch.js";
 import { McpStore, mcpConflict, mcpNotFound, uuid, type McpRow } from "./store.js";
 import type { McpConfig, McpSecrets } from "./model.js";
@@ -41,7 +42,7 @@ export class McpOAuth {
   }
   private provider(material: AttemptMaterial): McpOAuthProvider {
     return new McpOAuthProvider({ config: material.config, material: material.material, state: material.state,
-      callback: new URL(MCP_CALLBACK_PATH, this.origin).href, identity: new URL(MCP_CLIENT_PATH, this.origin).href,
+      callback: joinBasePath(this.origin, MCP_CALLBACK_PATH).href, identity: joinBasePath(this.origin, MCP_CLIENT_PATH).href,
       ...(material.secrets.oauthClientSecret ? { clientSecret: material.secrets.oauthClientSecret } : {}) });
   }
   private async challenge(config: Exclude<McpConfig, { transport: "stdio" }>, fetchFn: FetchLike, signal: AbortSignal) {

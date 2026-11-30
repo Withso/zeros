@@ -7,6 +7,7 @@ import { getOrganizationStoreGeneration, getTeamStoreState } from "../team/team-
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import type { RawServer } from "./mcp-server-model";
 import type { McpSecretChanges } from "./mcp-form-save";
+import { joinBasePath } from "../../../../shared/base-url";
 
 const uuid = z.string().uuid();
 const extensionSchema = z.object({
@@ -36,7 +37,7 @@ function cloudConfig(config: RawServer): RawServer {
   if (config.oauth_client_mode !== "metadata") return config;
   const origin = CONTROL_PLANE_URL ? new URL(CONTROL_PLANE_URL) : null;
   if (origin?.protocol !== "https:") throw new Error("Published identity requires an HTTPS service. Choose Automatic for local development.");
-  return { ...config, oauth_client_id: new URL("/.well-known/mcp-client.json", origin).href };
+  return { ...config, oauth_client_id: joinBasePath(origin, "/.well-known/mcp-client.json").href };
 }
 export async function saveCloudMcp(key: string, input: { id: string; owner: "organization" | "user"; repository: string | null; expectedRevision: number | null; config: RawServer; secrets?: McpSecretChanges }): Promise<CloudMcpExtension> {
   const organizationId = assertMcpOwnerKey(key);
