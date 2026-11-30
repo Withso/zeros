@@ -4,6 +4,8 @@ import { HttpError } from "../authz.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import type { CloudV2Workspace } from "./store.js";
 import { setCloudV2RetentionDocuments } from "./store.js";
+import { ApiRenameSchema } from "./api/contract.js";
+import { TEAM_SHARING_HEADER, TeamSharingAbsent } from "./team-sharing/contract.js";
 
 const org = "11111111-1111-4111-8111-111111111111";
 const member = "22222222-2222-4222-8222-222222222222";
@@ -45,6 +47,66 @@ function fixture(repositories: { repository: string; defaultBranch: string | nul
   });
   return { app, create, requireMember, requireAdmin, overview, remoteHead, installedRepositories, authorizeRepository, authorizeSourceTargets, authorizeBuildRepository, sourceRepositoryId, authorizeSource, readCreateReceipt, createWorkspaceOnce, get, activeComputer, buildId, createWorkspace, log, logRepositories };
 }
+
+describe("cloud workspace rename", () => {
+  const id = "55555555-5555-4555-8555-555555555555";
+
+  it("normalizes the API title and counts Unicode code points", () => {
+    expect(ApiRenameSchema.parse({ name: "  Cafe\u0301  " })).toEqual({ name: "Café" });
+    expect(ApiRenameSchema.safeParse({ name: "😀".repeat(200) }).success).toBe(true);
+    expect(ApiRenameSchema.safeParse({ name: "😀".repeat(201) }).success).toBe(false);
+    expect(ApiRenameSchema.parse({ name: "കേ".repeat(100) })).toEqual({ name: "കേ".repeat(100) });
+    expect(ApiRenameSchema.parse({ name: "അവന്\u200D" })).toEqual({ name: "അവന്\u200D" });
+    expect(ApiRenameSchema.parse({ name: "উদ্\u200Cযাপন" })).toEqual({ name: "উদ্\u200Cযাপন" });
+  });
+
+  it.each(["גרסה \u200E12\u200F", "التحديث \u061C12\u200F", "ᠮᠣᠩᠭᠣᠯ\u180Eᠠ"])
+    ("preserves directional or shaping marks in the visible title %s", name => {
+      expect(ApiRenameSchema.parse({ name })).toEqual({ name });
+    });
+
+  it.each(["a\nb", "a\u200Bb", "\u200D", "\u200E\u200F\u061C\u180E", "\u3164\u115F\u1160\uFFA0\u2800", " "])("rejects invisible or empty API input %#", name => {
+    expect(ApiRenameSchema.safeParse({ name }).success).toBe(false);
+  });
+
+  it.each([false, true])("renames a Personal cloud workspace through the creator-scoped store (team opt-in: %s)", async team => {
+    const rename = vi.fn(async (_workspaceId: string, _userId: string, title: string) => ({ id, organizationId: org, title }));
+    const manage = vi.fn(async () => { throw new TeamSharingAbsent(); });
+    const { app } = fixture(undefined, { store: { rename }, teamSharing: { manage } } as unknown as Partial<CloudV2RouteDeps>);
+    const post = (name: string) => app.request(`/v1/cloud-v2/workspaces/${id}/rename`, {
+      method: "POST", headers: { "content-type": "application/json", ...(team ? { [TEAM_SHARING_HEADER]: "1" } : {}) },
+      body: JSON.stringify({ name }),
+    });
+    expect((await post("a".repeat(17 * 1024))).status).toBe(413);
+    expect((await post("a\nb")).status).toBe(400);
+    expect(rename).not.toHaveBeenCalled();
+    expect(manage).not.toHaveBeenCalled();
+    const saved = await post("  Cafe\u0301  ");
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    expect(await saved.json()).toMatchObject({ workspace: { id, title: "Café" } });
+    if (team) expect(manage).toHaveBeenCalledExactlyOnceWith(id, { id: member }, "rename", "Café");
+    expect(rename).toHaveBeenCalledExactlyOnceWith(id, member, "Café");
+    rename.mockRejectedValueOnce(new HttpError(404, "not_found", "Cloud workspace not found"));
+    expect((await post("Another title")).status).toBe(404);
+  });
+
+  it.each([false, true])("keeps the catalog readable for older desktop clients (team opt-in: %s)", async team => {
+    const title = "a" + "🙂".repeat(199);
+    const workspace = { id, organizationId: org, title };
+    const list = vi.fn(async () => [workspace]);
+    const teamSharing = { list: vi.fn(async () => ({ workspaces: [workspace], teamSharing: 1 })) };
+    const { app } = fixture(undefined, { store: { list }, teamSharing } as unknown as Partial<CloudV2RouteDeps>);
+    const get = (features?: string) => app.request(`/v1/cloud-v2/workspaces?organizationId=${org}`, {
+      headers: { ...(team ? { [TEAM_SHARING_HEADER]: "1" } : {}), ...(features ? { "X-Zeros-Client-Features": features } : {}) },
+    });
+    const legacy = await get();
+    expect(legacy.status).toBe(200);
+    expect(await legacy.json()).toMatchObject({ workspaces: [{ id, title: "a" + "🙂".repeat(99) }] });
+    const current = await get("workspace-title-code-points");
+    expect(current.status).toBe(200);
+    expect(await current.json()).toMatchObject({ workspaces: [{ id, title }] });
+  });
+});
 
 describe("cloud v2 creation", () => {
   it("advertises no chat edit route when its store is absent", async () => {

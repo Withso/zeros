@@ -603,6 +603,14 @@ export function commitWorkspaceMode(args: {
   if (changed) ingestWorkspaceRows(args.repoSlug, next);
 }
 
+/** Patch the live row from the engine's rename response and supersede older reads. */
+export function commitWorkspaceTitle(workspaceId: string, repoSlug: string, title: string): void {
+  const prior = workspaceCache.peekSnapshot(repoSlug).data;
+  if (!prior?.some(row => row.id === workspaceId && row.title !== title)) return;
+  ingestWorkspaceRows(repoSlug, prior.map(row => row.id === workspaceId ? { ...row, title } : row));
+  notifyWorkspacesChanged(repoSlug, [workspaceId]);
+}
+
 /** Confirmed permanent deletion from either live or archived state. */
 export function commitWorkspaceDeleted(workspace: Workspace): void {
   unstable_batchedUpdates(() => {

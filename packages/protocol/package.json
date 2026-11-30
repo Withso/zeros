@@ -51,6 +51,7 @@
     "./git-review-actions": "./src/git-review-actions.ts",
     "./merge-conflicts": "./src/merge-conflicts.ts",
     "./workspace-paths": "./src/workspace-paths.ts",
+    "./workspace-display-name": "./src/workspace-display-name.ts",
     "./identities": "./src/identities.ts",
     "./local-orchestration": "./src/local-orchestration.ts",
     "./containment": "./src/containment.ts",

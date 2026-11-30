@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CloudGithubUnavailableReasonSchema } from "@zeros/protocol/cloud-github-connection";
+import { parseWorkspaceDisplayName, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { CloudV2AgentCostSchema, CloudV2SetupStatusSchema, RepositorySetupPathSchema, WORKSPACE_REPOSITORIES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 
 /** Declared on connect: the control plane refuses a workspace of several repositories to a desktop without it. */
@@ -14,7 +15,7 @@ import { nativeCloudChatCache } from "./cloud-chat-cache";
 import { readNativeCloudHistory } from "./cloud-chat-cache-history";
 import type { CloudCacheKnown } from "../../../shared/cloud-chat-cache";
 import { NativeCloudCacheError } from "./cloud-chat-cache-client";
-import { CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
+import { CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, WorkspaceDisplayTitleSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
 
 const uuid = z.string().uuid();
@@ -36,7 +37,7 @@ export const CloudV2WorkspaceSchema = z.object({
   /** Permanent within the organization; older control planes omit it. */
   number: z.number().int().positive().max(2_147_483_647).nullable().optional(),
   /** The first title one of its chats received; null is "Untitled". */
-  title: z.string().min(1).max(200).nullable().optional(),
+  title: WorkspaceDisplayTitleSchema,
   repository: z.string().regex(/^[^/]+\/[^/]+$/),
   branch: z.string().min(1).max(255),
   baseBranch: z.string().min(1).max(255),
@@ -206,6 +207,7 @@ export function cloudV2CheckoutPath(document: Pick<CloudWorkspaceDocument, "repo
 
 export const CloudV2WorkspaceReplySchema = z.object({ workspace: CloudV2WorkspaceSchema });
 const one = CloudV2WorkspaceReplySchema;
+export const workspaceTitleFeatures = { clientFeatures: [WORKSPACE_TITLE_CODE_POINTS_FEATURE] };
 const key = () => crypto.randomUUID();
 export const CloudV2WorkspaceListReplySchema = z.object({ workspaces: z.array(CloudV2WorkspaceSchema).max(200), teamSharing: z.unknown().optional(),
   nextCursor: z.unknown().optional() }).passthrough();
@@ -217,7 +219,7 @@ export async function listCloudV2Workspaces(organizationId: string): Promise<{ w
   for (let page = 0; ; page++) {
     const query = `organizationId=${uuid.parse(organizationId)}&archived=include&limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
     const reply: { workspaces: CloudV2Workspace[]; teamSharing?: unknown; nextCursor?: unknown; retention?: unknown } = await cloudAccountRequest(`/v1/cloud-v2/workspaces?${query}`,
-      CloudV2WorkspaceListReplySchema, undefined, { teamSharing: true });
+      CloudV2WorkspaceListReplySchema, undefined, { teamSharing: true, ...workspaceTitleFeatures });
     if (reply.workspaces.some(row => row.organizationId.toLowerCase() !== organizationId.toLowerCase())) throw new Error("Cloud catalog returned another organization");
     workspaces.push(...reply.workspaces);
     teamSharing = reply.teamSharing === 1;
@@ -234,7 +236,7 @@ export async function listCloudV2Workspaces(organizationId: string): Promise<{ w
 }
 
 export async function getCloudV2Workspace(target: CloudWorkspaceTarget): Promise<CloudV2Workspace> {
-  const { workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}`, one, undefined, { teamSharing: true });
+  const { workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}`, one, undefined, { teamSharing: true, ...workspaceTitleFeatures });
   if (workspace.id !== target.workspaceId || workspace.organizationId !== target.organizationId)
     throw new Error("Cloud workspace response changed identity");
   return workspace;
@@ -245,7 +247,7 @@ export async function getCloudV2WorkspaceByNumber(address: WorkspaceAddress): Pr
     throw new Error("Invalid cloud workspace address");
   const { workspace } = await cloudAccountRequest(
     `/v1/cloud-v2/workspaces/by-number/${address.owner}/${address.number}`,
-    one, undefined, { teamSharing: true },
+    one, undefined, { teamSharing: true, ...workspaceTitleFeatures },
   );
   if (workspace.number !== address.number) throw new Error("Cloud workspace response changed identity");
   return workspace;
@@ -281,13 +283,13 @@ export async function createCloudV2WorkspaceReply(input: Parameters<typeof creat
     ...(input.repositories?.length ? { repositories: input.repositories.map(entry => ({ repository: entry.repository, baseBranch: entry.baseBranch })) } : {}),
     ...(input.name ? { name: input.name } : {}),
   };
-  return cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body, idempotencyKey });
+  return cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body, idempotencyKey }, workspaceTitleFeatures);
 }
 
 /** Retention: the person has seen that a restore came back without some work. */
 export async function dismissCloudV2LostWork(target: CloudWorkspaceTarget): Promise<CloudV2Workspace> {
   const id = uuid.parse(target.workspaceId);
-  const { workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${id}/lost-work/dismiss`, one, { body: {}, idempotencyKey: key() }, sharingFor(id));
+  const { workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${id}/lost-work/dismiss`, one, { body: {}, idempotencyKey: key() }, { ...sharingFor(id), ...workspaceTitleFeatures });
   if (workspace.id !== target.workspaceId || workspace.organizationId !== target.organizationId)
     throw new Error("Cloud workspace response changed identity");
   return workspace;
@@ -297,7 +299,7 @@ export async function dismissCloudV2LostWork(target: CloudWorkspaceTarget): Prom
 export async function setCloudV2WorkspaceKeep(target: CloudWorkspaceTarget, keep: boolean): Promise<CloudV2Workspace> {
   const id = uuid.parse(target.workspaceId);
   const { workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${id}/keep`, one,
-    { body: {}, idempotencyKey: key(), method: keep ? "PUT" : "DELETE" }, sharingFor(id));
+    { body: {}, idempotencyKey: key(), method: keep ? "PUT" : "DELETE" }, { ...sharingFor(id), ...workspaceTitleFeatures });
   if (workspace.id !== target.workspaceId || workspace.organizationId !== target.organizationId)
     throw new Error("Cloud workspace response changed identity");
   return workspace;
@@ -305,9 +307,10 @@ export async function setCloudV2WorkspaceKeep(target: CloudWorkspaceTarget, keep
 
 export async function changeCloudV2Workspace(target: CloudWorkspaceTarget, action: "start" | "stop" | "restart" | "recover" | "archive" | "delete"): Promise<CloudV2Workspace> {
   const id = uuid.parse(target.workspaceId), erase = action === "delete" && prepareCloudPromptErasure(target);
+  const options = { ...sharingFor(id), ...workspaceTitleFeatures };
   const { workspace } = action === "delete"
-    ? await cloudAccountRequest(`/v1/cloud-v2/workspaces/${id}`, one, { body: {}, idempotencyKey: key(), method: "DELETE" }, sharingFor(id))
-    : await cloudAccountRequest(`/v1/cloud-v2/workspaces/${id}/${action}`, one, { body: {}, idempotencyKey: key() }, sharingFor(id));
+    ? await cloudAccountRequest(`/v1/cloud-v2/workspaces/${id}`, one, { body: {}, idempotencyKey: key(), method: "DELETE" }, options)
+    : await cloudAccountRequest(`/v1/cloud-v2/workspaces/${id}/${action}`, one, { body: {}, idempotencyKey: key() }, options);
   if (workspace.id !== target.workspaceId || workspace.organizationId !== target.organizationId)
     throw new Error("Cloud workspace response changed identity");
   if (erase) erase();
@@ -315,10 +318,10 @@ export async function changeCloudV2Workspace(target: CloudWorkspaceTarget, actio
 }
 
 export async function renameCloudV2Workspace(target: CloudWorkspaceTarget, name: string): Promise<CloudV2Workspace> {
-  const trimmed = name.trim();
-  if (trimmed.length < 1 || trimmed.length > 120) throw new Error("A workspace name is 1 to 120 characters.");
+  const parsed = parseWorkspaceDisplayName(name);
+  if ("error" in parsed) throw new Error(parsed.error);
   const { workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}/rename`, one,
-    { body: { name: trimmed }, idempotencyKey: key() }, { teamSharing: true });
+    { body: { name: parsed.title }, idempotencyKey: key() }, { teamSharing: true, ...workspaceTitleFeatures });
   if (workspace.id !== target.workspaceId || workspace.organizationId !== target.organizationId)
     throw new Error("Cloud workspace response changed identity");
   return workspace;

@@ -1,4 +1,5 @@
 import { cloudV2BoatSnapshotName } from "./resource-names.js";
+import { WORKSPACE_NAME_LIMIT } from "./workspace-display-name.js";
 import { executionIntentAuthority, type ExecutionAdmission, type ExecutionIntentAuthority } from "./execution/authority.js";
 import { assertNoExecutionTransition, cancelExecutionActivation, clearStoppedExecutionTransition, confirmExecutionStop, failExecutionActivation, needsExecutionStopConfirmation } from "./execution/activation-state.js";
 import { bindExecutionActivationBoot } from "./execution/activation.js";
@@ -595,15 +596,14 @@ async function ownedRow(tx: Tx, id: string, userId: string, lock = false): Promi
 
 /** Titles a chat carries before it is named; they never name a workspace. */
 const UNNAMED_CHAT_TITLES = new Set(["", "Untitled", "New chat"]);
-const MAX_WORKSPACE_TITLE_CHARS = 200;
 
 /** The title a workspace takes from a chat row: its name, unless it is still
  * unnamed, a terminal tab or archived. Mirrors the Local engine's rule. */
 export function workspaceTitleFromChat(chat: unknown): string | null {
   const row = chat as { title?: unknown; kind?: unknown; archived?: unknown } | null;
   if (!row || typeof row.title !== "string" || row.kind === "terminal" || row.archived === true) return null;
-  const title = row.title.replace(/\s+/g, " ").trim();
-  return UNNAMED_CHAT_TITLES.has(title) ? null : Array.from(title).slice(0, MAX_WORKSPACE_TITLE_CHARS).join("");
+  const title = row.title.normalize("NFC").replace(/\s+/g, " ").trim();
+  return UNNAMED_CHAT_TITLES.has(title) ? null : Array.from(title).slice(0, WORKSPACE_NAME_LIMIT).join("");
 }
 
 /** The earliest-created named chat in one mirror write. */
@@ -872,7 +872,7 @@ export class CloudV2Store {
       `SELECT ${COLUMNS} FROM cloud_v2_workspaces w WHERE w.org_id=$1 AND w.creator_user_id=$2
         AND w.state<>'deleted' AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text} AND ($3::boolean OR w.archived_at IS NULL)
         AND ($4::text IS NULL OR w.state=$4) AND ($5::text IS NULL OR lower(w.repository)=lower($5))
-        AND ($6::text IS NULL OR strpos(lower(w.name || ' ' || coalesce(w.title,'')),lower($6))>0)
+        AND ($6::text IS NULL OR strpos(lower(normalize(w.name || ' ' || coalesce(w.title,''))),lower($6))>0)
         ORDER BY w.created_at DESC,w.id LIMIT $7 OFFSET $8`,
       [organizationId, userId, page.includeArchived, page.state ?? null, page.repository ?? null, page.name ?? null, page.limit + 1, page.offset]));
     return rows.map(workspace);

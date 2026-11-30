@@ -1,20 +1,14 @@
-// The conversation pane's top bar: the project › workspace breadcrumb (inline
-// rename through git_rename_branch; "Local main" for a root checkout) and the
-// "Open in" split button. It resolves the workspace from the active chat's
-// folder through the shared project list, and conversation-pane.tsx mounts it
-// hidden so its ⌘O / ⌘C shortcuts keep working.
+// conversation-pane.tsx mounts this hidden for the Open In and Copy Path shortcuts.
 
 import { handleCopyPathKey } from "./copy-path-shortcut";
 import React, {
   useCallback,
   useEffect,
   useMemo,
-  useState,
 } from "react";
-import { ChevronDown, Copy, Pencil } from "lucide-react";
+import { ChevronDown, Copy } from "lucide-react";
 
 import { Button } from "../../shared/ui";
-import { cn } from "../../shared/ui/cn";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Kbd, Pill, Tooltip } from "@/renderer/shared/ui/primitives";
 import { branchDisplayName } from "../../shared/lib/branch-name";
@@ -34,15 +28,10 @@ import { type Project } from "../../state/projects-store";
 import { findWorkspaceForFolder } from "../../state/workspace-resolution";
 import { localMainWorkspaceLabel } from "../../state/local-main-workspace";
 import {
-  notifyWorkspacesChanged,
   useProjectForFolder,
   useWorkspacesFor,
 } from "../../state/use-projects";
-import {
-  gitRenameBranch,
-  isGitErrorShape,
-  type Workspace,
-} from "../../platform/git";
+import type { Workspace } from "../../platform/git";
 import { useNativeRuntime } from "../../platform/runtime";
 // Finder/Terminal opens route through openPathWithApp (open-apps.ts), which
 // dispatches to the same reveal_in_finder / open_in_terminal commands.
@@ -84,9 +73,6 @@ const SEP_CLS = "text-fg2 text-sm shrink-0 select-none";
 const WORKSPACE_NAME_CLS =
   "text-sm font-medium text-fg1 min-w-0 overflow-hidden text-ellipsis whitespace-nowrap";
 
-const WORKSPACE_NAME_INPUT_CLS =
-  "h-6 px-1.5 text-sm font-medium text-fg1 bg-transparent border border-border1 rounded-sm outline-none focus-visible:border-accent min-w-0 max-w-[260px]";
-
 /** "Open in" split button — the logo half (opens the default app directly)
  *  and the chevron half (opens the menu) are two separate targets. */
 const OPEN_IN_CHEVRON_BTN_CLS =
@@ -114,107 +100,6 @@ function useResolvedContext(folder: string | null): ResolvedContext {
   );
 
   return { project, workspace };
-}
-
-interface InlineRenameProps {
-  workspaceId: string;
-  current: string;
-  onCommitted: (newBranch: string) => void;
-  onCancel: () => void;
-}
-
-/** Swap the name half of a ref, keeping its namespace: `jordan/Cream` +
- *  `login-fix` → `jordan/login-fix`. Mirrors resolveExistingBranchPrefix in
- *  engine/git/branch.ts — the last slash is the boundary, whatever the tail
- *  looks like. Exported for the test; it is only ever the fallback for an
- *  engine too old to report the resulting branch itself. */
-export function replaceBranchName(branch: string, name: string): string {
-  const cut = branch.lastIndexOf("/");
-  return cut === -1 ? name : `${branch.slice(0, cut + 1)}${name}`;
-}
-
-/** Which branch the breadcrumb should name while a rename's workspace refetch
- *  is still in flight: the one the engine just confirmed, but ONLY while the
- *  store still reports the branch we renamed away from.
- *
- *  Pure so the one piece of state that can go stale here is pinned by a test
- *  rather than by reading a component. Returning null means "no override" —
- *  the store row is current (or belongs to a different workspace) and is the
- *  better answer. */
-export function optimisticRenamedBranch(
-  workspaceBranch: string | undefined,
-  renamed: { from: string; to: string } | null,
-): string | null {
-  return renamed && workspaceBranch === renamed.from ? renamed.to : null;
-}
-
-function InlineRename({
-  workspaceId,
-  current,
-  onCommitted,
-  onCancel,
-}: InlineRenameProps) {
-  const [value, setValue] = useState(branchDisplayName(current));
-  const [busy, setBusy] = useState(false);
-
-  const commit = useCallback(async () => {
-    const next = value.trim();
-    if (busy) return;
-    if (!next || next === branchDisplayName(current)) {
-      onCancel();
-      return;
-    }
-    setBusy(true);
-    try {
-      const renamed = await gitRenameBranch({ workspaceId, newName: next });
-      // Report the branch the engine produced: it keeps the branch's existing
-      // namespace (Settings → Git makes the prefix a choice), so a hardcoded `zeros/`
-      // would name a branch that doesn't exist. The fallback, for an engine too old
-      // to report it, mirrors the engine's rule (everything up to the last slash);
-      // branchDisplayName would be wrong for a branch renamed once or an adopted
-      // `cursor/foo`.
-      onCommitted(renamed ?? replaceBranchName(current, next));
-    } catch (err: unknown) {
-      if (isGitErrorShape(err)) {
-        toast.error(`Couldn't rename branch: ${err.message}`, {
-          description: err.remediation ?? undefined,
-        });
-      } else {
-        toast.error(
-          `Couldn't rename branch: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-      onCancel();
-    } finally {
-      setBusy(false);
-    }
-  }, [busy, current, onCancel, onCommitted, value, workspaceId]);
-
-  return (
-    <input
-      autoFocus
-      type="text"
-      value={value}
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          void commit();
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          onCancel();
-        }
-      }}
-      disabled={busy}
-      className={WORKSPACE_NAME_INPUT_CLS}
-      spellCheck={false}
-      aria-label="Rename workspace"
-    />
-  );
 }
 
 /** True when a key event originates from a surface that owns typing —
@@ -544,16 +429,6 @@ export function ConversationHeader({
   const folder = useWorkspaceStore(selectActiveFolder);
   const { project, workspace } = useResolvedContext(folder);
 
-  const [renaming, setRenaming] = useState(false);
-  // The branch the engine just reported for a rename, held until the workspace
-  // row catches up, so the breadcrumb doesn't show the old name during the
-  // refetch. It resets during render, keyed on the branch it replaced: once
-  // `workspace.branch` is anything else, the store has landed or the workspace
-  // changed. If the refetch never lands, the engine-confirmed name is the right
-  // one to show. Declared before the early return below.
-  const [renamed, setRenamed] = useState<{ from: string; to: string } | null>(
-    null,
-  );
   // Reactive, so the "Open in" dropdown appears once a late preload bridge lands;
   // called before the early return (rules of hooks).
   const nativeReady = useNativeRuntime().ready;
@@ -576,26 +451,12 @@ export function ConversationHeader({
     );
   }
 
-  // Repo-root chats land here with workspace = null (no engine-managed
-  // worktree owns the project root). Match the tab strip + sidebar by
-  // showing the synthetic "Local main" label. The rename affordance stays
-  // hidden (workspace is still null), which is intentional — the synthetic
-  // workspace has no engine id to dispatch IPCs against.
   const isLocalMain = !workspace && folder === project.repoRoot;
-
-  const optimisticBranch = optimisticRenamedBranch(workspace?.branch, renamed);
-
   const workspaceLabel = workspace
-    ? branchDisplayName(optimisticBranch ?? workspace.branch)
+    ? branchDisplayName(workspace.branch)
     : isLocalMain
       ? localMainWorkspaceLabel(project)
       : "main";
-
-  const handleRenameCommitted = (newBranch: string) => {
-    if (workspace) setRenamed({ from: workspace.branch, to: newBranch });
-    setRenaming(false);
-    if (workspace) notifyWorkspacesChanged(workspace.repoSlug);
-  };
 
   const openInPath = workspace?.path ?? project.repoRoot;
 
@@ -609,40 +470,7 @@ export function ConversationHeader({
         <span className={SEP_CLS} aria-hidden="true">
           ›
         </span>
-        {workspace && renaming ? (
-          <InlineRename
-            workspaceId={workspace.id}
-            // The optimistic value too, so reopening the box inside the
-            // refetch window seeds it with the name the user just chose
-            // rather than the one they renamed away from.
-            current={optimisticBranch ?? workspace.branch}
-            onCommitted={handleRenameCommitted}
-            onCancel={() => setRenaming(false)}
-          />
-        ) : (
-          <Tooltip
-            label={workspace ? "Rename" : project.isGitRepository === false ? "Project folder" : "Main checkout"}
-          >
-            <button
-              type="button"
-              className={cn(
-                WORKSPACE_NAME_CLS,
-                workspace &&
-                  "group/wsname hover:bg-bg2-hover/40 inline-flex cursor-text items-center gap-1 rounded-sm px-1.5 py-0.5 transition-[background-color] duration-fast ease-out",
-                !workspace && "px-1.5 py-0.5",
-              )}
-              onClick={() => {
-                if (workspace) setRenaming(true);
-              }}
-              disabled={!workspace}
-            >
-              <span className="truncate">{workspaceLabel}</span>
-              {workspace && (
-                <Pencil className="text-fg2 size-3 shrink-0 opacity-0 transition-opacity duration-fast ease-out group-hover/wsname:opacity-100" />
-              )}
-            </button>
-          </Tooltip>
-        )}
+        <span className={WORKSPACE_NAME_CLS}>{workspaceLabel}</span>
       </div>
       {nativeReady && <OpenInDropdown path={openInPath} />}
       {workbenchCollapsed && onToggleWorkbench && (

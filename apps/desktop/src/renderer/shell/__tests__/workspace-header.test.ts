@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, type ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceDocument } from "../../platform/cloud-workspaces";
@@ -8,8 +8,18 @@ import { createBranchCatalogCache } from "../../state/read-caches";
 
 const state = vi.hoisted(() => ({
   documents: {} as Record<string, CloudWorkspaceDocument>, reads: [] as string[], activePage: "workspace",
-  projects: {} as Record<string, Project>, cloudAccess: true,
+  projects: {} as Record<string, Project>, cloudAccess: true, renderCloudDetails: false,
 }));
+vi.mock("../../shared/ui/primitives/popover", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../shared/ui/primitives/popover")>();
+  return {
+    ...actual,
+    PopoverContent: (props: ComponentProps<typeof actual.PopoverContent>) =>
+      state.renderCloudDetails && props["aria-label"] === "Cloud workspace details"
+        ? createElement("div", {}, props.children)
+        : createElement(actual.PopoverContent, props),
+  };
+});
 vi.mock("../../features/team/team-store", () => ({ getOrganizationStoreGeneration: () => 1, getTeamStoreState: () => ({ me: null }), subscribeOrganizationSnapshots: () => () => {} }));
 vi.mock("../../features/team/cloud-workspace-account-access", () => ({ useCloudWorkspaceAccountAccess: () => state.cloudAccess, useSignedInUserName: () => null }));
 vi.mock("../conversation/use-cloud-workspace-surface", () => ({ useCloudWorkspaceSurfaceActive: (active: boolean) => active }));
@@ -60,7 +70,7 @@ beforeEach(() => {
     capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null },
   }) as CloudWorkspaceDocument;
   state.documents = { [first]: document("Cloud feature"), [second]: document("Other organization") };
-  state.reads = []; state.activePage = "workspace"; state.cloudAccess = true;
+  state.reads = []; state.activePage = "workspace"; state.cloudAccess = true; state.renderCloudDetails = false;
   state.projects = Object.fromEntries([local, organizationLocal].map(folder => [folder, {
     id: folder, repoRoot: folder, name: "Repository", repoSlug: "example/repo",
     originUrl: "https://github.com/example/repo.git", isGitRepository: true, addedAt: 0,
@@ -275,6 +285,21 @@ describe("Cloud workspace details", () => {
     expect(text(html)).toEqual(["Fix login", "Environment", "Zeros Cloud", "Repository", "example/repo", "Created", "3d ago",
       "Status", "Running", "CPU", "4 cores · 12% used", "Memory", "8 GB · 50% used", "Disk", "64 GB · 10% used", "Stop workspace"]);
     expect(html).toContain('aria-label="Restart workspace"');
+  });
+
+  it("uses metadata management permission for the Cloud title pencil", () => {
+    state.renderCloudDetails = true;
+    const workspace = state.documents[first]!;
+    for (const canManage of [true, false]) {
+      state.documents[first] = {
+        ...workspace,
+        capabilities: { ...workspace.capabilities, canWrite: false, canManage },
+        sharing: { ...workspace.sharing, readOnly: true, canManage, followerIds: [], followerCount: 0 },
+      } as CloudWorkspaceDocument;
+      const html = render({ folder: first, readOnly: true });
+      expect(html.includes('aria-label="Rename workspace"')).toBe(canManage);
+      expect(html).not.toContain('aria-label="Rename branch"');
+    }
   });
 
   it("lets a member of an activated workspace restart and stop it as themself, but not a reader or a waiting member", () => {

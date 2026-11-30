@@ -370,4 +370,11 @@ describe("command search", () => {
     expect(selectPaletteEntries(entries, "workspaces", "")).toHaveLength(100);
     expect(selectPaletteEntries(entries, "all", "branch")).toHaveLength(20);
   });
+
+  it.each(["কোড", "କୋଡ", "கோடு", "क़िला"])("finds both canonical spellings of %s", title => {
+    const entries = workspacePaletteEntries([{ ...workspace("indic"), title: title.normalize("NFC") }], [], "active");
+    for (const form of ["NFC", "NFD"] as const) {
+      expect(selectPaletteEntries(entries, "workspaces", title.normalize(form))).toEqual(entries);
+    }
+  });
 });

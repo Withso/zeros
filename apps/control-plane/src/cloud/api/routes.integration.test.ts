@@ -1630,6 +1630,11 @@ database("cloud API through the assembled router and PostgreSQL", () => {
       const second = await tool("create_session", { workspaceId, agent: "claude", message: "Second", name: "Another" });
       expect(second.structuredContent.session.name).toBe("Another");
       expect((await tool("rename_workspace", { workspaceId, name: "Renamed" })).structuredContent.title).toBe("Renamed");
+      const title = "கோடு";
+      expect((await tool("rename_workspace", { workspaceId, name: title.normalize("NFD") })).structuredContent.title).toBe(title);
+      for (const name of [title, title.normalize("NFD")]) {
+        expect((await tool("list_workspaces", { name })).structuredContent.data).toMatchObject([{ id: workspaceId, title }]);
+      }
       await store.writeHistory(workspaceId, { messages: { chatId: sessionId, rows: [
         { msgId: "mcp-message", kind: "text", payload: JSON.stringify({ role: "assistant", text: "Done" }), createdAt: 123 },
       ] } });

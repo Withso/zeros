@@ -35,6 +35,7 @@ const SETTINGS_MUTATIONS = new Set([
 
 const WORKSPACE_MUTATIONS = new Set([
   "workspace.create",
+  "workspace.rename",
   "workspace.setStatus",
   "workspace.setMode",
   "workspace.setRemoteRestricted",
@@ -173,6 +174,7 @@ export function dbChangedIncludesOriginator(op: string, result?: unknown): boole
     op === "project.upsert" ||
     op === "project.bulkUpsert" ||
     op === "chats.setComposerMode" ||
+    op === "workspace.rename" ||
     // Design initialization can add files not present in the caller's retained Files and Changes caches.
     op === "design.initialize" ||
     // Design does not update the retained Code view's Git-status cache.

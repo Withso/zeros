@@ -53,12 +53,14 @@ describe("team ownership requests", () => {
   });
 
   it("reassigns with the exact held body and applies the returned document", async () => {
-    respond({ body: { workspace: ws({ creatorUserId: sam, creatorRevision: "8" }), teamSharing: 1, teamOwnership: 1,
+    const title = "a" + "🙂".repeat(199);
+    respond({ body: { workspace: { ...ws({ creatorUserId: sam, creatorRevision: "8" }), title }, teamSharing: 1, teamOwnership: 1,
       reassignment: { requestId: "77777777-7777-4777-8777-777777777777", fromUserId: alex, toUserId: sam, creatorRevision: "8" } } });
     const result = await reassignCloudWorkspace(target, { requestId: "77777777-7777-4777-8777-777777777777", toUserId: sam, expectedCreatorUserId: alex, expectedCreatorRevision: "7" });
     expect(JSON.parse(String(fetches[0]!.init.body))).toEqual({ requestId: "77777777-7777-4777-8777-777777777777", toUserId: sam, expectedCreatorUserId: alex, expectedCreatorRevision: "7" });
     expect(fetches[0]!.url).toBe(`https://api.example.test/v1/cloud-v2/workspaces/${workspaceId}/reassign`);
-    expect(result.workspace).toMatchObject({ id: workspaceId, ownerUserId: sam, sharing: { ownership: { creatorRevision: "8" } } });
+    expect(headers(0).get("x-zeros-client-features")).toBe("workspace-title-code-points");
+    expect(result.workspace).toMatchObject({ id: workspaceId, title, ownerUserId: sam, sharing: { ownership: { creatorRevision: "8" } } });
     expect(result.reassignment).toMatchObject({ toUserId: sam, creatorRevision: "8" });
   });
 

@@ -75,6 +75,7 @@ import {
   bridgeGhBranchList,
   bridgeWorkspaceCreate,
   bridgeWorkspaceGet,
+  bridgeWorkspaceRename,
   bridgeWorkspaceLifecycleStatus,
   bridgeWorkspaceCreateFromBranchStatus,
   bridgeWorkspacePrepareCreate,
@@ -955,6 +956,10 @@ export async function workspaceGet(workspaceId: string): Promise<Workspace> {
   return bridgeWorkspaceGet(requireBridge("read the workspace"), workspaceId);
 }
 
+export async function workspaceRename(workspaceId: string, title: string): Promise<string> {
+  return bridgeWorkspaceRename(requireBridge("rename the workspace"), workspaceId, title);
+}
+
 export type WorkspaceLifecycleOperation =
   | "create"
   | "archive"
@@ -1648,6 +1653,7 @@ export async function gitRepoBranchCatalog(args: {
 export async function gitRenameBranch(args: {
   workspaceId: string;
   newName: string;
+  expectedBranch?: string;
 }): Promise<string | null> {
   return bridgeGitRenameBranch(requireBridge("rename the Git branch"), args);
 }

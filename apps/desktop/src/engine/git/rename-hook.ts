@@ -97,6 +97,7 @@ export async function proposeBranchRename(
     await renameBranch({
       workspaceId: opts.workspaceId,
       newName: derived,
+      expectedBranch: ws.branch,
     });
   } catch (err) {
     if (err instanceof GitError && err.code === "VALIDATION_FAILED") {

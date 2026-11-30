@@ -10,7 +10,7 @@ vi.mock("../../features/team/control-plane", () => ({
     constructor(public status: number, public code: string, message: string) { super(message); }
   },
 }));
-import { editCloudV2Chat } from "../cloud-v2";
+import { editCloudV2Chat, listCloudV2Workspaces } from "../cloud-v2";
 import { CloudWorkspaceDocumentSchema, changeCloudWorkspaceLifecycle, cloudAccountRequest, createCloudWorkspaceDocument,
   getCloudWorkspaceDocument } from "../cloud-workspaces";
 
@@ -26,6 +26,20 @@ beforeEach(() => { state.generation = 0; state.session.mockReset(); state.source
 afterEach(() => vi.unstubAllGlobals());
 
 describe("cloud request account boundaries", () => {
+  it("negotiates and decodes titles of 200 code points in the catalog", async () => {
+    state.session.mockResolvedValue(session);
+    const id = "11111111-1111-4111-8111-111111111111";
+    const title = "a" + "🙂".repeat(199);
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(new Headers(init.headers).get("x-zeros-client-features")).toBe("workspace-title-code-points");
+      return Response.json({ workspaces: [{ ...v2Workspace(id, "running"), title }] });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const result = await listCloudV2Workspaces(id);
+    expect(result.workspaces[0]?.title).toBe(title);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it("starts, stops and deletes through the v2 lifecycle endpoints", async () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111";

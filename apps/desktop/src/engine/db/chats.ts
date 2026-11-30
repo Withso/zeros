@@ -20,6 +20,7 @@
 import { localLineageIndex } from "./local-orchestration";
 import { openZerosDb } from "./index";
 import { composerModeSchema, type ComposerMode, type ComposerModeSnapshot } from "@zeros/protocol/composer-mode";
+import { WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
 import { nextRev, recordTombstone, clearTombstone } from "./sync";
 import {
   coerceProviderBinding,
@@ -434,7 +435,6 @@ export function getChatLocation(
 
 /** Titles a chat carries before it is named; they never name a workspace. */
 const UNNAMED_CHAT_TITLES = new Set(["", "Untitled", "New chat"]);
-const MAX_WORKSPACE_TITLE_CHARS = 200;
 
 /** The title a workspace takes from this chat: its first real name. Terminal
  *  tabs and archived chats never name a workspace. */
@@ -442,9 +442,9 @@ export function workspaceTitleFromChat(
   chat: Pick<ChatRow, "title" | "kind" | "archived">,
 ): string | null {
   if (chat.kind === "terminal" || chat.archived) return null;
-  const title = (chat.title ?? "").replace(/\s+/g, " ").trim();
+  const title = (chat.title ?? "").normalize("NFC").replace(/\s+/g, " ").trim();
   if (UNNAMED_CHAT_TITLES.has(title)) return null;
-  return Array.from(title).slice(0, MAX_WORKSPACE_TITLE_CHARS).join("");
+  return Array.from(title).slice(0, WORKSPACE_NAME_LIMIT).join("");
 }
 
 function chatWorkspaceId(params: ReturnType<typeof toDbParams>): string | null {

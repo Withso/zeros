@@ -3,9 +3,8 @@ import { expect } from "@playwright/test";
 /** 2026-11-10: the workspace header reads where the workspace lives first (a
  *  laptop for every Local workspace, a cloud for cloud), then its name, as one
  *  ghost control: no fill at rest, selected-bg on hover and while its details
- *  are open, in both themes. Local opens its parent sessions (2026-11-21);
- *  or the cloud details, which close on Escape and when the workspace page is
- *  hidden, and stay closed when it returns. */
+ *  are open, in both themes. Workspace details and parent sessions have
+ *  separate triggers. */
 export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   const harness = `${harnessBase}/harness-app-sidebar.html?shortcuts&settings&feature-off=unified-workspaces`;
   await page.goto(harness, { waitUntil: "networkidle" });
@@ -65,21 +64,31 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   await ghost();
   check("Workspace header: a Local workspace reads laptop then name, one 28px ghost control filled only on hover, in both themes", true);
 
-  // The Local name is the parent session; it opens the workspace's sessions.
-  const sessions = page.getByRole("menu");
+  const localDetails = page.getByRole("dialog", { name: "Local workspace details", exact: true });
   await identity.click();
-  await expect(sessions).toBeVisible();
-  await expect(identity).toHaveAttribute("aria-expanded", "true");
+  await expect(localDetails).toBeVisible();
   await away();
   await expect.poll(fill).toBe(await token("--selected-bg"));
-  await expect(sessions.locator("[data-session-row]").first()).toContainText(name);
+  await page.keyboard.press("Escape");
+  await expect(localDetails).toHaveCount(0);
+  check("Workspace header: the Local workspace name opens its details and closes on Escape", true);
+
+  const session = header.locator("[data-session-crumb]").first();
+  const sessionName = (await session.textContent()).trim();
+  const sessions = page.getByRole("menu");
+  await session.click();
+  await expect(sessions).toBeVisible();
+  await expect(session).toHaveAttribute("aria-expanded", "true");
+  await away();
+  await expect.poll(() => session.evaluate(node => getComputedStyle(node).backgroundColor)).toBe(await token("--selected-bg"));
+  await expect(sessions.locator("[data-session-row]").first()).toContainText(sessionName);
   await expect(sessions.getByText("New parent session", { exact: true })).toBeVisible();
-  const [popupBox, triggerBox] = await Promise.all([sessions.boundingBox(), identity.boundingBox()]);
+  const [popupBox, triggerBox] = await Promise.all([sessions.boundingBox(), session.boundingBox()]);
   expect(Math.abs(popupBox.x - triggerBox.x)).toBeLessThanOrEqual(1);
   expect(popupBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height + 5);
   await page.keyboard.press("Escape");
   await expect(sessions).toHaveCount(0);
-  await expect(identity).toHaveAttribute("aria-expanded", "false");
+  await expect(session).toHaveAttribute("aria-expanded", "false");
   check("Workspace header: the Local parent session opens its sessions and New parent session, holds its fill while open and closes on Escape", true);
 
   // Right-click any session copies its transcript: the parent crumb, a row in
@@ -94,11 +103,11 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
     await page.keyboard.press("Escape");
     await expect(copyMenu).toHaveCount(0, { timeout: 500 });
   }).toPass();
-  await identity.click({ button: "right" });
+  await session.click({ button: "right" });
   await expectCopyMenu();
-  await expect(identity).toHaveAttribute("aria-expanded", "false");
+  await expect(session).toHaveAttribute("aria-expanded", "false");
   await closeCopyMenu();
-  await identity.click();
+  await session.click();
   const sessionRow = page.locator("[data-session-row]").first();
   await expect(sessionRow).toBeVisible();
   await sessionRow.click({ button: "right" });
@@ -137,13 +146,13 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
 
   // This harness unmounts the chat on Settings; the shell keeps it mounted,
   // inert and invisible, which workspace-details-open.test.ts covers.
-  await identity.click();
+  await session.click();
   await expect(sessions).toBeVisible();
   await page.evaluate(() => window.appSidebarNavigate("settings"));
   await expect(sessions).toHaveCount(0);
   await page.evaluate(() => window.appSidebarNavigate("workspace"));
-  await expect(identity).toBeVisible();
-  await expect(identity).toHaveAttribute("aria-expanded", "false");
+  await expect(session).toBeVisible();
+  await expect(session).toHaveAttribute("aria-expanded", "false");
   await expect(sessions).toHaveCount(0);
   check("Workspace header: hiding the workspace page closes its session menu, and it stays closed when it returns", true);
 
@@ -161,7 +170,8 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   const cloudDetails = page.getByRole("dialog", { name: "Cloud workspace details", exact: true });
   await identity.click();
   await expect(cloudDetails).toBeVisible();
-  await expect(cloudDetails.getByText("cloud-one", { exact: true })).toBeVisible();
+  await expect(cloudDetails.getByRole("paragraph")).toHaveText("cloud-one");
+  await expect(cloudDetails.getByRole("button", { name: "Rename workspace", exact: true })).toBeVisible();
   await expect(cloudDetails.getByText("example/cloud-one", { exact: true })).toBeVisible();
   await expect(cloudDetails.getByRole("button", { name: "Start workspace", exact: true })).toBeVisible();
   await away();
@@ -171,6 +181,20 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   check("Workspace header: a cloud workspace reads cloud then name and opens the same cloud details", true);
 
   await page.evaluate(() => window.appSidebarSelectOwner(null));
+  await page.getByRole("button", { name: "Home", exact: true }).focus();
+  await page.keyboard.press("Meta+Digit1");
+  await expect(identity.locator(".lucide-laptop")).toBeVisible();
+  await identity.click();
+  await localDetails.getByRole("button", { name: "Rename workspace", exact: true }).click();
+  const title = "உள்நுழைவு";
+  const editor = localDetails.getByRole("textbox", { name: "Workspace name", exact: true });
+  await expect(editor).toHaveCSS("height", "20px");
+  await editor.fill(title);
+  await editor.press("Enter");
+  await expect(identity).toHaveAccessibleName(`${title}, Local workspace`);
+  await expect(page.locator("[data-workspace-id]").getByText(title, { exact: true })).toBeVisible();
+  check("Workspace header: saving a managed Local workspace title updates the exact header name and sidebar row", true);
+
   await page.evaluate(() => {
     localStorage.clear();
     sessionStorage.clear();

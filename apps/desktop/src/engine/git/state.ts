@@ -446,6 +446,7 @@ export function listWorkspaces(filter?: {
 }
 
 export type WorkspacePatch = Partial<{
+  title: string;
   kind: WorkspaceKind;
   viewMode: WorkspaceViewMode;
   status: WorkspaceStatus;
@@ -465,6 +466,7 @@ export type WorkspacePatch = Partial<{
 }>;
 
 const PATCH_COLUMN_MAP: Record<keyof WorkspacePatch, string> = {
+  title: "title",
   kind: "kind",
   viewMode: "view_mode",
   status: "status",

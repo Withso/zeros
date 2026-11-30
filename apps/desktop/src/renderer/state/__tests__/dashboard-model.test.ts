@@ -47,6 +47,13 @@ const workspace = (id: string, fields: Partial<Workspace> = {}): Workspace => ({
 const row = dashboardRowBuilder([project], [], new Map());
 
 describe("Home board and list projection", () => {
+  it.each(["কোড", "କୋଡ", "கோடு", "क़िला"])("finds both canonical spellings of %s", title => {
+    const rows = [row(workspace("indic", { title: title.normalize("NFC") }))];
+    for (const form of ["NFC", "NFD"] as const) {
+      expect(filterDashboardRows(rows, null, title.normalize(form), "activity")).toEqual(rows);
+    }
+  });
+
   it("distinguishes missing line counts from a confirmed clean comparison", () => {
     expect(dashboardLineChanges(undefined)).toBeNull();
     expect(dashboardLineChanges([])).toEqual({ additions: 0, deletions: 0 });
