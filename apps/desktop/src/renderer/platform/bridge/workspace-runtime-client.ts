@@ -140,6 +140,8 @@ interface PeerEntry extends CloudPeer {
   chatFeed?: ChatFeed;
   /** Numbered changes received past a gap after `chatFeed`, in arrival order; a catch-up re-applies the newer ones. */
   chatFeedAhead?: ChatDelta[];
+  /** The newest numbered change dropped from `chatFeedAhead` past its bound: a reply before it cannot re-apply it. */
+  chatFeedDropped?: ChatFeed;
   chatCatchUp?: Promise<void>;
   /** The wake that opened this peer. Its worker is the one that wake started. */
   wakeOwner?: WakeOwner;
@@ -874,8 +876,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       entry.snapshotReadAt = appliedAt;
       (entry.chatFeedAhead ??= []).push(mapped);
       this.advanceChatFeed(entry);
-      // Past the bound a catch-up can no longer re-apply every newer change, so it reads the whole list instead.
-      if (entry.chatFeedAhead!.length > MAX_CHAT_DELTAS) { entry.chatFeed = undefined; entry.chatFeedAhead!.splice(0, entry.chatFeedAhead!.length - MAX_CHAT_DELTAS); }
+      // Past the bound a reply can no longer re-apply every newer change: read the whole list, and only trust
+      // a reply at or after the newest dropped change.
+      if (entry.chatFeedAhead!.length > MAX_CHAT_DELTAS) {
+        entry.chatFeed = undefined;
+        for (const dropped of entry.chatFeedAhead!.splice(0, entry.chatFeedAhead!.length - MAX_CHAT_DELTAS))
+          if (!entry.chatFeedDropped || dropped.feed!.epoch !== entry.chatFeedDropped.epoch || dropped.feed!.sequence > entry.chatFeedDropped.sequence)
+            entry.chatFeedDropped = dropped.feed!;
+      }
       return appliedAt;
     }
     const deltas = entry.chatDeltas ??= [];
@@ -902,6 +910,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return !!entry.chatFeed && !entry.chatFeedAhead?.length;
   }
 
+  private chatReplyTrusted(entry: PeerEntry, feed: ChatFeed): boolean {
+    const dropped = entry.chatFeedDropped;
+    return !dropped || dropped.epoch !== feed.epoch || feed.sequence >= dropped.sequence;
+  }
+
   /** The numbered changes a reply at `feed` may predate, oldest first. */
   private chatFeedNewer(entry: PeerEntry, feed: ChatFeed): ChatDelta[] {
     return (entry.chatFeedAhead ?? []).filter(delta => delta.feed!.epoch === feed.epoch && delta.feed!.sequence > feed.sequence)
@@ -914,10 +927,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (entry.chatCatchUp) return entry.chatCatchUp;
     const key = cloudWorkspaceKey(entry.scope);
     const flight = (async () => {
-      // Changes can keep arriving past a new gap while one catch-up runs; a few rounds settle it.
-      // A whole-list read is complete as of its reply, so it ends the catch-up.
-      for (let round = 0; round < 3; round++) {
-        const before = entry.snapshot, feed = entry.chatFeed;
+      // Changes can keep arriving past a new gap while one catch-up runs; each round must move the number
+      // forward, and a stalled or long one ends in a whole-list read, which is complete as of its reply.
+      for (let round = 0; ; round++) {
+        const before = entry.snapshot, feed = round < 8 ? entry.chatFeed : undefined;
         let full = !feed;
         if (!feed) await this.readChats(entry);
         else {
@@ -927,10 +940,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           this.assertCurrent(entry);
           const result = response.type === "WORKSPACE_RESPONSE" ? record(cloudIncoming(entry.scope, response as unknown as WireRecord).result) : undefined;
           const replied = chatFeed(result?.chatFeed);
-          if (!result || !replied || result.reset === true || replied.epoch !== feed.epoch || !Array.isArray(result.chats)) {
+          const stale = replied && entry.chatFeed?.epoch === replied.epoch && replied.sequence <= entry.chatFeed.sequence;
+          if (!result || !replied || result.reset === true || replied.epoch !== feed.epoch || !Array.isArray(result.chats) ||
+              !this.chatReplyTrusted(entry, replied)) {
             full = true;
             await this.readChats(entry);
-          } else if (!entry.chatFeed || entry.chatFeed.epoch !== replied.epoch || replied.sequence > entry.chatFeed.sequence) {
+          } else if (!stale) {
             const newer = this.chatFeedNewer(entry, replied);
             const patch: ChatDelta = { after: entry.snapshotRevision, chats: result.chats.map(record),
               chatDeletions: Array.isArray(result.chatDeletions) ? result.chatDeletions : [] };
@@ -938,6 +953,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
             if (JSON.stringify(next) !== JSON.stringify(entry.snapshot)) entry.snapshot = next;
             entry.chatFeed = replied;
             entry.chatFeedAhead = newer;
+            entry.chatFeedDropped = undefined;
             entry.snapshotReadAt = readAt;
             this.advanceChatFeed(entry);
           }
@@ -1154,6 +1170,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       // Numbered: the reply is newer exactly when its number is past this copy's, whatever order reads started in.
       const current = entry.chatFeed;
       if (entry.hasChatSnapshot && current?.epoch === feed.epoch && feed.sequence <= current.sequence) return entry.snapshot;
+      if (!this.chatReplyTrusted(entry, feed)) {
+        // It may predate a change no longer kept to re-apply over it: read again instead.
+        void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
+        return entry.snapshot;
+      }
       const newer = this.chatFeedNewer(entry, feed);
       snapshot = overlayChatDeltas(snapshot, newer);
       entry.appliedSnapshotRevision = Math.max(revision, entry.appliedSnapshotRevision ?? 0);
@@ -1163,11 +1184,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       entry.snapshotReadAt = readAt;
       entry.chatFeed = feed;
       entry.chatFeedAhead = newer;
+      entry.chatFeedDropped = undefined;
       this.advanceChatFeed(entry);
       return entry.snapshot;
     }
     // An unnumbered reply (an older runtime) says nothing about numbers seen before.
-    entry.chatFeed = undefined;
+    entry.chatFeed = entry.chatFeedDropped = undefined;
     entry.chatFeedAhead = undefined;
     // A read that started later than the one shown is at least as new. Apply
     // it even when a still newer read is in flight: under continuous changes a

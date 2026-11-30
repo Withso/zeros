@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { RuntimeClient, type ConnectionStatus } from "@/renderer/platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "@/renderer/platform/bridge/workspace-runtime-client";
-import { cloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
 
 const scope = {
   organizationId: "11111111-1111-4111-8111-111111111111",
@@ -9,7 +8,6 @@ const scope = {
   root: "/home/user/Owner/repo",
   engineWorkspaceId: "local-main",
 };
-const folder = cloudWorkspaceKey(scope);
 const clients: WorkspaceRuntimeClient[] = [];
 afterEach(() => { for (const client of clients.splice(0)) client.dispose(); vi.restoreAllMocks(); });
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -48,7 +46,7 @@ function numberedWorker() {
     onStatusChange: (listener: (status: ConnectionStatus) => void) => { statuses.add(listener); return () => statuses.delete(listener); } };
   const peer = { client, scope, release: () => {} } as unknown as CloudPeer;
   return {
-    peer, ops, change,
+    peer, ops, change, ids: () => [...chats.keys()].sort(),
     deliver: (frame: unknown) => handlers.get("DB_CHANGED")!(frame),
     restart: () => { epoch = "run-2"; },
     reconnect: () => { client.status = "disconnected"; for (const l of statuses) l("disconnected"); client.status = "connected"; for (const l of statuses) l("connected"); },
@@ -189,4 +187,50 @@ it("keeps a change that arrives while a catch-up reply computed before it is in 
   await settle();
   expect(await titles()).toEqual({ a: "A1", b: "B1", c: "C2" });
   expect(worker.ops).toEqual(["chats.changes"]);
+});
+
+it("does not trust a catch-up reply older than changes it had to drop past the bound", async () => {
+  const { worker, titles } = await open();
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+  let release!: () => void;
+  request.mockImplementationOnce(async (message: Record<string, unknown>) => {
+    const reply = await numbered(message);
+    await new Promise<void>(resolve => { release = resolve; });
+    return reply;
+  });
+  worker.change("b", "B1");
+  worker.deliver(worker.change("c", "C1"));
+  await vi.waitFor(() => expect(worker.ops).toEqual(["chats.changes"]));
+  // A newer B, then more waiting changes than are kept: B's own change is dropped from the waiting list.
+  worker.deliver(worker.change("b", "B2"));
+  for (let index = 0; index < 257; index++) worker.deliver(worker.change(`other-${index}`, "Other"));
+  release();
+  await vi.waitFor(async () => expect((await titles()).b).toBe("B2"));
+  await settle();
+  expect((await titles()).b).toBe("B2");
+  expect(worker.ops).toContain("chats.list");
+});
+
+it("keeps catching up while each round still leaves a newer gap", async () => {
+  const { worker, titles } = await open();
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+  let rounds = 0;
+  request.mockImplementation(async (message: Record<string, unknown>) => {
+    const reply = await numbered(message);
+    // While each reply travels, one more change is missed and the one after it arrives.
+    if (message.op === "chats.changes" && rounds < 4) {
+      rounds++;
+      worker.change(`missed-${rounds}`, "Missed");
+      worker.deliver(worker.change(`seen-${rounds}`, "Seen"));
+    }
+    return reply;
+  });
+  worker.change("b", "B1");
+  worker.deliver(worker.change("c", "C1"));
+  // Whatever rounds it takes, it ends holding every chat the worker has, with no gap left behind.
+  await vi.waitFor(async () => { expect(rounds).toBeGreaterThan(2); expect(Object.keys(await titles()).sort()).toEqual(worker.ids()); }, { timeout: 2000 });
+  await settle();
+  expect(Object.keys(await titles()).sort()).toEqual(worker.ids());
 });

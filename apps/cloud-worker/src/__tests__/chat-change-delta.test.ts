@@ -44,6 +44,9 @@ it("numbers each chat change, and answers what changed after a number with the c
   await upsert("a", "A1", 1);
   const listed = await op("chats.list", {});
   const base = listed.chatFeed!;
+  // An older Mac keeps chatFeed inside its list copy and compares copies: with no chat change, reads stay identical.
+  await op("messages.import", { chatId: "a", messages: [{ msgId: "m", kind: "text", createdAt: 1, payload: JSON.stringify({ id: "m", kind: "text", role: "user", text: "hi", createdAt: 1 }) }] });
+  expect(await op("chats.list", {})).toEqual(listed);
   expect(base).toEqual({ epoch: expect.any(String), sequence: expect.any(Number) });
   await upsert("b", "B1", 2); await upsert("a", "A2", 3); await op("chats.delete", { id: "b" });
   await expect.poll(() => feeds().length).toBe(base.sequence + 3);
