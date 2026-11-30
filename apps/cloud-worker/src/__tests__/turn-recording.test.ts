@@ -132,12 +132,13 @@ it("refreshes the same turn after background edits without attributing the next 
   } finally { await close(); }
 });
 
-it.each(["before", "during checkpoint capture for", "alongside another writer during checkpoint capture for", "during", "after", "alongside another chat's edit", "after another chat has finished editing alongside"] as const)("records dev-server edits that arrive %s the follow-up turn", async timing => {
+it.each(["before", "during checkpoint capture for", "alongside another writer during checkpoint capture for", "during", "after", "alongside another chat's edit", "after another chat has finished editing alongside", "after another chat has settled during"] as const)("records dev-server edits that arrive %s the follow-up turn", async timing => {
   const { root, scope, state, git, store, driver, otherDriver, agents, client, sessionId, frames, send, completed, close } = await setup("claude");
   const concurrentCheckpoint = timing === "alongside another writer during checkpoint capture for";
   const takingCheckpoint = concurrentCheckpoint || timing === "during checkpoint capture for";
   const belongsToOpening = timing === "before" || takingCheckpoint;
-  const afterFollowUp = !belongsToOpening && timing !== "during";
+  const siblingSettlesDuringFollowUp = timing === "after another chat has settled during";
+  const afterFollowUp = !belongsToOpening && timing !== "during" && !siblingSettlesDuringFollowUp;
   const original = "before agent\nkeep one\nkeep two\nbefore manual\n";
   const agentEdit = original.replace("before agent", "after agent");
   const paths = (turnId: string) => store.turnRecord("chat", turnId)?.files.map(file => file.path);
@@ -213,7 +214,12 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
     if (afterFollowUp) await writeFile(join(root, "manual-late.txt"), "manual edit before the terminal checkpoint\n");
     driver.emit({ sessionUpdate: "tool_call", toolCallId: "follow-up-edit", title: "Edit", kind: "edit",
       status: "completed", rawInput: { path: "follow-up.txt" } });
-    if (timing === "during") await finishBackground();
+    if (siblingSettlesDuringFollowUp) {
+      await startOtherWriter();
+      otherDriver.complete();
+      await expect.poll(() => store.turnRecord("other-chat", "other")?.endedAt).toEqual(expect.any(Number));
+    }
+    if (timing === "during" || siblingSettlesDuringFollowUp) await finishBackground();
     driver.complete();
     await expect.poll(() => frames.some(frame => frame.type === "AGENT_PROMPT_COMPLETE" && frame.requestId === next.id)).toBe(true);
     const recordedNext = store.turnRecord("chat", "next");
@@ -278,7 +284,11 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
       expect(await chats.handle("turns.undoReset", { resetId: cut.resetId })).toMatchObject({ transcriptRestored: true });
       expect(reopened.turnRecord("chat", "next")).toEqual(store.turnRecord("chat", "next"));
       expect(reopened.turnRecord("chat", "next", { resettableOnly: true })?.postSnapshot).toBe(recordedNext?.postSnapshot);
-      expect(await git("for-each-ref", "--format=%(objectname)", "refs/zeros/turns")).toContain(recordedNext?.postSnapshot);
+      const refs = (await git("for-each-ref", "--format=%(objectname) %(refname)", "refs/zeros/turns")).split("\n").filter(Boolean);
+      for (const snapshot of [recordedNext?.postSnapshot, reopened.turnRecord("chat", "next")?.postSnapshot]) {
+        // The deployed checkpoint archive only accepts this ref shape.
+        expect(refs.find(ref => ref.startsWith(snapshot + " "))).toMatch(/ refs\/zeros\/turns\/[a-f0-9]{64}\/[a-f0-9]{64}\/(pre|post)$/);
+      }
       expect(await chats.handle("turns.diff", { chatId: "chat", turnId: "next", path: "generated.txt" }))
         .toMatchObject({ patch: expect.stringContaining("+server output after the reply") });
     }

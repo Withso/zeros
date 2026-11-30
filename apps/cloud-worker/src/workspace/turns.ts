@@ -16,10 +16,15 @@ import { turnResetHost } from "./turn-reset";
 
 const order = (a: TurnInfo, b: Pick<TurnInfo, "startedAt" | "chatId" | "turnId">) =>
   b.startedAt - a.startedAt || b.chatId.localeCompare(a.chatId) || b.turnId.localeCompare(a.turnId);
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+const hash = (value: string | Buffer) => createHash("sha256").update(value).digest("hex");
 const refPrefix = (chatId: string) => `refs/zeros/turns/${hash(chatId)}/`;
-const ref = (chatId: string, turnId: string, phase: "pre" | "post" | "observed") =>
-  `${refPrefix(chatId)}${hash(turnId)}/${phase}`;
+const ref = (chatId: string, turnId: string, phase: "pre" | "post" | "observed") => {
+  // Checkpoints archive pre/post refs. Give observations a separate post slot
+  // using a byte that cannot start any UTF-8 turn ID.
+  const observed = phase === "observed";
+  const key = observed ? Buffer.concat([Buffer.from([0xff]), Buffer.from(turnId)]) : turnId;
+  return `${refPrefix(chatId)}${hash(key)}/${observed ? "post" : phase}`;
+};
 const MAX_PATCH_BYTES = 6 * 1024 * 1024;
 
 /** One repository the turn history reads and writes: its folder in the project
@@ -197,13 +202,12 @@ export class TurnService {
         if (inferPaths) {
           const observed = await this.metadata(lastObservation.postSnapshot ?? turn.preSnapshot, postSnapshot);
           const otherPaths = new Set<string>();
-          if (turn.endedAt !== null) {
-            for (const other of this.store.turnRecords()) {
-              if (other.chatId === chatId || other.endedAt === null || other.endedAt < turn.endedAt) continue;
-              for (const file of other.files) {
-                otherPaths.add(file.path);
-                if (file.oldPath) otherPaths.add(file.oldPath);
-              }
+          const observedSince = turn.endedAt ?? turn.startedAt;
+          for (const other of this.store.turnRecords()) {
+            if (other.chatId === chatId || other.endedAt === null || other.endedAt < observedSince) continue;
+            for (const file of other.files) {
+              otherPaths.add(file.path);
+              if (file.oldPath) otherPaths.add(file.oldPath);
             }
           }
           for (const file of observed) {
@@ -349,7 +353,7 @@ export class TurnService {
         }
       }
       const removed = refs.filter(([object, name]) => !pinned.has(name!) &&
-        /^refs\/zeros\/(?:turns\/[a-f0-9]{64}\/[a-f0-9]{64}\/(?:pre|post|observed)|resets\/[a-f0-9]{64}\/[0-9]{1,16}-[a-f0-9-]{36}\/(?:pre|post))$/.test(name!) && !keep.delete(object));
+        /^refs\/zeros\/(?:turns\/[a-f0-9]{64}\/[a-f0-9]{64}\/(?:pre|post)|resets\/[a-f0-9]{64}\/[0-9]{1,16}-[a-f0-9-]{36}\/(?:pre|post))$/.test(name!) && !keep.delete(object));
       if (removed.length) await this.git(repository, ["update-ref", "--no-deref", "--stdin"], { input: removed.map(([object, name]) => `delete ${name} ${object}\n`).join("") });
     }
   }
