@@ -1357,6 +1357,28 @@ d("cloud v2 ready copies", () => {
       await expect(store.createWorkspace({ id: randomUUID(), ...input, repository: wrong[0]!.repository, repositories: wrong })).rejects.toMatchObject({ code: "project_unavailable" });
   });
 
+  it("retains a removed project's multi-repository checkout plan for pending creates and restores", async () => {
+    await liveBase();
+    const app = await project([{ repository: "withso/api" }, { repository: "withso/web" }], { name: "Zeros App" });
+    const base = (await copies.base(org))!, id = randomUUID(), branch = "zeros/app-1";
+    const repositories = ["withso/api", "withso/web"].map(repository => ({
+      repository, repositoryId: repositoryId(repository), folder: repository.split("/")[1]!, branch, baseBranch: "main",
+    }));
+    const store = new CloudV2Store(pool);
+    await store.createWorkspace({ id, organizationId: org, creatorUserId: member, name: "App", repository: "withso/api",
+      branch, baseBranch: "main", computerBuildId: base.buildId, projectId: app, folder: "app", checkoutFolder: "app/api", repositories });
+    await new CloudProjects(pool).remove(org, admin, app);
+
+    const workspace = (await store.lifecycleWorkspace(id))!;
+    expect(workspace).not.toHaveProperty("projectId");
+    const additional = [{ repository: "withso/web", repositoryId: repositoryId("withso/web"), checkoutFolder: "app/web", baseBranch: "main" }];
+    expect((await lifecycleCheckouts(pool)(workspace)).repositories).toEqual(additional);
+    expect(await withSystemTx(pool, tx => otherRepositories(tx, workspace))).toEqual(additional);
+    const config = await withSystemTx(pool, tx => workerRepositories(tx, workspace, { forked: false }));
+    expect(config.root).toBe("/home/user/app");
+    expect(config.repositories?.map(row => row.repository)).toEqual(["withso/api", "withso/web"]);
+  });
+
   it("configures a worker with each repository's checkout, identity and, unless forked from the copy, its setup from the project", async () => {
     await liveBase();
     const app = await project([{ repository: "withso/api", setup: "make api" }, { repository: "withso/web" }, { repository: "acme/web", setup: "make acme" }],
@@ -1387,7 +1409,7 @@ d("cloud v2 ready copies", () => {
       branch: "zeros/z-1", baseBranch: "main", computerBuildId: base.buildId, projectId: zeros, ...one("withso/zeros", "zeros/z-1") });
     expect(await withSystemTx(pool, tx => workerRepositories(tx, single, { forked: false }))).toEqual({ firstSetup: { setup: "pnpm install" } });
     // A workspace made before projects: nothing changes.
-    expect(await withSystemTx(pool, tx => workerRepositories(tx, { ...single, projectId: undefined } as never, { forked: false }))).toEqual({});
+    expect(await withSystemTx(pool, tx => workerRepositories(tx, { ...single, projectId: undefined, checkoutFolder: undefined }, { forked: false }))).toEqual({});
   });
 
   it("updates every repository of a fork to its base branch with its own token, one failing fetch stopping no other, and never forks a copy laid out otherwise", async () => {

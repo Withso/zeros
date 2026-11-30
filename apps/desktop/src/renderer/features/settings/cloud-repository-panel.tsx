@@ -19,6 +19,15 @@ export const CLOUD_REPOSITORY_TABS: ReadonlyArray<{ id: CloudRepositoryTab; labe
   { id: "environment", label: "Environment" },
 ];
 
+function setupCommandDescription(readyCopies: boolean, hasWorkspaceScript: boolean): string {
+  if (hasWorkspaceScript) return readyCopies
+    ? "Build validation command (e.g. pnpm install). New workspaces without a project build use the selected script below."
+    : "Build validation command (e.g. pnpm install). Workspaces use the selected script below.";
+  return readyCopies
+    ? "Runs when the project is built and when a new workspace starts without a project build."
+    : "Runs at each build and in each new workspace";
+}
+
 export function CloudRepositoryPanel({ repository, tab, onTabChange, onOpenComputer, surfaceActive = true, part }: {
   repository: string;
   tab: CloudRepositoryTab;
@@ -80,14 +89,14 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   const setup = (
     <SettingsGroup title="Setup" description={applyHint}>
       <CodeTextarea aria-label={`${repository} setup command`} value={row?.setup ?? ""} readOnly={locked || !row}
-        offscreen={!active} onChange={value => update({ setup: value })}
-        description={row?.setupScript ? "Build validation command (e.g. pnpm install). Workspaces use the selected script below."
-          : "Runs at each build and in each new workspace"} />
+        offscreen={!active} onChange={value => update({ setup: value })} description={setupCommandDescription(!!data?.readyCopies, !!row?.setupScript)} />
       <label className="text-fg2 flex flex-col gap-1 text-xs">
         Workspace setup script (optional)
         <Input aria-label={`${repository} workspace setup script`} placeholder="scripts/setup.sh" maxLength={512}
           value={row?.setupScript ?? ""} onChange={event => update({ setupScript: event.target.value })} disabled={locked || !row} />
-        <span className="text-fg3 text-3xxs">Tracked Bash script, relative to the repository. Replaces the command in workspaces and runs once on each new disk, after environment files are ready.</span>
+        <span className="text-fg3 text-3xxs">Tracked Bash script, relative to the repository. {data?.readyCopies
+          ? "Runs once on each new disk that starts without a project build, after environment files are ready."
+          : "Replaces the command in workspaces and runs once on each new disk, after environment files are ready."}</span>
       </label>
     </SettingsGroup>
   );

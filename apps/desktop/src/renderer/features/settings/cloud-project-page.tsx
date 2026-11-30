@@ -27,6 +27,7 @@ import {
 } from "../../platform/cloud-github-levels";
 import { BuildSecretsSection } from "./build-secrets-section";
 import { message } from "./cloud-computer-store";
+import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
 import { ProjectRepositoryPicker } from "./cloud-project-repository-picker";
 import { ReadyCopySection } from "./ready-copy-section";
 import { SettingsGroup, SettingsPageSection, SettingsRow } from "./settings-ui";
@@ -62,12 +63,13 @@ export const SUBMODULES_HINT = "Each workspace fetches the GitHub submodules its
 /** A real limit of a project with several repositories, said where its repositories are listed. */
 export const SEVERAL_REPOSITORIES_AGENT_LIMIT = "Agents start in the project folder, so settings a repository keeps for its own agent (hooks, permissions, rules, its own MCP file) are not loaded. Instructions files are.";
 
-export function CloudProjectPage({ project, organization, userKey, connections, limits, localProjects, active, onChanged, onOpenFolder }: {
+export function CloudProjectPage({ project, organization, userKey, connections, limits, localProjects, active, onChanged, onDeleted, onOpenFolder }: {
   project: CloudProject; organization: { id: string; name: string; isPersonal?: boolean }; userKey: string;
   connections: CloudGithubLevelConnections | null | undefined; limits: CloudProjects["limits"];
   /** This Mac's registered folders, to show each repository's. */
   localProjects: readonly Project[];
   active: boolean; onChanged(next?: CloudProject): void;
+  onDeleted(projectId: string): void;
   onOpenFolder(folder: Project): void;
 }) {
   // Clone uses the shared Open GitHub project flow; harness pages may not mount it.
@@ -155,6 +157,8 @@ export function CloudProjectPage({ project, organization, userKey, connections, 
         </SettingsGroup>
       </SettingsPageSection>
 
+      <DeleteCloudProjectSection organizationId={organization.id} project={project} active={active} disabled={busy} onDeleted={onDeleted} />
+
       <RepositorySheet project={project} entry={editingEntry} userKey={userKey} busy={busy} active={active}
         onClose={() => setEditing(null)}
         onSave={async patch => { if (editingEntry && await change(editingEntry.repository, patch)) setEditing(null); }}
@@ -227,7 +231,9 @@ function RepositorySheet({ project, entry, userKey, busy, active, onClose, onSav
                   disabled={busy} active={active} onChange={branch => void onSave({ defaultBranch: branch })} />
               </SettingsRow>
             </SettingsGroup>
-            <SettingsGroup title="Setup script" description="Runs in this repository's folder when the project is built, and in each new workspace.">
+            <SettingsGroup title="Setup script" description={entry.setupScript
+              ? "Runs in this repository's folder when the project is built. Workspaces started from that build skip setup. Without a project build, they run the repository's workspace setup script."
+              : "Runs in this repository's folder when the project is built. Workspaces started from that build skip setup. New workspaces run it when they start without a project build."}>
               <CodeTextarea aria-label={`${entry.repository} setup script`} value={value} offscreen={!active}
                 onChange={next => setSetup({ repository: entry.repository, value: next })} />
               <div className="flex justify-end">

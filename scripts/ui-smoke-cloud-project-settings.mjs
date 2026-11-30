@@ -1,0 +1,106 @@
+import { expect } from "@playwright/test";
+
+export async function runCloudProjectSettingsSmoke({ page, check }) {
+  const origin = new URL(page.url()).origin;
+  const organizationId = "11111111-1111-4111-8111-111111111111";
+  const api = `https://api.example.test/v1/cloud-v2/organizations/${organizationId}`;
+  const repository = name => ({
+    repository: name, repositoryId: String(name.length), connectionId: null, defaultBranch: null,
+    setup: "pnpm install", setupScript: null, position: 0,
+  });
+  const project = (suffix, name, canEdit, repositories, level = "organization") => ({
+    id: `88888888-8888-4888-8888-88888888888${suffix}`, name, canEdit, level, repositories,
+    ownerUserId: level === "personal" ? organizationId : null,
+  });
+  const standalone = project(1, "Example app", true, [repository("example/repo"), repository("example/second")]);
+  const readOnly = project(2, "Read-only app", false, [repository("example/read-only")]);
+  const joined = project(3, "Cloud fixture for this Mac", true, [repository("example/cloud-settings")], "personal");
+  const projects = { projects: [standalone, readOnly, joined], personalAllowed: true, canCreateOrganization: true,
+    limits: { personal: 20, repositories: 10 } };
+  const connections = { organization: [], personal: [], solo: false };
+  const readyCopy = { status: { state: "ready", updatedAt: null, nextUpdateAt: null }, history: [], canBuild: true };
+  const requests = [];
+  await page.addInitScript(() => {
+    if (!location.pathname.endsWith("/harness-repo-settings.html")) return;
+    window.__ZEROS_NATIVE__ = {
+      on: () => () => {},
+      invoke: async command => {
+        if (command === "auth_get_access_token") return { access_token: "synthetic-project-settings-session" };
+        if (command === "auth_get_session_user") return { sub: "fixture", email: "fixture@example.test", name: "Fixture", provider: "workos" };
+        return null;
+      },
+    };
+  });
+  const endpoint = `${api}/**`;
+  const handle = async route => {
+    const request = route.request();
+    const path = request.url().slice(api.length);
+    if (path === "/cloud-projects") return route.fulfill({ json: projects });
+    if (path === "/github/connections") return route.fulfill({ json: connections });
+    if (request.method() === "DELETE" && path.startsWith("/cloud-projects/")) {
+      const id = path.split("/").at(-1);
+      requests.push(id);
+      if (requests.length === 1) return route.fulfill({ status: 403, json: {
+        error: { code: "forbidden", message: "You don't have permission to delete this project." },
+      } });
+      projects.projects = projects.projects.filter(row => row.id !== id);
+      return route.fulfill({ json: { ok: true } });
+    }
+    return route.fulfill({ status: 404, json: { error: { code: "not_found", message: "Fixture route not found" } } });
+  };
+  await page.route(endpoint, handle);
+  try {
+    await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-repo-settings.html`);
+    await page.waitForFunction(() => typeof window.repoSettingsOpenSelection === "function");
+    await page.evaluate(({ projects, connections, readyCopy }) => {
+      document.documentElement.dataset.theme = "dark";
+      window.repoSettingsSeedProjects({ projects, connections, readyCopy, secrets: [], readable: {} });
+    }, { projects, connections, readyCopy });
+    const button = scope => scope.getByRole("button", { name: "Delete project", exact: true });
+
+    await page.evaluate(id => window.repoSettingsOpenSelection(`project:cloud:${id}`, "member"), readOnly.id);
+    await expect(page.locator("[data-cloud-project]")).toHaveAttribute("data-cloud-project", readOnly.id);
+    await expect(button(page)).toHaveCount(0);
+
+    await page.getByRole("tab", { name: standalone.name, exact: true }).click();
+    const cloudPage = page.locator("[data-cloud-project]");
+    await cloudPage.getByRole("button", { name: "example/repo settings" }).click();
+    const sheet = page.getByRole("dialog", { name: "example/repo" });
+    await expect(sheet).toContainText("Workspaces started from that build skip setup.");
+    await expect(sheet).toContainText("New workspaces run it when they start without a project build.");
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+
+    await button(cloudPage).click();
+    const confirm = page.getByRole("dialog", { name: `Delete ${standalone.name}?`, exact: true });
+    await expect(confirm).toContainText("Workspaces already created from it keep working.");
+    const cancel = confirm.getByRole("button", { name: "Cancel", exact: true });
+    await expect(cancel).toBeFocused();
+    await cancel.click();
+    await expect(confirm).toHaveCount(0);
+    await expect(button(cloudPage)).toBeFocused();
+    expect(requests).toEqual([]);
+
+    await button(cloudPage).click();
+    await button(confirm).click();
+    await expect(confirm.getByRole("alert")).toContainText("You don't have permission");
+    await button(confirm).click();
+    await expect(page.getByRole("tab", { name: standalone.name, exact: true })).toHaveCount(0);
+    await expect(cloudPage).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "Agents", exact: true, selected: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Agents", exact: true, level: 1 })).toBeVisible();
+    expect(requests).toEqual([standalone.id, standalone.id]);
+
+    await page.getByRole("tab", { name: "cloud-settings", exact: true }).click();
+    const macPage = page.locator('[data-project-page="github:example/cloud-settings"]');
+    await expect(macPage.getByRole("heading", { level: 2 }).last()).toHaveText("Delete project");
+    await button(macPage).click();
+    await button(page.getByRole("dialog", { name: `Delete ${joined.name}?`, exact: true })).click();
+    await expect(button(macPage)).toHaveCount(0);
+    await expect(macPage.getByText("/fixture/cloud-settings", { exact: true }).first()).toBeVisible();
+    expect(requests).toEqual([standalone.id, standalone.id, joined.id]);
+    check("Cloud project Settings explains setup, gates deletion by canEdit, confirms and retries deletion, and preserves a matched Mac folder", true);
+  } finally {
+    await page.unroute(endpoint, handle);
+  }
+}

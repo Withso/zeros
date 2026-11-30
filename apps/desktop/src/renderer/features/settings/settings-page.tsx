@@ -16,7 +16,7 @@ import { CloudComputerPanel } from "./cloud-computer-panel";
 import { prefetchCloudComputer, useCloudComputerRepositories } from "./cloud-computer-store";
 import { CLOUD_REPOSITORY_TABS, CloudRepositoryPanel, type CloudRepositoryTab } from "./cloud-repository-panel";
 import { CloudGithubSection } from "./cloud-github-section";
-import { GithubConnectionGroups, PersonalProjectsSetting, patchCloudProject, useGithubLevels } from "./cloud-github-levels";
+import { GithubConnectionGroups, PersonalProjectsSetting, evictCloudProject, patchCloudProject, useGithubLevels } from "./cloud-github-levels";
 import { projectForRepository, shareCloudProject, type CloudProject } from "../../platform/cloud-github-levels";
 import { EnvironmentPanel } from "./environment-panel";
 import { KeepAwakeSetting } from "./keep-awake-setting";
@@ -209,6 +209,8 @@ import { CHANNEL, isFeatureEnabled } from "../../config/release-channel";
 import { PlaceLabel } from "./settings-ui";
 import { ProjectPage, settingsProjects, type SettingsProject } from "./project-page";
 import { CloudProjectPage, NewProjectDialog, cloudProjectSubtitle } from "./cloud-project-page";
+import { DeleteCloudProjectSection } from "./delete-cloud-project-section";
+import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { useCloudComputerV2CreateGate } from "./cloud-computer-v2-create-gate";
 import { shellOpenUrl } from "../../platform/app";
 import { APP_BASE_URL, organizationDashboardUrl } from "../team/organization-links";
@@ -639,6 +641,16 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   const fallbackSection =
     availableSections.find((s) => s.id === (local ? "general" : "providers")) ??
     availableSections[0];
+  const leaveDeletedCloudProject = useLatestCallback((key: string, projectId: string) => {
+    if (key === githubLevels.key && active === `project:cloud:${projectId}` && fallbackSection) {
+      setActive(userSelection(fallbackSection.id));
+    }
+  });
+  const onCloudProjectDeleted = (projectId: string) => {
+    leaveDeletedCloudProject(githubLevels.key, projectId);
+    evictCloudProject(githubLevels.key, projectId);
+    githubLevels.refresh();
+  };
   const availableSectionIds = useMemo(
     () => new Set(availableSections.map((section) => section.id)),
     [availableSections],
@@ -669,6 +681,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
     : selection.scope === "cloud-repo"
       ? joinedProjects.find(project => project.cloudRepository?.toLowerCase() === selection.repository.toLowerCase())
       : undefined;
+  const joinedCloudProject = projectForRepository(githubLevels.projects, currentProject?.cloudRepository ?? currentProject?.github);
   // A non-default clone is chosen by its folder selection, so a link or a saved choice reopens it.
   const projectFolderId = currentProject && selection.scope === "repo" ? selection.repoId : null;
   const activeSection: SectionDef | null =
@@ -890,6 +903,10 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                       const found = cloudOrganization ? projectForRepository(githubLevels.projects, currentProject.cloudRepository) : null;
                       return found && cloudOrganization ? { organizationId: cloudOrganization.id, projectId: found.id } : null;
                     })()}
+                    deleteCloudProject={joinedCloudProject?.canEdit && cloudOrganization && (
+                      <DeleteCloudProjectSection key={joinedCloudProject.id} organizationId={cloudOrganization.id} project={joinedCloudProject}
+                        active={pageActive} onDeleted={onCloudProjectDeleted} />
+                    )}
                     onAddToCloud={() => setActive(userSelection(!githubLevels.connections ? "cloud-computer"
                       : organizationGithub ? "org-github" : "integrations"))}
                     onOpenCloudComputer={() => setActive(userSelection("cloud-computer"))}
@@ -905,6 +922,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
                   <CloudProjectPage key={currentCloudProject.id} project={currentCloudProject} organization={cloudOrganization} userKey={githubLevels.key}
                     connections={githubLevels.connections} limits={githubLevels.projects.limits} localProjects={projects} active={pageActive}
                     onChanged={next => { if (next) patchCloudProject(githubLevels.key, next); githubLevels.refresh(); }}
+                    onDeleted={onCloudProjectDeleted}
                     onOpenFolder={folder => setActive(repoSelection(folder.id, REPO_OVERVIEW))} />
                 </div>
               )}

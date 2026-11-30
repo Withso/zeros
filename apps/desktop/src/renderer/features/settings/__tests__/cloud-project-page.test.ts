@@ -18,7 +18,7 @@ const folder = (id: string, originUrl: string | null): Project => ({ id, name: i
 const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").replace(/&#x27;/g, "'");
 const render = (value: CloudProject, localProjects: Project[] = []) => text(renderToStaticMarkup(createElement(CloudProjectPage, {
   project: value, organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" }, userKey: "user", connections: null,
-  limits: { personal: 20, repositories: 10 }, localProjects, active: true, onChanged: vi.fn(), onOpenFolder: vi.fn() })));
+  limits: { personal: 20, repositories: 10 }, localProjects, active: true, onChanged: vi.fn(), onDeleted: vi.fn(), onOpenFolder: vi.fn() })));
 
 describe("a cloud project's page", () => {
   it("says who can use it: only you, with Share only where the server says it can succeed, and never Ask an admin", () => {
@@ -49,7 +49,7 @@ describe("a cloud project's page", () => {
     expect(page).toContain("build-secrets");
     expect(page).toContain("Shared with Withso");
     const html = renderToStaticMarkup(createElement(CloudProjectPage, { project: project(), organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" },
-      userKey: "user", connections: null, limits: { personal: 20, repositories: 10 }, localProjects: [], active: true, onChanged: vi.fn(), onOpenFolder: vi.fn() }));
+      userKey: "user", connections: null, limits: { personal: 20, repositories: 10 }, localProjects: [], active: true, onChanged: vi.fn(), onDeleted: vi.fn(), onOpenFolder: vi.fn() }));
     expect(html).toContain('aria-label="Add repositories"');
     expect(html).toContain('aria-label="withso/zeros branch"');
     expect(page).not.toContain("Share with");
@@ -58,7 +58,7 @@ describe("a cloud project's page", () => {
   it("shows members the status and repositories read-only, without build secrets", () => {
     const html = renderToStaticMarkup(createElement(CloudProjectPage, { project: project({ canEdit: false }),
       organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" }, userKey: "user", connections: null,
-      limits: { personal: 20, repositories: 10 }, localProjects: [], active: true, onChanged: vi.fn(), onOpenFolder: vi.fn() }));
+      limits: { personal: 20, repositories: 10 }, localProjects: [], active: true, onChanged: vi.fn(), onDeleted: vi.fn(), onOpenFolder: vi.fn() }));
     const page = text(html);
     expect(page).toContain("ready-copy:");
     expect(page).toContain("withso/zeros-design-demo");
@@ -66,6 +66,12 @@ describe("a cloud project's page", () => {
     expect(page).not.toContain("build-secrets");
     expect(html).not.toContain('aria-label="Add repositories"');
     expect(html).not.toContain("branch\"");
+    expect(page).not.toContain("Delete project");
+  });
+
+  it("puts project deletion after This Mac for editors", () => {
+    const page = render(project());
+    expect(page).toMatch(/This Mac.*Delete project.*Delete Zeros.*Its build is removed\. Workspaces already created from it keep working\./);
   });
 
   it("shows each repository's folder on this Mac, or offers a clone", () => {

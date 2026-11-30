@@ -22,9 +22,9 @@ export type WorkerSubmodule = { position: number; path: string; repository: stri
  * projects has none of this: its worker configuration is unchanged. */
 export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, options: { forked: boolean }):
   Promise<{ root?: string; repositories?: WorkerRepositoryConfig[]; firstSetup?: { setup?: string; setupScript?: string }; submodules?: WorkerSubmodule[] }> {
-  if (!workspace.projectId || !workspace.checkoutFolder) return {};
+  if (!workspace.checkoutFolder) return {};
   // The submodules ride in this same statement: a workspace's hello costs no more for them (and a workspace with
-  // none costs nothing at all). Only project workspaces have them.
+  // none costs nothing at all). The checkout plan survives project deletion, but the setup join does not.
   const { rows } = await tx.query<Row>(`SELECT r.position, r.repository, coalesce(r.repository_id, s.repository_id)::text AS repository_id, r.folder,
       r.branch, r.base_branch, r.base_commit, p.setup, p.setup_script,
       (SELECT jsonb_agg(jsonb_build_object('path', m.path, 'repository', m.repository, 'commit', m.commit, 'gitDir', m.git_dir, 'public', m.public)
@@ -33,7 +33,7 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
     FROM cloud_v2_workspace_repositories r
     LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=r.workspace_id AND s.source_repository=lower(r.repository)
     LEFT JOIN cloud_project_repositories p ON p.project_id=$2 AND p.repository_id=coalesce(r.repository_id, s.repository_id)::text
-    WHERE r.workspace_id=$1 ORDER BY r.position`, [workspace.id, workspace.projectId]);
+    WHERE r.workspace_id=$1 ORDER BY r.position`, [workspace.id, workspace.projectId ?? null]);
   const setupOf = (row: Row) => options.forked ? {} : { ...(row.setup ? { setup: row.setup } : {}), ...(row.setup_script ? { setupScript: row.setup_script } : {}) };
   const planned: WorkerSubmodule[] = rows.flatMap(row => (row.submodules ?? []).slice(0, 32).map(({ public: isPublic, ...entry }) =>
     ({ position: row.position, ...entry, ...(isPublic ? { public: true as const } : {}) })));
@@ -58,7 +58,7 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
 /** The repositories after the first, as the direct clone path prepares them:
  * each with its verified identity and its folder inside the project folder. */
 export async function otherRepositories(tx: Tx, workspace: CloudV2Workspace): Promise<{ repository: string; repositoryId: string; checkoutFolder: string; baseBranch: string }[]> {
-  if (!workspace.projectId || !workspace.folder) return [];
+  if (!workspace.folder) return [];
   const { rows } = await tx.query<{ repository: string; repository_id: string; folder: string; base_branch: string }>(`SELECT r.repository, s.repository_id::text, r.folder, r.base_branch
     FROM cloud_v2_workspace_repositories r JOIN cloud_v2_github_sources s ON s.workspace_id=r.workspace_id AND s.source_repository=lower(r.repository)
     WHERE r.workspace_id=$1 AND r.position > 0 AND r.folder IS NOT NULL ORDER BY r.position`, [workspace.id]);
@@ -106,12 +106,12 @@ export type WorkspaceCheckouts = {
 
 /**
  * A workspace's checkouts after the first, and the submodules it fetched, in one statement. No query without a
- * project, nor for a workspace with one repository whose loader counted no submodule. An absent count is not known,
+ * checkout folder, nor for a workspace with one repository whose loader counted no submodule. An absent count is not known,
  * never none: a workspace from a loader that does not count them is asked, so it costs a query, never its submodules.
  */
-type CheckoutsWorkspace = Pick<CloudV2Workspace, "id" | "projectId" | "checkoutFolder" | "folder"> & { submoduleFetches?: number };
+type CheckoutsWorkspace = Pick<CloudV2Workspace, "id" | "checkoutFolder" | "folder"> & { submoduleFetches?: number };
 const hasCheckouts = (workspace: CheckoutsWorkspace) =>
-  !!workspace.projectId && !!workspace.checkoutFolder && (!!workspace.folder || workspace.submoduleFetches !== 0);
+  !!workspace.checkoutFolder && (!!workspace.folder || workspace.submoduleFetches !== 0);
 
 export async function workspaceCheckouts(tx: Tx, workspace: CheckoutsWorkspace): Promise<WorkspaceCheckouts> {
   if (!hasCheckouts(workspace)) return { repositories: [], submodules: [] };
