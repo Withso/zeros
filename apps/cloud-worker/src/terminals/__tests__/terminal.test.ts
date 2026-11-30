@@ -192,6 +192,27 @@ it.skipIf(process.platform !== "linux")("shows that name in a real shell's promp
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "echo done\r" }));
   await vi.waitFor(() => expect(output()).toMatch(/done\r\ncustom-hook\r\nmine> $/), { timeout: 10_000 });
   expect(rawOutput().slice(rawOutput().lastIndexOf("\x1b]133;C\x07"))).toContain("\x1b]133;A\x07");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const commandStart = rawOutput().length;
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "read -r line\r" }));
+  await vi.waitFor(() => expect(rawOutput().slice(commandStart)).toContain("\x1b]133;C\x07"), { timeout: 10_000 });
+  vi.setSystemTime(Date.now() + 60_000);
+  expect(service.busy).toBe(true);
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "ready\r" }));
+  await vi.waitFor(() => expect(rawOutput().slice(commandStart)).toContain("\x1b]133;A\x07"), { timeout: 10_000 });
+  vi.setSystemTime(Date.now() + 60_000);
+  expect(service.busy).toBe(false);
+
+  const overrideStart = rawOutput().length;
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='array> '; PROMPT_COMMAND=('echo custom-array')\r" }));
+  await vi.waitFor(() => expect(output()).toMatch(/custom-array\r\narray> $/), { timeout: 10_000 });
+  expect(rawOutput().slice(overrideStart)).toContain("\x1b]133;C\x07");
+  expect(rawOutput().slice(overrideStart)).not.toContain("\x1b]133;A\x07");
+  vi.setSystemTime(Date.now() + 60_000);
+  expect(service.busy).toBe(true);
+  await service.sampleCommandActivity();
+  expect(service.busy).toBe(false);
+
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "exit 0\r" }));
   await vi.waitFor(() => expect(a.frames.some(message => message.type === "PTY_EXIT" && message.sessionId === "named")).toBe(true), { timeout: 10_000 });
   await service.flush();
