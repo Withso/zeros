@@ -104,6 +104,7 @@ import { PrPill } from "../../shell/pr/pr-pill";
 import { useSidebarCollapsed } from "../../shell/sidebar-collapsed";
 import { COLLAPSED_CONTROLS_RESERVE_CLS } from "../../shell/sidebar-toggle";
 import { usePrIslandKind } from "../../shell/pr/pr-island-state-store";
+import { usePrMergeDenied } from "../../platform/pr-merge-access";
 import { workspacePrTone } from "../../shell/workspace-glyph";
 import { DashboardToolbar, DashboardViewToggle } from "./dashboard-toolbar";
 import {
@@ -1067,7 +1068,9 @@ function DashboardCard({
   const w = row.workspace;
   const archiveWorkspace = useArchiveWorkspace();
   const mutating = useWorkspaceArchiving(w.id);
-  const prTone = workspacePrTone(w, usePrIslandKind(pullRequestTarget(w), w.prNumber));
+  const prTarget = pullRequestTarget(w);
+  const prTone = workspacePrTone(w, usePrIslandKind(prTarget, w.prNumber));
+  const mergeDenied = usePrMergeDenied(prTarget, w.prNumber);
   const [busy, setBusy] = useState<null | "merge">(null);
   // Lazy, tri-state dirtiness probe (replaces the removed heavy withChanges list
   // column). `undefined` until the first probe resolves → resolveCardActionKind
@@ -1086,11 +1089,11 @@ function DashboardCard({
   const missing = w.present === false;
 
   const merge = async () => {
-    if (w.prNumber == null) return;
+    if (w.prNumber == null || mergeDenied) return;
     setBusy("merge");
     try {
       await ghPrMergeDefault({
-        workspaceId: pullRequestTarget(w),
+        workspaceId: prTarget,
         prNumber: w.prNumber,
       });
       notifyWorkspacesChanged(w.repoSlug);
@@ -1277,7 +1280,7 @@ function DashboardCard({
                 stop(event);
                 action?.run();
               }}
-              disabled={busy !== null || mutating}
+              disabled={busy !== null || mutating || (action.busyKey === "merge" && mergeDenied)}
             >
               {spinning ? <ZerosSpinner size={12} /> : <ActionIcon />}
               <span>

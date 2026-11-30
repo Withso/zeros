@@ -191,6 +191,15 @@ describe("derivePrIslandState — open PR readiness (needs GitHub metadata)", ()
     expect(state).toMatchObject({ kind: "ready-to-merge", note: "1 optional check cancelled" });
   });
 
+  it("reports an unclassified failure without calling it optional", () => {
+    expect(derivePrIslandState(base({
+      pr: readyPr("unstable"),
+      checks: { pending: 0, failed: 1, total: 1, checks: [
+        { name: "lint", status: "completed", conclusion: "failure" },
+      ] },
+    }))).toMatchObject({ kind: "ready-to-merge", note: "1 check failed" });
+  });
+
   it.each(["clean", "unstable"])("does not offer Merge for a known required failure when GitHub is %s", (mergeableState) => {
     const state = derivePrIslandState(base({
       pr: readyPr(mergeableState),

@@ -86,6 +86,28 @@ describe("idle is quiet: a read-only PR sync re-reads the workspace only when th
 });
 
 describe("cloud PR transport", () => {
+  it("lets GitHub validate the default method when the backend lacks merge settings", async () => {
+    f.request.mockResolvedValueOnce({ authority, result: pr });
+    f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
+    await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 });
+    expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
+      op: "gh.prMerge", params: { method: "squash" },
+    });
+  });
+
+  it("uses the remembered method with older cloud backends", async () => {
+    vi.stubGlobal("window", { localStorage: { getItem: () => "rebase" } });
+    try {
+      f.request.mockResolvedValueOnce({ authority, result: pr });
+      f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
+      await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 });
+      expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
+        op: "gh.prMerge", params: { method: "rebase" },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("prefers the allowed rebase method over a merge commit when squash is disabled", async () => {
     f.request.mockResolvedValueOnce({ authority, result: { ...pr, canMerge: true, allowedMergeMethods: ["merge", "rebase"] } });
     f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });

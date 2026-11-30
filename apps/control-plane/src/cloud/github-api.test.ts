@@ -82,6 +82,20 @@ describe("cloud GitHub API", () => {
     });
   });
 
+  it.each([true, false])("reports base repository privacy %s without inventing omitted merge settings", async (isPrivate) => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json({
+        ...repository,
+        private: isPrivate,
+        permissions: { pull: true, push: false },
+      });
+      return Response.json(pull);
+    });
+    const pr = await api.get(target, 7);
+    expect(pr).toMatchObject({ baseRepositoryPrivate: isPrivate, canMerge: false });
+    expect(pr).not.toHaveProperty("allowedMergeMethods");
+  });
+
   it("finds the open PR after a full page of newer closed PRs on a reused branch", async () => {
     const { api, fetch } = fixture((path) => {
       if (path === "/repositories/42") return Response.json(repository);

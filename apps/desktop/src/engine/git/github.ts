@@ -1166,7 +1166,7 @@ function octoPrToPr(p: {
   requested_reviewers?: readonly OctoPerson[] | null;
   assignees?: readonly OctoPerson[] | null;
   labels?: readonly (string | { name?: string | null; color?: string | null })[] | null;
-  base: { ref: string };
+  base: { ref: string; repo?: { private?: boolean } | null };
   head: { ref: string; sha: string; repo?: { full_name?: string | null } | null };
   mergeable?: boolean | null;
   mergeable_state?: string;
@@ -1188,6 +1188,7 @@ function octoPrToPr(p: {
     body: p.body ?? "",
     authorLogin: p.user?.login ?? "",
     baseBranch: p.base.ref,
+    ...(p.base.repo?.private !== undefined ? { baseRepositoryPrivate: p.base.repo.private } : {}),
     headBranch: p.head.ref,
     headSha: p.head.sha,
     headRepository: p.head.repo?.full_name ?? null,
@@ -2047,6 +2048,32 @@ export function resetBehindByCacheForTesting(): void {
   behindByCache.clear();
 }
 
+type RepositorySettings = Awaited<ReturnType<OctokitClass["repos"]["get"]>>["data"];
+const repositorySettingsCache = new WeakMap<OctokitClass, Map<string, {
+  data: RepositorySettings;
+  expires: number;
+}>>();
+const REPOSITORY_SETTINGS_TTL_MS = 2 * 60_000;
+
+function readRepositorySettings(owner: string, repo: string): Promise<RepositorySettings | null> {
+  const key = `${owner.toLowerCase()}/${repo.toLowerCase()}`;
+  return withAuthRetry(async (oct) => {
+    let cache = repositorySettingsCache.get(oct);
+    if (!cache) {
+      cache = new Map();
+      repositorySettingsCache.set(oct, cache);
+    }
+    const previous = cache.get(key);
+    if (previous && previous.expires > Date.now()) return previous.data;
+    const { data } = await readWithClient(oct, ["repos.get", owner, repo], () =>
+      oct.repos.get({ owner, repo }),
+    );
+    cache.set(key, { data, expires: Date.now() + REPOSITORY_SETTINGS_TTL_MS });
+    while (cache.size > 128) cache.delete(cache.keys().next().value!);
+    return data;
+  }).catch(() => null);
+}
+
 export async function getPr(
   opts: GetPrOptions,
   repository?: { owner: string; repo: string },
@@ -2055,37 +2082,34 @@ export async function getPr(
     opts.workspaceId,
     repository,
   );
-  const pr = await withAuthRetry((oct) =>
-    oct.pulls.get({ owner, repo, pull_number: opts.prNumber }),
-    ["pulls.get", owner, repo, opts.prNumber],
-  );
+  const [pr, settings] = await Promise.all([
+    withAuthRetry((oct) =>
+      oct.pulls.get({ owner, repo, pull_number: opts.prNumber }),
+      ["pulls.get", owner, repo, opts.prNumber],
+    ),
+    readRepositorySettings(owner, repo),
+  ]);
   const parsed = octoPrToPr(pr.data);
-  if (parsed.state === "ready" && parsed.isMergeable !== false &&
-      ["clean", "unstable", "has_hooks"].includes(parsed.mergeableState)) {
-    const settings = await withAuthRetry(
-      (oct) => oct.repos.get({ owner, repo }),
-      ["repos.get", owner, repo],
-    ).then((response) => response.data, () => null);
-    if (settings) {
-      const push = settings.permissions?.push;
-      const admin = settings.permissions?.admin;
-      if (push === true || admin === true) parsed.canMerge = true;
-      else if (push === false) parsed.canMerge = false;
-      const methods = {
-        squash: settings.allow_squash_merge,
-        merge: settings.allow_merge_commit,
-        rebase: settings.allow_rebase_merge,
-      } as const;
-      const available = (Object.keys(methods) as Array<keyof typeof methods>)
-        .filter((method) => methods[method] === true);
-      if (available.length > 0 || Object.values(methods).every((allowed) => allowed === false))
-        parsed.allowedMergeMethods = available;
-    }
+  if (settings) {
+    parsed.baseRepositoryPrivate ??= settings.private;
+    const push = settings.permissions?.push;
+    const admin = settings.permissions?.admin;
+    if (push === true || admin === true) parsed.canMerge = true;
+    else if (push === false) parsed.canMerge = false;
+    const methods = {
+      squash: settings.allow_squash_merge,
+      merge: settings.allow_merge_commit,
+      rebase: settings.allow_rebase_merge,
+    } as const;
+    const available = (Object.keys(methods) as Array<keyof typeof methods>)
+      .filter((method) => methods[method] === true);
+    if (available.length > 0 || Object.values(methods).every((allowed) => allowed === false))
+      parsed.allowedMergeMethods = available;
   }
   // "behind" = the repo requires branches to be current before merging and the
   // base has moved on. Fetch the real commit count from GitHub's compare (the
   // local remote-tracking ref can be fetch-stale) — only in this state, so the
-  // common path stays a single API call. `head.label` (owner:branch) keeps
+  // common path avoids an extra compare. `head.label` (owner:branch) keeps
   // fork PRs correct. Best-effort: the label renders count-less on failure.
   // The count is TTL-cached per PR head SHA — the island polls getPr every
   // minute and a behind-state PR is exactly the one left open longest, so

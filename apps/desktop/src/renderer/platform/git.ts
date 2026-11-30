@@ -11,6 +11,13 @@ import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
+import { rememberPrMergeAccess } from "./pr-merge-access";
+import {
+  GITHUB_MERGE_METHODS,
+  GITHUB_REVIEW_KEY,
+  readPreferredMergeMethod,
+  selectMergeMethod,
+} from "./pr-merge-method";
 import type { DesignCanvasItemInput } from "./bridge/design-bridge";
 import type {
   WorkingDirectoriesWire,
@@ -368,6 +375,7 @@ export interface PR {
   canMerge?: boolean;
   /** Omitted when the server or GitHub could not report repository settings. */
   allowedMergeMethods?: Array<"squash" | "merge" | "rebase">;
+  baseRepositoryPrivate?: boolean;
   /** Only populated for a behind PR; null or omission means unknown. */
   behindBy?: number | null;
   createdAt: number;
@@ -1934,6 +1942,16 @@ export async function gitInitInPlace(
   );
 }
 
+export function preservePrMergeCapabilities(pr: PR, previous: PR | null | undefined): PR {
+  if (!previous || previous.number !== pr.number || previous.url !== pr.url) return pr;
+  return {
+    ...pr,
+    canMerge: pr.canMerge ?? previous.canMerge,
+    allowedMergeMethods: pr.allowedMergeMethods ?? previous.allowedMergeMethods,
+    baseRepositoryPrivate: pr.baseRepositoryPrivate ?? previous.baseRepositoryPrivate,
+  };
+}
+
 export async function ghPrMarkReady(args: {
   workspaceId: string;
   prNumber: number;
@@ -1966,12 +1984,22 @@ export async function ghPrGet(args: {
   prNumber: number;
 }): Promise<PR> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prGet", args);
-  if (cloud) return cloud as Promise<PR>;
+  if (cloud) {
+    const scope = cloudGithubPrScope(args.workspaceId);
+    const pr = await cloud as PR;
+    if (cloudGithubPrScope(args.workspaceId) === scope)
+      rememberPrMergeAccess(args.workspaceId, args.prNumber, pr.canMerge);
+    return pr;
+  }
   const bridge = requireBridge("read the pull request");
   const key = `${args.workspaceId}#${args.prNumber}`;
   const pending = inflightPrGets.get(key);
   if (pending) return pending;
-  const request = bridgeGhPrGet(bridge, args).finally(() => {
+  const request = bridgeGhPrGet(bridge, args).then((pr) => {
+    if (getActiveBridge() === bridge)
+      rememberPrMergeAccess(args.workspaceId, args.prNumber, pr.canMerge);
+    return pr;
+  }).finally(() => {
     if (inflightPrGets.get(key) === request) inflightPrGets.delete(key);
   });
   inflightPrGets.set(key, request);
@@ -2037,11 +2065,10 @@ export async function ghPrMergeDefault(
     throw new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
   if (pr.canMerge === false)
     throw new Error("Your GitHub connection needs write access to merge this pull request.");
-  if (!pr.allowedMergeMethods)
-    throw new Error("Could not verify which merge methods this repository allows. Refresh and try again.");
   const { allowedMergeMethods } = pr;
-  const method = (["squash", "rebase", "merge"] as const).find((candidate) =>
-    allowedMergeMethods.includes(candidate),
+  const method = selectMergeMethod(
+    GITHUB_MERGE_METHODS.filter((method) => allowedMergeMethods?.includes(method) ?? true),
+    readPreferredMergeMethod(GITHUB_REVIEW_KEY),
   );
   if (!method)
     throw new Error("This repository has no merge method enabled.");

@@ -19,7 +19,7 @@
 // cleanly once the closing fence lands.
 // ──────────────────────────────────────────────────────────
 
-import { marked, type Token, type TokensList } from "marked";
+import { marked, Renderer, type Token, type TokensList } from "marked";
 import DOMPurify from "dompurify";
 import { fileRefPath } from "./markdown-file-path";
 import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
@@ -126,19 +126,31 @@ export function renderMarkdown(text: string, options?: { githubVideos?: boolean 
   // marked.parse can return Promise<string> when async extensions are
   // configured. We don't use any, but `async: false` makes the typing
   // explicit and avoids accidental misuse.
-  const raw = marked.parse(input, { async: false }) as string;
-  const safe = sanitizeProse(raw);
-  return wrapTablesInScroller(options?.githubVideos ? embedGithubVideos(safe) : safe);
+  const safe = options?.githubVideos
+    ? renderGithubVideoMarkdown(input)
+    : sanitizeProse(marked.parse(input, { async: false }));
+  return wrapTablesInScroller(safe);
 }
 
-function embedGithubVideos(html: string): string {
+const GITHUB_ATTACHMENT_URL = /^https:\/\/github\.com\/user-attachments\/assets\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
+function renderGithubVideoMarkdown(input: string): string {
+  const renderer = new Renderer();
+  const renderParagraph = renderer.paragraph;
+  const marker = crypto.randomUUID();
+  // The paragraph token distinguishes bare URLs from authored links. Mark
+  // just those links so sanitization still runs before adding any players.
+  renderer.paragraph = function (token) {
+    const url = token.raw.trim();
+    return GITHUB_ATTACHMENT_URL.test(url)
+      ? `<p><a href="${url}" title="${marker}">${url}</a></p>\n`
+      : renderParagraph.call(this, token);
+  };
   const content = document.createElement("template");
-  content.innerHTML = html;
-  for (const link of content.content.querySelectorAll<HTMLAnchorElement>("a[href]")) {
-    if (link.closest("pre, code")) continue;
+  content.innerHTML = sanitizeProse(marked.parse(input, { async: false, renderer }));
+  for (const link of content.content.querySelectorAll<HTMLAnchorElement>(`a[title="${marker}"]`)) {
     const src = link.getAttribute("href");
-    if (!src || !/^https:\/\/github\.com\/user-attachments\/assets\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(src))
-      continue;
+    if (!src || !GITHUB_ATTACHMENT_URL.test(src)) continue;
     // Only a validated link in already-sanitized prose can become a player.
     const video = document.createElement("video");
     video.src = src;
@@ -147,6 +159,7 @@ function embedGithubVideos(html: string): string {
     video.className = "max-w-full";
     video.setAttribute("aria-label", "GitHub video attachment");
     link.hidden = true;
+    link.removeAttribute("title");
     link.textContent = "Open attachment on GitHub";
     link.before(video);
   }

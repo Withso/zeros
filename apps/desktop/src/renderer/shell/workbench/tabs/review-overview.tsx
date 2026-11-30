@@ -28,6 +28,13 @@ import {
 
 import type { PR, PrLabel, PrPerson, PrTimelineItem } from "../../../platform/git";
 import {
+  GITHUB_MERGE_METHODS,
+  GITHUB_REVIEW_KEY,
+  readPreferredMergeMethod,
+  savePreferredMergeMethod,
+  selectMergeMethod,
+} from "../../../platform/pr-merge-method";
+import {
   Badge,
   Button,
   DropdownMenuContent,
@@ -63,32 +70,6 @@ import {
   type ChecksSummary,
   type PrStatusView,
 } from "./review-model";
-
-// ── merge method memory ─────────────────────────────────────
-
-function mergeMethodKey(provider: ReviewProvider): string {
-  return `zeros.review.merge-method.${provider.cacheKey}`;
-}
-
-export function loadMergeMethod(provider: ReviewProvider): ReviewMergeMethod {
-  const fallback = provider.capabilities.mergeMethods[0]?.id ?? "squash";
-  try {
-    const saved = window.localStorage.getItem(mergeMethodKey(provider));
-    return provider.capabilities.mergeMethods.some((method) => method.id === saved)
-      ? (saved as ReviewMergeMethod)
-      : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-export function saveMergeMethod(provider: ReviewProvider, method: ReviewMergeMethod): void {
-  try {
-    window.localStorage.setItem(mergeMethodKey(provider), method);
-  } catch {
-    // Storage is a convenience; the method still applies to this merge.
-  }
-}
 
 // ── header ──────────────────────────────────────────────────
 
@@ -492,7 +473,7 @@ function blockedTooltip(node: React.ReactElement, reason: string | null) {
   );
 }
 
-function MergeAction({
+export function MergeAction({
   provider,
   allowedMethods,
   disabledReason,
@@ -511,8 +492,13 @@ function MergeAction({
 }) {
   const methods = provider.capabilities.mergeMethods.filter(({ id }) =>
     allowedMethods === undefined || allowedMethods.some((method) => method === id));
-  const [method, setMethod] = useState<ReviewMergeMethod>(() => loadMergeMethod(provider));
-  const selected = methods.find((candidate) => candidate.id === method) ?? methods[0];
+  const [method, setMethod] = useState(() => readPreferredMergeMethod(provider.cacheKey));
+  const defaults = provider.cacheKey === GITHUB_REVIEW_KEY
+    ? GITHUB_MERGE_METHODS.map((id) => methods.find((candidate) => candidate.id === id))
+      .filter((candidate) => candidate !== undefined)
+    : methods;
+  const selectedId = selectMergeMethod(defaults.map(({ id }) => id), method);
+  const selected = defaults.find(({ id }) => id === selectedId);
   if (!selected) return blockedTooltip(
     <Button variant="secondary" disabled>Merge</Button>,
     disabledReason ?? "This repository has no merge method enabled.",
@@ -532,8 +518,8 @@ function MergeAction({
           <DropdownMenuRadioGroup
             value={selected.id}
             onValueChange={(next) => {
-              setMethod(next as ReviewMergeMethod);
-              saveMergeMethod(provider, next as ReviewMergeMethod);
+              setMethod(next);
+              savePreferredMergeMethod(provider.cacheKey, next);
             }}
           >
             {methods.map((candidate) => {

@@ -359,8 +359,10 @@ export function derivePrIslandState(
   const failedChecks = rows.filter((check) => checkOutcome(check) === "failed");
   const pending = Math.max(input.checks?.pending ?? 0, pendingRequired);
   const failed = Math.max(input.checks?.failed ?? 0, failedChecks.length);
-  const optional = failedChecks.filter((check) => check.required === false);
-  const requiredFailure = failedChecks.some((check) => check.required === true);
+  const nonRequired = failedChecks.filter((check) => check.required !== true);
+  const optional = nonRequired.filter((check) => check.required === false);
+  const unknown = nonRequired.filter((check) => check.required === undefined);
+  const requiredFailure = nonRequired.length < failedChecks.length;
   const confirmedOptional = optional.length > 0 && optional.length === failed;
   // GitHub's unstable verdict still allows a merge. The check list can lag the
   // verdict, so a known required failure or missing requirement still blocks.
@@ -369,11 +371,8 @@ export function derivePrIslandState(
   const mergeableWithChecks = pr.isMergeable === true &&
     (mergeable === "unstable" || (mergeable === "clean" || mergeable === "has_hooks") && confirmedOptional);
   if (!requiredFailure && pendingRequired === 0 && (passing || mergeableWithChecks)) {
-    const cancelled = optional.filter((check) => check.conclusion === "cancelled").length;
-    const note = [
-      optionalCheckNote(optional.length - cancelled, "failed"),
-      optionalCheckNote(cancelled, "cancelled"),
-    ].filter(Boolean).join(" · ");
+    const note = [checkFailureNote(optional, true), checkFailureNote(unknown, false)]
+      .filter(Boolean).join(" · ");
     const disabledReason = prMergeDisabledReason(pr);
     return {
       kind: "ready-to-merge",
@@ -457,8 +456,12 @@ export function derivePrIslandState(
   };
 }
 
-function optionalCheckNote(count: number, outcome: "failed" | "cancelled"): string {
-  return count ? `${count} optional ${count === 1 ? "check" : "checks"} ${outcome}` : "";
+function checkFailureNote(checks: readonly { conclusion: string | null }[], optional: boolean): string {
+  const cancelled = checks.filter((check) => check.conclusion === "cancelled").length;
+  return ([[checks.length - cancelled, "failed"], [cancelled, "cancelled"]] as const)
+    .filter(([count]) => count > 0)
+    .map(([count, outcome]) => `${count} ${optional ? "optional " : ""}${count === 1 ? "check" : "checks"} ${outcome}`)
+    .join(" · ");
 }
 
 const LOCAL_KINDS = new Set(["merge-conflicts", "uncommitted", "diverged", "ahead", "behind"]);

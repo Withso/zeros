@@ -27,7 +27,7 @@ import {
 import { notifyWorkspacesChanged } from "@/renderer/state/use-projects";
 import { Button, ButtonShortcut, Textarea } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import { renderMarkdown } from "@/renderer/features/agent/markdown";
+import { ReviewDescriptionMarkdown } from "./review-description-markdown";
 import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
 import { LatestGenerationFlight } from "@/renderer/shared/lib/latest-generation-flight";
 
@@ -911,7 +911,6 @@ function DescriptionSection({
   hostLabel: string;
   onSave: ((body: string) => Promise<void>) | null;
 }) {
-  const html = useMemo(() => renderMarkdown(pr.body, { githubVideos: true }), [pr.body]);
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -983,14 +982,7 @@ function DescriptionSection({
         </div>
       ) : pr.body.trim() ? (
         <div className="zeros-agent-md zeros-agent-md--panel [&_.zeros-md-prose>:first-child]:mt-0 [&_.zeros-md-prose>:last-child]:mb-0">
-          <div
-            className="zeros-md-prose text-sm"
-            onErrorCapture={({ target }) => {
-              if (target instanceof HTMLVideoElement && target.nextElementSibling instanceof HTMLAnchorElement)
-                target.nextElementSibling.hidden = false;
-            }}
-            dangerouslySetInnerHTML={{ __html: html }}
-          />
+          <ReviewDescriptionMarkdown body={pr.body} baseRepositoryPrivate={pr.baseRepositoryPrivate} />
         </div>
       ) : (
         <p className="text-fg3 m-0 text-xs">No description yet.</p>

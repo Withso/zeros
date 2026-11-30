@@ -1049,6 +1049,41 @@ describe("github", () => {
       expect(mock.calls).toContainEqual({ method: "repos.get", args: { owner: "Acme", repo: "example" } });
     });
 
+    it("reads unknown PRs and caches settings by repository without inventing missing methods", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      Object.assign(mock.getPr(pr.number)!, { draft: false, mergeable_state: "unknown" });
+      mock.setRepoGetResponse(() => ({ data: { permissions: { push: false, pull: true } } }));
+      const args = { workspaceId, prNumber: pr.number };
+      for (let read = 0; read < 2; read++) {
+        const result = await getPr(args);
+        expect(result).toMatchObject({ canMerge: false });
+        expect(result.allowedMergeMethods).toBeUndefined();
+      }
+      expect(mock.calls.filter(({ method }) => method === "repos.get")).toHaveLength(1);
+    });
+
+    it("refreshes repository settings after their cache expires", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      const args = { workspaceId, prNumber: pr.number };
+      const clock = vi.spyOn(Date, "now");
+      try {
+        clock.mockReturnValue(100);
+        mock.setRepoGetResponse(() => ({ data: { private: false, allow_rebase_merge: true } }));
+        await expect(getPr(args)).resolves.toMatchObject({
+          baseRepositoryPrivate: false, allowedMergeMethods: ["rebase"],
+        });
+        mock.setRepoGetResponse(() => ({ data: { private: true, allow_merge_commit: true } }));
+        clock.mockReturnValue(60_100);
+        await expect(getPr(args)).resolves.toMatchObject({ allowedMergeMethods: ["rebase"] });
+        clock.mockReturnValue(120_100);
+        await expect(getPr(args)).resolves.toMatchObject({
+          baseRepositoryPrivate: true, allowedMergeMethods: ["merge"],
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
     it("counts required deployment statuses while retaining the deployment cards", async () => {
       const pr = await createPr({ workspaceId, title: "t", body: "b" });
       mock.octokit.repos.getBranch.mockResolvedValueOnce({

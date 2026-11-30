@@ -19,6 +19,7 @@ export type CloudGithubPrTarget = CloudGithubRepositoryTarget & {
 const repository = z.object({
   id: githubId,
   name: githubName,
+  private: z.boolean().optional(),
   owner: z.object({ login: githubName }),
 });
 const ref = z.object({
@@ -90,6 +91,7 @@ function projection(p: Pull) {
     body: p.body ?? "",
     authorLogin: p.user?.login ?? "",
     baseBranch: p.base.ref,
+    ...(p.base.repo?.private !== undefined ? { baseRepositoryPrivate: p.base.repo.private } : {}),
     headBranch: p.head.ref,
     headSha: p.head.sha,
     baseSha: p.base.sha,
@@ -201,6 +203,7 @@ export class CloudGithubApi {
     return {
       ...projection(pull),
       canMerge: repo.canPush,
+      baseRepositoryPrivate: repo.private,
       ...(repo.allowedMergeMethods === undefined ? {} : { allowedMergeMethods: repo.allowedMergeMethods }),
     };
   }

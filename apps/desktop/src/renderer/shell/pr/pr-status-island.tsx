@@ -31,6 +31,7 @@ import {
   ghPrGet,
   ghPrMarkReady,
   ghPrMergeDefault,
+  preservePrMergeCapabilities,
   ghPrSync,
   gitErrorDescription,
   gitPull,
@@ -579,7 +580,11 @@ export function PrStatusIsland({
               pr.state !== "draft" && pr.mergeableState === "draft"
                 ? { ...pr, mergeableState: "unknown" }
                 : pr;
-            applyOptimistic((d) => ({ ...d, pr: patched, at: Date.now() }));
+            applyOptimistic((d) => ({
+              ...d,
+              pr: preservePrMergeCapabilities(patched, d.pr),
+              at: Date.now(),
+            }));
             notifyWorkspacesChanged(workspace.repoSlug);
             break;
           }
@@ -880,7 +885,7 @@ export function PrStatusIsland({
             <GitPullRequestClosed className="text-red-on-bg size-3.5 shrink-0" />
           )}
           <span className="min-w-0 truncate">{island.label}</span>
-          {island.note && <span className="text-fg2 min-w-0 truncate font-normal">· {island.note}</span>}
+          {island.note && <span className="min-w-0 truncate font-normal">· {island.note}</span>}
         </span>
       ) : (
         // Workspace metadata confirms this PR before detailed checks arrive.

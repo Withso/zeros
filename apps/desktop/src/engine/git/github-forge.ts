@@ -161,6 +161,7 @@ function requestFromPr(
     resultGitObject: gitObject(pr.mergeCommitSha),
     ...(pr.canMerge !== undefined ? { canMerge: pr.canMerge } : {}),
     ...(pr.allowedMergeMethods !== undefined ? { allowedMergeMethods: pr.allowedMergeMethods } : {}),
+    ...(pr.baseRepositoryPrivate !== undefined ? { baseRepositoryPrivate: pr.baseRepositoryPrivate } : {}),
     ...(Object.prototype.hasOwnProperty.call(pr, "behindBy")
       ? { behindBy: pr.behindBy }
       : {}),
