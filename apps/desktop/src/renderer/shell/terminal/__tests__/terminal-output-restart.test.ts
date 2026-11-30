@@ -100,16 +100,18 @@ function write(id: string, data: string) {
 async function mount(
   folder: string,
   id: string,
-  shell?: { pid: number; replay?: string; prompt?: string },
+  shell?: { pid: number; replay?: string; prompt?: string; replayObservedAt?: number },
   observeReady?: (value: InputTerminal) => void,
 ) {
   unmount();
   const createCount = transport.create.mock.calls.length + 1;
   transport.create.mockImplementationOnce(async () => {
-    write(id, shell?.prompt ?? "fresh prompt $ ");
+    const prompt = shell?.prompt ?? "fresh prompt $ ";
+    if (prompt) write(id, prompt);
     return {
       sessionId: id, pid: shell?.pid ?? createCount, cwd: folder, cols: 80, rows: 24,
       ...(shell?.replay !== undefined ? { reattached: true, replay: shell.replay } : {}),
+      ...(shell?.replayObservedAt !== undefined ? { replayObservedAt: shell.replayObservedAt } : {}),
     };
   });
   let term: Terminal | undefined;
@@ -321,6 +323,17 @@ describe("Local terminal output at app restart", () => {
     const visible = await rendered(await mount(local, id, { pid: 8, replay }));
     expect(visible).toContain(`old shell output\n${restoreLine}\nnew prompt $`);
     expect(visible.match(/new shell output/g)).toHaveLength(1);
+  });
+
+  it("saves a reattach replay when the shell exits without sending new output", async () => {
+    const id = createSession(local);
+    const term = await mount(local, id, {
+      pid: 7, replay: "output while detached\r\n", replayObservedAt: Date.now(), prompt: "",
+    });
+    expect(await rendered(term)).toContain("output while detached");
+    transport.exit?.({ sessionId: id, exitCode: 0, signal: null });
+    await prepareToQuit();
+    expect(records.get(recordKey(local, id))?.text).toBe("output while detached");
   });
 
   it("restarts an exited full-screen shell in the normal buffer", async () => {

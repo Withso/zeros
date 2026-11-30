@@ -18,6 +18,7 @@ interface PtyCreatedLike {
   rows: number;
   reattached?: boolean;
   replay?: string;
+  replayObservedAt?: number;
   replayTruncated?: boolean;
   replayBytes?: number;
 }
@@ -74,6 +75,7 @@ export async function bridgePtyCreate(
       // Reattach carries a serialized grid for repaint, not raw output history.
       reattached: resp.reattached,
       replay: resp.replay,
+      replayObservedAt: resp.replayObservedAt,
       replayTruncated: resp.replayTruncated,
       replayBytes: resp.replayBytes,
     };

@@ -9285,6 +9285,7 @@ export class ZerosEngine {
         rows: info.rows,
         reattached: info.reattached === true,
         replay: snap?.data ?? "",
+        ...(snap ? { replayObservedAt: snap.observedAt } : {}),
         replayTruncated: snap?.truncated ?? false,
         replayBytes: snap?.bytes ?? 0,
       }),

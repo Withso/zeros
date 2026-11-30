@@ -400,10 +400,11 @@ export class PtyService {
   }
 
   /** Replay the serialized screen into a fresh xterm of the same size. */
-  async snapshot(sessionId: string): Promise<PtyMirrorSnapshot | null> {
+  async snapshot(sessionId: string): Promise<(PtyMirrorSnapshot & { observedAt: number }) | null> {
     const session = this.sessions.get(sessionId);
     if (!session?.mirror) return null;
-    return session.mirror.snapshot();
+    const observedAt = session.lastOutputAt;
+    return { ...await session.mirror.snapshot(), observedAt };
   }
 
   async historyText(sessionId: string): Promise<{

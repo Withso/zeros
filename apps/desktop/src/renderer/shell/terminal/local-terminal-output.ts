@@ -137,7 +137,7 @@ export function startLocalTerminalOutput(
     return range;
   }
 
-  async function attach(info: { pid: number; reattached?: boolean; replay?: string }) {
+  async function attach(info: { pid: number; reattached?: boolean; replay?: string; replayObservedAt?: number }) {
     const keepScrollback = pid !== undefined && !info.reattached;
     if (pid !== undefined) await drain();
     if (disposed) return;
@@ -153,7 +153,9 @@ export function startLocalTerminalOutput(
     if (!captured) lastSaved = saved;
     const sameShell = saved && (saved.pid === info.pid || saved.pid === 0);
     const previousObservation = observedAt;
-    observedAt = undefined;
+    const replayObservedAt = info.reattached && info.replay ? info.replayObservedAt : undefined;
+    observedAt = typeof replayObservedAt === "number" && Number.isSafeInteger(replayObservedAt) &&
+      replayObservedAt >= 0 ? replayObservedAt : undefined;
     const history = !saved ? "" : !info.reattached ? saved.text.replace(/\n+$/u, "")
       : sameShell ? saved.text.slice(0, saved.prefixLength) : "";
     pid = info.pid;
