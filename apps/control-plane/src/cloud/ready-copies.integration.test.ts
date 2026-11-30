@@ -1403,7 +1403,7 @@ d("cloud v2 ready copies", () => {
     await liveBase();
     const app = await project([{ repository: "withso/api", setup: "make api" }, { repository: "withso/web" }], { name: "Zeros App" });
     await pool.query("UPDATE cloud_project_repositories SET setup_script=$2 WHERE project_id=$1 AND position=1",
-      [app, "scripts/setup-web.sh"]);
+      [app, "bin/setup-web.sh"]);
     const base = (await copies.base(org))!, id = randomUUID(), branch = "zeros/app-1";
     const repositories = ["withso/api", "withso/web"].map(repository => ({
       repository, repositoryId: repositoryId(repository), folder: repository.split("/")[1]!, branch, baseBranch: "main",
@@ -1423,7 +1423,7 @@ d("cloud v2 ready copies", () => {
     expect(config.root).toBe("/home/user/app");
     expect(config.repositories?.map(row => row.repository)).toEqual(["withso/api", "withso/web"]);
     expect(config.firstSetup).toEqual({ setup: "make api" });
-    expect(config.repositories?.[1]?.setupScript).toBe("scripts/setup-web.sh");
+    expect(config.repositories?.[1]?.setupScript).toBe("bin/setup-web.sh");
     const forked = await withSystemTx(pool, tx => workerRepositories(tx, workspace, { forked: true }));
     expect(forked.firstSetup).toEqual({});
     expect(forked.repositories?.[1]).not.toHaveProperty("setupScript");

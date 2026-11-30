@@ -3,7 +3,8 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrganizationSummary } from "../../team/control-plane";
-import type { CloudProjects } from "../../../platform/cloud-github-levels";
+import { removeCloudProject, type CloudProjects } from "../../../platform/cloud-github-levels";
+import { notifyCloudWorkspaceRefresh } from "../../../state/cloud-workspace-catalog";
 
 const state = vi.hoisted(() => ({
   githubLevels: null as null | { solo: boolean },
@@ -23,6 +24,14 @@ const state = vi.hoisted(() => ({
 vi.mock("../../../platform/app", async (original) => ({
   ...(await original<typeof import("../../../platform/app")>()),
   shellOpenUrl: state.openUrl,
+}));
+vi.mock("../../../platform/cloud-github-levels", async (original) => ({
+  ...(await original<typeof import("../../../platform/cloud-github-levels")>()),
+  removeCloudProject: vi.fn(async () => {}),
+}));
+vi.mock("../../../state/cloud-workspace-catalog", async (original) => ({
+  ...(await original<typeof import("../../../state/cloud-workspace-catalog")>()),
+  notifyCloudWorkspaceRefresh: vi.fn(),
 }));
 vi.mock("../../../config/release-channel", async (original) => ({
   ...(await original<typeof import("../../../config/release-channel")>()),
@@ -70,7 +79,12 @@ vi.mock("../cloud-computer-panel", () => ({ CloudComputerPanel: () => "cloud-com
 vi.mock("../cloud-computer-store", () => ({
   computerKey: (userId: string, organizationId: string) => JSON.stringify([userId, organizationId]),
   prefetchCloudComputer: () => {},
+  refreshCloudComputerRecipe: () => {},
   useCloudComputerRepositories: () => state.cloudRepositories,
+}));
+vi.mock("../cloud-computer-v2-create-gate", async (original) => ({
+  ...(await original<typeof import("../cloud-computer-v2-create-gate")>()),
+  refreshCloudComputerRepositories: () => {},
 }));
 vi.mock("../cloud-github-section", () => ({
   CloudGithubSection: ({ title }: { title?: unknown }) =>
@@ -106,6 +120,7 @@ vi.mock("../local-commands-settings", () => ({
 }));
 vi.mock("../migrate-legacy", () => ({ ensureSettingsTomlMigrated: vi.fn() }));
 vi.mock("../cloud-github-levels", () => ({
+  evictCloudProject: () => {},
   useGithubLevels: () => ({ connections: state.githubLevels && { organization: [], personal: [], solo: state.githubLevels.solo },
     repositories: state.githubLevels && { shared: [], private: [], personalAllowed: true }, projects: state.cloudProjects, refresh: () => {} }),
   GithubConnectionGroups: ({ organizationName, personal, onConfigureIdentity }: { organizationName: string; personal?: boolean; onConfigureIdentity?: () => void }) =>
@@ -155,6 +170,16 @@ const rail = () =>
 const activeEntry = () =>
   container.querySelector('nav [role="tab"][data-state="active"]')?.textContent;
 
+function matchedMacProject(role: OrganizationSummary["role"], canEdit: boolean) {
+  state.organization = { ...ORGANIZATION, role };
+  state.projects = [{ id: "project-zeros", name: "Zeros", repoRoot: "/fixture/zeros", originUrl: "https://github.com/withso/zeros.git" }];
+  state.cloudRepositories = ["withso/zeros"];
+  state.cloudProjects = { projects: [{ id: "cloud-zeros", name: "Zeros Cloud", level: "organization", ownerUserId: null, canEdit, canShare: false,
+    repositories: [{ repository: "withso/zeros", repositoryId: "1", connectionId: null, defaultBranch: null, setup: null, setupScript: null, position: 0 }] }],
+    personalAllowed: true, canCreateOrganization: true, limits: { personal: 20, repositories: 10 } };
+  state.saved.set(`${ORGANIZATION_OWNER}:section`, "project:github:withso/zeros");
+}
+
 beforeEach(() => {
   state.sharedDesktopApp = true;
   state.cloudRead = "ready";
@@ -171,6 +196,8 @@ beforeEach(() => {
   state.cloudRepositories = [];
   state.cloudAccess = true;
   state.dispatch.mockClear();
+  vi.mocked(removeCloudProject).mockClear();
+  vi.mocked(notifyCloudWorkspaceRefresh).mockClear();
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -180,16 +207,23 @@ afterEach(() => {
 
 describe("unified Settings rail", () => {
   it.each([["member", false], ["owner", true]] as const)("uses Cloud edit permission for a %s on the matched Mac folder page", (role, canEdit) => {
-    state.organization = { ...ORGANIZATION, role };
-    state.projects = [{ id: "project-zeros", name: "Zeros", repoRoot: "/fixture/zeros", originUrl: "https://github.com/withso/zeros.git" }];
-    state.cloudRepositories = ["withso/zeros"];
-    state.cloudProjects = { projects: [{ id: "cloud-zeros", name: "Zeros Cloud", level: "organization", ownerUserId: null, canEdit, canShare: false,
-      repositories: [{ repository: "withso/zeros", repositoryId: "1", connectionId: null, defaultBranch: null, setup: null, setupScript: null, position: 0 }] }],
-      personalAllowed: true, canCreateOrganization: true, limits: { personal: 20, repositories: 10 } };
-    state.saved.set(`${ORGANIZATION_OWNER}:section`, "project:github:withso/zeros");
+    matchedMacProject(role, canEdit);
     render();
     expect(container.textContent).toContain("project-page-fixture:github:withso/zeros");
     expect([...container.querySelectorAll("button")].some(button => button.textContent === "Delete cloud project")).toBe(canEdit);
+  });
+
+  it("notifies the workspace catalog for the organization after a Cloud project is deleted", async () => {
+    matchedMacProject("owner", true);
+    render();
+    const deleteButton = (scope: ParentNode) => [...scope.querySelectorAll("button")]
+      .find(button => button.textContent === "Delete cloud project")!;
+    act(() => deleteButton(container).click());
+    expect(notifyCloudWorkspaceRefresh).not.toHaveBeenCalled();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await act(async () => deleteButton(dialog).click());
+    expect(removeCloudProject).toHaveBeenCalledExactlyOnceWith(ORGANIZATION.id, "cloud-zeros");
+    expect(notifyCloudWorkspaceRefresh).toHaveBeenCalledExactlyOnceWith(new Set([ORGANIZATION.id]));
   });
 
   it("lists Personal and Projects under the Personal owner, without an organization group", () => {

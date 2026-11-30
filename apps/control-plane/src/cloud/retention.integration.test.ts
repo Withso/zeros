@@ -1018,6 +1018,7 @@ d("cloud v2 retention", () => {
     expect(restored.boat_sandbox_id).not.toBe(vm);
     const replacement = boat.machine(restored.boat_sandbox_id)!;
     expect(replacement.source).toBeNull();
+    expect(restored.ready_copy_restore_sandbox_id).toBeNull();
     expect(replacement.from).toEqual(expect.any(String));
     expect(cloned).toEqual([replacement.id]);
     expect(warnings.some(line => line.includes("ready copy fork refused for a restore"))).toBe(true);

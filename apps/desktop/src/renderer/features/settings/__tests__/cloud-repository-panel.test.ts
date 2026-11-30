@@ -62,8 +62,10 @@ describe("Cloud Computer repository settings", () => {
 
   it("describes the workspace script as a fresh-checkout fallback with ready copies", () => {
     state.data = { ...state.data!, readyCopies: true };
-    expect(text(render("environment"))).toContain("New workspaces without a project build use the selected script below.");
-    expect(text(render("environment"))).toContain("Runs once on each new disk that starts without a project build");
+    const html = render("environment");
+    expect(html).toContain('value="scripts/bootstrap.sh"');
+    expect(text(html)).toContain("Build validation command (e.g. pnpm install). New workspaces without a project build use the selected script below.");
+    expect(text(html)).toContain("Runs once on each new disk that starts without a project build, after environment files are ready.");
   });
 
   it("explains a repository that left the Cloud Computer", () => {
