@@ -3,6 +3,7 @@ import { subscribePreferenceCache } from "../../platform/personal-preferences";
 import { useCallback, useEffect, useState } from "react";
 
 import { getSetting, setSetting } from "../../platform/settings";
+import { getProviderPrefs } from "./provider-prefs";
 
 export type PromptTransport = "interactive" | "prompt-arg" | "stdin";
 
@@ -39,8 +40,8 @@ export interface TerminalAgent {
   /** CLI arguments that must precede the prompt body. */
   promptArgs: string[];
   additionalArgs: string[];
-  /** Preserve the user's exact CLI syntax rather than mapping flags to an enum. */
-  autoApproveFlag: string;
+  /** Legacy stored preference. Terminal launches never consume it. */
+  autoApproveFlag?: string;
   installHint?: TerminalAgentInstallHint;
   loginArgs: string[];
   imported: boolean;
@@ -50,7 +51,6 @@ export interface TerminalAgent {
   hooks?: TerminalAgentHooksSpec;
 }
 
-// Unknown approval flags stay blank rather than guessing a CLI's behavior.
 export const BUILTIN_TERMINAL_AGENTS: TerminalAgent[] = [
   {
     id: "claude",
@@ -62,7 +62,6 @@ export const BUILTIN_TERMINAL_AGENTS: TerminalAgent[] = [
     promptTransport: "prompt-arg",
     promptArgs: ["-p"],
     additionalArgs: [],
-    autoApproveFlag: "--dangerously-skip-permissions",
     installHint: {
       command: "npm install -g @anthropic-ai/claude-code",
       docsUrl: "https://code.claude.com/docs",
@@ -80,7 +79,6 @@ export const BUILTIN_TERMINAL_AGENTS: TerminalAgent[] = [
     promptTransport: "prompt-arg",
     promptArgs: ["exec"],
     additionalArgs: [],
-    autoApproveFlag: "--dangerously-bypass-approvals-and-sandbox",
     installHint: {
       command: "npm install -g @openai/codex",
       docsUrl: "https://developers.openai.com/codex",
@@ -98,7 +96,6 @@ export const BUILTIN_TERMINAL_AGENTS: TerminalAgent[] = [
     promptTransport: "interactive",
     promptArgs: [],
     additionalArgs: [],
-    autoApproveFlag: "--force",
     installHint: {
       command: "curl https://cursor.com/install -sSf | bash",
       docsUrl: "https://cursor.com/docs/cli",
@@ -116,7 +113,6 @@ export const BUILTIN_TERMINAL_AGENTS: TerminalAgent[] = [
     promptTransport: "prompt-arg",
     promptArgs: ["run"],
     additionalArgs: [],
-    autoApproveFlag: "",
     installHint: {
       command: "curl -fsSL https://opencode.ai/install | bash",
       docsUrl: "https://opencode.ai/docs/cli",
@@ -133,7 +129,6 @@ export const BUILTIN_TERMINAL_AGENTS: TerminalAgent[] = [
     promptTransport: "prompt-arg",
     promptArgs: ["-x"],
     additionalArgs: [],
-    autoApproveFlag: "",
     installHint: {
       command: "npm install -g @ampcode/cli",
       docsUrl: "https://ampcode.com/manual",
@@ -150,7 +145,6 @@ export const BUILTIN_TERMINAL_AGENTS: TerminalAgent[] = [
     promptTransport: "interactive",
     promptArgs: [],
     additionalArgs: [],
-    autoApproveFlag: "",
     loginArgs: ["login"],
     imported: false,
   },
@@ -163,7 +157,6 @@ export const BUILTIN_TERMINAL_AGENTS: TerminalAgent[] = [
     promptTransport: "prompt-arg",
     promptArgs: ["exec"],
     additionalArgs: [],
-    autoApproveFlag: "--auto high",
     installHint: {
       command: "curl -fsSL https://app.factory.ai/cli | sh",
       docsUrl: "https://docs.factory.ai/cli",
@@ -236,17 +229,22 @@ function isWellFormed(a: unknown): a is TerminalAgent {
 export interface BuildLaunchLineOptions {
   agent: TerminalAgent;
   prompt?: string;
-  autoApprove?: boolean;
+  useLocalExecutable?: boolean;
 }
 
 export function buildLaunchLine(opts: BuildLaunchLineOptions): string {
-  const { agent, prompt, autoApprove } = opts;
-  const parts: string[] = [agent.launchCommand.trim()];
+  const { agent, prompt, useLocalExecutable } = opts;
+  const preferred = useLocalExecutable && (agent.id === "claude" || agent.id === "codex")
+    ? getProviderPrefs(agent.id).binaryPath?.trim()
+    : undefined;
+  // PTY input is a line of shell source; a path must neither expand nor send
+  // control input. Quote backslashes outside the literal for fish as well.
+  const command = preferred && !/\p{Cc}/u.test(preferred)
+    ? "'" + preferred.replace(/['\\]/g, (char) => "'\\" + char + "'") + "'"
+    : agent.launchCommand.trim();
+  const parts: string[] = [command];
   for (const a of agent.additionalArgs) {
     if (a.trim()) parts.push(a.trim());
-  }
-  if (autoApprove && agent.autoApproveFlag.trim()) {
-    parts.push(agent.autoApproveFlag.trim());
   }
   if (prompt && agent.promptTransport === "prompt-arg") {
     for (const a of agent.promptArgs) {

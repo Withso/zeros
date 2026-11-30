@@ -1618,6 +1618,9 @@ export class ZerosEngine {
     this.workspace.setSetupInfoGetter((workspaceId) =>
       this.setup.info(workspaceId),
     );
+    this.workspace.setSetupActivityGetter(() =>
+      this.setup.hasRepositoryCodeAuthority(),
+    );
     // Run tab ops (workspace.runInfo / workspace.startRun / workspace.stopRun)
     // reach the RunManager through the same injected-accessor pattern. All are
     // Repository-task controls are shared with cloud clients; the manager

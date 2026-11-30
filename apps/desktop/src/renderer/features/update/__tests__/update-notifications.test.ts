@@ -7,6 +7,7 @@ const fixture = vi.hoisted(() => ({
   status: { kind: "idle", revision: 0 } as UpdaterStatus,
   enabled: false,
   working: false,
+  setup: false,
   idleSeconds: 600,
   required: null as ClientUpgradeRequired | null,
   install: vi.fn(async () => {}),
@@ -77,6 +78,10 @@ vi.mock("../../agent/sessions-store", () => ({
   anyAgentHasActiveWork: (state: { working: boolean }) => state.working,
   useSessionsStore: { getState: () => ({ working: fixture.working }) },
 }));
+vi.mock("../local-setup-activity", () => ({
+  useLocalSetupRunning: () => fixture.setup,
+  readLocalSetupRunning: async () => fixture.setup,
+}));
 vi.mock("../../../shared/ui/primitives/elements", () => ({
   showUpdateToast: fixture.showToast,
   dismissUpdateToast: fixture.dismissToast,
@@ -131,6 +136,7 @@ beforeEach(() => {
   vi.stubGlobal("window", { setTimeout, clearTimeout });
   fixture.status = { kind: "idle", revision: 0 };
   fixture.enabled = fixture.working = fixture.dirty = false;
+  fixture.setup = false;
   fixture.required = null;
   fixture.idleSeconds = 600;
   fixture.invoke.mockImplementation(async (command: string) =>
@@ -147,6 +153,47 @@ afterEach(() => {
 });
 
 describe("optional automatic update restarts", () => {
+  it("offers a quiet deferred restart while local setup is running", async () => {
+    fixture.setup = true;
+    ready();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      description: "Version 1.2.3 is ready.",
+      activity: "Setup script running",
+      onRestartWhenIdle: expect.any(Function),
+    }));
+    fixture.showToast.mock.lastCall?.[0].onRestartWhenIdle();
+    render();
+    expect(fixture.info).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+    fixture.setup = false;
+    render();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("rechecks setup activity before an automatic restart can install", async () => {
+    fixture.enabled = true;
+    ready();
+    fixture.setup = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).not.toHaveBeenCalled();
+  });
+
+  it("shows when both an agent and setup are active", () => {
+    fixture.working = fixture.setup = true;
+    ready();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity: "Agents and setup running",
+      onRestartWhenIdle: expect.any(Function),
+    }));
+    fixture.setup = false;
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity: "Agents running",
+    }));
+  });
+
   it("keeps the existing ready toast and never auto-restarts by default", async () => {
     ready();
     await vi.advanceTimersByTimeAsync(60_000);
@@ -307,7 +354,7 @@ describe("optional automatic update restarts", () => {
     await vi.advanceTimersByTimeAsync(0);
     render();
     expect(fixture.info).toHaveBeenCalledWith(
-      "Zeros will restart to update once your agents are idle and you've been away for 10 minutes.",
+      "Zeros will restart to update once agents and setup are idle and you've been away for 10 minutes.",
     );
     await vi.advanceTimersByTimeAsync(10_000);
     expect(fixture.install).toHaveBeenCalledOnce();

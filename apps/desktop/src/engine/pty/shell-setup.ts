@@ -9,6 +9,7 @@ import {
   pruneLauncherScriptEnv,
   sanitizeProbedPath,
   TOOLCHAIN_ENV_NAMES,
+  withLoopbackProxyBypass,
 } from "../env/launcher-env";
 
 /** Resolve lazily from the channel-specific state root so Dev and packaged shell state stay separate. */
@@ -234,7 +235,7 @@ export function buildPtyEnv(opts?: {
   const zdotdir = ensureZerosZdotdir();
   if (zdotdir) env.ZDOTDIR = zdotdir;
   // Strip engine authority last so earlier environment layering cannot reintroduce it.
-  return stripEngineAuthorityEnv(env);
+  return withLoopbackProxyBypass(stripEngineAuthorityEnv(env));
 }
 
 /** Run shares Terminal's environment, unlike scrubbed Setup; a login-shell PATH probe fills in toolchains missing from Finder launches. */

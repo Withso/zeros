@@ -9,8 +9,7 @@
 //
 //   • A persistent "New update available" toast (See changes · [Restart when
 //     idle] · Restart) only after the platform installer confirms staging.
-//     "Restart when idle" appears ONLY while an agent is running and defers the
-//     restart until every agent goes idle, so we never kill a live turn.
+//     Deferred restarts wait for agents and Local setup.
 //     The General preference can arm this automatically for staged updates.
 //   • Dismissing (×) suppresses the toast and re-surfaces it after
 //     RESHOW_INTERVAL_MS. The update also auto-applies on the next quit, so this
@@ -48,6 +47,7 @@ import {
 } from "@/renderer/shared/ui/primitives/elements";
 import { useRequiredUpdateStore } from "./required-update-state";
 import { RequiredUpdateScreen } from "./required-update-screen";
+import { readLocalSetupRunning, useLocalSetupRunning } from "./local-setup-activity";
 import { mergeClientUpgradeRequired } from "../../../../shared/client-compatibility";
 
 const CHANGELOG_URL = "https://zeros.build/changelog";
@@ -109,6 +109,10 @@ export function UpdateNotifications(): ReactElement | null {
 
   const ready = status.kind === "ready";
   const version = "version" in status ? status.version : "";
+  const setupRunning = useLocalSetupRunning(ready && !required);
+  const activity = anyAgentRunning
+    ? (setupRunning ? "Agents and setup running" : "Agents running")
+    : (setupRunning ? "Setup script running" : undefined);
 
   // ── Manual "Check for Updates" (macOS app menu) ──
   useEffect(() => {
@@ -138,7 +142,7 @@ export function UpdateNotifications(): ReactElement | null {
             setRestartWhenIdle(false);
             if (getRestartAutomaticallyOnUpdate()) {
               toast.info(
-                "Zeros will restart to update once your agents are idle and you've been away for 10 minutes.",
+                "Zeros will restart to update once agents and setup are idle and you've been away for 10 minutes.",
               );
             }
           }
@@ -163,7 +167,6 @@ export function UpdateNotifications(): ReactElement | null {
   const handleRestartWhenIdle = useCallback(() => {
     setRestartWhenIdle(true);
     dismissUpdateToast();
-    toast.info("Zeros will restart to update once your agents finish.");
   }, []);
 
   const handleDismiss = useCallback(() => {
@@ -184,14 +187,14 @@ export function UpdateNotifications(): ReactElement | null {
         : "A new version is ready.",
       onSeeChanges: openChangelog,
       onRestart: handleRestart,
-      // Only offer the deferred restart while an agent is mid-turn.
-      onRestartWhenIdle: anyAgentRunning ? handleRestartWhenIdle : undefined,
+      activity,
+      onRestartWhenIdle: activity ? handleRestartWhenIdle : undefined,
       onDismiss: handleDismiss,
     });
   }, [
     ready,
     version,
-    anyAgentRunning,
+    activity,
     suppressedUntil,
     shouldRestartWhenIdle,
     handleRestart,
@@ -217,9 +220,8 @@ export function UpdateNotifications(): ReactElement | null {
     return () => window.clearTimeout(id);
   }, [suppressedUntil]);
 
-  // ── Deferred "Restart when idle": fire once agents stay idle past the grace ──
   useEffect(() => {
-    if (required || !shouldRestartWhenIdle || anyAgentRunning || !ready) return;
+    if (required || !shouldRestartWhenIdle || anyAgentRunning || setupRunning !== false || !ready) return;
     let cancelled = false;
     let id = 0;
     // Work or opt-out can arrive before React runs this effect's cleanup, and
@@ -229,28 +231,31 @@ export function UpdateNotifications(): ReactElement | null {
       !anyAgentHasActiveWork(useSessionsStore.getState()) &&
       (restartWhenIdle || getRestartAutomaticallyOnUpdate()) &&
       !useRequiredUpdateStore.getState().required;
-    const attempt = () => {
+    const attempt = async () => {
       if (!stillWanted()) return;
-      // A stale ready snapshot must never arm main's install-on-download latch.
-      if (restartWhenIdle) {
-        void install({ requireReady: true });
-        return;
-      }
-      void readUserIdleSeconds().then((idleSeconds) => {
+      if (!restartWhenIdle) {
+        const idleSeconds = await readUserIdleSeconds();
         if (!stillWanted()) return;
-        if (idleSeconds >= USER_AWAY_SECONDS) {
-          void install({ requireReady: true });
+        if (idleSeconds < USER_AWAY_SECONDS) {
+          id = window.setTimeout(attempt, (USER_AWAY_SECONDS - idleSeconds) * 1000);
           return;
         }
-        id = window.setTimeout(attempt, (USER_AWAY_SECONDS - idleSeconds) * 1000);
-      });
+      }
+      const setup = await readLocalSetupRunning();
+      if (!stillWanted()) return;
+      if (setup !== false) {
+        id = window.setTimeout(attempt, IDLE_GRACE_MS);
+        return;
+      }
+      // A stale ready snapshot must never arm main's install-on-download latch.
+      void install({ requireReady: true });
     };
     id = window.setTimeout(attempt, IDLE_GRACE_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, install]);
+  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, setupRunning, ready, version, install]);
 
   return required ? <RequiredUpdateScreen required={required} status={status} install={install} /> : null;
 }
