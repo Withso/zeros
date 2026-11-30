@@ -84,11 +84,17 @@ export function buildFixCheckPrompt(args: {
   detailsUrl: string | null;
 }): string {
   const { checkName, prNumber, branch, detailsUrl } = args;
+  const job = detailsUrl?.match(
+    /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/\d+\/job\/(\d+)(?:[?#]|$)/,
+  );
+  const logInstructions = job
+    ? `Read the failed job’s log with \`gh api repos/${job[1]}/${job[2]}/actions/jobs/${job[3]}/logs\`. This works while other jobs are still running.`
+    : `Open the failing check’s own log from its details page. Run \`gh pr checks ${prNumber}\` to find the check if needed.`;
   return [
     `The CI check \`${checkName}\` is failing on PR #${prNumber} (branch \`${branch}\`).`,
     detailsUrl ? `Details: ${detailsUrl}` : null,
-    `Investigate the failure — \`gh pr checks ${prNumber}\` lists the runs and \`gh run view --log-failed\` shows the failing log —`,
-    "then fix the root cause, verify the fix locally (build/tests), and commit and push so the check re-runs.",
+    logInstructions,
+    "Fix the root cause, verify the fix locally (build/tests), and commit and push so the check re-runs.",
   ]
     .filter(Boolean)
     .join(" ");

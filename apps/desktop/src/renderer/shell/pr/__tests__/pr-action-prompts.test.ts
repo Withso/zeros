@@ -72,22 +72,34 @@ describe("promptActionBubble", () => {
 });
 
 describe("buildFixCheckPrompt", () => {
-  it("names the check, PR, branch, and the log commands", () => {
+  it("points to the finished job's log while the rest of the run is active", () => {
     const p = buildFixCheckPrompt({
       checkName: "Preflight / test",
       prNumber: 42,
       branch: "zeros/foo",
-      detailsUrl: "https://github.com/o/r/actions/runs/1",
+      detailsUrl: "https://github.com/o/r/actions/runs/123/job/456?check_suite_focus=true",
     });
     expect(p).toContain("`Preflight / test`");
     expect(p).toContain("PR #42");
     expect(p).toContain("`zeros/foo`");
-    expect(p).toContain("https://github.com/o/r/actions/runs/1");
-    expect(p).toContain("gh pr checks 42");
-    expect(p).toContain("--log-failed");
+    expect(p).toContain("https://github.com/o/r/actions/runs/123/job/456");
+    expect(p).toContain("gh api repos/o/r/actions/jobs/456/logs");
+    expect(p).not.toContain("--log-failed");
   });
 
-  it("omits the details line when there's no URL", () => {
+  it("uses the check provider's details when there is no GitHub job link", () => {
+    const p = buildFixCheckPrompt({
+      checkName: "lint",
+      prNumber: 1,
+      branch: "b",
+      detailsUrl: "https://ci.example.com/o/r/actions/runs/123/job/456",
+    });
+    expect(p).toContain("https://ci.example.com/o/r/actions/runs/123/job/456");
+    expect(p).not.toContain("gh api repos/");
+    expect(p).not.toContain("--log-failed");
+  });
+
+  it("helps find the check's own log when there's no URL", () => {
     const p = buildFixCheckPrompt({
       checkName: "lint",
       prNumber: 1,
@@ -95,6 +107,8 @@ describe("buildFixCheckPrompt", () => {
       detailsUrl: null,
     });
     expect(p).not.toContain("Details:");
+    expect(p).toContain("gh pr checks 1");
+    expect(p).not.toContain("--log-failed");
   });
 });
 

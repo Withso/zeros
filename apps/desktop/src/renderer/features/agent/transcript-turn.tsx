@@ -32,6 +32,7 @@ import type { ComposerAttachment } from "./composer-attachments";
 import type { ComposerSegment } from "./composer-editor";
 import { pickStartedAt } from "./activity-hud";
 import { MessageView, type RendererContext } from "./renderers";
+import { isPrAutoAction } from "./auto-action";
 import { TurnContainer, TurnPromptHeader, type EditAgentContext } from "./turn-container";
 import { TurnEventList } from "./turn-event-list";
 import { TurnFooter, turnFooterFailureLabel } from "./turn-footer";
@@ -233,6 +234,9 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     if (footerSideChat) actions.warmSideChat(footerSideChat);
   }, [actions, footerSideChat]);
 
+  // PR actions use the label for the action and the segments for the draft.
+  // They form one provider turn, including when restored from saved history.
+  const hasForwardedDraft = !!prompt?.segments?.length && isPrAutoAction(prompt.autoAction);
   return (
     <TurnContainer
       turn={turn}
@@ -269,6 +273,9 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               originalAttachments={prompt.attachments}
               originalSegments={prompt.segments}
               autoAction={prompt.autoAction}
+              forwardedDraft={hasForwardedDraft && (
+                <MessageView message={{ ...prompt, text: "", autoAction: undefined }} ctx={ctx} />
+              )}
               localFrom={prompt.localFrom}
               sender={sender}
               onEdit={editable ? onEdit : undefined}
@@ -281,7 +288,9 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                   when long. TurnPromptHeader paints the bubble chrome, the
                   fold and the hover popup; the inner
                   TextMessage contributes just the text. */}
-              <MessageView message={prompt} ctx={ctx} />
+              <MessageView message={hasForwardedDraft
+                ? { ...prompt, attachments: undefined, segments: undefined }
+                : prompt} ctx={ctx} />
             </TurnPromptHeader>
           )}
           {/* Per-turn footer (run time, copy output, "…" Reset to this point,

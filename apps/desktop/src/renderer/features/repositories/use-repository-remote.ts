@@ -3,6 +3,7 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useNativeRuntime } from "../../platform/runtime";
 import { createBranchCatalogCache, GIT_READ_MAX_AGE_MS } from "../../state/read-caches";
 import { useCachedRead } from "../../state/use-cached-read";
+import { isGithubDotComRemote, parseRemote } from "../../shell/pr/github-url";
 
 async function readCatalog(key: string) {
   const [repoRoot] = JSON.parse(key) as [string, string | null];
@@ -23,15 +24,23 @@ export function useRepositoryRemote(
 ): { remoteUrl: string | null; localOnly: boolean } {
   const nativeReady = useNativeRuntime().ready;
   const origin = originUrl?.trim() || null;
-  const key = !origin && repoRoot && !isCloudWorkspace(repoRoot)
+  const needsCatalog = !origin || (!isGithubDotComRemote(origin) &&
+    !!parseRemote(origin) && (!origin.includes("://") || origin.startsWith("ssh://")));
+  const key = needsCatalog && repoRoot && !isCloudWorkspace(repoRoot)
     ? JSON.stringify([repoRoot, originUrl])
     : null;
   const { data: catalog } = useCachedRead(createBranchCatalogCache, key, readCatalog, {
     enabled: active && nativeReady,
     maxAgeMs: GIT_READ_MAX_AGE_MS,
   });
+  const remote = catalog?.remotes.find(candidate => origin
+    ? candidate.url === origin
+    : candidate.name === catalog.effectiveRemote);
+  const aliasUrl = remote && "githubUrl" in remote && typeof remote.githubUrl === "string"
+    ? remote.githubUrl
+    : null;
   return {
-    remoteUrl: origin ?? catalog?.remotes.find(remote => remote.name === catalog.effectiveRemote)?.url ?? null,
+    remoteUrl: aliasUrl ?? origin ?? remote?.url ?? null,
     localOnly: !origin && (!catalog || catalog.remotes.length === 0),
   };
 }

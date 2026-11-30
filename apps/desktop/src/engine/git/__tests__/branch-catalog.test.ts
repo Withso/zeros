@@ -4,11 +4,11 @@
 // the configured remote, listRemoteBranches reading the configured remote's
 // refs, and the agent-facing target ref (ZEROS_TARGET_BRANCH source).
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 import {
@@ -23,6 +23,10 @@ import {
 import { resolveWorkspaceTargetRef } from "../target-branch";
 
 const execFileAsync = promisify(execFile);
+vi.mock("node:os", async (importOriginal) => {
+  const os = await importOriginal<typeof import("node:os")>();
+  return { ...os, homedir: vi.fn(os.homedir) };
+});
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", args, { cwd });
@@ -67,6 +71,7 @@ describe("repoBranchCatalog + configured-remote honoring", () => {
   });
 
   afterEach(async () => {
+    vi.mocked(homedir).mockReset();
     closeState();
     setStateRootForTesting(null);
     try {
@@ -74,6 +79,29 @@ describe("repoBranchCatalog + configured-remote honoring", () => {
     } catch {
       /* best effort */
     }
+  });
+
+  it("recognizes an SSH alias for PR metadata without rewriting the actual remote", async () => {
+    vi.mocked(homedir).mockReturnValue(workdir);
+    await mkdir(path.join(workdir, ".ssh"));
+    await writeFile(path.join(workdir, ".ssh", "config"), [
+      "Host github-work",
+      "  HostName ssh.github.com",
+      "  Port 443",
+      "Host git-other",
+      "  HostName git.example.test",
+    ].join("\n"));
+    const alias = "git@github-work:Example/Repo.git";
+    await git(repoRoot, "remote", "add", "origin", alias);
+    await git(repoRoot, "remote", "add", "elsewhere", "git@git-other:Example/Repo.git");
+    const { remotes } = await repoBranchCatalog({ repoRoot, fetch: false });
+    expect(remotes).toContainEqual({
+      name: "origin", url: alias, isGitHub: true, githubUrl: "https://github.com/Example/Repo",
+    });
+    expect(remotes).toContainEqual({
+      name: "elsewhere", url: "git@git-other:Example/Repo.git", isGitHub: false,
+    });
+    expect(await git(repoRoot, "remote", "get-url", "origin")).toBe(alias);
   });
 
   it("lists LOCAL branches (laptop mode) when the repo has no remotes", async () => {

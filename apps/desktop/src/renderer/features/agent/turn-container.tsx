@@ -9,7 +9,7 @@ import type { PromptSender } from "./use-prompt-sender";
 import React, { memo, useCallback, useEffect, useRef, useState } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import type { LocalMessageChatRef } from "@zeros/protocol/agent-messages";
-import { Plus } from "lucide-react";
+import { Forward, Plus } from "lucide-react";
 import type {
   AgentTextMessageAttachment,
   MessageContentSegment,
@@ -168,6 +168,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
   editToolbarPills,
   editAgentContext,
   autoAction,
+  forwardedDraft,
   localFrom,
   sender,
   surfaceActive = true,
@@ -214,6 +215,7 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
    *  PR): the blue "sent by Zeros" bubble. Callers also omit onEdit, because the
    *  wire text is a generated brief the label cannot round-trip. */
   autoAction?: string;
+  forwardedDraft?: React.ReactNode;
   /** Provenance belongs above the bubble, including steers and saved history. */
   localFrom?: LocalMessageChatRef;
   /** Team sharing: another person sent this message (their roster name and avatar). */
@@ -360,6 +362,22 @@ export const TurnPromptHeader = memo(function TurnPromptHeader({
         />
       )}
       </div>
+      {forwardedDraft && (
+        <div className="mt-2 flex w-full min-w-0 items-start justify-end gap-2">
+          <span className="sr-only">Forwarded draft</span>
+          <Forward aria-hidden="true" className="text-fg3 mt-2.5 size-4 shrink-0" />
+          <div
+            data-user-bubble=""
+            className={cn(
+              "bg-bg2 w-fit max-w-7/8 min-w-0 cursor-text px-3 py-2 select-text",
+              PILL_GROUND.message,
+              PROMPT_SURFACE_RADIUS,
+            )}
+          >
+            <PromptFold surfaceActive={surfaceActive}>{forwardedDraft}</PromptFold>
+          </div>
+        </div>
+      )}
     </div>
   );
 });
