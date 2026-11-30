@@ -3,7 +3,7 @@
 // repository they name (or whose folder they give), and the project folder
 // names each repository's own instruction files.
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -26,7 +26,7 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { setup?: boolean; environment?: boolean; acting?: boolean } = {}) {
+async function fixture(options: { setup?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
@@ -43,8 +43,15 @@ async function fixture(options: { setup?: boolean; environment?: boolean; acting
     await git("add", "."); await git("commit", "-m", "initial");
     await git("switch", "-c", "zeros/app");
   }
-  const repository = (name: string, owner = "withso") => ({ repository: `${owner}/${name}`, checkoutPath: join(root, name), branch: "zeros/app", baseBranch: "main",
+  if (options.terminal) {
+    await rename(join(root, "web"), join(root, "web-real"));
+    await symlink("web-real", join(root, "web"));
+  }
+  const repository = (name: string, owner = "withso"): NonNullable<typeof config.workspace.repositories>[number] => ({
+    repository: `${owner}/${name}`, checkoutPath: join(root, name), branch: "zeros/app", baseBranch: "main",
     ...(options.setup && name === "web" ? { setup: "true" } : {}),
+    ...(options.terminal && name === "web" ? { environment: { versionId: "88888888-8888-4888-8888-888888888888", repositoryId: "43",
+      variables: { WEB_ONLY: "yes" }, files: [] } } : {}),
     ...(options.environment && name === "web" ? { environment: { versionId: "88888888-8888-4888-8888-888888888888", repositoryId: "43",
       variables: {}, files: [{ path: ".env.local", content: "WEB_VALUE=synthetic-web\n" }] } } : {}) });
   const workspace = { ...config.workspace, repository: "withso/api", checkoutPath: join(root, "api"), branch: "zeros/app", baseBranch: "main",
@@ -68,6 +75,19 @@ async function fixture(options: { setup?: boolean; environment?: boolean; acting
   return { root, workspace, relay, prepareCheckout, cloneCheckout, setupRunner, request };
 }
 const changed = (reply: { type: string; result?: unknown }) => JSON.stringify(reply.result);
+
+it.skipIf(process.platform !== "linux")("scopes terminal variables to the canonical checkout of a symlinked repository", async () => {
+  const f = await fixture({ terminal: true });
+  for (const repository of ["web", "api"]) {
+    await f.relay.request(CLIENT_A, browserFrame("PTY_CREATE", { sessionId: repository, cwd: join(f.root, repository) }));
+    await expect.poll(() => f.relay.bridge("PTY_CREATED").some(({ frame }) => frame.type === "PTY_CREATED" && frame.sessionId === repository),
+      { timeout: 8000 }).toBe(true);
+    const condition = repository === "web" ? 'test "$WEB_ONLY" = yes' : 'test -z "$WEB_ONLY"';
+    await f.relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: repository, data: `${condition} && printf 'checked-%s\\n' ${repository}\r` }));
+    await expect.poll(() => f.relay.bridge("PTY_DATA").some(({ frame }) => frame.type === "PTY_DATA" && frame.sessionId === repository &&
+      frame.data.includes(`checked-${repository}`)), { timeout: 8000 }).toBe(true);
+  }
+}, 20_000);
 
 it("prepares every repository's checkout and sends each Git request to the repository it names or whose folder it gives", async () => {
   const f = await fixture();

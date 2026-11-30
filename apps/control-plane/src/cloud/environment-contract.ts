@@ -1,5 +1,6 @@
 // Standalone deployment mirror of protocol/cloud-workspace-environment; acceptance is tested.
 import { z } from "zod";
+import { isCredentialRedirectEnvName, isDangerousEnvName } from "./environment-names.js";
 
 export const ENVIRONMENT_RELOAD_FEATURE = "workspace-environment-reload-v1";
 export const ENVIRONMENT_RELOAD_WAIT_MS = 60_000;
@@ -7,7 +8,6 @@ export const EnvironmentReloadRequestSchema = z.object({
   known: z.array(z.string().uuid()).max(10),
   waitMs: z.number().int().min(0).max(ENVIRONMENT_RELOAD_WAIT_MS),
 }).strict();
-import { isCredentialRedirectEnvName, isDangerousEnvName } from "./environment-names.js";
 
 export const CLOUD_ENVIRONMENT_LIMITS = { variables: 128, nameBytes: 128, valueBytes: 16 * 1024,
   files: 16, fileBytes: 64 * 1024, totalBytes: 256 * 1024, pathBytes: 512, heads: 128 } as const;

@@ -1,7 +1,7 @@
 -- zeros-migration: expand
 SET LOCAL lock_timeout = '5s';
 
-ALTER TABLE cloud_workspace_environment_pins ADD COLUMN override_names text[];
+ALTER TABLE cloud_workspace_environment_pins ADD COLUMN has_overrides boolean;
 
 -- Boot pins stay immutable for workers that cannot reload and for seed recovery.
 -- The current pin includes an explicit empty selection when defaults are cleared.
@@ -16,8 +16,9 @@ CREATE TABLE cloud_workspace_environment_current_pins (
   PRIMARY KEY (workspace_id, source_repository),
   FOREIGN KEY (workspace_id, source_repository)
     REFERENCES cloud_v2_github_sources(workspace_id, source_repository) ON DELETE CASCADE,
+  -- A previous release can prune versions referenced only by these current pins.
   FOREIGN KEY (org_id, owner_user_id, repository_id, version_id)
-    REFERENCES cloud_environment_versions(org_id, owner_user_id, repository_id, id) DEFERRABLE INITIALLY DEFERRED
+    REFERENCES cloud_environment_versions(org_id, owner_user_id, repository_id, id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX cloud_workspace_environment_current_version
   ON cloud_workspace_environment_current_pins (version_id) WHERE version_id IS NOT NULL;
