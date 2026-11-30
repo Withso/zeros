@@ -519,6 +519,7 @@ export class CloudWorker {
       this.clients.set(client.id, client);
       await this.configuring;
       if (!this.scope || !this.online || this.disposed || this.stopping || this.clients.get(client.id) !== client) return;
+      if (!client.passive) this.terminals?.personActivity();
       await client.send(this.readyFrame());
       return;
     }
@@ -565,6 +566,7 @@ export class CloudWorker {
     }
     if (frame.type.startsWith("AGENT_")) {
       if (frame.type !== "AGENT_LIST_AGENTS" && frame.type !== "AGENT_INIT_AGENT") await this.touchCheckout();
+      if (frame.type === "AGENT_PROMPT" || frame.type === "AGENT_STEER") this.terminals?.personActivity();
       if ((frame.type === "AGENT_PROMPT" || frame.type === "AGENT_STEER") && this.localCommandsEnabled) await this.retireLocalCommandSender(frame.sessionId);
       return this.agents!.handle(client, frame);
     }
@@ -721,7 +723,10 @@ export class CloudWorker {
         // inbox can materialize attachments or open a native driver.
         if (op === "pull") {
           const batch = CloudV2PromptPullReplySchema.safeParse(reply);
-          if (batch.success && batch.data.prompts.length) await this.touchCheckout();
+          if (batch.success && batch.data.prompts.length) {
+            await this.touchCheckout();
+            for (const { receipt } of batch.data.prompts) this.terminals?.personActivity(Date.parse(receipt.acceptedAt));
+          }
         }
         return reply;
       }, (chatId, version) => this.history?.acknowledgeChatEdit(chatId, version));
@@ -1276,8 +1281,12 @@ export class CloudWorker {
   private armIdleHeartbeat(): void {
     clearInterval(this.heartbeat);
     if (!this.started || this.disposed) return;
-    this.heartbeat = setInterval(() => { void this.reportIdle(this.busy); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
+    this.heartbeat = setInterval(() => { void this.reportIdleHeartbeat(); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
     this.heartbeat.unref?.();
+  }
+  private async reportIdleHeartbeat(): Promise<void> {
+    await this.terminals?.sampleCommandActivity();
+    await this.reportIdle(this.busy);
   }
 
   /** A context's Git author env; its include file is removed when the context ends. */

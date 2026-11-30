@@ -192,7 +192,10 @@ export class Agents {
   private initialized(agentId: CloudV2Agent): InitializeResponse {
     return { ...initialized(agentId), _meta: creatorModelMetadata(agentId, this.config) ?? this.models.metadata(agentId === "codex") };
   }
-  get busy(): boolean { return [...this.routes.values()].some(route => (this.waitingForInput(route) ? this.hasIndependentWork(route) : !!route.active || this.hasBackground(route))); }
+  get busy(): boolean {
+    return [...this.routes.values()].some(route =>
+      route.workflowRunning || (this.waitingForInput(route) ? this.hasIndependentWork(route) : !!route.active || this.hasBackground(route)));
+  }
   get runtimeBusy(): boolean {
     return this.disposed || this.chatMutations.size > 0 || this.outboxOpenings.size > 0 || this.waitingOpens.size > 0 ||
       [...this.chats.values()].some(route => Boolean(route.admitting || route.opening || route.preparing || route.retiring || route.active ||
@@ -834,8 +837,10 @@ export class Agents {
             (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = providerFailure(route.agentId,
               { cloud: notification.update.cloud }, "prompt", notification.update.failureKind);
         let backgroundTurnId: string | undefined;
-        if (notification.update.sessionUpdate === "workflow_progress_update")
+        if (notification.update.sessionUpdate === "workflow_progress_update") {
           route.workflowRunning = notification.update.workflows.some(workflow => workflow.status === "running");
+          this.activity();
+        }
         if (notification.update.sessionUpdate === "background_tasks_update") {
           const hadBackground = this.hasBackground(route);
           const previousTasks = route.background?.tasks;

@@ -207,12 +207,35 @@ it.skipIf(process.platform !== "linux")("shows that name in a real shell's promp
   const service = new Terminals(scope, { environment: { PATH: process.env.PATH, HOME: root }, shellArgs: ["--norc", "--noprofile", "-i"] }); services.push(service);
   const a = client("a");
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "named", cwd: root }));
-  // eslint-disable-next-line no-control-regex -- intentional: drop the prompt's color and paste-mode escapes
-  const output = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("").replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]/g, "");
+  const rawOutput = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("");
+  // eslint-disable-next-line no-control-regex -- intentional: check visible text without terminal control sequences
+  const output = () => rawOutput().replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]|\x1b\]133;[AC]\x07/g, "");
   await vi.waitFor(() => expect(output()).toContain("zeros@2306-repo:"), { timeout: 10_000 });
-  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='mine> '\r" }));
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='mine> '; PROMPT_COMMAND='echo custom-hook'\r" }));
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "echo done\r" }));
-  await vi.waitFor(() => expect(output()).toMatch(/done\r\nmine> $/), { timeout: 10_000 });
+  await vi.waitFor(() => expect(output()).toMatch(/done\r\ncustom-hook\r\nmine> $/), { timeout: 10_000 });
+  expect(rawOutput().slice(rawOutput().lastIndexOf("\x1b]133;C\x07"))).toContain("\x1b]133;A\x07");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const commandStart = rawOutput().length;
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "read -r line\r" }));
+  await vi.waitFor(() => expect(rawOutput().slice(commandStart)).toContain("\x1b]133;C\x07"), { timeout: 10_000 });
+  vi.setSystemTime(Date.now() + 60_000);
+  expect(service.busy).toBe(true);
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "ready\r" }));
+  await vi.waitFor(() => expect(rawOutput().slice(commandStart)).toContain("\x1b]133;A\x07"), { timeout: 10_000 });
+  vi.setSystemTime(Date.now() + 60_000);
+  expect(service.busy).toBe(false);
+
+  const overrideStart = rawOutput().length;
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='array> '; PROMPT_COMMAND=('echo custom-array')\r" }));
+  await vi.waitFor(() => expect(output()).toMatch(/custom-array\r\narray> $/), { timeout: 10_000 });
+  expect(rawOutput().slice(overrideStart)).toContain("\x1b]133;C\x07");
+  expect(rawOutput().slice(overrideStart)).not.toContain("\x1b]133;A\x07");
+  vi.setSystemTime(Date.now() + 60_000);
+  expect(service.busy).toBe(true);
+  await service.sampleCommandActivity();
+  expect(service.busy).toBe(false);
+
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "exit 0\r" }));
   await vi.waitFor(() => expect(a.frames.some(message => message.type === "PTY_EXIT" && message.sessionId === "named")).toBe(true), { timeout: 10_000 });
   await service.flush();

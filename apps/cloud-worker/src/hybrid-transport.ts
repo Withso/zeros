@@ -20,6 +20,9 @@ import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdat
 import { PUSH_SIGNALS_REPORT_MS } from "@zeros/protocol/cloud-v2-relay";
 import { joinBasePath } from "./base-url";
 
+// The control plane deduplicates active_at writes inside this window.
+const ACTIVITY_WRITE_WINDOW_MS = 30_000;
+
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type HybridStatus = "connected" | "disconnected" | "credential-unavailable" | "unauthorized" | "stopped" | "protocol-error";
 interface Options {
@@ -84,6 +87,7 @@ export class HybridTransport implements Transport {
   private busyTimer?: ReturnType<typeof setTimeout>;
   private attempt = 0;
   private idle = true;
+  private pendingCompletionAt?: number;
   private lastBusy = -Infinity;
   private applied?: ConfigFrame;
   private configAt = 0;
@@ -217,6 +221,18 @@ export class HybridTransport implements Transport {
       return this.historyFlight;
     }
     if (frame.t === "idle") {
+      if (frame.idle && !this.idle) {
+        // The last periodic busy report can predate completion by minutes.
+        // Refresh once after the write window so even a recent report cannot swallow it.
+        this.pendingCompletionAt = Date.now();
+        clearTimeout(this.busyTimer);
+        this.busyTimer = setTimeout(() => { this.busyTimer = undefined; void this.activity(); }, ACTIVITY_WRITE_WINDOW_MS);
+        this.busyTimer.unref?.();
+      } else if (!frame.idle && this.idle) {
+        this.pendingCompletionAt = undefined;
+        clearTimeout(this.busyTimer);
+        this.busyTimer = undefined;
+      }
       this.idle = frame.idle;
       if (!frame.idle && Date.now() - this.lastBusy < this.busyRepeatMs) {
         this.busyTimer ??= setTimeout(() => { this.busyTimer = undefined; if (!this.idle) void this.activity(); }, this.busyRepeatMs - (Date.now() - this.lastBusy));
@@ -654,9 +670,13 @@ export class HybridTransport implements Transport {
     this.activityFlight = (async () => {
       do {
         this.activityRequested = false;
-        if (!this.idle) this.lastBusy = Date.now();
-        const pushed = await this.listener.activity(this.idle);
-        const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(this.idle)));
+        const completedAt = this.pendingCompletionAt;
+        const refreshingCompletion = completedAt !== undefined && Date.now() - completedAt >= ACTIVITY_WRITE_WINDOW_MS;
+        const idle = this.idle && !refreshingCompletion;
+        if (!idle) this.lastBusy = Date.now();
+        const pushed = await this.listener.activity(idle);
+        const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle)));
+        if (refreshingCompletion && this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (pushed?.prompts) await this.handlers!.frame({ t: "prompts" });
         if (["stopped", "failed", "deleting", "deleted"].includes(reply.state)) { this.options.onStatus?.("stopped"); return; }
         if (reply.loginRevision !== this.applied?.loginRevision || Date.now() - this.configAt >= 12 * 60 * 60_000)
