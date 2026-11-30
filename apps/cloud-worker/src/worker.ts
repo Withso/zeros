@@ -905,6 +905,7 @@ export class CloudWorker {
           delivered: () => { restoredHistoryDelivered = true; void settleRestoreMarker(); } },
         () => this.historyBatchEnabled && !this.options.transport.historyBatchRefused,
         new HistoryMirrorMetrics(line => this.options.log?.(line)));
+      const chatEpoch = store.chatFeed().epoch;
       unsubscribers.push(store.onChange((change) => {
         this.runtimeGate.activity();
         if (!change.chat && !change.deleted && !change.rows.length && !change.replace) return;
@@ -912,7 +913,9 @@ export class CloudWorker {
           ...(change.deleted ? { workspaceIds: [scope.workspace.id] } : {}),
           ...(change.rows.length || change.replace ? { chatIds: [change.chatId] } : {}),
           // The changed row itself, exactly as chats.list returns it, so clients apply it without re-reading the list.
-          ...(change.chat ? { chats: [change.chat] } : {}), ...(change.deleted ? { chatDeletions: [change.chatId] } : {}) }));
+          ...(change.chat ? { chats: [change.chat] } : {}), ...(change.deleted ? { chatDeletions: [change.chatId] } : {}),
+          // A client that has every number in order needs no list read; a gap asks for chats.changes after its last.
+          ...(change.chatSequence ? { chatFeed: { epoch: chatEpoch, sequence: change.chatSequence } } : {}) }));
       }), store.onError((chatId) => {
         this.options.onError?.("storage"); void agents!.closeChat(chatId).catch(() => {});
       }));

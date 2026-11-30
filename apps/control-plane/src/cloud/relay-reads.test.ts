@@ -16,6 +16,10 @@ describe("relay read classification", () => {
     expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op, params: { fetch: true } })).toBe(false);
   });
 
+  it("admits the chat changes after a number as a read", () => {
+    expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "chats.changes", params: { epoch: "run", after: 3 } })).toBe(true);
+  });
+
   it("admits a file's blame as a read", () => {
     expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "git.blame", params: { filePath: "src/a.ts" } })).toBe(true);
   });

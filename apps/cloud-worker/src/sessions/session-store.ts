@@ -104,7 +104,15 @@ export interface SessionChange {
   replace?: true;
   /** A durable control/turn boundary must flush any pending mirrored rows. */
   flush?: true;
+  /** This chat row change's number in `chatFeed()`; set only when `chat` or `deleted` is. */
+  chatSequence?: number;
 }
+
+/** The chat-row change numbers of one store instance. A new epoch (worker
+ * restart) means numbers from another epoch say nothing about this store. */
+export interface ChatFeed { epoch: string; sequence: number }
+/** Chat changes remembered for `chatChangesSince`; an older number reads the whole list. */
+const CHAT_CHANGE_LOG = 512;
 
 const established = (data: SessionData | undefined): boolean => !!data && !!(
   data.nativeSessionId || data.chat?.providerBinding || data.chat?.sessionId ||
@@ -189,6 +197,10 @@ export class SessionStore {
   private readonly writeFailures = new Map<string, unknown>();
   private readonly errorListeners = new Set<(chatId: string) => void>();
   private nextOrdinal = 0;
+  private readonly chatEpoch = randomUUID();
+  private chatSequence = 0;
+  /** Changed chat ID per number, oldest first, for the last CHAT_CHANGE_LOG numbers. */
+  private readonly chatChanges: string[] = [];
 
   private constructor(private readonly directory: string, readonly workspaceKey: string) {}
 
@@ -433,6 +445,24 @@ export class SessionStore {
       chats: [...this.sessions.values()].flatMap((value) => value.chat ? [value.chat] : []).sort((a, b) => b.updatedAt - a.updatedAt),
       chatDeletions: [...this.sessions.values()].filter((value) => !value.chat).map((value) => value.chatId),
     });
+  }
+
+  chatFeed(): ChatFeed { return { epoch: this.chatEpoch, sequence: this.chatSequence }; }
+
+  /** The current row (or deletion) of each chat changed after `after`, or
+   * `reset` when that number is from another epoch or no longer remembered. */
+  chatChangesSince(epoch: string, after: number): { chatFeed: ChatFeed; reset: true } | { chatFeed: ChatFeed; chats: ChatRow[]; chatDeletions: string[] } {
+    const chatFeed = this.chatFeed();
+    const oldest = this.chatSequence - this.chatChanges.length;
+    if (epoch !== this.chatEpoch || after > this.chatSequence || after < oldest) return { chatFeed, reset: true };
+    const ids = [...new Set(this.chatChanges.slice(after - oldest))];
+    const chats: ChatRow[] = [], chatDeletions: string[] = [];
+    for (const id of ids) {
+      const chat = this.sessions.get(id)?.chat;
+      if (chat) chats.push(chat);
+      else chatDeletions.push(id);
+    }
+    return structuredClone({ chatFeed, chats, chatDeletions });
   }
 
   titleSeeds(chatIds: readonly string[]) {
@@ -873,8 +903,15 @@ export class SessionStore {
       const replace = (draft.historyRevision ?? 0) !== (previous?.historyRevision ?? 0);
       const changed = replace ? draft.rows : draft.rows.filter((row) => JSON.stringify(oldRows.get(row.msgId)) !== JSON.stringify(row));
       const chatChanged = JSON.stringify(previous?.chat) !== JSON.stringify(draft.chat);
+      // Numbered in the same synchronous step that publishes the row, so a list read sees exactly the numbered changes.
+      if (chatChanged) {
+        this.chatSequence++;
+        this.chatChanges.push(chatId);
+        if (this.chatChanges.length > CHAT_CHANGE_LOG) this.chatChanges.shift();
+      }
       for (const listener of this.listeners) listener(structuredClone({
-        chatId, rows: changed, flush: true as const, ...(replace ? { replace: true as const } : {}), ...(chatChanged ? draft.chat ? { chat: draft.chat } : { deleted: true as const } : {}),
+        chatId, rows: changed, flush: true as const, ...(replace ? { replace: true as const } : {}),
+        ...(chatChanged ? { ...(draft.chat ? { chat: draft.chat } : { deleted: true as const }), chatSequence: this.chatSequence } : {}),
       }));
       return structuredClone(result);
     });

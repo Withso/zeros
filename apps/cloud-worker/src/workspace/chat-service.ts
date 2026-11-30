@@ -81,7 +81,12 @@ export class ChatService {
           return { removed };
         });
       }
-      case "chats.list": return this.store.list();
+      case "chats.list": return { ...this.store.list(), chatFeed: this.store.chatFeed() };
+      case "chats.changes": {
+        const epoch = reqString(params, "epoch"), after = params.after;
+        if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new WorkspaceError("VALIDATION_FAILED", "Invalid chat change number.");
+        return this.store.chatChangesSince(epoch, after);
+      }
       case "chats.titleSeeds": return { seeds: this.store.titleSeeds(Array.isArray(params.chatIds) ? params.chatIds.filter((id): id is string => typeof id === "string") : []) };
       case "chats.summariesForFolder": return { summaries: this.store.summariesForFolder(this.scope.folder(reqString(params, "folder")), typeof params.excludeChatId === "string" ? params.excludeChatId : undefined) };
       case "chats.upsert": {
