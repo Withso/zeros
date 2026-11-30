@@ -9,6 +9,7 @@ import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/a
 import { CheckedFiles, descriptorPath } from "../workspace/checked-files";
 import type { WorkspaceScope } from "../workspace/scope";
 import { TerminalMirror } from "./mirror";
+import { workingTerminalPids } from "./process-activity";
 import { ClosedFailure, closedFailure, failingAs, failureLine } from "../sharing/closed-failure";
 
 export interface TerminalProcess {
@@ -66,6 +67,7 @@ interface Session extends PtyTerminalInfo {
   subscribers: Set<AppClient>; disposers: Array<{ dispose(): void }>;
   tail: Promise<void>; pendingBytes: number; paused: boolean; removed: boolean;
   attachments: number; hasOutput: boolean; exitPublished: boolean; lastActivityAt: number;
+  runningCommand?: boolean;
   exit?: { exitCode: number; signal?: number }; retirement?: Promise<void>;
   /** Asked for restore and shared, so its screen and directory are kept. */
   restorable: boolean; restored: boolean; recordTimer?: ReturnType<typeof setTimeout>;
@@ -99,9 +101,12 @@ export function terminalName(workspaceId: string, repositories: readonly string[
   return `zeros@${Number.isFinite(number) ? number : 1000}-${names.join("+") || "workspace"}`;
 }
 
-/** Runs once before the first prompt, after the image's ~/.bashrc, so it wins
- * over the "[branch]:path" prompt but never over one the user sets later. */
-const namePrompt = (name: string): string => `PS1='\\[\\e[32m\\]${name}\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; unset PROMPT_COMMAND`;
+/** After the image's startup files, name the first prompt and install OSC 133
+ * markers so a silent Bash builtin counts even without a child process. */
+const setupPrompt = (name: string): string => {
+  const ready = "builtin printf '\\033]133;A\\007'";
+  return `PS1='\\[\\e[32m\\]${name}\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; PS0+=$'\\e]133;C\\a'; PROMPT_COMMAND="${ready}"; ${ready}`;
+};
 
 const dim = (value: number | undefined, fallback: number): number => typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(500, Math.max(2, Math.floor(value))) : fallback;
 const nativeSpawn = async ({ shell, args, cwd, cols, rows, env }: TerminalSpawnOptions): Promise<TerminalProcess> => {
@@ -121,14 +126,30 @@ export class Terminals {
   private readonly retiredClients = new WeakSet<AppClient>();
   private readonly retiring = new Set<Promise<void>>();
   private readonly files: CheckedFiles;
+  private working = new Set<Session>();
+  private sampling?: Promise<void>;
   private disposed = false;
   constructor(private readonly scope: WorkspaceScope, private readonly options: Options = {}) {
     this.files = new CheckedFiles(scope);
     if (options.records) void this.pruneRecords(options.records);
   }
 
-  get busy(): boolean { return this.pending.size > 0 || [...this.sessions.values()].some(session => !session.exit && Date.now() - session.lastActivityAt < RECENT_ACTIVITY_MS); }
+  get busy(): boolean {
+    return this.pending.size > 0 || [...this.sessions.values()].some(session =>
+      !session.exit && (session.runningCommand || this.working.has(session) || Date.now() - session.lastActivityAt < RECENT_ACTIVITY_MS));
+  }
   get runtimeBusy(): boolean { return this.pending.size > 0 || this.retiring.size > 0 || [...this.sessions.values()].some(session => !session.exit || session.pendingBytes > 0 || session.attachments > 0); }
+
+  sampleCommandActivity(): Promise<void> | undefined {
+    if (this.sampling) return this.sampling;
+    const live = [...this.sessions.values()].filter(session => !session.exit && !session.removed);
+    if (!live.length) return;
+    const pids = new Set(live.map(session => session.native.pid));
+    this.sampling = workingTerminalPids(pids).catch(() => pids)
+      .then(working => { this.working = new Set(live.filter(session => !session.exit && !session.removed && working.has(session.native.pid))); })
+      .finally(() => { this.sampling = undefined; });
+    return this.sampling;
+  }
 
   async handle(client: AppClient, frame: BridgeMessage): Promise<void> {
     if (this.disposed || this.retiredClients.has(client)) return;
@@ -321,7 +342,7 @@ export class Terminals {
         // bash keeps an inherited PWD that names its working directory, so the
         // prompt shows the checkout instead of the held descriptor's /proc path.
         env: { ...environment, TERM: "xterm-256color", PWD: cwd,
-          PROMPT_COMMAND: namePrompt(terminalName(this.scope.workspace.id, [this.scope.workspace.repository])) },
+          PROMPT_COMMAND: setupPrompt(terminalName(this.scope.workspace.id, [this.scope.workspace.repository])) },
       }));
       await as("cwd_unavailable", () => this.files.assertDescriptor(descriptor));
       const mirror = await this.mirror(cols, rows, record);
@@ -330,7 +351,11 @@ export class Terminals {
         subscribers: new Set(), disposers: [], tail: Promise.resolve(), pendingBytes: 0, paused: false, removed: false,
         attachments: 0, hasOutput: !!record, exitPublished: false, lastActivityAt: Date.now(), restorable, restored: !!record,
         ...(lease ? { userId: lease.userId, contextId: lease.contextId } : {}) };
-      session.disposers.push(native.onData(data => this.data(session, data)), native.onExit(exit => this.exited(session, exit)));
+      session.disposers.push(mirror.onShellActivity(running => {
+        if (session.runningCommand === running) return;
+        session.runningCommand = running;
+        this.options.activity?.();
+      }), native.onData(data => this.data(session, data)), native.onExit(exit => this.exited(session, exit)));
       if (lease) {
         const stop = this.options.people!.ended(lease.contextId, () => { void this.retire(session, true); });
         session.disposers.push({ dispose: stop });
@@ -368,7 +393,7 @@ export class Terminals {
 
   private exited(session: Session, exit: { exitCode: number; signal?: number }): void {
     if (session.exit) return;
-    session.exit = exit; this.options.activity?.();
+    session.exit = exit; this.working.delete(session); this.options.activity?.();
     // The shell is gone, so is its person's authority here.
     if (session.contextId) void this.options.people?.retire(session.contextId).catch(() => {});
     clearTimeout(session.recordTimer); session.recordTimer = undefined;

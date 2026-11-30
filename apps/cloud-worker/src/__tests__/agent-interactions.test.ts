@@ -90,6 +90,32 @@ it("keeps independent tools and child work busy while input is pending", async (
   await f.answer(); await pending; f.driver.complete();
 });
 
+it("keeps an agent turn and its surviving background task busy across the sleep window", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const timers = vi.spyOn(globalThis, "setInterval");
+  const f = await fixture();
+  const heartbeat = timers.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
+  const reports = () => f.relay.frames.filter(frame => frame.t === "idle");
+  const verifyBusyHeartbeat = async () => {
+    const count = reports().length;
+    vi.setSystemTime(Date.now() + 25 * 60_000);
+    heartbeat();
+    await until(() => reports().length).toBe(count + 1);
+    expect(reports().at(-1)).toEqual({ t: "idle", idle: false });
+  };
+
+  await verifyBusyHeartbeat();
+  const startedAt = Date.now();
+  f.driver.emit({ sessionUpdate: "background_tasks_update", waiting: true,
+    tasks: [{ taskId: "background", name: "Quiet child", startedAt, updatedAt: startedAt }] });
+  f.driver.complete();
+  await until(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1);
+  await verifyBusyHeartbeat();
+
+  f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  await until(() => reports().at(-1)).toEqual({ t: "idle", idle: true });
+});
+
 it("dismisses on workspace shutdown and never restores a native resolver from disk", async () => {
   const f = await fixture(); expect(f.driver.opened?.onQuestion).toBeTypeOf("function");
   const pending = f.driver.opened!.onQuestion!(f.request);

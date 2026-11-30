@@ -1158,8 +1158,12 @@ export class CloudWorker {
   private armIdleHeartbeat(): void {
     clearInterval(this.heartbeat);
     if (!this.started || this.disposed) return;
-    this.heartbeat = setInterval(() => { void this.reportIdle(this.busy); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
+    this.heartbeat = setInterval(() => { void this.reportIdleHeartbeat(); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
     this.heartbeat.unref?.();
+  }
+  private async reportIdleHeartbeat(): Promise<void> {
+    await this.terminals?.sampleCommandActivity();
+    await this.reportIdle(this.busy);
   }
 
   /** A context's Git author env; its include file is removed when the context ends. */

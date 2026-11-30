@@ -776,6 +776,22 @@ it("throttles busy activity and still heartbeats while idle", async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   await expect.poll(() => f.requests.filter(request => request.path === "activity").length).toBeGreaterThan(before);
 });
+it.each([false, true])("refreshes the sleep clock once after work ends (push signals: %s)", async pushSignals => {
+  const f = await fixture();
+  f.transport.setPushSignals(pushSignals);
+  vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  const reports = () => f.requests.filter(request => request.path === "activity").map(request => request.body.idle);
+  await f.transport.send({ t: "idle", idle: false });
+  await expect.poll(reports).toEqual([false]);
+  await f.transport.send({ t: "idle", idle: true });
+  await expect.poll(reports).toEqual([false, true]);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.poll(() => reports().filter(idle => !idle)).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  expect(reports().at(-1)).toBe(true);
+  expect(reports().filter(idle => !idle)).toHaveLength(2);
+});
 it("requires HTTPS away from loopback and rejects credentials or query parameters in API URLs", () => {
   for (const apiUrl of ["http://elsewhere.test", "https://user:password@api.test", "https://api.test?token=synthetic", "https://api.test/p/zd-1/#fragment"])
     expect(() => new HybridTransport({ apiUrl, workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64) })).toThrow("Invalid worker API URL");

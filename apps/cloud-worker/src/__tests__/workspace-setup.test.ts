@@ -15,6 +15,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
 async function fixture(runner: SetupRunner, options: {
   directory?: string; checkoutPath?: string; createdBranch?: boolean; setup?: string; restored?: boolean; refresh?: CheckoutResult["refresh"]; services?: WorkspaceServiceOptions;
@@ -36,6 +37,8 @@ async function fixture(runner: SetupRunner, options: {
 }
 
 it("runs admitted setup in the checkout without delaying readiness, keeps it busy and bounds its private log", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const timers = vi.spyOn(globalThis, "setInterval");
   vi.stubEnv("CLOUD_V2_WORKER_TOKEN", "fixture-worker-token");
   vi.stubEnv("ANTHROPIC_API_KEY", "fixture-provider-key");
   const directory = await mkdtemp(join(tmpdir(), "zeros-workspace-setup-"));
@@ -63,6 +66,13 @@ it("runs admitted setup in the checkout without delaying readiness, keeps it bus
   expect(options.env).not.toHaveProperty("CLOUD_V2_WORKER_TOKEN");
   expect(options.env).not.toHaveProperty("ANTHROPIC_API_KEY");
   expect(await f.status()).toMatchObject({ workspaceId: WORKSPACE_ID, state: "running" });
+  const heartbeat = timers.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
+  const reports = () => f.relay.frames.filter(frame => frame.t === "idle");
+  const count = reports().length;
+  vi.setSystemTime(Date.now() + 25 * 60_000);
+  heartbeat();
+  await expect.poll(() => reports().length).toBe(count + 1);
+  expect(f.idle()).toEqual({ t: "idle", idle: false });
   finish(0);
   await expect.poll(async () => (await f.status()).state).toBe("succeeded");
   await expect.poll(f.idle).toEqual({ t: "idle", idle: true });

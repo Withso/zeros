@@ -60,6 +60,13 @@ export class TerminalMirror {
     this.term.write(data);
   }
 
+  onShellActivity(callback: (running: boolean) => void): { dispose(): void } {
+    return this.term.parser.registerOscHandler(133, data => {
+      if (data === "C" || data === "A") callback(data === "C");
+      return false;
+    });
+  }
+
   /** Resolve once every queued write has been parsed into the grid. */
   flush(): Promise<void> {
     return new Promise<void>((resolve) => {
