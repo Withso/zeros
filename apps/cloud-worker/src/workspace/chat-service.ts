@@ -111,8 +111,15 @@ export class ChatService {
         return { ok: true };
       }
       case "messages.window": {
-        const id = chatId();
-        return { ...this.store.window(id, number("limit"), number("before")), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
+        const id = chatId(), before = number("before");
+        return { ...this.store.window(id, number("limit"), before), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}),
+          // The latest window holds every transcript change up to this number; messages.changes continues from it.
+          ...(before === undefined ? { messageFeed: this.store.messageFeed(id) } : {}) };
+      }
+      case "messages.changes": {
+        const id = chatId(), epoch = reqString(params, "epoch"), after = params.after;
+        if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new WorkspaceError("VALIDATION_FAILED", "Invalid message change number.");
+        return this.store.messageChangesSince(id, epoch, after, number("limit"));
       }
       case "messages.search": return this.store.search(params.query, params.limit, params.chatId === undefined ? undefined : chatId());
       case "messages.windowOlder": {

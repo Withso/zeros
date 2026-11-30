@@ -18,6 +18,7 @@ describe("relay read classification", () => {
 
   it("admits the chat changes after a number as a read", () => {
     expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "chats.changes", params: { epoch: "run", after: 3 } })).toBe(true);
+    expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "messages.changes", params: { chatId: "c", epoch: "run", after: 3 } })).toBe(true);
   });
 
   it("admits a file's blame as a read", () => {

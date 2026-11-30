@@ -633,13 +633,18 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       let result: WireRecord;
       if (peer) {
         this.assertCurrent(peer);
-        const response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, {
-          type: "WORKSPACE_REQUEST", op, params,
-        }) as Message);
-        this.assertCurrent(peer);
-        if (response.type !== "WORKSPACE_RESPONSE" || !Array.isArray(record(record(response).result)[rows]))
-          throw cloudHistoryReadError(response, "Could not read the current cloud transcript");
-        result = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
+        const patched = op === "messages.window" && params.before === undefined
+          ? await this.windowChanges(peer, params, this.history.peekSnapshot(cacheKey).data) : undefined;
+        if (patched) result = patched;
+        else {
+          const response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, {
+            type: "WORKSPACE_REQUEST", op, params,
+          }) as Message);
+          this.assertCurrent(peer);
+          if (response.type !== "WORKSPACE_RESPONSE" || !Array.isArray(record(record(response).result)[rows]))
+            throw cloudHistoryReadError(response, "Could not read the current cloud transcript");
+          result = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
+        }
       } else {
         const scope = this.mirrorScope(target);
         const native = record(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params }).params);
@@ -682,6 +687,37 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       while (this.historyWorkspaces.size > 32) this.historyWorkspaces.delete(this.historyWorkspaces.keys().next().value!);
     }
     return snapshot;
+  }
+
+  /** A latest-window read whose worker numbers transcript changes asks only for what changed since the window it
+   * holds. The worker names the exact rows of the window it would return now; this rebuilds it from held rows and
+   * the changed ones. Undefined means read the whole window: nothing held, a reset (rows removed, another worker
+   * run, a forgotten change), a failed request, or a row this copy cannot supply. */
+  private async windowChanges(peer: PeerEntry, params: WireRecord, previous: WireRecord | undefined): Promise<WireRecord | undefined> {
+    const feed = chatFeed(previous?.messageFeed);
+    if (!previous || !feed || !Array.isArray(previous.messages)) return undefined;
+    let response: BridgeMessage;
+    try {
+      response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, { type: "WORKSPACE_REQUEST", op: "messages.changes",
+        params: { chatId: params.chatId, epoch: feed.epoch, after: feed.sequence, ...(params.limit !== undefined ? { limit: params.limit } : {}) } }) as Message);
+    } catch { return undefined; }
+    this.assertCurrent(peer);
+    if (response.type !== "WORKSPACE_RESPONSE") return undefined;
+    const changes = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
+    const next = chatFeed(changes.messageFeed);
+    if (changes.reset === true || !next || next.epoch !== feed.epoch || next.sequence < feed.sequence ||
+        !Array.isArray(changes.ids) || !Array.isArray(changes.messages)) return undefined;
+    const rows = new Map<unknown, unknown>([...previous.messages, ...(previous.turnOpening ? [previous.turnOpening] : [])].map(row => [record(row).msgId, row]));
+    for (const row of changes.messages) rows.set(record(row).msgId, row);
+    const messages: unknown[] = [];
+    for (const id of changes.ids) {
+      const row = rows.get(id);
+      if (row === undefined) return undefined;
+      messages.push(row);
+    }
+    const { turnOpening: _held, ...rest } = previous;
+    return { ...rest, messages, messageFeed: next, ...(changes.turnOpening ? { turnOpening: changes.turnOpening } : {}),
+      ...("historyState" in previous && changes.historyState ? { historyState: changes.historyState } : {}) };
   }
 
   private retryHistoryQuietly(cacheKey: string, read: () => Promise<unknown>): void {

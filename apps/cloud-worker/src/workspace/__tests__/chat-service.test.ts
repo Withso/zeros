@@ -109,3 +109,39 @@ it("refuses an agent switch while input is still queued for the old agent", asyn
   await expect(service.handle("chats.switchAgent", { chatId: "missing", fromAgentId: "claude", agentId: "codex" }))
     .rejects.toMatchObject({ code: "WORKSPACE_NOT_FOUND" });
 });
+
+it("answers what changed in a chat's transcript after the number its window was read at", async () => {
+  const { store, service, chat } = await setup();
+  await chat("a"); await chat("b");
+  await store.importMessages("a", [row("u1", "user", "Hi"), row("a1", "agent", "Hello")]);
+  type Feed = { epoch: string; sequence: number };
+  type Changes = { messageFeed: Feed; messages?: Array<{ msgId: string; payload: string }>; reset?: true };
+  const window = await service.handle("messages.window", { chatId: "a", limit: 200 }) as { messages: unknown[]; messageFeed: Feed };
+  expect(window.messageFeed).toEqual({ epoch: expect.any(String), sequence: expect.any(Number) });
+  const changes = (after: number, chatId = "a", epoch = window.messageFeed.epoch) => service.handle("messages.changes", { chatId, epoch, after }) as Promise<Changes>;
+  expect((await changes(window.messageFeed.sequence)).messages).toEqual([]);
+
+  // A streamed row is created, the window is read, then the row is edited in place and a new row follows.
+  const stream = (text: string) => store.fold("a", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "streamed", content: { type: "text", text } } });
+  await stream("Part one");
+  const read = await service.handle("messages.window", { chatId: "a", limit: 200 }) as { messages: Array<{ msgId: string }>; messageFeed: Feed };
+  const streamed = read.messages.at(-1)!.msgId;
+  expect(read.messageFeed.sequence).toBeGreaterThan(window.messageFeed.sequence);
+  await stream(" and two");
+  await store.importMessages("a", [row("u2", "user", "More")]);
+  // Another chat's changes are not included.
+  await store.importMessages("b", [row("b1", "user", "Other chat")]);
+  const changed = await changes(read.messageFeed.sequence);
+  expect(changed.reset).toBeUndefined();
+  expect(changed.messages!.map(message => message.msgId)).toEqual([streamed, "u2"]);
+  const full = await service.handle("messages.window", { chatId: "a", limit: 200 }) as { messages: Array<{ msgId: string; payload: string }>; messageFeed: Feed };
+  expect(full.messages.map(message => message.msgId)).toEqual(["u1", "a1", streamed, "u2"]);
+  expect(changed.messageFeed).toEqual(full.messageFeed);
+  for (const message of changed.messages!) expect(full.messages.find(row => row.msgId === message.msgId)).toEqual(message);
+
+  // A cut replaces the transcript: rows were removed, so only a whole window can show it.
+  await store.truncateMessages("a", "u2");
+  expect(await changes(full.messageFeed.sequence)).toMatchObject({ reset: true });
+  expect(await changes(window.messageFeed.sequence, "a", "another-run")).toMatchObject({ reset: true });
+  expect(await changes(full.messageFeed.sequence + 1000)).toMatchObject({ reset: true });
+});

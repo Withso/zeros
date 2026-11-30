@@ -292,3 +292,28 @@ it("answers chat changes only for numbers it still remembers, and never numbers 
   expect(store.chatChangesSince(start.epoch, end - 512)).toMatchObject({ chats: [{ id: "chat", title: "T513" }], chatDeletions: [] });
   expect(store.chatChangesSince(start.epoch, end - 513)).toMatchObject({ reset: true });
 });
+
+it("bounds remembered transcript changes across chats, keeps streaming to one entry, and treats deletion as a removal", async () => {
+  const { store } = await setup();
+  await store.upsert({ id: "other", folder: workspace, agentId: "codex", title: "Other", createdAt: 43 });
+  const message = (id: string) => ({ msgId: id, kind: "text", createdAt: 1, payload: JSON.stringify({ id, kind: "text", role: "user", text: id, createdAt: 1 }) });
+  const since = (chatId: string, after: number) => store.messageChangesSince(chatId, store.messageFeed(chatId).epoch, after);
+  const start = store.messageFeed("chat").sequence;
+  // The same streamed row edited many times is one remembered change.
+  for (let index = 0; index < 600; index++)
+    await store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "streamed", content: { type: "text", text: "x" } } });
+  expect(since("chat", start)).toMatchObject({ ids: [expect.any(String)], messages: [expect.objectContaining({ kind: "text" })] });
+  // One change touching more rows than are kept per change is not remembered: an earlier number reads the whole window.
+  const beforeImport = store.messageFeed("chat").sequence;
+  await store.importMessages("chat", Array.from({ length: 1025 }, (_, index) => message(`bulk${index}`)));
+  expect(since("chat", beforeImport)).toMatchObject({ reset: true });
+  // Another chat's changes past the global bound evict this chat's oldest ones.
+  const kept = store.messageFeed("chat").sequence;
+  await store.importMessages("chat", [message("late")]);
+  expect(since("chat", kept)).toMatchObject({ ids: expect.arrayContaining(["late"]) });
+  for (let batch = 0; batch < 9; batch++)
+    await store.importMessages("other", Array.from({ length: 1000 }, (_, index) => message(`o${batch}-${index}`)));
+  expect(since("chat", kept)).toMatchObject({ reset: true });
+  await store.delete("chat");
+  expect(since("chat", 0)).toMatchObject({ reset: true });
+});

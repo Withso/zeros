@@ -138,8 +138,8 @@ it("returns replacement state only to a negotiated worker history reader", async
   await f.edit("first", "readme.txt", "first\n");
   await f.store.stopOutbox("chat", "3"); await f.store.truncateMessages("chat", "first");
   const modern = new ChatService(f.store, f.scope, async () => {}, f.turns, { historyReplacement: () => true });
-  expect(await modern.handle("messages.window", { chatId: "chat" })).toEqual({ messages: [], historyState: { revision: 1, beforeEpoch: "3" } });
-  expect(await f.chats.handle("messages.window", { chatId: "chat" })).toEqual({ messages: [] });
+  expect(await modern.handle("messages.window", { chatId: "chat" })).toEqual({ messages: [], historyState: { revision: 1, beforeEpoch: "3" }, messageFeed: { epoch: expect.any(String), sequence: expect.any(Number) } });
+  expect(await f.chats.handle("messages.window", { chatId: "chat" })).toEqual({ messages: [], messageFeed: { epoch: expect.any(String), sequence: expect.any(Number) } });
   expect(await modern.handle("messages.windowOlder", { chatId: "chat", beforeMsgId: "first" })).toMatchObject({ historyState: { revision: 1, beforeEpoch: "3" } });
 });
 
