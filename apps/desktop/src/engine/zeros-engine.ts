@@ -305,6 +305,7 @@ import {
   finishTurn as finishTurnRow,
   updateTurnUsage,
   getTurn as getTurnRow,
+  otherChatPathsSince,
   turnsWithSnapshotsBeyond,
   clearTurnSnapshots,
   deleteTurnsForChat,
@@ -7590,16 +7591,19 @@ export class ZerosEngine {
       if (!turn || turn.endedAt === null || turn.preSnapshot !== ctx.pre) return;
       this.sessionUpdateBatcher.flush(ctx.sessionId);
       const messages = (this.sessionMessages.get(ctx.sessionId) ?? []).slice(ctx.startIndex);
-      const resettablePaths = new Set([...authoredPathsFromMessages(messages, ctx.folder, ctx.root).map(file => file.path), ...ctx.backgroundPaths ?? []]);
-      const paths = new Set(resettablePaths);
+      const reset = getTurnRow(ctx.chatId, ctx.turnId, { resettableOnly: true });
+      const paths = new Set([...authoredPathsFromMessages(messages, ctx.folder, ctx.root).map(file => file.path), ...ctx.backgroundPaths ?? []]);
       for (const file of turn.files) {
         paths.add(file.path);
         if (file.oldPath) paths.add(file.oldPath);
       }
-      const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "post"));
+      const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"));
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx)) {
-        for (const file of await turnFileDiffs(ctx.root, turn.postSnapshot ?? ctx.pre, post)) {
+        const observed = await turnFileDiffs(ctx.root, turn.postSnapshot ?? ctx.pre, post);
+        const otherPaths = otherChatPathsSince(ctx.root, ctx.chatId, turn.endedAt);
+        for (const file of observed) {
+          if (otherPaths.has(file.path) || (file.oldPath && otherPaths.has(file.oldPath))) continue;
           paths.add(file.path);
           if (file.oldPath) paths.add(file.oldPath);
         }
@@ -7609,7 +7613,10 @@ export class ZerosEngine {
       if (!settled || settled.endedAt !== turn.endedAt || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       finishTurnRow(ctx.chatId, ctx.turnId, {
         endedAt: turn.endedAt, status: settled.status, stopReason: settled.stopReason,
-        postSnapshot: post, files, resettablePaths, commits: settled.commits,
+        // Late captures can include edits made after this turn settled.
+        postSnapshot: post, files,
+        resettablePaths: new Set(reset?.files.map(file => file.path)),
+        resetPostSnapshot: reset?.postSnapshot ?? undefined, commits: settled.commits,
       });
       const workspaceIds = dbChangedWorkspaceIds({ workspaceId: ctx.workspaceId }, null);
       this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"],

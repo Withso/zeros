@@ -113,7 +113,7 @@ function sanitize(component: string): string {
   return s.length > 0 ? s : "x";
 }
 
-export type SnapshotWhich = "pre" | "post";
+export type SnapshotWhich = "pre" | "post" | "observed";
 
 export function snapshotRef(
   chatId: string,
@@ -323,7 +323,7 @@ export async function deleteSnapshotRefs(
   turnIds: string[],
 ): Promise<void> {
   for (const turnId of turnIds) {
-    for (const which of ["pre", "post"] as SnapshotWhich[]) {
+    for (const which of ["pre", "post", "observed"] as const) {
       await runGit(cwd, [
         "update-ref",
         "-d",

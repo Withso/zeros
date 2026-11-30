@@ -38,7 +38,7 @@ export interface TurnFile {
 }
 
 /** Observed files are public history but do not authorize Reset. Older rows omit the marker. */
-type StoredTurnFile = TurnFile & { observedOnly?: true };
+type StoredTurnFile = TurnFile & { observedOnly?: true; resetPostSnapshot?: string };
 
 export type TurnStatus = "running" | "completed" | "failed" | "cancelled";
 
@@ -123,13 +123,11 @@ function parseCommits(raw: string | null | undefined): string[] {
   }
 }
 
-function parseFiles(raw: string | null, resettableOnly = false): TurnFile[] {
+function readStoredFiles(raw: string | null): StoredTurnFile[] {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as StoredTurnFile[])
-      .filter(file => !resettableOnly || file.observedOnly !== true)
-      .map(({ observedOnly: _observedOnly, ...file }) => file) : [];
+    return Array.isArray(parsed) ? parsed as StoredTurnFile[] : [];
   } catch {
     return [];
   }
@@ -163,7 +161,9 @@ function sumUsageSources(usages: TurnUsageJson[]): TurnUsageJson {
   return result;
 }
 
-function toTurnRow(r: TurnDbRow): TurnRow {
+function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
+  const stored = readStoredFiles(r.files);
+  const files = resettableOnly ? stored.filter(file => !file.observedOnly) : stored;
   return {
     chatId: r.chat_id,
     turnId: r.turn_id,
@@ -177,8 +177,8 @@ function toTurnRow(r: TurnDbRow): TurnRow {
     stopReason: r.stop_reason,
     status: (r.status as TurnStatus) ?? "completed",
     preSnapshot: r.pre_snapshot,
-    postSnapshot: r.post_snapshot,
-    files: parseFiles(r.files),
+    postSnapshot: (resettableOnly ? files[0]?.resetPostSnapshot : undefined) ?? r.post_snapshot,
+    files: files.map(({ observedOnly: _observedOnly, resetPostSnapshot: _resetPostSnapshot, ...file }) => file),
     usage: parseUsage(r.usage),
     commits: parseCommits(r.commits),
   };
@@ -255,7 +255,7 @@ export function listRunningTurns(): TurnRow[] {
   const rows = openZerosDb()
     .prepare(`SELECT ${SELECT_COLS} FROM turns WHERE status = 'running'`)
     .all() as TurnDbRow[];
-  return rows.map(toTurnRow);
+  return rows.map(row => toTurnRow(row));
 }
 
 /** One unattributed finished turn plus the `rev` that ordered it in the page —
@@ -365,6 +365,7 @@ export function finishTurn(
     postSnapshot: string | null;
     files: TurnFile[];
     resettablePaths?: ReadonlySet<string>;
+    resetPostSnapshot?: string;
     /** Tokens/cost this turn billed; omitted/null when the agent
      *  reported none. Existing newer snapshots survive finalization. */
     usage?: TurnUsageJson | null;
@@ -390,7 +391,8 @@ export function finishTurn(
     patch.status,
     patch.postSnapshot,
     JSON.stringify((patch.files ?? []).map((file): StoredTurnFile =>
-      !patch.resettablePaths || patch.resettablePaths.has(file.path) ? file : { ...file, observedOnly: true })),
+      patch.resettablePaths && !patch.resettablePaths.has(file.path) ? { ...file, observedOnly: true }
+        : patch.resetPostSnapshot ? { ...file, resetPostSnapshot: patch.resetPostSnapshot } : file)),
     usage ? JSON.stringify(usage) : null,
     patch.commits?.length ? JSON.stringify(patch.commits) : null,
     nextRev(),
@@ -399,13 +401,13 @@ export function finishTurn(
   );
 }
 
-export function getTurn(chatId: string, turnId: string): TurnRow | null {
+export function getTurn(chatId: string, turnId: string, options?: { resettableOnly: boolean }): TurnRow | null {
   const r = openZerosDb()
     .prepare(
       `SELECT ${SELECT_COLS} FROM turns WHERE chat_id = ? AND turn_id = ? LIMIT 1`,
     )
     .get(chatId, turnId) as TurnDbRow | undefined;
-  return r ? toTurnRow(r) : null;
+  return r ? toTurnRow(r, options?.resettableOnly) : null;
 }
 
 /** File-changing turns for a workspace, NEWEST first (the Changes dropdown).
@@ -453,7 +455,7 @@ export function listTurnsForWorkspace(
       limit,
       cursor ? 0 : offset,
     ) as TurnDbRow[];
-  return rows.map(toTurnRow).filter((turn) => turn.files.length > 0);
+  return rows.map(row => toTurnRow(row)).filter((turn) => turn.files.length > 0);
 }
 
 /** All turns for a single chat, OLDEST first (ord asc) — reset walks these. */
@@ -464,9 +466,22 @@ export function listTurnsForChat(chatId: string, options?: { resettableOnly: boo
       `SELECT ${SELECT_COLS} FROM turns WHERE chat_id = ? ORDER BY ord ASC`,
     )
     .all(chatId) as TurnDbRow[];
-  return options?.resettableOnly
-    ? rows.map(row => ({ ...toTurnRow(row), files: parseFiles(row.files, true) }))
-    : rows.map(toTurnRow);
+  return rows.map(row => toTurnRow(row, options?.resettableOnly));
+}
+
+/** Paths already recorded by another chat in the same worktree since a checkpoint. */
+export function otherChatPathsSince(folder: string, chatId: string, endedAt: number): Set<string> {
+  const rows = openZerosDb().prepare(
+    "SELECT files FROM turns WHERE folder = ? AND chat_id <> ? AND ended_at >= ? AND files <> '[]'",
+  ).all(folder, chatId, endedAt) as Array<Pick<TurnDbRow, "files">>;
+  const paths = new Set<string>();
+  for (const row of rows) {
+    for (const file of readStoredFiles(row.files)) {
+      paths.add(file.path);
+      if (file.oldPath) paths.add(file.oldPath);
+    }
+  }
+  return paths;
 }
 
 /** Delete a turn and every LATER turn of the same chat (ord >= the target's).
