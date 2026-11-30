@@ -131,9 +131,10 @@ to the renderer. For `zeros local`, start with its shipped skill and CLI help.
   never Production keys. `pnpm agent:check` verifies it read-only; without
   one it points to the MCP. Never print, log, commit or echo a credential
   value, including in command arguments and test output.
-- Commits and pull requests use the workspace's own Git and GitHub identity,
-  so authorship stays with whoever is working; the `Co-Authored-By` trailer
+- Commits use the workspace's own Git identity. The `Co-Authored-By` trailer
   records the agent. Never author a commit as `zeros-agent[bot]`.
+- Follow [the public pull request rules](RULES.md#6-public-repository-and-legal-hygiene)
+  for authorship and public text.
 - Agents arm merges only through `pnpm agent:merge <pr-number>`, using the
   workspace's own `gh` identity. Preview with `--dry-run`. Never bypass the
   wrapper with `gh pr merge` or `pnpm agent:gh pr merge`. Agents may merge PRs

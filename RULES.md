@@ -237,6 +237,14 @@ the current primitives, token sources, and contrast policy.
   product comparisons. Product/vendor names are acceptable only where they are
   functionally required for an integration, attribution, compatibility contract,
   or user-facing capability.
+- Open pull requests on behalf of the maintainer as GitHub user `iamarunrk`.
+  Verify the publishing identity before opening a pull request. If that identity
+  is unavailable, hand the branch and prepared description to the maintainer.
+- Keep public pull request titles, descriptions, and comments free of private
+  session links, signed or token-bearing links, and references to coding agents
+  or their products. Disable automatic prompt sharing and session metadata before
+  opening. Verify the saved title, description, and author after opening. Keep
+  screenshots and recordings in the private review thread.
 - Security reports use the private process in `SECURITY.md`; never disclose an
   unpatched vulnerability in a public issue or log.
 
