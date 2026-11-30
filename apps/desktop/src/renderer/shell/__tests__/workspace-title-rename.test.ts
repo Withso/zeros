@@ -79,22 +79,51 @@ function type(input: HTMLInputElement, text: string) {
   });
 }
 
-const enter = (input: HTMLInputElement, options?: KeyboardEventInit) =>
-  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options }));
+function enter(input: HTMLInputElement, options?: KeyboardEventInit, timeStamp?: number) {
+  const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options });
+  if (timeStamp !== undefined) Object.defineProperty(key, "timeStamp", { value: timeStamp });
+  input.dispatchEvent(key);
+}
 
 describe.each(placements)("%s workspace header rename", (placement) => {
   it("waits for composition to finish and sends only the display title", async () => {
     render(placement);
     const input = edit();
     type(input, "로그인");
-    await act(async () => { enter(input, { isComposing: true }); });
-    await act(async () => { enter(input, { keyCode: 229 } as KeyboardEventInit); });
+    await act(async () => { enter(input, { isComposing: true }, 100); });
+    await act(async () => { enter(input, { keyCode: 229 } as KeyboardEventInit, 200); });
     expect(onRename).not.toHaveBeenCalled();
     expect(input.isConnected).toBe(true);
-    await act(async () => { enter(input); });
+    await act(async () => { enter(input, undefined, 350); });
     expect(onRename.mock.calls).toEqual([["로그인"]]);
     expect(onRenameBranch).not.toHaveBeenCalled();
     expect(host.textContent).toContain(rememberedBranch);
+  });
+
+  it("ignores Chromium's replay of the physical Enter that ended composition", async () => {
+    render(placement);
+    const input = edit();
+    type(input, "로그인");
+    function dispatchEnter(type: "keydown" | "keyup", timeStamp: number, isComposing = false) {
+      const key = new KeyboardEvent(type, {
+        key: "Enter", code: "Enter", bubbles: true, cancelable: true, isComposing,
+        keyCode: isComposing ? 229 : 13,
+      } as KeyboardEventInit);
+      Object.defineProperty(key, "timeStamp", { value: timeStamp });
+      input.dispatchEvent(key);
+    }
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      dispatchEnter("keydown", 100, true);
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      dispatchEnter("keyup", 100);
+      dispatchEnter("keydown", 100);
+      dispatchEnter("keyup", 100.1);
+    });
+    expect(onRename).not.toHaveBeenCalled();
+    expect(input.isConnected).toBe(true);
+    await act(async () => dispatchEnter("keydown", 350));
+    expect(onRename.mock.calls).toEqual([["로그인"]]);
   });
 
   it("rejects a pasted line break before the input can strip it", () => {

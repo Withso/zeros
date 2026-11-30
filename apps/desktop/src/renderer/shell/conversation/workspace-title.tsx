@@ -16,6 +16,7 @@ export function WorkspaceTitle({ title, onRename }: {
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const composing = useRef(false);
+  const compositionEnter = useRef<number | null>(null);
   const rejectCharacters = () => toast.error("Couldn't rename workspace", { description: UNSUPPORTED_WORKSPACE_NAME });
 
   function commit(raw: string) {
@@ -59,9 +60,16 @@ export function WorkspaceTitle({ title, onRename }: {
         rejectCharacters();
       }}
       onKeyDown={event => {
-        if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+          if (event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter") {
+            compositionEnter.current = event.timeStamp;
+          }
+          return;
+        }
         if (event.key === "Enter") {
           event.preventDefault();
+          // Chromium can replay the same physical Return after compositionend on macOS.
+          if (compositionEnter.current === event.timeStamp) return;
           commit(event.currentTarget.value);
         } else if (event.key === "Escape") {
           event.preventDefault();
