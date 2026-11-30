@@ -16,25 +16,30 @@ type Row = { position: number; repository: string; repository_id: string | null;
 /** One planned submodule as the worker gets it (workspace-submodules-v1). */
 export type WorkerSubmodule = { position: number; path: string; repository: string; commit: string; gitDir: string; public?: true };
 
-/** Each repository's checkout, branch and GitHub identity, and, unless the
- * workspace started from its project's ready copy (whose build already ran
- * them), each repository's setup from the project. A workspace made before
- * projects has none of this: its worker configuration is unchanged. */
+/** Each repository's checkout, branch, GitHub identity and setup. A ready-copy
+ * fork needs setup only for repositories the build found empty. */
 export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, options: { forked: boolean }):
   Promise<{ root?: string; repositories?: WorkerRepositoryConfig[]; firstSetup?: { setup?: string; setupScript?: string }; submodules?: WorkerSubmodule[] }> {
   if (!workspace.checkoutFolder) return {};
   // The submodules ride in this same statement: a workspace's hello costs no more for them (and a workspace with
   // none costs nothing at all). Removed projects leave their setup on the workspace checkout rows.
-  const { rows } = await tx.query<Row>(`SELECT r.position, r.repository, coalesce(r.repository_id, s.repository_id)::text AS repository_id, r.folder,
+  type SetupRow = Row & { empty_in_copy: boolean };
+  const { rows } = await tx.query<SetupRow>(`SELECT r.position, r.repository, coalesce(r.repository_id, s.repository_id)::text AS repository_id, r.folder,
       r.branch, r.base_branch, r.base_commit, coalesce(p.setup, r.setup) AS setup, coalesce(p.setup_script, r.setup_script) AS setup_script,
+      EXISTS (SELECT 1 FROM jsonb_array_elements(c.result) AS built(entry)
+        WHERE built.entry->>'repositoryId'=coalesce(r.repository_id, s.repository_id)::text
+          AND built.entry->'commit'='null'::jsonb) AS empty_in_copy,
       (SELECT jsonb_agg(jsonb_build_object('path', m.path, 'repository', m.repository, 'commit', m.commit, 'gitDir', m.git_dir, 'public', m.public)
           ORDER BY char_length(m.git_dir), m.path)
         FROM cloud_v2_workspace_submodules m WHERE m.workspace_id=r.workspace_id AND m.position=r.position AND m.status='fetch') AS submodules
     FROM cloud_v2_workspace_repositories r
     LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=r.workspace_id AND s.source_repository=lower(r.repository)
     LEFT JOIN cloud_project_repositories p ON p.project_id=$2 AND p.repository_id=coalesce(r.repository_id, s.repository_id)::text
-    WHERE r.workspace_id=$1 ORDER BY r.position`, [workspace.id, workspace.projectId ?? null]);
-  const setupOf = (row: Row) => options.forked ? {} : { ...(row.setup ? { setup: row.setup } : {}), ...(row.setup_script ? { setupScript: row.setup_script } : {}) };
+    LEFT JOIN cloud_v2_ready_copy_forks f ON f.workspace_id=r.workspace_id AND f.sandbox_id=$3
+    LEFT JOIN cloud_v2_ready_copies c ON c.id=f.copy_id
+    WHERE r.workspace_id=$1 ORDER BY r.position`, [workspace.id, workspace.projectId ?? null, options.forked ? workspace.boatSandboxId ?? null : null]);
+  const setupOf = (row: SetupRow) => options.forked && !row.empty_in_copy ? {}
+    : { ...(row.setup ? { setup: row.setup } : {}), ...(row.setup_script ? { setupScript: row.setup_script } : {}) };
   const planned: WorkerSubmodule[] = rows.flatMap(row => (row.submodules ?? []).slice(0, 32).map(({ public: isPublic, ...entry }) =>
     ({ position: row.position, ...entry, ...(isPublic ? { public: true as const } : {}) })));
   const submodules = planned.length ? { submodules: planned } : {};

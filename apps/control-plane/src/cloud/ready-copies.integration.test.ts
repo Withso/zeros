@@ -1504,6 +1504,46 @@ d("cloud v2 ready copies", () => {
     expect(await withSystemTx(pool, tx => workerRepositories(tx, { ...single, projectId: undefined, checkoutFolder: undefined }, { forked: false }))).toEqual({});
   });
 
+  it("keeps setup for empty repositories of a ready-copy fork and skips setup already run by the build", async () => {
+    const repositories = [
+      { repository: "withso/api", setup: "make api" },
+      { repository: "withso/web", setup: "make web" },
+      { repository: "withso/docs", setup: "make docs" },
+    ];
+    const app = await project(repositories, { name: "app" });
+    await liveBase();
+    await pool.query("DELETE FROM cloud_v2_ready_copies WHERE project_id=$1", [zeros]);
+    boat.script = (machine, command) => {
+      if (!command.includes(" clone ")) return;
+      const empty = ["api", "docs"].find(name => command.includes(`https://github.com/withso/${name}.git`));
+      if (!empty) return;
+      machine.files.set(`/home/user/app/${empty}/.git/HEAD`, "unborn");
+      return { exitCode: 0, stdout: "zeros-build-branch=main\n", timedOut: false };
+    };
+    await copyBuilder().tick();
+    const copy = await row(1, app);
+    expect(copy).toMatchObject({ state: "ready", result: [{ commit: null }, { commit: "c".repeat(40) }, { commit: null }] });
+    const buildCommands = boat.commands.filter(command => command.machineId === copy.machineId).map(command => command.command);
+    expect(buildCommands.some(command => command.includes("make web"))).toBe(true);
+    expect(buildCommands.some(command => command.includes("make api") || command.includes("make docs"))).toBe(false);
+
+    const store = new CloudV2Store(pool), base = (await copies.base(org))!, branch = "zeros/empty-fork";
+    const made = await store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: member, name: "app",
+      repository: "withso/api", branch, baseBranch: "main", computerBuildId: base.buildId, projectId: app,
+      checkoutFolder: "app/api", folder: "app", repositories: repositories.map(({ repository }) => ({
+        repository, repositoryId: repositoryId(repository), folder: repository.split("/")[1]!, branch, baseBranch: "main",
+        baseCommit: "e".repeat(40),
+      })) });
+    const fork = await forks().prepare({ ...made, boatSandboxId: null });
+    if (!fork || !("sandboxId" in fork)) throw new Error("Expected a ready-copy fork");
+    await pool.query("UPDATE cloud_v2_workspaces SET boat_sandbox_id=$2 WHERE id=$1", [made.id, fork.sandboxId]);
+    const current = await store.get(made.id, member);
+    expect(await copies.isForkSandbox(current)).toBe(true);
+    const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked: true }));
+    expect(config.firstSetup).toEqual({ setup: "make api" });
+    expect(config.repositories?.map(repository => repository.setup)).toEqual(["make api", undefined, "make docs"]);
+  });
+
   it("updates every repository of a fork to its base branch with its own token, one failing fetch stopping no other, and never forks a copy laid out otherwise", async () => {
     await liveBase();
     const app = await project([{ repository: "withso/api" }, { repository: "withso/web" }, { repository: "acme/web" }], { name: "Zeros App" });
