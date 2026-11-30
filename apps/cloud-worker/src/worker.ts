@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ENVIRONMENT_RELOAD_WAIT_MS } from "@zeros/protocol/cloud-v2-relay";
 import { writeWorkspaceInstructions } from "./workspace/instructions";
 import { access, lstat, rm } from "node:fs/promises";
-import { join, relative } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { CloudV2ClientOperationSchema, CloudV2ControlFrameSchema, type CloudV2BootCleanRefusal, type CloudV2ClientLease, CLOUD_V2_RELAY_PROTOCOL, CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_PUSH_MS, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, PUSH_SIGNALS_REPORT_MS, type CloudV2ControlFrame, type CloudV2SetupStatus, type CloudV2WorkerFrame, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
@@ -867,6 +867,7 @@ export class CloudWorker {
       }), timing);
       if (this.disposed || this.stopping) return false;
       const repositories = await this.openRepositories(scope, asStarter, timing, config.githubPullRequests === 1);
+      for (const entry of scope.repositories.slice(1)) if (!this.acting && entry.environment) application.protectMaterial(entry.environment);
       // Agents start in the project folder; it names each repository's own instruction files.
       await writeWorkspaceInstructions(scope).catch(() => this.options.log?.("[repositories] workspace instructions could not be written"));
       if (this.disposed || this.stopping) { await Promise.allSettled([...repositories.values()].map(entry => entry.dispose())); return false; }
@@ -901,7 +902,14 @@ export class CloudWorker {
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
         publish: (executionId, update) => agents!.attention(executionId, update),
         ...(this.options.transport.notifyUser ? { deliver: (request, signal) => this.options.transport.notifyUser!(request, signal) } : {}) });
-      terminals = new Terminals(rootScope, { gitEnvironment: this.gitEnvironment, currentApplicationEnvironment: () => application.variables,
+      terminals = new Terminals(rootScope, { gitEnvironment: this.gitEnvironment, currentApplicationEnvironment: cwd => {
+        if (this.acting) return application.variables;
+        const entry = scope.repositories.slice(1).find(repository => {
+          const path = relative(repository.checkoutPath, cwd);
+          return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+        });
+        return entry ? repositories.get(entry.repository.toLowerCase())?.application.variables ?? {} : application.variables;
+      },
         zerosEnvironment: () => workspaceApi.variables(), redact: text => application.text(text),
         ...(config.actingUser === 1 && this.contexts ? { people: this.terminalPeople(this.contexts, application) } : {}),
         ...(this.options.log ? { log: this.options.log } : {}),
@@ -1035,7 +1043,10 @@ export class CloudWorker {
       const runtime = position ? repositories.get(repository.toLowerCase()) : undefined;
       if (position && !runtime?.setup) continue;
       const selected = runtime?.application ?? application;
-      if (environment) { application.protectMaterial(environment); selected.protectMaterial(environment); }
+      if (environment) {
+        application.protectMaterial(environment);
+        if (selected !== application) selected.protectMaterial(environment);
+      }
       const directory = position ? join(this.options.directory, "repositories", String(position)) : this.options.directory;
       try {
         const kept = await reloadSeededEnvironment(runtime?.scope ?? scope, directory, environment, signal);

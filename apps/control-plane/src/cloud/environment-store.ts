@@ -222,6 +222,7 @@ export class CloudEnvironments {
         FROM cloud_v2_workspaces w JOIN cloud_v2_github_sources s ON s.workspace_id=w.id
         WHERE w.org_id=$1 AND w.creator_user_id=$2 AND s.repository_id=$3
           AND w.state NOT IN ('deleting','deleted')
+          AND w.execution_mode<>'active'
           AND (s.source_repository=lower(w.repository) OR EXISTS (
             SELECT 1 FROM cloud_v2_workspace_repositories r WHERE r.workspace_id=w.id AND lower(r.repository)=s.source_repository))
         ON CONFLICT (workspace_id,source_repository) DO UPDATE SET
@@ -335,24 +336,19 @@ export class CloudEnvironments {
     const context = (await tx.query<{ environment_version_id: string | null; environment_repository_id: string | null;
       repository_id: string | null; version_id: string | null; revision: string | null; envelope: CloudEnvironmentEnvelope | null }>(`SELECT
         c.environment_version_id,c.environment_repository_id::text,s.repository_id::text,
-        selected.version_id,v.revision::text,v.envelope
+        coalesce(c.environment_version_id,p.version_id,h.version_id) AS version_id,v.revision::text,v.envelope
       FROM cloud_v2_execution_contexts c
       LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=c.workspace_id AND s.source_repository=lower($5)
       LEFT JOIN cloud_workspace_environment_pins p ON p.workspace_id=c.workspace_id AND p.owner_user_id=c.user_id
-      LEFT JOIN cloud_workspace_environment_current_pins n ON n.workspace_id=c.workspace_id AND n.org_id=c.org_id
-        AND n.owner_user_id=c.user_id AND n.source_repository=s.source_repository AND n.repository_id=s.repository_id
       LEFT JOIN cloud_environment_heads h ON h.org_id=c.org_id AND h.owner_user_id=c.user_id AND h.repository_id=s.repository_id
-      CROSS JOIN LATERAL (SELECT CASE WHEN c.environment_repository_id IS NOT NULL THEN c.environment_version_id
-        WHEN n.update_id IS NOT NULL THEN n.version_id ELSE coalesce(p.version_id,h.version_id) END AS version_id) selected
-      LEFT JOIN cloud_environment_versions v ON v.id=selected.version_id
+      LEFT JOIN cloud_environment_versions v ON v.id=coalesce(c.environment_version_id,p.version_id,h.version_id)
         AND v.org_id=c.org_id AND v.owner_user_id=c.user_id AND v.repository_id=s.repository_id
       WHERE c.id=$1 AND c.workspace_id=$2 AND c.org_id=$3 AND c.user_id=$4 AND c.state='active' FOR UPDATE OF c`,
       [contextId, workspace.id, workspace.organizationId, userId, workspace.repository])).rows[0];
     if (!context) throw notFound();
     if (context.environment_repository_id && !context.environment_version_id) return undefined;
     if (!context.repository_id) throw notFound();
-    // Workspace pins belong to their person. A new context can select the
-    // current pin, while an existing context keeps its original selection.
+    // A legacy pin belongs to its person even after the workspace is reassigned.
     const version = context.version_id;
     await tx.query("UPDATE cloud_v2_execution_contexts SET environment_version_id=$2,environment_repository_id=$3 WHERE id=$1 AND environment_repository_id IS NULL",
       [contextId, version, context.repository_id]);
