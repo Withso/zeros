@@ -199,9 +199,12 @@ it("traces when a numbered cloud change was painted, for pairing two Macs' logs"
   const incoming = bridge as unknown as { handleIncoming(message: unknown): void };
   const notice = (sequence: number) => { const at = performance.now(); incoming.handleIncoming({ type: "DB_CHANGED", kinds: ["chats"], cloudWorkspace: cloud,
     chatChangeSource: "delta", chatChangeAt: at, chatChangeFeed: { epoch: "0123456789abcdef", sequence } }); return at; };
+  await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(1)); // the subscription's initial snapshot
   // A snapshot whose read of this workspace predates the change did not paint it.
   notice(41);
-  await new Promise(resolve => setTimeout(resolve, 20));
+  // Its snapshot has been applied and its frame has passed (two task turns cover the frame fallback), with no trace.
+  await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(2));
+  for (let turn = 0; turn < 2; turn++) await new Promise(resolve => setTimeout(resolve, 0));
   expect(traces).toEqual([]);
   readAt = Number.MAX_SAFE_INTEGER;
   notice(42);

@@ -17,10 +17,11 @@ interface PendingTrace { owner: string; epoch: string; sequence: number; at: num
 const MAX_PENDING_TRACES = 64;
 const MAX_TRACES_PER_MINUTE = 120;
 
-/** After the renderer has had a frame to paint what was just applied. */
-function afterPaint(callback: () => void): void {
-  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => setTimeout(callback, 0));
-  else setTimeout(callback, 0);
+/** After the renderer has had a frame to paint what was just applied. `framed` runs as that frame starts, so what
+ * is applied later waits for the next one. */
+function afterPaint(framed: () => void, callback: () => void): void {
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => { framed(); setTimeout(callback, 0); });
+  else { framed(); setTimeout(callback, 0); }
 }
 
 /** The persistence controller's read-before-write subscription. */
@@ -86,9 +87,8 @@ export function subscribeChatSnapshots(options: {
           if (painting) painting.push(...ready);
           else {
             painting = ready;
-            afterPaint(() => {
-              const batch = painting ?? [];
-              painting = null;
+            let batch: PendingTrace[] = [];
+            afterPaint(() => { batch = painting ?? []; painting = null; }, () => {
               if (cancelled) return;
               const now = performance.now(), wall = Date.now(), minute = Math.floor(wall / 60_000);
               if (traced.minute !== minute) traced = { minute, count: 0 };
