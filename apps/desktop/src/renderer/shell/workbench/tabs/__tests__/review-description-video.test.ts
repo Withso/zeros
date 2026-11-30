@@ -25,4 +25,12 @@ https://github.com.example.test/user-attachments/assets/74d80d17-50ba-44c6-88e1-
     expect(doc.querySelector("video")).toBeNull();
     expect(renderMarkdown(attachment)).not.toContain("<video");
   });
+
+  it("keeps a browser fallback for an attachment that requires a GitHub login", () => {
+    const doc = new DOMParser().parseFromString(renderMarkdown(attachment, { githubVideos: true }), "text/html");
+    const fallback = doc.querySelector("video + a");
+    expect(fallback?.getAttribute("href")).toBe(attachment);
+    expect(fallback?.getAttribute("target")).toBe("_blank");
+    expect(fallback?.hasAttribute("hidden")).toBe(true);
+  });
 });

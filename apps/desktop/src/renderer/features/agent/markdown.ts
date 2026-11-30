@@ -146,7 +146,9 @@ function embedGithubVideos(html: string): string {
     video.preload = "none";
     video.className = "max-w-full";
     video.setAttribute("aria-label", "GitHub video attachment");
-    link.replaceWith(video);
+    link.hidden = true;
+    link.textContent = "Open attachment on GitHub";
+    link.before(video);
   }
   return content.innerHTML;
 }
