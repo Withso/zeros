@@ -1,0 +1,53 @@
+# Zeros Dev preview "web" service: the Cloudflare Pages hub served by
+# `wrangler pages dev` on Railway, behind the preview router.
+#
+# Build context is the repository root:
+#   docker build -f apps/web/Dockerfile.preview \
+#     --build-arg ZEROS_PREVIEW_COMMIT="$(git rev-parse HEAD)" .
+#
+# Runtime configuration (CONTROL_PLANE_URL, ZEROS_PREVIEW_LEASE, APP_ORIGIN,
+# AUTH_PROVIDER, PORT) comes from the container environment at start; see
+# apps/web/scripts/preview-serve.sh. workerd needs glibc, hence Debian.
+
+FROM node:22-bookworm-slim AS build
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+WORKDIR /repo
+# The root manifest only pins pnpm (packageManager) for the marketing install;
+# nothing else from the root workspace is installed.
+COPY package.json ./
+COPY LICENSE THIRD-PARTY-NOTICES.md THIRD-PARTY-LICENSES.txt ./
+COPY styles/zeros-tokens.css styles/
+COPY scripts/dev-server-policy.mjs scripts/dev-server-policy.d.mts scripts/
+# `tsc -b` in apps/marketing checks vite.config.ts against Node's types, which
+# CI gets from the root workspace install. Supply only that package, at the
+# root pnpm-lock.yaml version, as an ancestor node_modules.
+RUN npm install --prefix /opt/node-types --no-save --no-package-lock \
+      --ignore-scripts @types/node@20.19.39 \
+  && ln -s /opt/node-types/node_modules /repo/node_modules
+COPY apps/marketing apps/marketing
+COPY apps/web apps/web
+# Pages injects CF_PAGES_COMMIT_SHA; the image has no Git checkout, so the
+# deployment manifest takes the commit from a build argument instead.
+ARG ZEROS_PREVIEW_COMMIT=""
+ARG RAILWAY_GIT_COMMIT_SHA=""
+RUN set -eu; \
+    commit="${ZEROS_PREVIEW_COMMIT:-$RAILWAY_GIT_COMMIT_SHA}"; \
+    if [ -z "$commit" ]; then \
+      echo "Pass --build-arg ZEROS_PREVIEW_COMMIT=<40-hex source commit>" >&2; \
+      exit 1; \
+    fi; \
+    npm --prefix apps/web ci; \
+    CF_PAGES_COMMIT_SHA="$commit" npm --prefix apps/web run build:standalone
+
+FROM node:22-bookworm-slim
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+ENV WRANGLER_SEND_METRICS=false \
+    WRANGLER_HIDE_BANNER=true \
+    CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false
+WORKDIR /app
+COPY --from=build --chown=node:node /repo/apps/web ./
+USER node
+EXPOSE 8080
+CMD ["sh", "scripts/preview-serve.sh"]

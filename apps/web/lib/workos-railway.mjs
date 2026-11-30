@@ -1,3 +1,5 @@
+import { withPreviewLease } from "./preview-environment.mjs";
+
 export function workosControlPlaneOrigin(env) {
   const raw = env.CONTROL_PLANE_URL || "https://api.zeros.build";
   const url = new URL(raw);
@@ -28,8 +30,10 @@ export function fetchWorkOSRailway(
   if (!pathAndSearch.startsWith("/") || pathAndSearch.startsWith("//")) {
     throw new TypeError("Railway WorkOS path must be absolute");
   }
+  const headers = withPreviewLease(env, init.headers);
   return fetchImpl(`${workosControlPlaneOrigin(env)}${pathAndSearch}`, {
     ...init,
+    ...(headers === init.headers ? {} : { headers }),
     redirect: "manual",
   });
 }
