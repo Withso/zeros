@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
-import type { CodeReviewListResult, CodeReviewThread } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewListResult, type CodeReviewThread } from "@zeros/protocol/code-review";
 import { CloudWorker } from "../worker";
 import { commandRunner } from "../workspace/commands";
 import { CLIENT_A, CLIENT_B, WORKSPACE_ID, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
@@ -101,13 +101,16 @@ describe("cloud private review comments", () => {
 
   it("updates the connected capability on negotiated config changes while retaining private data", async () => {
     const f = await fixture(false);
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).not.toHaveProperty("capabilities", expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]));
     await f.relay.receive({ ...f.configuration, codeReview: author, loginRevision: "1" });
-    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).toMatchObject({ capabilities: expect.arrayContaining(["code-review-v1"]) });
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).toMatchObject({ capabilities: expect.arrayContaining(["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY]) });
     const thread = result<CodeReviewThread>(await f.op("codeReview.create", input));
     await f.relay.receive({ ...f.configuration, loginRevision: "2" });
     expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).not.toHaveProperty("capabilities", expect.arrayContaining(["code-review-v1"]));
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).not.toHaveProperty("capabilities", expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]));
     expect(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID })).toMatchObject({ code: "CLOUD_V2_UNSUPPORTED" });
     await f.relay.receive({ ...f.configuration, codeReview: author, loginRevision: "3" });
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).toMatchObject({ capabilities: expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]) });
     expect(result<CodeReviewListResult>(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID })).threads).toEqual([thread]);
   });
 

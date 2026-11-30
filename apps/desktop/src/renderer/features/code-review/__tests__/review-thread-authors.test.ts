@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrInlineReview } from "@zeros/protocol/github-review";
@@ -130,6 +131,27 @@ describe("comment authors", () => {
     expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("Replies stay.");
     await act(async () => dialogButton("Delete").click());
     expect(operations.deleteComment).toHaveBeenCalledWith(item, offline.id);
+  });
+
+  it("moves focus back to the surrounding code when the sole comment is deleted", async () => {
+    const author = { id: "human:viewer", name: "Viewer", kind: "human" as const };
+    const item = thread("workspace", author, { canResolve: true });
+    const surface = (discussion?: ReturnType<typeof createElement>) =>
+      createElement("div", { tabIndex: 0 }, discussion);
+    const remove = vi.fn(async () => {
+      flushSync(() => root.render(surface()));
+    });
+    await act(async () => root.render(surface(createElement(InlineReviewThread, {
+      thread: item, operations: { ...operations, deleteComment: remove },
+      drafts: new ReviewDraftStore(), active: true, viewerActorId: author.id,
+    }))));
+    const code = host.firstElementChild!;
+    await act(async () => deleteButton(code)!.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("Replies stay.");
+    await act(async () => dialogButton("Delete").click());
+    expect(remove).toHaveBeenCalledWith(item, item.comments[0]!.id);
+    expect(code.querySelector("[data-review-thread]")).toBeNull();
+    await vi.waitFor(() => expect(document.activeElement).toBe(code));
   });
 
   it("hides delete without the capability and on every GitHub discussion", async () => {
