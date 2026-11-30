@@ -1559,7 +1559,8 @@ function AgentChatBody({
                 agentActivity(slot) === null
               ) {
                 if (stagedPick) setStagedPickState(null);
-                applyModelInPlace(v);
+                if (v === chatThread.model) applyModelInPlace(v);
+                else applyModelPick({ agentId: chatThread.agentId, agentName: chatThread.agentName, model: v });
                 return;
               }
               stagePick(stagedPick
@@ -1599,6 +1600,7 @@ function AgentChatBody({
     cloudChat,
     stagePick,
     stagedPick,
+    applyModelPick,
     applyModelInPlace,
     chatAgentId,
     showPermissionToggle,

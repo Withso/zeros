@@ -549,11 +549,21 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
   chatPolicies: loadPolicies().byChat,
 
   retireCodexContext: () => set(state => {
+    const generation = accountPresentationGeneration();
+    const chats = new Map(useWorkspaceStore.getState().chats.map(chat => [chat.id, chat]));
     let sessions = state.sessions;
     for (const [id, slot] of Object.entries(state.sessions)) {
-      if (!slot.codexContext) continue;
+      if (!slot.codexContext && slot.agentId !== "codex") continue;
+      const chat = chats.get(id);
+      let context = slot.codexContext;
+      // Cloud slots are removed by account replacement. Keep their old generation
+      // fenced while the previous account's route is being torn down.
+      if (chat && !isCloudWorkspace(chat.folder) && !isCloudWorkspace(slot.cwd)) {
+        const key = codexContextKey(chat, slot);
+        context = key ? { key, generation } : undefined;
+      }
       if (sessions === state.sessions) sessions = { ...sessions };
-      sessions[id] = { ...slot, usage: blankContext(slot.usage) };
+      sessions[id] = { ...slot, codexContext: context, usage: blankContext(slot.usage) };
     }
     return sessions === state.sessions ? state : { sessions };
   }),

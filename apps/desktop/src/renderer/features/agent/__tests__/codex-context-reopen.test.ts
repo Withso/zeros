@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProviderBinding } from "@zeros/protocol/identities";
 import { bindAccountPresentationOwner } from "../../../platform/account-presentation-cache";
-import { cloudScopedId, cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { useWorkspaceStore } from "../../../state/workspace-store";
 import type { ChatThread } from "../../../state/store";
 import { BLANK, useSessionsStore } from "../sessions-store";
@@ -78,10 +78,27 @@ it.each([
 
   bindAccountPresentationOwner(accountB);
   store().retireCodexContext();
-  reportUsage("execution-b", 90_000, 258_000);
   expect(read()).toMatchObject({ used: 0, size: 0 });
+  const cloud = isCloudWorkspace(folder);
+  if (cloud) {
+    // Account replacement removes these slots and revokes the old Cloud route.
+    reportUsage("execution-b", 90_000, 258_000);
+    expect(read()).toMatchObject({ used: 0, size: 0 });
+    store().removeSession(id);
+    reopen();
+    expect(read()).toEqual(BLANK.usage);
+    store().patchSession(id, { cwd: folder, agentId: "codex", executionId: "execution-c", providerBinding: binding });
+    reportUsage("execution-b", 90_000, 258_000);
+    expect(read()).toEqual(BLANK.usage);
+  } else {
+    reportUsage("execution-a", 90_000, 258_000);
+    reportUsage("execution-b", 0, 0);
+    expect(read()).toEqual(BLANK.usage);
+  }
+  reportUsage(cloud ? "execution-c" : "execution-b", 72_000, 258_000);
+  expect(read()).toMatchObject({ used: 72_000, size: 258_000 });
   reopen();
-  expect(read()).toEqual(BLANK.usage);
+  expect(read()).toMatchObject({ used: 72_000, size: 258_000 });
   bindAccountPresentationOwner(accountA);
   reopen();
   expect(read()).toEqual(BLANK.usage);
