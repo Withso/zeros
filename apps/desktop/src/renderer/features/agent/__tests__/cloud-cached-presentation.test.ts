@@ -79,8 +79,9 @@ describe("native cached history and own receipt presentation", () => {
     expect(projectCloudPromptSession({ ...slot, cwd: "/fixture/local" }).messages).toEqual([message]);
   });
 
-  it("rejects malformed native rows and does not duplicate or revive retired receipts", () => {
-    expect(decodeNativeCloudTranscriptWindow({ range: { ...range, rows: [{ ...range.rows[0], payload: "{" }] }, pending }, owner, 3)).toBeNull();
+  it("preserves a damaged native message, rejects conflicting IDs, and omits retired receipts", () => {
+    expect(decodeNativeCloudTranscriptWindow({ range: { ...range, rows: [{ ...range.rows[0], payload: "{" }] }, pending }, owner, 3)?.messages)
+      .toEqual([expect.objectContaining({ id: range.rows[0].msgId, kind: "unknown", rawPayload: "{" })]);
     expect(decodeNativeCloudTranscriptWindow({ range: { ...range, rows: [{ ...range.rows[0], msgId: "wrong" }] }, pending }, owner, 3)).toBeNull();
     const retired = decodeNativeCloudTranscriptWindow({ range: { ...range, historyState: { revision: 2, beforeEpoch: "3" } }, pending }, owner, 3);
     expect(retired?.cloudCache?.receiptRows ?? []).toEqual([]);

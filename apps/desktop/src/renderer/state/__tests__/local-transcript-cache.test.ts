@@ -24,6 +24,18 @@ const tool = (id: string, output = ""): AgentMessage => ({
 const window = (messages: AgentMessage[], leadingPrompt: AgentTextMessage | null = null): LocalTranscriptWindow =>
   ({ messages, leadingPrompt });
 
+it("recovers a damaged saved text body when reading a cached Local transcript", () => {
+  const before = user("prompt");
+  const damaged = { ...agent("damaged"), text: { fixture: "unreadable body" } };
+  const after = agent("answer");
+  const cached = decodeLocalTranscriptWindow(JSON.stringify({
+    version: 1, messages: [before, damaged, after], leadingPrompt: null,
+  }));
+  expect(cached?.messages).toEqual([
+    before, expect.objectContaining({ id: "damaged", kind: "unknown", rawPayload: damaged }), after,
+  ]);
+});
+
 class MemoryStore implements LocalTranscriptStore {
   records = new Map<string, LocalTranscriptRecord>();
   index = new Map<string, LocalTranscriptIndexEntry>();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -118,15 +119,43 @@ describe("durable per-chat sessions", () => {
     }
   });
 
-  it("retains and refuses corrupt outbox epochs instead of dispatching them after restart", async () => {
+  it.each(["invalid JSON", "invalid outbox", "invalid row envelope", "foreign workspace"])("isolates a chat file with %s while preserving its bytes and loading its siblings", async damage => {
     const { directory, store } = await setup();
     await store.enqueue("chat", prompt("one"));
-    const path = join(directory, (await readdir(directory)).find(name => name.endsWith(".json"))!);
+    const healthy = { id: "healthy", folder: workspace, agentId: "codex", title: "Healthy chat", createdAt: 43 };
+    await store.upsert(healthy);
+    await store.importMessages("healthy", [row("answer", "agent")]);
+    const path = join(directory, `${createHash("sha256").update("chat").digest("hex")}.json`);
     const saved = JSON.parse(await readFile(path, "utf8"));
-    saved.inbox[0].outbox = { deliveryId: "11111111-1111-4111-8111-111111111111", epoch: "-1", sequence: "1", acknowledged: true };
-    const corrupt = JSON.stringify(saved); await writeFile(path, corrupt);
-    await expect(SessionStore.open(directory, workspace)).rejects.toThrow("Invalid persisted chat");
+    if (damage === "invalid outbox")
+      saved.inbox[0].outbox = { deliveryId: "11111111-1111-4111-8111-111111111111", epoch: "-1", sequence: "1", acknowledged: true };
+    if (damage === "invalid row envelope") saved.rows.push(null);
+    if (damage === "foreign workspace") saved.workspaceKey = "another-workspace";
+    const corrupt = damage === "invalid JSON" ? "{damaged" : JSON.stringify(saved);
+    await writeFile(path, corrupt);
+
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.list().chats.map(chat => chat.id)).toEqual(["healthy"]);
+    expect(reopened.list().chatDeletions).toEqual([]);
+    expect(reopened.window("healthy").messages).toEqual([row("answer", "agent")]);
+    expect(() => reopened.window("chat")).toThrow("unreadable persisted chat");
+    expect(reopened.hasPendingInput("chat")).toBe(false);
+    await expect(reopened.upsert({ ...healthy, id: "chat" })).rejects.toThrow("persisted chat");
     expect(await readFile(path, "utf8")).toBe(corrupt);
+  });
+
+  it("serves a damaged message unchanged without breaking title seeds or healthy messages", async () => {
+    const { directory, store } = await setup();
+    const damaged = row("damaged", "agent");
+    damaged.payload = JSON.stringify({ ...JSON.parse(damaged.payload), text: { fixture: "damaged body" } });
+    const messages = [row("prompt", "user"), damaged, row("answer", "agent")];
+    await store.importMessages("chat", messages);
+
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.window("chat").messages).toEqual(messages);
+    expect(reopened.titleSeeds(["chat"])).toEqual([
+      { chatId: "chat", messageId: "prompt", prompt: "prompt", answered: true },
+    ]);
   });
   it("keeps native identity, creation time and rich rows across restart and stale metadata writes", async () => {
     const { store, directory } = await setup();

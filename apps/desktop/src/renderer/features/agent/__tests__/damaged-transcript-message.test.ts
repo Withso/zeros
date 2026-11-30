@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, expect, it, vi } from "vitest";
+import { setActiveBridge } from "../../../platform/bridge/active-bridge";
+import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
+import type { RuntimeClient } from "../../../platform/bridge/ws-client";
+import { fromPersistedMessage, windowMessagesSnapshot } from "../agent-history-client";
+import { MessageView, type RendererContext } from "../renderers";
+import { groupMessagesIntoTurns } from "../turn-grouping";
+import { partitionTurnSequence } from "../turn-partition";
+
+const cloudChat = cloudScopedId({
+  organizationId: "11111111-1111-4111-8111-111111111111",
+  workspaceId: "22222222-2222-4222-8222-222222222222",
+}, "chat");
+const message = (id: string, role: "user" | "agent", text: unknown) => ({
+  id, kind: "text", role, text, createdAt: 1,
+});
+const wire = (value: ReturnType<typeof message>) => ({
+  msgId: value.id, kind: value.kind, payload: JSON.stringify(value), createdAt: value.createdAt,
+});
+
+afterEach(() => setActiveBridge(null));
+
+it.each([
+  ["invalid JSON", "text", "{invalid"],
+  ["damaged tool body", "tool", JSON.stringify({ id: "broken", kind: "tool", createdAt: 1, content: {} })],
+  ["damaged question body", "question", JSON.stringify({ id: "broken", kind: "question", createdAt: 1, questions: [null] })],
+])("keeps %s inspectable from its persisted envelope", (_description, kind, payload) => {
+  expect(fromPersistedMessage({ msgId: "broken", kind, createdAt: 1, payload })).toMatchObject({
+    id: "broken", kind: "unknown", createdAt: 1, rawPayload: expect.anything(),
+  });
+});
+
+it("keeps the damaged row in its own transcript across Local and Cloud chat switches", async () => {
+  const prompt = message("u1", "user", "Fix the login redirect");
+  const bad = message("a2", "agent", { synthetic: "Damaged text body" });
+  const answer = message("a3", "agent", "Added a test for the redirect.");
+  const entries = new Map([
+    ["personal-local", [wire(prompt), wire(bad), wire(answer)]],
+    ["legacy-organization-local", [wire(message("u2", "user", "Other Local chat"))]],
+    [cloudChat, [wire(prompt), wire(bad), wire(answer)]],
+  ]);
+  const request = vi.fn(async ({ params }: { params: { chatId: string } }) => ({
+    type: "WORKSPACE_RESULT", result: { messages: entries.get(params.chatId) },
+  }));
+  setActiveBridge({ request } as unknown as RuntimeClient);
+
+  for (const chatId of ["personal-local", "legacy-organization-local", cloudChat, "personal-local"]) {
+    const { messages } = await windowMessagesSnapshot(chatId, 25);
+    if (chatId === "legacy-organization-local") {
+      expect(messages).toEqual([message("u2", "user", "Other Local chat")]);
+      continue;
+    }
+    const turns = groupMessagesIntoTurns(messages);
+    expect(turns).toHaveLength(1);
+    const outputs = partitionTurnSequence(turns[0].events, { live: false }).filter(segment => segment.kind === "output");
+    expect(outputs.flatMap(segment => segment.events)).toEqual([messages[1], answer]);
+    expect(messages.map(row => row.id)).toEqual(["u1", "a2", "a3"]);
+    expect(messages[2]).toEqual(answer);
+    const html = renderToStaticMarkup(createElement(MessageView, {
+      message: messages[1],
+      ctx: { chatId, subagentChildren: new Map() } as RendererContext,
+    }));
+    expect(html).toContain(">Tool<");
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).not.toContain("Damaged text body");
+  }
+});

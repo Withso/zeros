@@ -5,7 +5,7 @@ import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { z } from "zod";
-import { applyUpdate, readQuestionStamp, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
+import { applyUpdate, decodeStoredAgentMessage, readQuestionStamp, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { ContentBlock, PromptResponse, SessionNotification } from "@zeros/protocol/agent-events";
 import type { AgentPromptBubble, BridgeAgentFailure, SteerOutcome } from "@zeros/protocol/messages";
 import { CloudV2MessageRowSchema, type CloudV2MessageRow, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
@@ -137,12 +137,22 @@ export function userMessage(input: PromptInput, steeredTurnId?: string): AgentTe
   };
 }
 const persisted = (message: AgentMessage): CloudV2MessageRow => ({ msgId: message.id, kind: message.kind, payload: JSON.stringify(message), createdAt: message.createdAt });
-const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] => rows.flatMap((row) => {
+const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] =>
+  rows.map(decodeStoredAgentMessage).filter(message => message !== null);
+
+async function readSavedSession(path: string): Promise<SessionData | null> {
   try {
-    const value = JSON.parse(row.payload);
-    return value && typeof value === "object" && typeof value.id === "string" && typeof value.kind === "string" && typeof value.createdAt === "number" ? [value as AgentMessage] : [];
-  } catch { return []; }
-});
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) return null;
+      return JSON.parse(await file.readFile("utf8")) as SessionData | null;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
 
 function recordedPrompt(message: AgentTextMessage, turn?: TurnInfo, previous?: AgentMessage): AgentTextMessage {
   const prompt = { ...message };
@@ -190,6 +200,7 @@ function recordNotification(draft: SessionData, notification: SessionNotificatio
  * identity; changed canonical rows are also mirrored to the control plane. */
 export class SessionStore {
   private readonly sessions = new Map<string, SessionData>();
+  private readonly unreadableFiles = new Set<string>();
   private readonly pending = new Map<string, Promise<unknown>>();
   private readonly listeners = new Set<(change: SessionChange) => void>();
   private readonly dirty = new Set<string>();
@@ -213,18 +224,17 @@ export class SessionStore {
   static async open(directory: string, workspaceKey: string): Promise<SessionStore> {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const store = new SessionStore(directory, workspaceKey);
+    let foreignWorkspace = false;
     for (const name of await readdir(directory)) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
-      const file = await open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW);
-      let value: SessionData;
-      try {
-        if (!(await file.stat()).isFile()) throw new Error("Invalid session store file.");
-        value = JSON.parse(await file.readFile("utf8")) as SessionData;
-      } catch { throw new Error("Cannot read a persisted chat. Its data has been retained."); }
-      finally { await file.close(); }
-      if (value.version !== 1 || value.workspaceKey !== workspaceKey) throw new Error("Session store belongs to a different workspace or version.");
-      if (typeof value.chatId !== "string" || store.filename(value.chatId) !== name ||
+      const value = await readSavedSession(join(directory, name));
+      if (value?.version === 1 && typeof value.workspaceKey === "string" && value.workspaceKey !== workspaceKey)
+        foreignWorkspace = true;
+      if (!value || value.version !== 1 || value.workspaceKey !== workspaceKey ||
+          typeof value.chatId !== "string" || store.filename(value.chatId) !== name ||
           !Array.isArray(value.rows) || !Array.isArray(value.inbox) || !Array.isArray(value.steers) ||
+          value.rows.some(row => !row || typeof row.msgId !== "string" || !row.msgId || typeof row.kind !== "string" ||
+            typeof row.payload !== "string" || !Number.isSafeInteger(row.createdAt) || row.createdAt < 0) ||
           (value.executionId !== undefined && typeof value.executionId !== "string") ||
           (value.deliveryEpoch !== undefined && !CloudV2PromptCounterSchema.safeParse(value.deliveryEpoch).success) ||
           (value.historyRevision !== undefined && (!Number.isSafeInteger(value.historyRevision) || value.historyRevision < 0)) ||
@@ -232,12 +242,15 @@ export class SessionStore {
           (value.continuation !== undefined && (!Number.isSafeInteger(value.continuation) || value.continuation < 0)) ||
           (value.appliedChatEdit !== undefined && !CloudV2PromptCounterSchema.safeParse(value.appliedChatEdit).success) ||
           (value.resets !== undefined && (!Array.isArray(value.resets) || value.resets.length > 5 || value.resets.some(reset =>
-            typeof reset.resetId !== "string" || !Array.isArray(reset.paths) || !Array.isArray(reset.rows) || !Array.isArray(reset.turns)))) ||
-          value.inbox.some(entry => entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success) ||
-          (value.chat !== null && (!coerceChat(value.chat) || value.chat.id !== value.chatId))) throw new Error("Invalid persisted chat.");
-      if (value.pendingInteractions !== undefined && (!Array.isArray(value.pendingInteractions) || value.pendingInteractions.some(item =>
-        !item || (item.kind !== "question" && item.kind !== "permission") || typeof item.id !== "string" || !Number.isFinite(item.expiresAt) || !item.request)))
-        throw new Error("Invalid persisted interaction.");
+            !reset || typeof reset.resetId !== "string" || !Array.isArray(reset.paths) || !Array.isArray(reset.rows) || !Array.isArray(reset.turns)))) ||
+          value.inbox.some(entry => !entry || entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success) ||
+          value.steers.some(entry => !entry) ||
+          (value.chat !== null && (!coerceChat(value.chat) || value.chat.id !== value.chatId)) ||
+          (value.pendingInteractions !== undefined && (!Array.isArray(value.pendingInteractions) || value.pendingInteractions.some(item =>
+            !item || (item.kind !== "question" && item.kind !== "permission") || typeof item.id !== "string" || !Number.isFinite(item.expiresAt) || !item.request)))) {
+        store.unreadableFiles.add(name);
+        continue;
+      }
       value.messages = transcript(value.rows);
       if (Number.isSafeInteger(value.ordinal) && value.ordinal! > store.nextOrdinal) store.nextOrdinal = value.ordinal!;
       store.sessions.set(value.chatId, value);
@@ -264,6 +277,7 @@ export class SessionStore {
         });
       }
     }
+    if (!store.sessions.size && foreignWorkspace) throw new Error("Session store belongs to a different workspace.");
     for (const value of store.sessions.values()) if (!Number.isSafeInteger(value.ordinal) || value.ordinal! <= 0) value.ordinal = ++store.nextOrdinal;
     return store;
   }
@@ -606,10 +620,12 @@ export class SessionStore {
   }
 
   window(chatId: string, limit = 200, before?: number): MessageWindow {
+    this.requireReadable(chatId);
     return messageWindow(this.sessions.get(chatId)?.rows ?? [], limit, before);
   }
 
   older(chatId: string, beforeMsgId: string, limit = 200): MessageWindow {
+    this.requireReadable(chatId);
     const rows = this.sessions.get(chatId)?.rows ?? [];
     const index = rows.findIndex((row) => row.msgId === beforeMsgId);
     return index < 0 ? { messages: [] } : messageWindow(rows, limit, index + 1);
@@ -886,6 +902,7 @@ export class SessionStore {
 
   private change<T>(chatId: string, edit: (draft: SessionData) => T, initial?: ChatRow | null, allowDeleted = false): Promise<T> {
     return this.serialize(chatId, async () => {
+      this.requireReadable(chatId);
       const previous = this.sessions.get(chatId);
       if (previous?.chat === null && !allowDeleted) throw new Error("Cloud conversation was deleted.");
       if (!previous && initial === undefined) throw new Error("Unknown chat.");
@@ -924,6 +941,14 @@ export class SessionStore {
     // still rejects to its owner. A failed write never publishes a new snapshot.
     void operation.catch(() => {}).finally(() => { if (this.pending.get(chatId) === operation) this.pending.delete(chatId); });
     return operation;
+  }
+
+  isUnreadable(chatId: string): boolean {
+    return this.unreadableFiles.size > 0 && this.unreadableFiles.has(this.filename(chatId));
+  }
+
+  private requireReadable(chatId: string): void {
+    if (this.isUnreadable(chatId)) throw new WorkspaceError("CLOUD_CHAT_UNREADABLE", "This is an unreadable persisted chat. Its data has been retained.");
   }
 
   private filename(chatId: string): string { return `${createHash("sha256").update(chatId).digest("hex")}.json`; }

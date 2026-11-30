@@ -152,9 +152,12 @@ describe("Local transcript cache compatibility", () => {
     { id: "legacy", kind: "legacy-progress", createdAt: 1 },
     { id: "tool", kind: "tool", title: "Read", createdAt: 1 },
     { ...row("text"), updatedAt: "legacy-stamp" },
-  ])("keeps the lenient Local row decoder for %j", message => {
+  ])("keeps legacy Local rows readable with the original payload intact for %j", message => {
     const json = JSON.stringify({ version: 1, messages: [message], leadingPrompt: { id: "invalid" } });
-    expect(decodeLocalTranscriptWindow(json)).toEqual({ messages: [message], leadingPrompt: null });
+    expect(decodeLocalTranscriptWindow(json)).toEqual({
+      messages: [{ id: message.id, createdAt: message.createdAt, kind: "unknown", rawPayload: message }],
+      leadingPrompt: null,
+    });
   });
 
   it("does not schedule another write when Local confirmation has the same signature", async () => {

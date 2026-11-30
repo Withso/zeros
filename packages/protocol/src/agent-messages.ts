@@ -385,7 +385,116 @@ export type AgentMessage =
   | AgentQuestionMessage
   | AgentModeSwitchMessage
   | AgentSubagentMessage
-  | AgentErrorNoticeMessage;
+  | AgentErrorNoticeMessage
+  | AgentUnknownMessage;
+
+export interface AgentUnknownMessage {
+  id: string;
+  kind: "unknown";
+  createdAt: number;
+  rawPayload: unknown;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+const isString = (value: unknown): value is string => typeof value === "string";
+const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
+const optionalStrings = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isString(value[key]));
+const optionalArray = (value: unknown, valid: (item: unknown) => boolean) => value == null || Array.isArray(value) && value.every(valid);
+
+function isAttachment(value: unknown): boolean {
+  return isRecord(value) && isString(value.name) && isString(value.mimeType) &&
+    isString(value.kind) && ["image", "text", "file"].includes(value.kind) &&
+    optionalStrings(value, ["thumbnailUri", "diskPath", "attachmentId"]) && (value.size == null || isNumber(value.size));
+}
+
+function isContent(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  switch (value.type) {
+    case "text": return isString(value.text);
+    case "image": case "audio": return isString(value.data) && isString(value.mimeType);
+    case "resource_link": return isString(value.uri) && isString(value.name) && optionalStrings(value, ["description", "mimeType", "title"]);
+    case "resource": return isRecord(value.resource) && isString(value.resource.uri) &&
+      (isString(value.resource.text) || isString(value.resource.blob));
+    default: return false;
+  }
+}
+
+function isToolContent(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  switch (value.type) {
+    case "content": return isContent(value.content);
+    case "diff": return isString(value.path) && isString(value.newText) && optionalStrings(value, ["oldText"]);
+    case "terminal": return isString(value.terminalId);
+    default: return false;
+  }
+}
+
+function isQuestionField(value: unknown): boolean {
+  return isRecord(value) && isString(value.id) && isString(value.prompt) &&
+    isString(value.inputType) && ["choice", "multi_choice", "text", "yesno"].includes(value.inputType) &&
+    optionalStrings(value, ["header", "placeholder"]) &&
+    optionalArray(value.options, option => isRecord(option) && isString(option.id) && isString(option.label) && optionalStrings(option, ["description", "preview"])) &&
+    (value.answer == null || isRecord(value.answer) && Array.isArray(value.answer.selectedOptionIds) &&
+      value.answer.selectedOptionIds.every(isString) && optionalStrings(value.answer, ["freeText"]));
+}
+
+function isStoredMessageShape(message: unknown): message is AgentMessage {
+  if (!isRecord(message) || !isString(message.id) || !message.id || !isNumber(message.createdAt) ||
+      message.updatedAt != null && !isNumber(message.updatedAt) ||
+      !optionalStrings(message, ["parentToolId", "messageId"])) return false;
+  switch (message.kind) {
+    case "text": return isString(message.text) && (message.role === "user" || message.role === "agent" || message.role === "thought" || message.role === "system") &&
+      optionalArray(message.attachments, isAttachment) && optionalArray(message.segments, segment => {
+        if (!isRecord(segment)) return false;
+        if (segment.type === "attachment") return isAttachment(segment);
+        if (segment.type === "text") return isString(segment.text);
+        return segment.type === "mention" && isString(segment.label) && isString(segment.path) && isString(segment.kind) && ["file", "folder", "selection"].includes(segment.kind);
+      }) && optionalStrings(message, ["retryText", "steeredTurnId", "autoAction"]) &&
+      (message.authRecovery == null || isRecord(message.authRecovery) && isString(message.authRecovery.text)) &&
+      (message.recoveryFailure == null || isRecord(message.recoveryFailure) && isString(message.recoveryFailure.kind) && isString(message.recoveryFailure.message)) &&
+      [message.localFrom, message.localNote].every(ref => ref == null || isRecord(ref) &&
+        isString(ref.chatId) && isString(ref.title) && isString(ref.link) && optionalStrings(ref, ["agentId", "status", "cardId", "cardKind", "cardTitle"]));
+    case "thinking": return isString(message.text);
+    case "tool": return isString(message.toolCallId) && isString(message.title) &&
+      isString(message.status) && ["pending", "in_progress", "completed", "failed"].includes(message.status) &&
+      optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey"]) && optionalArray(message.content, isToolContent) &&
+      optionalArray(message.locations, location => isRecord(location) && isString(location.path) && (location.line == null || isNumber(location.line))) &&
+      optionalArray(message.resourceLinks, link => isRecord(link) && link.type === "resource_link" && isContent(link));
+    case "question": return Array.isArray(message.questions) && message.questions.every(isQuestionField) &&
+      isString(message.source) && ["native_dialog", "native_rpc", "native_tool", "inferred_from_text"].includes(message.source) && typeof message.blocking === "boolean";
+    case "mode_switch": return isString(message.from) && isString(message.to) &&
+      isString(message.axis) && ["phase", "permission", "tier"].includes(message.axis) && isString(message.source) && ["user", "agent"].includes(message.source) && optionalStrings(message, ["reason"]);
+    case "subagent": return isString(message.subagentId) && isString(message.parentToolId) &&
+      isString(message.marker) && ["start", "end"].includes(message.marker) && optionalStrings(message, ["description", "summary"]);
+    case "error_notice": return isString(message.message) && isString(message.severity) && ["warning", "error"].includes(message.severity) &&
+      typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind"]);
+    case "unknown": return Object.hasOwn(message, "rawPayload");
+    default: return false;
+  }
+}
+
+/** Keep an invalid saved row inspectable without putting it through a typed renderer. */
+export function normalizeStoredAgentMessage(rawPayload: unknown, id: string, createdAt: number): AgentMessage {
+  if (isStoredMessageShape(rawPayload)) return rawPayload;
+  return { id, createdAt, kind: "unknown", rawPayload };
+}
+
+export function decodeStoredAgentMessage(row: { msgId: string; kind: string; createdAt: number; payload: string }): AgentMessage | null {
+  let rawPayload: unknown;
+  try {
+    rawPayload = JSON.parse(row.payload);
+  } catch {
+    rawPayload = row.payload;
+  }
+  if (isRecord(rawPayload) && (
+    typeof rawPayload.id === "string" && rawPayload.id !== row.msgId ||
+    typeof rawPayload.kind === "string" && rawPayload.kind !== row.kind
+  )) return null;
+  return normalizeStoredAgentMessage(rawPayload, row.msgId, row.createdAt);
+}
 
 /** Durable resolution record on a question tool message's rawOutput (key
  *  `zerosQuestion`), driving the ANSWERED / DECLINED / SKIPPED states after the

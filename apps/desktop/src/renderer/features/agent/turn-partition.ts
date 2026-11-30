@@ -172,13 +172,13 @@ function partitionVisible(
     ) {
       finalOutputIndexes.add(index);
     }
-    // A user-applied switch stays visible wherever it lands, even mid-turn.
-    if (isHarnessSwitchMessage(event)) finalOutputIndexes.add(index);
+    // Switches and unreadable rows stay discoverable even in a collapsed turn.
+    if (event.kind === "unknown" || isHarnessSwitchMessage(event)) finalOutputIndexes.add(index);
   });
   // Legacy providers have no phase. Keep their settled trailing-answer
   // convention, while explicit answers survive further work and bookkeeping.
   for (let i = events.length - 1; !options?.live && i >= 0; i--) {
-    if (isBackgroundTask(events[i]) || isUsageNotice(events[i])) continue;
+    if (events[i].kind === "unknown" || isBackgroundTask(events[i]) || isUsageNotice(events[i])) continue;
     if (isFinalOutputEvent(events[i])) {
       finalOutputIndexes.add(i);
     } else {

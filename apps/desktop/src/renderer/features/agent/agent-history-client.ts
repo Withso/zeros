@@ -9,6 +9,7 @@ import {
   notifyContextGraphChanged,
 } from "../../platform/context-graph";
 import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
+import { decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
 import type {
   ProviderBinding,
   ProviderMetadata,
@@ -69,21 +70,10 @@ export interface PersistedMessageWire {
   createdAt: number;
 }
 
-/** Parse a persisted on-disk message back into an AgentMessage. JSON.parse is
- *  wrapped so a corrupt row from an earlier build doesn't crash hydrate — bad
- *  rows are dropped and logged. */
 export function fromPersistedMessage(
   p: PersistedMessageWire,
 ): AgentMessage | null {
-  try {
-    return JSON.parse(p.payload) as AgentMessage;
-  } catch (err) {
-    console.warn(
-      `[Zeros agent-history] dropping unreadable message ${p.msgId}:`,
-      err,
-    );
-    return null;
-  }
+  return p.msgId && Number.isFinite(p.createdAt) ? decodeStoredAgentMessage(p) : null;
 }
 
 /** Persist the exact user row needed for sign-in or failed-send recovery.
