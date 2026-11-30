@@ -91,4 +91,23 @@ describe("NotifyUser in the renderer", () => {
     stop();
     expect(state.listeners.size).toBe(0);
   });
+
+  it.each([["ready", "finished"], ["failed", "failed"]] as const)("notifies an attached Cloud chat's approval and %s transition with its complete address", (status, kind) => {
+    const id = scoped(`chat-${status}`);
+    const store = useSessionsStore.getState();
+    store.patchSession(id, { cwd: "cloud://workspace", status: "streaming", agentId: "claude" });
+    const stop = startNotifyUser();
+    try {
+      const pendingPermission = { permissionId: "p", request: {}, agentId: "claude" } as never;
+      store.patchSession(id, { pendingPermission });
+      store.patchSession(id, { pendingPermission: null, status, lastStopReason: "end_turn" });
+      const target = { organizationId: org, workspaceId: ws, chatId: `chat-${status}`, chatTitle: "" };
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
+        { ...target, kind: "approval" },
+        { ...target, kind },
+      ]);
+    } finally {
+      stop();
+    }
+  });
 });

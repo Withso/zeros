@@ -8,7 +8,7 @@ export type NotifyUserChat = { chatId: string } & (
   | { workspaceId: string; organizationId?: string }
 );
 
-export type AgentNotificationKind = "approval" | "answer" | "finished";
+export type AgentNotificationKind = "approval" | "answer" | "finished" | "failed";
 
 export function notifyUserViewKey({ workspaceId, chatId }: NotifyUserChat): string {
   return workspaceId ? `${workspaceId}/${chatId}` : `local:${chatId}`;

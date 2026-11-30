@@ -82,7 +82,7 @@ function subscribeAgentNotifications(): () => void {
       for (const id of finishedChats(previous, next)) {
         const slot = next.sessions[id];
         if (!slot.pendingPermission && !slot.pendingQuestions.some(question => question.request.blocking)) {
-          notifyAgent(id, "finished");
+          notifyAgent(id, slot.status === "failed" ? "failed" : "finished");
         }
       }
     }

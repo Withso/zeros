@@ -5,11 +5,17 @@ import { setCommand } from "../ipc/router";
 import { getAppSetting, setAppSetting } from "../ipc/commands/app";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, type NotifyUserChat } from "../../shared/notify-user";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, type AgentNotificationKind, type NotifyUserChat } from "../../shared/notify-user";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHOWN_LIMIT = 20;
 const SETTING = "agent-notifications";
+const agentMessages = {
+  approval: { suffix: "needs you", body: "The agent needs your approval." },
+  answer: { suffix: "needs you", body: "The agent has a question." },
+  finished: { suffix: "finished", body: "The agent finished working." },
+  failed: { suffix: "stopped with an error", body: "Open the chat to see what happened." },
+} satisfies Record<AgentNotificationKind, { suffix: string; body: string }>;
 
 export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): void; dispose(): void } {
   // Keep each shown notification referenced, or its click handler can be collected.
@@ -78,18 +84,18 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     requireMainFrame(event);
     const chatId = text(args.chatId, 256);
     const kind = args.kind;
-    if (kind !== "approval" && kind !== "answer" && kind !== "finished") throw new Error("Invalid notification.");
+    if (kind !== "approval" && kind !== "answer" && kind !== "finished" && kind !== "failed")
+      throw new Error("Invalid notification.");
     let target: NotifyUserChat = { chatId };
     if (args.workspaceId !== undefined || args.organizationId !== undefined) {
       if (typeof args.workspaceId !== "string" || !UUID.test(args.workspaceId) ||
           typeof args.organizationId !== "string" || !UUID.test(args.organizationId)) throw new Error("Invalid notification.");
       target = { chatId, workspaceId: args.workspaceId, organizationId: args.organizationId };
     }
-    if (kind !== "finished" && center.isInFocusedView(target)) return;
+    if ((kind === "approval" || kind === "answer") && center.isInFocusedView(target)) return;
     const chatTitle = text(args.chatTitle, 4096, true).trim().slice(0, 175) || "A chat";
-    const title = `${chatTitle} · ${kind === "finished" ? "finished" : "needs you"}`;
-    const body = kind === "approval" ? "The agent needs your approval." : kind === "answer" ? "The agent has a question." : "The agent finished working.";
-    show({ title, body, onClick: () => open(target) });
+    const { suffix, body } = agentMessages[kind];
+    show({ title: `${chatTitle} · ${suffix}`, body, onClick: () => open(target) });
   });
   /** The bridge path: an attached app saw the worker's `attention` update. */
   setCommand("notify_user_attention", (args, event) => {
