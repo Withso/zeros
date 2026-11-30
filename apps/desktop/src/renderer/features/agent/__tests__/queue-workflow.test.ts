@@ -383,6 +383,14 @@ describe.each(["/repo", "/organization/repo", "cloud://11111111-1111-4111-8111-1
       }
 
       try {
+        for (const command of ["pnpm test src/server/router.test.ts", "pnpm build --filter server"]) {
+          slot.backgroundTasks[0].command = command;
+          h.actions.drainNextQueued("chat");
+          await Promise.resolve();
+          expect(h.sent).toEqual([]);
+          expect(h.queue.get("chat")?.[0]?.bubbleId).toBe("B");
+        }
+        slot.backgroundTasks[0].command = "npm run dev -- --port 3000";
         h.actions.drainNextQueued("chat");
         await Promise.resolve();
 

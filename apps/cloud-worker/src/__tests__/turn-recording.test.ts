@@ -123,3 +123,41 @@ it("refreshes the same turn after background edits without attributing the next 
     expect(store.turnRecord("chat", "opening")).toEqual(recorded);
   } finally { await close(); }
 });
+
+it.each([false, true])("refreshes a settled dev-server turn only before a follow-up starts (follow-up=%s)", async followUp => {
+  const { root, store, driver, agents, client, sessionId, frames, send, completed, close } = await setup("claude");
+  const paths = (turnId: string) => store.turnRecord("chat", turnId)?.files.map(file => file.path);
+  try {
+    await send(); await expect.poll(() => driver.prompts.length).toBe(1);
+    driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+      { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
+    ], waiting: true, activity: { state: "idle", startedAt: 1 } });
+    driver.emit({ sessionUpdate: "tool_call", toolCallId: "server-output", title: "Edit", kind: "edit",
+      status: "completed", rawInput: { path: "generated.txt" } });
+    driver.complete(); await expect.poll(completed).toBe(true);
+    expect(paths("opening")).toEqual([]);
+    const opening = store.turnRecord("chat", "opening");
+    if (followUp) {
+      const next = browserFrame("AGENT_PROMPT", { agentId: "claude", sessionId, userMessageId: "next",
+        prompt: [{ type: "text", text: "Change a different file" }] });
+      await agents.handle(client, next as BridgeMessage);
+      await expect.poll(() => driver.prompts.length).toBe(2);
+      await writeFile(join(root, "follow-up.txt"), "follow-up edit\n");
+      driver.emit({ sessionUpdate: "tool_call", toolCallId: "follow-up-edit", title: "Edit", kind: "edit",
+        status: "completed", rawInput: { path: "follow-up.txt" } });
+      driver.complete();
+      await expect.poll(() => frames.some(frame => frame.type === "AGENT_PROMPT_COMPLETE" && frame.requestId === next.id)).toBe(true);
+      expect(paths("next")).toEqual(["follow-up.txt"]);
+    }
+    const next = store.turnRecord("chat", "next");
+    await writeFile(join(root, "generated.txt"), "server output after the reply\n");
+    driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+    driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "after-server", content: { type: "text", text: "Done" } });
+    await expect.poll(() => store.history("chat").some(row => JSON.parse(row.payload).messageId === "after-server")).toBe(true);
+    expect(paths("opening")).toEqual(followUp ? [] : ["generated.txt"]);
+    if (followUp) {
+      expect(store.turnRecord("chat", "opening")).toEqual(opening);
+      expect(store.turnRecord("chat", "next")).toEqual(next);
+    }
+  } finally { await close(); }
+});

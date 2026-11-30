@@ -116,10 +116,34 @@ export function isRunSessionId(id: string): boolean {
 const LONG_LIVED_RE = /\b(dev|serve|server|start|watch|storybook|preview|tail)\b/i;
 const ONE_SHOT_RE = /\b(test|build|lint|typecheck|tsc|check|format|fmt|compile|ci)\b/i;
 
+const LONG_LIVED_SCRIPT = /^(dev|serve|server|start|watch|storybook|preview)$/;
+const LONG_LIVED_COMMANDS = [
+  /^vite$/,
+  /^(?:vite (?:dev|serve|preview)|next (?:dev|start)|webpack serve|storybook dev)(?: |$)/,
+  /^(?:serve|uvicorn|nodemon|watch)(?: |$)/,
+  /^python3? -m http\.server(?: |$)/,
+  /^tail (?:-[fF]|--follow(?:=(?:name|descriptor))?)(?: |$)/,
+  /^(?:vitest (?:watch|--watch)|(?:jest|tsc|node|bun) --watch)(?: |$)/,
+];
+
 /** Follow-up admission requires a known long-lived shell command. */
 export function isLongLivedBackgroundTask(task: BackgroundTask): boolean {
-  return (task.taskType === "local_bash" || task.taskType === "codex_terminal") &&
-    !!task.command && LONG_LIVED_RE.test(task.command);
+  if (task.taskType !== "local_bash" && task.taskType !== "codex_terminal") return false;
+  const command = task.command?.trim();
+  // Only classify simple invocations. Expansions, redirects and shell
+  // operators can change which command actually runs.
+  if (!command || !/^[\w.\/:@%+=, \t-]+$/.test(command)) return false;
+  const tokens = command.split(/[ \t]+/);
+  if (tokens.some(token => /^(?:-h|-v|--help|--version|--dry-run|--run)$/.test(token))) return false;
+  const [executable, action, script] = tokens;
+  if (/^(?:npm|pnpm|yarn|bun)$/.test(executable)) {
+    if (action === "run") return !!script && LONG_LIVED_SCRIPT.test(script);
+    if (action === "start" || /^(?:pnpm|yarn|bun)$/.test(executable) && action && LONG_LIVED_SCRIPT.test(action)) return true;
+  }
+  const invocation = executable === "npx" ? tokens.slice(1)
+    : (executable === "npm" || executable === "pnpm") && action === "exec" ? tokens.slice(2)
+    : tokens;
+  return LONG_LIVED_COMMANDS.some(pattern => pattern.test(invocation.join(" ")));
 }
 
 /** Unknown commands default to long-lived to avoid showing a stopped server as failed. */

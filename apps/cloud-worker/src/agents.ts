@@ -55,6 +55,7 @@ interface Runtime {
   turnFailureNotice?: BridgeAgentFailure;
   outboxSteering?: Promise<void>;
   checkpointTurnId?: string;
+  backgroundCheckpointTurnId?: string;
   mcpExecutionId?: string;
   mcpFailures?: Set<string>;
   workspaceTools?: WorkspaceToolGrant;
@@ -824,16 +825,25 @@ export class Agents {
             active: tool.status ? tool.status === "pending" || tool.status === "in_progress" : prior?.active ?? true });
           this.activity();
         }
-        const hadBlockingBackground = this.backgroundBlocksPrompt(route);
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
             !notification.update.recoverable && notification.update.severity === "error" &&
             (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = providerFailure(route.agentId,
               { cloud: notification.update.cloud }, "prompt", notification.update.failureKind);
+        let backgroundTurnId: string | undefined;
         if (notification.update.sessionUpdate === "background_tasks_update") {
+          const hadBackground = this.hasBackground(route);
           route.background = notification.update; this.activity();
+          const hasBackground = this.hasBackground(route);
+          if (!hadBackground && hasBackground) route.backgroundCheckpointTurnId = route.checkpointTurnId;
+          if (hadBackground && !hasBackground) {
+            const owner = route.backgroundCheckpointTurnId;
+            // After a follow-up takes its own snapshot, a late filesystem
+            // comparison can mix edits from two turns.
+            if (!route.nativeRunning && owner === route.checkpointTurnId && (!active || active.userMessageId === owner))
+              backgroundTurnId = owner;
+            route.backgroundCheckpointTurnId = undefined;
+          }
         }
-        const backgroundTurnId = hadBlockingBackground && notification.update.sessionUpdate === "background_tasks_update" &&
-          !this.backgroundBlocksPrompt(route) && !route.nativeRunning ? route.checkpointTurnId : undefined;
         route.events = route.events.then(async () => {
           // A replacement must not inherit queued events from the old agent.
           // Stop of this same execution still saves everything already received.
