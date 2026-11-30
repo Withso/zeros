@@ -137,8 +137,7 @@ export function userMessage(input: PromptInput, steeredTurnId?: string): AgentTe
   };
 }
 const persisted = (message: AgentMessage): CloudV2MessageRow => ({ msgId: message.id, kind: message.kind, payload: JSON.stringify(message), createdAt: message.createdAt });
-const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] =>
-  rows.map(decodeStoredAgentMessage).filter(message => message !== null);
+const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] => rows.map(decodeStoredAgentMessage);
 
 async function readSavedSession(path: string): Promise<SessionData | null> {
   try {
@@ -196,6 +195,42 @@ function recordNotification(draft: SessionData, notification: SessionNotificatio
   upsertRows(draft.rows, draft.messages.filter(message => !previous.has(message)).map(persisted));
 }
 
+function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unreadable" {
+  try {
+    value.messages = transcript(value.rows);
+    const interactions = value.pendingInteractions ?? [];
+    const interrupted = value.inbox.some(entry => entry.state === "running" ||
+      entry.state === "queued" && (entry.outbox?.acknowledged || !!entry.outbox?.dispatchId)) ||
+      value.steers.some(entry => entry.outcome === "pending");
+    if (!interactions.length && !interrupted) return "unchanged";
+    if (!value.chat) return "unreadable";
+
+    for (const interaction of interactions)
+      recordNotification(value, interactionSettled(interaction, cancelledInteraction(interaction), INPUT_STOPPED));
+    if (interactions.length) value.pendingInteractions = [];
+
+    if (interrupted) {
+      value.paused = true;
+      // Pull again before dispatch so Stop and authorization are revalidated.
+      for (const entry of value.inbox) {
+        if (entry.state === "queued" && entry.outbox) entry.outbox.acknowledged = false;
+        if (entry.state === "running" || entry.state === "queued" && entry.outbox?.dispatchId) {
+          entry.state = "interrupted";
+          entry.error = "The worker restarted before this turn finished. Send a new message to continue.";
+        }
+      }
+      for (const receipt of value.steers) {
+        if (receipt.outcome !== "pending") continue;
+        receipt.outcome = "interrupted";
+        recordUser(value, { ...receipt, startedAt: receipt.createdAt }, receipt.turnId);
+      }
+    }
+    return "changed";
+  } catch {
+    return "unreadable";
+  }
+}
+
 /** One atomic JSON snapshot per chat. The VM disk owns the inbox and native
  * identity; changed canonical rows are also mirrored to the control plane. */
 export class SessionStore {
@@ -251,31 +286,14 @@ export class SessionStore {
         store.unreadableFiles.add(name);
         continue;
       }
-      value.messages = transcript(value.rows);
+      const recovery = recoverSavedSession(value);
+      if (recovery === "unreadable") {
+        store.unreadableFiles.add(name);
+        continue;
+      }
+      if (recovery === "changed") await store.save(value);
       if (Number.isSafeInteger(value.ordinal) && value.ordinal! > store.nextOrdinal) store.nextOrdinal = value.ordinal!;
       store.sessions.set(value.chatId, value);
-      if (value.pendingInteractions?.length) await store.update(value.chatId, draft => {
-        for (const interaction of draft.pendingInteractions ?? []) recordNotification(draft, interactionSettled(interaction, cancelledInteraction(interaction), INPUT_STOPPED));
-        draft.pendingInteractions = [];
-      });
-      // Mark native dispatch BEFORE calling the driver. After a crash there is
-      // no evidence that it was unconsumed, so only a fresh explicit send resumes.
-      if (value.inbox.some((entry) => entry.state === "running" || entry.state === "queued" && (entry.outbox?.acknowledged || !!entry.outbox?.dispatchId)) || value.steers.some((entry) => entry.outcome === "pending")) {
-        await store.update(value.chatId, (draft) => {
-          draft.paused = true;
-          // A prior boot's inbox ACK is no authority for this process. Pull
-          // again before dispatch so Stop and authorization are revalidated.
-          for (const entry of draft.inbox) if (entry.state === "queued" && entry.outbox) entry.outbox.acknowledged = false;
-          for (const entry of draft.inbox) if (entry.state === "running" || entry.state === "queued" && !!entry.outbox?.dispatchId) {
-            entry.state = "interrupted";
-            entry.error = "The worker restarted before this turn finished. Send a new message to continue.";
-          }
-          for (const receipt of draft.steers) if (receipt.outcome === "pending") {
-            receipt.outcome = "interrupted";
-            recordUser(draft, { ...receipt, startedAt: receipt.createdAt }, receipt.turnId);
-          }
-        });
-      }
     }
     if (!store.sessions.size && foreignWorkspace) throw new Error("Session store belongs to a different workspace.");
     for (const value of store.sessions.values()) if (!Number.isSafeInteger(value.ordinal) || value.ordinal! <= 0) value.ordinal = ++store.nextOrdinal;

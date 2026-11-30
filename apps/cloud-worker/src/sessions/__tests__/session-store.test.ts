@@ -119,7 +119,7 @@ describe("durable per-chat sessions", () => {
     }
   });
 
-  it.each(["invalid JSON", "invalid outbox", "invalid row envelope", "foreign workspace"])("isolates a chat file with %s while preserving its bytes and loading its siblings", async damage => {
+  it.each(["invalid JSON", "invalid outbox", "invalid row envelope", "invalid pending interaction", "foreign workspace"])("isolates a chat file with %s while preserving its bytes and loading its siblings", async damage => {
     const { directory, store } = await setup();
     await store.enqueue("chat", prompt("one"));
     const healthy = { id: "healthy", folder: workspace, agentId: "codex", title: "Healthy chat", createdAt: 43 };
@@ -130,6 +130,8 @@ describe("durable per-chat sessions", () => {
     if (damage === "invalid outbox")
       saved.inbox[0].outbox = { deliveryId: "11111111-1111-4111-8111-111111111111", epoch: "-1", sequence: "1", acknowledged: true };
     if (damage === "invalid row envelope") saved.rows.push(null);
+    if (damage === "invalid pending interaction")
+      saved.pendingInteractions = [{ id: "permission", expiresAt: 100, kind: "permission", request: {} }];
     if (damage === "foreign workspace") saved.workspaceKey = "another-workspace";
     const corrupt = damage === "invalid JSON" ? "{damaged" : JSON.stringify(saved);
     await writeFile(path, corrupt);
