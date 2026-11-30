@@ -566,10 +566,24 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     const failedChat = await page.evaluate(async workspaceId => {
       const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
       const { BLANK, useSessionsStore } = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
+      const { filesToAttachments } = await import("/apps/desktop/src/renderer/features/agent/composer-editor/attachment-io.ts");
+      const { prepareAttachmentSource } = await import("/apps/desktop/src/renderer/features/agent/attachment-sources.ts");
       const state = useWorkspaceStore.getState();
       const chat = state.chats.find(chat => chat.folder.includes(workspaceId));
       if (!chat) throw new Error("Missing optimistic Cloud chat");
       const { id: chatId, folder } = chat;
+      const draft = state.chatComposerDrafts[chatId];
+      // This harness has no AgentChat. Stage the file through the real attachment
+      // source store and publish the exact chat draft that its composer would save.
+      const [added] = await filesToAttachments([
+        new File(["# Added during setup\n\nThese are the new attachment bytes.\n"], "setup-notes.md", { type: "text/markdown" }),
+      ], { agentName: chat.agentName, modelId: chat.model, agentSupportsImage: false, portableSources: true });
+      await prepareAttachmentSource(added);
+      const json = structuredClone(draft.json);
+      json.content.push({ type: "paragraph", content: [{ type: "attachment", attrs: {
+        attachmentId: added.id, name: added.name, mimeType: added.mimeType, kind: added.kind,
+      } }] });
+      state.dispatch({ type: "SET_CHAT_DRAFT", chatId, draft: { ...draft, json, attachments: [...draft.attachments, added] } });
       useWorkspaceStore.setState({ pendingWorkspaceValidationFolder: folder, pendingChatHydrationFolder: folder });
       state.dispatch({ type: "SET_EDIT_DRAFT", chatId, messageId: "fixture-edit", stash: { text: "Fixture edit" } });
       state.dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append: { id: "fixture-append", chatId, text: "Fixture append", source: "manual" } });
@@ -579,7 +593,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     }, initial.id);
     expect(failedChat).toEqual({ chatId: expect.any(String), autoSend: true, draft: true });
     await publish(failed);
-    await expect(editor).toHaveText(submittedText);
+    await expect(editor).toContainText(submittedText);
     await expect(attachment).toBeVisible();
     await expect(cloud).toHaveAttribute("aria-selected", "true");
     await expect(project).toHaveText("example/empty-repo");
@@ -587,6 +601,10 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     await attachment.click();
     const preview = page.getByRole("complementary", { name: "Attachment preview" });
     await expect(preview.getByRole("heading", { name: "Retry notes", exact: true })).toBeVisible();
+    await preview.getByRole("button", { name: "Close attachment preview" }).click();
+    await card.getByRole("button", { name: "Open setup-notes.md", exact: true }).click();
+    await expect(preview.getByRole("heading", { name: "Added during setup", exact: true })).toBeVisible();
+    await expect(preview.getByText("These are the new attachment bytes.", { exact: true })).toBeVisible();
     await preview.getByRole("button", { name: "Close attachment preview" }).click();
     await expect(page.getByText("Couldn't confirm cloud workspace creation", { exact: true })).toHaveCount(1);
     await expect(page.getByText(/Choose an existing branch and press Create again\./)).toBeVisible();
