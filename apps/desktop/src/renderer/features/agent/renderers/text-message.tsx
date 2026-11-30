@@ -205,7 +205,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
             }
           >
             {reply && !message.attachments?.length ? (
-              <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} />
+              <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} onOpenPreview={onOpenPreview} />
             ) : message.role === "user" &&
             displaySegments &&
             displaySegments.length > 0 ? (

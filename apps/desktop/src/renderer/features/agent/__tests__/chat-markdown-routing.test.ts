@@ -4,8 +4,10 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
+import { formatReply } from "../chat-selection";
 import { renderMarkdown, renderMarkdownSegments } from "../markdown";
-import { handleMarkdownActivate } from "../renderers/text-message";
+import { handleMarkdownActivate, TextMessage } from "../renderers/text-message";
+import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import type { RendererContext } from "../renderers/types";
 
 const controls = vi.hoisted(() => ({
@@ -106,6 +108,37 @@ describe("Markdown link activation", () => {
       link.dispatchEvent(click);
       expect(click.defaultPrevented).toBe(true);
       expect(onOpenPreview).toHaveBeenCalledExactlyOnceWith(url);
+    } finally {
+      await act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("routes localhost links in a quoted reply without attachments", async () => {
+    const url = "http://localhost:3000/demo";
+    const openPreviewUrl = vi.fn(() => true);
+    const ctx = { isStreaming: false, attachmentCwd: local, openPreviewUrl } as unknown as RendererContext;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      await act(() => root.render(h(TooltipProvider, null, h(TextMessage, {
+        message: { id: "reply", kind: "text", role: "user", createdAt: 1, text: formatReply("Quote", url) },
+        ctx,
+      }))));
+      const link = container.querySelector<HTMLAnchorElement>("[data-reply-message] a")!;
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(openPreviewUrl).toHaveBeenCalledExactlyOnceWith(url);
     } finally {
       await act(() => root.unmount());
       vi.unstubAllGlobals();
