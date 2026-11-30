@@ -9,6 +9,7 @@ import {
 } from "./cloud-workspace-key";
 import { runSessionId } from "@zeros/protocol/run-actions";
 import { turnIdentitySchema } from "@zeros/protocol/changes-history";
+import { isCodeReviewOperation } from "@zeros/protocol/code-review";
 
 export type WireRecord = Record<string, unknown>;
 export interface CloudRuntimeScope extends CloudWorkspaceTarget {
@@ -243,7 +244,7 @@ export function cloudIncoming(
     }) };
   }
   if (message.result && typeof message.result === "object") {
-    if (["codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment"].includes(String(message.op))) {
+    if (typeof message.op === "string" && isCodeReviewOperation(message.op)) {
       const native = record(message.result);
       if (native.workspaceId !== scope.engineWorkspaceId ||
           message.op === "codeReview.list" && Array.isArray(native.threads) && native.threads.some(thread => record(thread).workspaceId !== scope.engineWorkspaceId) ||

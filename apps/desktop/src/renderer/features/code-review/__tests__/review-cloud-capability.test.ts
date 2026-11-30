@@ -4,10 +4,18 @@ const f = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
   subscriptions: [] as Array<(listener: () => void) => () => void>,
   list: vi.fn(), reply: vi.fn(), resolve: vi.fn(), available: false,
+  drafts: new Map<string, unknown>(),
   handlers: new Map<string, Set<(message?: unknown) => void>>(),
 }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
-  useCallback: (callback: unknown) => callback, useMemo: (compute: () => unknown) => compute(),
+  useCallback: (callback: unknown) => callback,
+  useMemo: (compute: () => unknown, deps: unknown[]) => {
+    const value = compute();
+    if (!value || typeof value !== "object" || !("requestFocus" in value)) return value;
+    const key = JSON.stringify(deps);
+    if (!f.drafts.has(key)) f.drafts.set(key, value);
+    return f.drafts.get(key);
+  },
   useRef: (value: unknown) => ({ current: value }),
   useEffect: (effect: () => void | (() => void)) => { f.effects.push(effect); },
   useSyncExternalStore: (subscribe: (listener: () => void) => () => void, snapshot: () => unknown) => { f.subscriptions.push(subscribe); return snapshot(); },
@@ -25,7 +33,7 @@ function on(event: string, listener: (message?: unknown) => void) {
 const emit = (event: string, message?: unknown) => { for (const listener of f.handlers.get(event) ?? []) listener(message); };
 const effects = () => { for (const effect of f.effects.splice(0)) { const stop = effect(); if (stop) cleanups.push(stop); } };
 beforeEach(async () => {
-  vi.resetModules(); f.effects.length = 0; f.subscriptions.length = 0; f.handlers.clear(); f.available = false;
+  vi.resetModules(); f.effects.length = 0; f.subscriptions.length = 0; f.handlers.clear(); f.drafts.clear(); f.available = false;
   f.list.mockReset().mockResolvedValue({ workspaceId: folder, threads: [thread], partial: false });
   const { setActiveBridge } = await import("../../../platform/bridge/active-bridge");
   setActiveBridge({ on, onStatusChange: (listener: () => void) => on("status", listener), status: "disconnected", supportsEngineCapability: () => f.available } as never);
@@ -115,10 +123,30 @@ it.each(["reply", "resolve", "overlapping deletion"] as const)(
     if (resolved) await review.operations.setResolved(review.threads[1]!, true);
     else await review.operations.reply(review.threads[1]!, "Reply", "request");
     const updated = useCodeReview(input).threads.find(({ id }) => id === later.id);
-    if (remove) expect(updated).toBeUndefined();
+    if (remove) expect(updated?.comments).toEqual([reply]);
     else expect(updated).toMatchObject(acknowledgement);
   },
 );
+
+it("keeps the peer's reply draft attached to a deleted thread", async () => {
+  f.available = true;
+  const { loadCodeReview, useCodeReview } = await import("../use-code-review");
+  const { codeReviewCacheKey } = await import("../review-cache");
+  const input = { cwd: folder, workspaceId: folder, active: true };
+  useCodeReview(input);
+  effects();
+  await loadCodeReview(codeReviewCacheKey(folder, folder));
+  const review = useCodeReview(input);
+  review.drafts.setBody("reply:workspace:thread", "Keep this draft");
+  f.list.mockResolvedValue({ workspaceId: folder, threads: [], partial: false });
+  emit("DB_CHANGED", { type: "DB_CHANGED", kinds: ["codeReview"], workspaceIds: [folder],
+    reviewDeletion: { threadId: thread.id, commentId: thread.comments[0]!.id } });
+  await loadCodeReview(codeReviewCacheKey(folder, folder), true);
+  expect(useCodeReview(input).threads[0]).toMatchObject({ id: thread.id, deleted: true, comments: [], canReply: false });
+  expect(review.drafts.getSnapshot("reply:workspace:thread").body).toBe("Keep this draft");
+  review.drafts.setBody("reply:workspace:thread", "");
+  expect(useCodeReview(input).threads).toEqual([]);
+});
 
 it.each([["cloud", folder], ["Local", "/Users/someone/projects/app"]])("turns %s comments off for a surface that does not host review", async (_placement, target) => {
   f.available = true;

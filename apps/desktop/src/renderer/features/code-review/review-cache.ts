@@ -27,6 +27,7 @@ export function codeReviewTargetFromKey(key: string): {
 export interface CodeReviewCollection {
   workspaceId: string;
   threads: readonly CodeReviewThread[];
+  removedThreads?: readonly Pick<CodeReviewThread, "id" | "anchor" | "version">[];
   partial: boolean;
   nextCursor?: string;
   viewerActorId?: string;
@@ -62,6 +63,7 @@ export function reconcileCodeReviewThreads(
     return existing &&
       sameComments &&
       existing.version === thread.version &&
+      existing.deletionVersion === thread.deletionVersion &&
       existing.resolved === thread.resolved &&
       existing.commentsCursor === thread.commentsCursor &&
       existing.commentsCursorAfter === thread.commentsCursorAfter &&
@@ -111,6 +113,7 @@ export function reconcileCodeReviewCollection(
     previous.listingId === next.listingId &&
     previous.listingInvalidationVersion === next.listingInvalidationVersion &&
     previous.threads === threads &&
+    (next.removedThreads === undefined || previous.removedThreads === next.removedThreads) &&
     previous.nextCursor === next.nextCursor &&
     previous.partial === next.partial &&
     previous.viewerActorId === next.viewerActorId &&
@@ -119,6 +122,7 @@ export function reconcileCodeReviewCollection(
     : {
         ...next,
         threads,
+        removedThreads: next.removedThreads ?? previous.removedThreads,
         listedThreadIds: sameListing
           ? previous.listedThreadIds
           : listedThreadIds,
@@ -164,6 +168,37 @@ export function publishCodeReviewThread(
   });
 }
 
+export function removeReviewComment(
+  thread: CodeReviewThread,
+  commentId: string,
+): CodeReviewThread | undefined {
+  const removed = thread.comments.find((comment) => comment.id === commentId);
+  if (!removed) return thread;
+  const position = removed.position ?? removed.sequence;
+  const comments = thread.comments.filter((comment) => comment.id !== commentId).map((comment) => {
+    const current = comment.position ?? comment.sequence;
+    return position !== undefined && current !== undefined && current > position
+      ? { ...comment, position: current - 1 }
+      : comment;
+  });
+  if (!comments.length) return;
+  const commentCount = (thread.commentCount ?? thread.comments.length) - 1;
+  const commentsComplete = comments.length === commentCount;
+  const { commentsCursor, commentsCursorAfter, ...previous } = thread;
+  return {
+    ...previous,
+    version: thread.version + 1,
+    deletionVersion: (thread.deletionVersion ?? 0) + 1,
+    comments,
+    commentCount,
+    commentsComplete,
+    ...(!commentsComplete && commentsCursor ? { commentsCursor } : {}),
+    ...(!commentsComplete && commentsCursorAfter !== undefined
+      ? { commentsCursorAfter: commentsCursorAfter - Number(position !== undefined && commentsCursorAfter >= position) }
+      : {}),
+  };
+}
+
 export function removeCachedReviewComment(
   cache: KeyedAsyncCache<CodeReviewCollection>,
   key: string,
@@ -172,20 +207,17 @@ export function removeCachedReviewComment(
   const previous = cache.peekSnapshot(key).data;
   if (!previous) return;
   const thread = previous.threads.find((entry) => entry.id === threadId);
-  if (!thread?.comments.some((comment) => comment.id === commentId)) return;
-  const position = thread.comments.find((comment) => comment.id === commentId)?.sequence;
-  const comments = thread.comments.filter((comment) => comment.id !== commentId).map((comment) =>
-    position !== undefined && comment.sequence !== undefined && comment.sequence > position
-      ? { ...comment, sequence: comment.sequence - 1 }
-      : comment,
-  );
+  if (!thread) return;
+  const retained = removeReviewComment(thread, commentId);
+  if (retained === thread) return;
+  const removedThreads = retained || (thread.commentCount ?? thread.comments.length) !== 1
+    ? previous.removedThreads
+    : [...(previous.removedThreads ?? []).filter(({ id }) => id !== threadId),
+      { id: threadId, anchor: thread.anchor, version: thread.version + 1 }].slice(-128);
   cache.setData(key, {
     ...previous,
-    threads: previous.threads.flatMap((entry) => entry !== thread ? [entry] : comments.length ? [{
-      ...thread, comments, commentCount: (thread.commentCount ?? thread.comments.length) - 1,
-      ...(thread.commentsCursorAfter !== undefined && position !== undefined && thread.commentsCursorAfter >= position
-        ? { commentsCursorAfter: thread.commentsCursorAfter - 1 } : {}),
-    }] : []),
+    removedThreads,
+    threads: previous.threads.flatMap((entry) => entry !== thread ? [entry] : retained ? [retained] : []),
   }, { reconcile: false });
 }
 

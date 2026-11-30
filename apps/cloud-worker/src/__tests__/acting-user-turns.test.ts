@@ -825,7 +825,10 @@ it("lets only the author delete a comment in an activated workspace", async () =
   expect(await call(CLIENT_B, "codeReview.deleteComment", params)).toMatchObject({ code: "CODE_REVIEW_AUTHORITY_REJECTED" });
   expect(await call(CLIENT_A, "codeReview.deleteComment", params)).toMatchObject({ result: { ...params, thread: null } });
   expect(await call(CLIENT_B, "codeReview.list")).toMatchObject({ result: { threads: [] } });
-  expect(f.relay.bridge("DB_CHANGED").at(-1)?.frame).toMatchObject({ reviewDeletion: params });
+  const deletion = f.relay.bridge("DB_CHANGED").at(-1)?.frame;
+  expect(deletion?.type === "DB_CHANGED" && deletion.reviewDeletion).toEqual({
+    threadId: params.threadId, commentId: params.commentId,
+  });
 });
 
 it("refuses to start a fresh activated checkout without a bootstrap context: nothing is cloned or set up as nobody", async () => {

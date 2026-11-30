@@ -49,6 +49,7 @@ async function reviewOperation<Input extends { workspaceId: string }, Output ext
   const inProject = (path: string) => folder ? `${folder}/${path}` : path;
   const wireInput = input as Input & { path?: string; anchor?: { path: string } };
   const params = { ...input, workspaceId,
+    ...(codeReviewAvailable({ workspaceId }, CODE_REVIEW_DELETE_CAPABILITY) ? { deletionAware: true } : {}),
     ...(typeof wireInput.path === "string" ? { path: inProject(wireInput.path) } : {}),
     ...(wireInput.anchor ? { anchor: { ...wireInput.anchor, path: inProject(wireInput.anchor.path) } } : {}) };
   let value: unknown;

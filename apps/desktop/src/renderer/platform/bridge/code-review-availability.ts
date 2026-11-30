@@ -19,18 +19,21 @@ export function codeReviewTarget({ cwd, workspaceId }: ReviewContext): CloudWork
 export function codeReviewAvailable(context: ReviewContext, capability = "code-review-v1"): boolean {
   const target = codeReviewTarget(context);
   if (target === false) return false;
-  return !target || getActiveBridge()?.supportsEngineCapability?.(capability, cloudWorkspaceKey(target)) === true;
+  if (!target && capability !== CODE_REVIEW_DELETE_CAPABILITY) return true;
+  return getActiveBridge()?.supportsEngineCapability?.(
+    capability, target ? cloudWorkspaceKey(target) : undefined,
+  ) === true;
 }
 
 export function useCodeReviewAvailable({ cwd, workspaceId }: ReviewContext, active: boolean, capability?: typeof CODE_REVIEW_DELETE_CAPABILITY): boolean {
   const subscribe = useCallback((listener: () => void) => {
     const target = codeReviewTarget({ cwd, workspaceId });
-    if (!active || !target) return () => {};
+    if (!active || target === false || (!target && !capability)) return () => {};
     let stop = () => {};
     const attach = (bridge: ReturnType<typeof getActiveBridge>) => {
       stop();
       const ready = bridge?.on("ENGINE_READY", listener);
-      const status = bridge instanceof WorkspaceRuntimeClient
+      const status = target && bridge instanceof WorkspaceRuntimeClient
         ? bridge.onWorkspaceStatusChange(cloudWorkspaceKey(target), listener)
         : bridge?.onStatusChange?.(listener);
       stop = () => { ready?.(); status?.(); };
@@ -39,7 +42,7 @@ export function useCodeReviewAvailable({ cwd, workspaceId }: ReviewContext, acti
     attach(getActiveBridge());
     const changed = onActiveBridgeChange(attach);
     return () => { stop(); changed(); };
-  }, [cwd, workspaceId, active]);
+  }, [cwd, workspaceId, active, capability]);
   const snapshot = useCallback(() => codeReviewAvailable({ cwd, workspaceId }, capability), [cwd, workspaceId, capability]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }

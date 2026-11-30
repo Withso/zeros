@@ -35,6 +35,7 @@ import {
   publishCodeReviewPage,
   publishCodeReviewThread,
   removeCachedReviewComment,
+  removeReviewComment,
   type CodeReviewCollection,
 } from "./review-cache";
 import {
@@ -77,14 +78,14 @@ const aliases = new Map<string, string>();
 const pendingMutations = new Set<{
   key: string;
   ownDeletion?: string;
-  deletedThreads: Set<string>;
+  deletions: Map<string, Set<string>>;
 }>();
 
 function beginReviewMutation(key: string, ownDeletion?: string) {
   const { cwd, workspaceId } = codeReviewTargetFromKey(key);
   const lifetime = beginReviewCacheRequest(cwd);
   const bridge = getActiveBridge();
-  const mutation = { key, ownDeletion, deletedThreads: new Set<string>() };
+  const mutation = { key, ownDeletion, deletions: new Map<string, Set<string>>() };
   pendingMutations.add(mutation);
   const isCurrentOwner = () =>
     lifetime.isCurrent() &&
@@ -93,8 +94,15 @@ function beginReviewMutation(key: string, ownDeletion?: string) {
   return {
     ...lifetime,
     isCurrentOwner,
-    canPublish: (threadId: string) =>
-      isCurrentOwner() && !mutation.deletedThreads.has(threadId),
+    publish: (thread: CodeReviewThread) => {
+      if (!isCurrentOwner()) return;
+      let confirmed: CodeReviewThread | undefined = thread;
+      for (const commentId of mutation.deletions.get(thread.id) ?? []) {
+        if (!confirmed) break;
+        confirmed = removeReviewComment(confirmed, commentId);
+      }
+      if (confirmed) publishCodeReviewThread(codeReviewCache, key, confirmed, lifetime);
+    },
     finish: () => {
       pendingMutations.delete(mutation);
       lifetime.finish();
@@ -146,11 +154,13 @@ function startReviewEvents(): void {
         ) {
           const deletion = message.reviewDeletion;
           if (deletion && ids?.length) {
-            // The worker broadcasts before acknowledging. Fence a response only
-            // when it could carry a comment removed by a separate mutation.
+            // The worker broadcasts before acknowledging. Keep concurrent
+            // deletions tied to the in-flight responses they can supersede.
             for (const mutation of pendingMutations) {
-              if (mutation.key === key && mutation.ownDeletion !== deletion.commentId)
-                mutation.deletedThreads.add(deletion.threadId);
+              if (mutation.key !== key || mutation.ownDeletion === deletion.commentId) continue;
+              const comments = mutation.deletions.get(deletion.threadId) ?? new Set();
+              comments.add(deletion.commentId);
+              mutation.deletions.set(deletion.threadId, comments);
             }
             removeCachedReviewComment(codeReviewCache, key, deletion);
           }
@@ -370,10 +380,29 @@ export function useCodeReview({
       }),
     [snapshot.data?.threads, workspaceCommentsAvailable],
   );
+  const removedThreads = snapshot.data?.removedThreads;
+  const subscribeRemovedDrafts = useCallback((listener: () => void) => {
+    const stops = removedThreads?.map(({ id }) => drafts.subscribe(`reply:workspace:${id}`, listener));
+    return () => stops?.forEach(stop => stop());
+  }, [drafts, removedThreads]);
+  const getRemovedDrafts = useCallback(() => JSON.stringify(
+    removedThreads?.filter(({ id }) => {
+      const draft = drafts.getSnapshot(`reply:workspace:${id}`);
+      return !!draft.body || draft.busy || !!draft.error;
+    }).map(({ id }) => id) ?? [],
+  ), [drafts, removedThreads]);
+  const removedDrafts = useSyncExternalStore(subscribeRemovedDrafts, getRemovedDrafts, getRemovedDrafts);
   const threads = useMemo(() => {
     const remote = external?.threads ?? EMPTY_REVIEW_THREADS;
-    return remote.length ? [...local, ...remote] : local;
-  }, [local, external?.threads]);
+    const withDraft = new Set<string>(JSON.parse(removedDrafts));
+    const deleted: CodeReviewThreadItem[] = (removedThreads ?? [])
+      .filter(({ id }) => withDraft.has(id) && !local.some(thread => thread.id === id))
+      .map(thread => ({
+        ...thread, deleted: true, source: "workspace", resolved: false, comments: [],
+        canReply: false, canResolve: false,
+      }));
+    return remote.length || deleted.length ? [...local, ...deleted, ...remote] : local;
+  }, [local, external?.threads, removedThreads, removedDrafts]);
   const operations = useMemo<CodeReviewOperations>(
     () => ({
       create: async (anchor, body, requestId) => {
@@ -389,9 +418,8 @@ export function useCodeReview({
             requestId,
           });
           request.assertCurrent();
-          if (request.canPublish(thread.id))
-            publishCodeReviewThread(codeReviewCache, key, thread, request);
-          codeReviewCache.invalidate(key);
+          request.publish(thread);
+          if (request.isCurrentOwner()) codeReviewCache.invalidate(key);
         } finally {
           request.finish();
         }
@@ -415,9 +443,8 @@ export function useCodeReview({
             requestId,
           });
           request.assertCurrent();
-          if (request.canPublish(result.id))
-            publishCodeReviewThread(codeReviewCache, key, result, request);
-          codeReviewCache.invalidate(key);
+          request.publish(result);
+          if (request.isCurrentOwner()) codeReviewCache.invalidate(key);
         } finally {
           request.finish();
         }
@@ -443,8 +470,7 @@ export function useCodeReview({
             requestId: crypto.randomUUID(),
           });
           request.assertCurrent();
-          if (request.canPublish(result.id))
-            publishCodeReviewThread(codeReviewCache, key, result, request);
+          request.publish(result);
         } finally {
           if (request.isCurrentOwner()) codeReviewCache.invalidate(key);
           request.finish();
@@ -459,8 +485,7 @@ export function useCodeReview({
           request.assertCurrent();
           if (!request.isCurrentOwner()) return;
           removeCachedReviewComment(codeReviewCache, key, result);
-          if (result.thread && request.canPublish(result.threadId))
-            publishCodeReviewThread(codeReviewCache, key, result.thread, request);
+          if (result.thread) request.publish(result.thread);
           codeReviewCache.invalidate(key);
         } finally {
           request.finish();

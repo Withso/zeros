@@ -8,8 +8,7 @@ import { CloudV2ClientOperationSchema, CloudV2ControlFrameSchema, type CloudV2Bo
 import { CloudV2PromptPullReplySchema } from "@zeros/protocol/cloud-v2-prompts";
 import { createMessage, type BridgeMessage, type ClientOperationFailure } from "@zeros/protocol/messages";
 import { safeParseClientBridgeMessage } from "@zeros/protocol/schemas";
-import { CodeReviewError } from "@zeros/protocol/code-review";
-import { CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
+import { CodeReviewError, CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { Agents, type AppClient, type DriverFactories } from "./agents";
 import { RECENT_ACTIVITY_MS } from "./activity";

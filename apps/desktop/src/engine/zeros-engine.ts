@@ -133,6 +133,7 @@ import {
 } from "./browser/browser-tool-client";
 import { CodeReviewAgentTools } from "./agents/code-review-tools";
 import { codeReviewAgentActor, codeReviewProfileName } from "./code-review/actors";
+import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewDeleteCommentResult } from "@zeros/protocol/code-review";
 import { CodeReviewError } from "./code-review/errors";
 import {
   DESIGN_CANVAS_FILE,
@@ -8072,15 +8073,16 @@ export class ZerosEngine {
       // EVERYONE (a refetch is idempotent + cheap on the happy path). See that
       // predicate for why each family is there.
       if (changed) {
+        const deleted = op === "codeReview.deleteComment" ? result as CodeReviewDeleteCommentResult : undefined;
         const dbChangedMsg = createMessage({
           type: "DB_CHANGED",
           source: "engine",
           kinds: changed,
           ...(workspaceIds ? { workspaceIds } : {}),
-          ...(op === "codeReview.deleteComment" ? {
+          ...(deleted ? {
             reviewDeletion: {
-              threadId: (result as import("@zeros/protocol/code-review").CodeReviewDeleteCommentResult).threadId,
-              commentId: (result as import("@zeros/protocol/code-review").CodeReviewDeleteCommentResult).commentId,
+              threadId: deleted.threadId,
+              commentId: deleted.commentId,
             },
           } : {}),
         });
@@ -9372,6 +9374,7 @@ export class ZerosEngine {
         protocolVersion: PROTOCOL_VERSION,
         minProtocolVersion: MIN_SUPPORTED_PROTOCOL,
         capabilities: [DESIGN_CATALOG_READ_CAPABILITY, CONVERSATION_REPLAY_CAPABILITY, ...(client.kind === "local" ? [DESIGN_PREVIEW_JOBS_CAPABILITY, DESIGN_LAZY_PREPARATION_CAPABILITY, DESIGN_SOURCE_SURFACES_CAPABILITY, DESIGN_COMPONENT_OPTIONS_CAPABILITY, DESIGN_COMPONENT_IDENTITY_CAPABILITY, DESIGN_FRAMES_PREPARE_LINT_CAPABILITY, DESIGN_FRAMES_LINT_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_LINKED_COMPONENT_COPY_CAPABILITY, DESIGN_CUT_PASTE_CAPABILITY, DESIGN_MUTATION_SNAPSHOTS_CAPABILITY, DESIGN_PAGE_SCOPED_MUTATIONS_CAPABILITY, DESIGN_THUMBNAILS_STORE_CAPABILITY, DESIGN_FRAMES_CHANGES_CAPABILITY,
+          CODE_REVIEW_DELETE_CAPABILITY,
           DESIGN_CANVAS_ITEMS_CAPABILITY,
           // Wide catalog batches are Local: a remote transport keeps 256 KB replies.
           DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY,
