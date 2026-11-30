@@ -136,6 +136,9 @@ it.each(["approve", "reject"] as const)("applies a parked %s only to the exact r
   await f.worker.dispose();
   await f.native;
   const w = await start(f.directory);
+  expect(w.relay.bridge("ENGINE_READY")[0].frame).toMatchObject({
+    capabilities: expect.arrayContaining([CLOUD_PLAN_REVIEW_FEATURE]),
+  });
   await expect(w.agents.receiveOutbox(reviewDelivery(f.permissionId, "another-chat"))).rejects.toThrow("no longer waiting");
   await expect(w.agents.receiveOutbox(reviewDelivery(randomUUID()))).rejects.toThrow("no longer waiting");
   expect(w.store.metadata("another-chat")).toBeUndefined();

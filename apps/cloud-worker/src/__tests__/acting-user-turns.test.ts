@@ -209,6 +209,46 @@ it("actingUser: 1 parks the lease owner and admits only that person's review", a
   f.drivers[1]!.complete();
 });
 
+it("keeps a parked plan when its review lease is revoked during the settlement write", async () => {
+  let fire!: () => void;
+  const f = await leasedPlanQuestion(timeout => { fire = timeout; });
+  fire();
+  await f.result;
+  await until(() => f.store.hasParkedPlan("chat")).toBe(true);
+  const review = delivery(ALEX, "chat", "2");
+  const { model: _model, effort: _effort, ...payload } = review.payload;
+  const accepted: Delivery = { ...review, payload: { ...payload, mode: "prompt",
+    planReview: { id: f.frame.permissionId, decision: "approve" } } };
+  const store = f.store as unknown as { save(data: NonNullable<ReturnType<SessionStore["snapshot"]>>): Promise<void> };
+  const save = store.save.bind(store);
+  let written = false;
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(store, "save").mockImplementation(async data => {
+    await save(data);
+    if (!data.parkedPlan && data.messages.some(message => message.id === payload.userMessageId)) {
+      written = true;
+      await held;
+    }
+  });
+  f.relay.deliver(accepted);
+  try {
+    await until(() => written).toBe(true);
+    const lease = f.relay.calls.find(call => call.op === "turn-lease" && call.body.userMessageId === payload.userMessageId);
+    expect(lease).toBeDefined();
+    await f.relay.receive({ t: "revoke-context", contextId: lease!.body.contextId, reason: "access_revoked" });
+  } finally {
+    release();
+    vi.mocked(store.save).mockRestore();
+  }
+  await until(() => f.store.receipt("chat", `outbox:${payload.userMessageId}`)?.state).toMatch(/^(cancelled|failed)$/);
+  expect(f.drivers[1]?.prompts).toEqual([]);
+  expect(f.store.hasParkedPlan("chat")).toBe(true);
+  const restored = await SessionStore.open(join(f.directory, "sessions"), WORKSPACE_KEY);
+  expect(restored.hasParkedPlan("chat")).toBe(true);
+  expect(restored.snapshot("chat")?.messages.some(message => message.id === payload.userMessageId)).toBe(false);
+});
+
 it("attests a clean boot before its first begin, and starts no one's turn when cleanup is unproven", async () => {
   const f = await setup();
   f.relay.deliver(delivery(ALEX));

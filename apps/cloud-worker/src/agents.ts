@@ -1268,28 +1268,27 @@ export class Agents {
                       const reviewer = context?.lease.userId;
                       if (!current()) throw new WorkspaceError("session-expired", "This plan review is no longer current.");
                       const plan = this.store.parkedPlanText(route.chatId, review.id, reviewer);
+                      const prompt = [{ type: "text" as const, text: review.decision === "approve"
+                        ? `The user approved this plan. Implement it:\n\n${plan}`
+                        : "The user rejected the previous plan. Stay in Plan mode and ask what should change." }];
                       const priorMode = route.permissionMode ?? "plan";
                       const priorModeId = cloudModeId(route.agentId, priorMode);
                       this.provisionalPlanModes.add(route);
                       let settled: SessionNotification;
+                      let completion!: Promise<PromptResponse>;
                       try {
                         await driver.setMode!(effective);
-                        settled = await this.store.settleParkedPlan(route.chatId, route.id, requestId, mode, current, reviewer);
-                        if (!current()) {
-                          if (!route.closed && this.chats.get(route.chatId) === route) await this.saveMode(route, priorMode);
-                          throw new WorkspaceError("session-expired", "This plan review is no longer current.");
-                        }
+                        settled = await this.store.settleParkedPlan(route.chatId, route.id, requestId, mode, current, reviewer, () => {
+                          completion = driver.prompt(this.withEnvNotice(route, prompt));
+                          void completion.catch(() => {});
+                          route.permissionMode = mode;
+                          route.nativeRunning = true; route.activePermissionMode = mode;
+                        });
                       } catch (error) {
                         if (priorModeId !== effective && route.driver === driver && !route.closed)
                           await driver.setMode!(priorModeId).catch(() => { route.login = undefined; });
                         throw error;
                       } finally { this.provisionalPlanModes.delete(route); }
-                      route.permissionMode = mode;
-                      route.nativeRunning = true; route.activePermissionMode = mode;
-                      const prompt = [{ type: "text" as const, text: review.decision === "approve"
-                        ? `The user approved this plan. Implement it:\n\n${plan}`
-                        : "The user rejected the previous plan. Stay in Plan mode and ask what should change." }];
-                      const completion = driver.prompt(this.withEnvNotice(route, prompt)); void completion.catch(() => {});
                       await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(admittedEntry) } });
                       await this.update(route, { sessionId: route.id, update: { sessionUpdate: "current_mode_update", currentModeId: effective } });
                       await this.update(route, settled);

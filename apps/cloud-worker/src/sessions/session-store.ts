@@ -966,7 +966,7 @@ export class SessionStore {
   }
 
   async settleParkedPlan(chatId: string, executionId: string, requestId: string, mode: CloudPermissionMode,
-    current: () => boolean, reviewerUserId: string | undefined): Promise<SessionNotification> {
+    current: () => boolean, reviewerUserId: string | undefined, start: () => void): Promise<SessionNotification> {
     return this.change(chatId, draft => {
       const entry = draft.inbox.find(item => item.requestId === requestId);
       if (!current() || draft.executionId !== executionId || !entry?.planReview || !entry.outbox || entry.state !== "running" || entry.cancelRequested ||
@@ -989,6 +989,9 @@ export class SessionStore {
       recordNotification(draft, notification);
       delete draft.parkedPlan;
       return notification;
+    }, undefined, false, () => {
+      if (!current()) throw new WorkspaceError("session-expired", "This plan review is no longer current.");
+      start();
     });
   }
 
@@ -1212,7 +1215,8 @@ export class SessionStore {
     this.timers.delete(chatId);
   }
 
-  private change<T>(chatId: string, edit: (draft: SessionData) => T | Promise<T>, initial?: ChatRow | null, allowDeleted = false): Promise<T> {
+  private change<T>(chatId: string, edit: (draft: SessionData) => T | Promise<T>, initial?: ChatRow | null,
+    allowDeleted = false, beforePublish?: () => void): Promise<T> {
     return this.serialize(chatId, async () => {
       const unreadable = this.isUnreadable(chatId);
       if (unreadable && !allowDeleted) this.requireReadable(chatId);
@@ -1232,6 +1236,15 @@ export class SessionStore {
         await link(path, `${path}.unreadable-${randomUUID()}`);
       }
       await this.save(draft);
+      if (previous && beforePublish) {
+        // A review can lose its lease during fsync. Restore the prior snapshot under
+        // the same chat lock before exposing the rejected decision to any reader.
+        try { beforePublish(); }
+        catch (error) {
+          await this.save(previous);
+          throw error;
+        }
+      }
       if (unreadable) this.unreadableFiles.delete(filename);
       this.clearTimer(chatId);
       this.dirty.delete(chatId);
