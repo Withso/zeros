@@ -63,7 +63,7 @@ describe("durable cloud environment seeds", () => {
     await rm(join(f.root, userDeleted!.path));
     const signal = new AbortController().signal;
     await reloadSeededEnvironment(f.scope, f.state, undefined, signal);
-    await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     await f.seed();
     const files = [managed!, { ...userDeleted!, content: "VALUE=synthetic-readded\n" }];
     await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files }, signal)).resolves.toBe(1);
@@ -108,7 +108,7 @@ describe("durable cloud environment seeds", () => {
     });
     try {
       await expect(reloadSeededEnvironment(f.scope, f.state, undefined, signal)).rejects.toThrow("Interrupted managed file removal");
-      await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
     } finally { vi.mocked(rename).mockImplementation(realRename); }
     await expect(reloadSeededEnvironment(f.scope, f.state, f.environment, signal)).resolves.toBe(0);
     expect((await readFile(path, "utf8")) === file!.content).toBe(true);
