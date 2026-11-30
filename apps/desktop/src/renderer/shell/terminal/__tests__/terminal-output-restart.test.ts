@@ -77,14 +77,18 @@ function write(id: string, data: string) {
   transport.data?.({ sessionId: id, data });
 }
 
-async function mount(folder: string, id: string, reattach?: { pid: number; replay: string }) {
+async function mount(
+  folder: string,
+  id: string,
+  shell?: { pid: number; replay?: string; prompt?: string },
+) {
   unmount();
   const createCount = transport.create.mock.calls.length + 1;
   transport.create.mockImplementationOnce(async () => {
-    write(id, "fresh prompt $ ");
+    write(id, shell?.prompt ?? "fresh prompt $ ");
     return {
-      sessionId: id, pid: createCount, cwd: folder, cols: 80, rows: 24,
-      ...(reattach ? { reattached: true, ...reattach } : {}),
+      sessionId: id, pid: shell?.pid ?? createCount, cwd: folder, cols: 80, rows: 24,
+      ...(shell?.replay !== undefined ? { reattached: true, replay: shell.replay } : {}),
     };
   });
   let term: Terminal | undefined;
@@ -179,12 +183,12 @@ describe("Local terminal output at app restart", () => {
     expect(Object.values(localStorage).join()).not.toMatch(/local A output|organization-local B output/);
   });
 
-  it("keeps earlier history through a live reattach without replaying the current shell twice", async () => {
+  it.each([0, 2])("keeps earlier history through a live reattach with initial PID %i", async (pid) => {
     const id = createSession(local);
     await mount(local, id);
     write(id, "\r\nold shell output\r\n");
     await quit();
-    await mount(local, id);
+    await mount(local, id, { pid });
     write(id, "\r\ncurrent shell output\r\n");
     await quit();
 

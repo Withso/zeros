@@ -139,7 +139,8 @@ export function startLocalTerminalOutput(
       if (info.reattached) {
         // The live mirror supplies this shell's output. Keep only the history
         // that preceded it, so a remount never duplicates live scrollback.
-        restored = saved?.pid === pid ? saved.restored ?? "" : "";
+        // A freshly launched native PTY reports 0 until the host assigns its PID.
+        restored = saved && (saved.pid === pid || saved.pid === 0) ? saved.restored ?? "" : "";
       } else {
         restored = saved?.text ?? "";
       }
