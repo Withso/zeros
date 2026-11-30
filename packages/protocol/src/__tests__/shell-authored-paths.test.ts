@@ -5,8 +5,13 @@ import { authoredPathsFromShellCommand, backgroundWritePathsFromShellCommand } f
 it("only takes unambiguous background copy destinations as write evidence", () => {
   expect(backgroundWritePathsFromShellCommand("cp source.txt result.txt", "/repo", "/repo"))
     .toEqual([{ path: "result.txt", kind: "edit" }]);
-  expect(backgroundWritePathsFromShellCommand("cp -t output source.txt; touch result.txt", "/repo", "/repo"))
+  expect(backgroundWritePathsFromShellCommand("cp -t output source.txt; printf output > result.txt", "/repo", "/repo"))
     .toEqual([{ path: "result.txt", kind: "edit" }]);
+});
+
+it("metadata-only background commands do not authorize Reset of file contents", () => {
+  expect(backgroundWritePathsFromShellCommand("touch -m existing.txt; chmod +x other.txt", "/repo", "/repo"))
+    .toEqual([]);
 });
 
 describe("shell command-name normalization", () => {

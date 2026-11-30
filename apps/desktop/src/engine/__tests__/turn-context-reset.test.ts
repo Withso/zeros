@@ -105,7 +105,7 @@ afterEach(() => {
 });
 
 describe("Local background file history", () => {
-  it.each(["while taking the checkpoint for", "during", "after", "with an idle chat after", "with another active chat after", "with another chat settled after"])("keeps a background write observed %s the follow-up on that turn", async (when) => {
+  it.each(["while taking the checkpoint for", "during", "with a metadata-only command during", "after", "with an idle chat after", "with another active chat after", "with another chat settled after", "with another chat settled during"])("keeps a background write observed %s the follow-up on that turn", async (when) => {
     execFileSync("git", ["init", "-q"], { cwd: root });
     writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
     const original = "before agent\nkeep one\nkeep two\nbefore manual\n";
@@ -113,8 +113,13 @@ describe("Local background file history", () => {
     if (when === "after") {
       writeFileSync(path.join(root, "follow-up.txt"), original);
     }
-    if (when === "after" || when === "during") {
+    const metadataOnly = when === "with a metadata-only command during";
+    const siblingSettlesDuring = when === "with another chat settled during";
+    const finishesDuring = when === "during" || metadataOnly || siblingSettlesDuring;
+    const manualAtCompletion = when === "after" || when === "during" || metadataOnly;
+    if (manualAtCompletion) {
       writeFileSync(path.join(root, "manual-at-completion.txt"), "read-only copy source\n");
+      execFileSync("git", ["add", "manual-at-completion.txt"], { cwd: root });
     }
     upsertChat({ ...chat("a", "claude"), folder: realpathSync(root) });
     const sessionId = route("a", "claude");
@@ -127,16 +132,39 @@ describe("Local background file history", () => {
     }, client);
     const task = (taskId: string) => ({
       taskId, taskType: "local_bash" as const, name: taskId, startedAt: 1, updatedAt: 1,
-      ...((when === "after" || when === "during") && taskId === "finite-task" ? { command: "cp manual-at-completion.txt generated.txt" } : {}),
+      ...(taskId === "finite-task" && manualAtCompletion ? {
+        command: metadataOnly
+          ? "touch -m manual-at-completion.txt; printf output > generated.txt"
+          : "cp manual-at-completion.txt generated.txt",
+      } : {}),
     });
     const tasks = (ids: string[]) => emit({ sessionUpdate: "background_tasks_update",
       tasks: ids.map(task), waiting: true, activity: { state: "idle", startedAt: 1 } });
     const finishTask = () => {
       writeFileSync(path.join(root, "generated.txt"), "late output\n");
-      if (when === "after" || when === "during") writeFileSync(path.join(root, "manual-at-completion.txt"), "manual edit while the task was live\n");
+      if (manualAtCompletion) writeFileSync(path.join(root, "manual-at-completion.txt"), "manual edit while the task was live\n");
+      if (metadataOnly) execFileSync("touch", ["-m", "manual-at-completion.txt"], { cwd: root });
       tasks(["other-live-task"]);
     };
     const prompt = vi.spyOn(state.agents, "prompt");
+    const settleSibling = async () => {
+      upsertChat({ ...chat("b", "claude"), folder: realpathSync(root) });
+      const other = route("b", "claude");
+      prompt.mockImplementationOnce(async () => {
+        writeFileSync(path.join(root, "other-chat.txt"), "separate chat edit\n");
+        state.agents.events.onSessionUpdate("claude", { sessionId: other, update: {
+          sessionUpdate: "tool_call", toolCallId: "other-edit", title: "Edit", kind: "edit",
+          status: "completed", rawInput: { path: "other-chat.txt" },
+        } });
+        return { stopReason: "end_turn" };
+      });
+      await state.handleMessage({
+        type: "AGENT_PROMPT", source: "browser", id: "other", timestamp: Date.now(),
+        agentId: "claude", sessionId: other, userMessageId: "other",
+        prompt: [{ type: "text", text: "Edit another file" }],
+      }, client);
+      expect(getTurn("b", "other")?.files.map(file => file.path)).toEqual(["other-chat.txt"]);
+    };
     prompt.mockImplementationOnce(async () => {
       tasks(["finite-task", "other-live-task"]);
       return { stopReason: "end_turn" };
@@ -148,7 +176,8 @@ describe("Local background file history", () => {
       writeFileSync(path.join(root, "follow-up.txt"), when === "after" ? agentEdit : "own edit\n");
       emit({ sessionUpdate: "tool_call", toolCallId: "edit", title: "Edit", kind: "edit",
         status: "completed", rawInput: { path: "follow-up.txt" } });
-      if (when === "during") finishTask();
+      if (siblingSettlesDuring) await settleSibling();
+      if (finishesDuring) finishTask();
       return { stopReason: "end_turn" };
     });
     if (takingCheckpoint) {
@@ -175,26 +204,11 @@ describe("Local background file history", () => {
       } finally { release(); spy.mockRestore(); }
     } else await run("follow-up");
     const terminal = getTurn("a", "follow-up");
-    if (when !== "during") expect(terminal?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
-    if (when === "with an idle chat after" || when === "with another active chat after" || when === "with another chat settled after") {
+    if (!finishesDuring) expect(terminal?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
+    if (when === "with another chat settled after") await settleSibling();
+    if (when === "with an idle chat after" || when === "with another active chat after") {
       upsertChat({ ...chat("b", "claude"), folder: realpathSync(root) });
       const other = route("b", "claude");
-      if (when === "with another chat settled after") {
-        prompt.mockImplementationOnce(async () => {
-          writeFileSync(path.join(root, "other-chat.txt"), "separate chat edit\n");
-          state.agents.events.onSessionUpdate("claude", { sessionId: other, update: {
-            sessionUpdate: "tool_call", toolCallId: "other-edit", title: "Edit", kind: "edit",
-            status: "completed", rawInput: { path: "other-chat.txt" },
-          } });
-          return { stopReason: "end_turn" };
-        });
-        await state.handleMessage({
-          type: "AGENT_PROMPT", source: "browser", id: "other", timestamp: Date.now(),
-          agentId: "claude", sessionId: other, userMessageId: "other",
-          prompt: [{ type: "text", text: "Edit another file" }],
-        }, client);
-        expect(getTurn("b", "other")?.files.map(file => file.path)).toEqual(["other-chat.txt"]);
-      }
       if (when === "with another active chat after") {
         state.agents.events.onSessionUpdate("claude", { sessionId: other, update: {
           sessionUpdate: "background_tasks_update", tasks: [task("other-chat-task")],
@@ -208,13 +222,13 @@ describe("Local background file history", () => {
     if (when === "after") {
       writeFileSync(path.join(root, "follow-up.txt"), agentEdit.replace("before manual", "after manual"));
     }
-    if (when !== "during" && !takingCheckpoint) finishTask();
+    if (!finishesDuring && !takingCheckpoint) finishTask();
     await expect.poll(() => getTurn("a", "follow-up")?.files.map(file => file.path).sort())
       .toEqual(takingCheckpoint ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt",
-        ...(when === "after" || when === "during" ? ["manual-at-completion.txt"] : [])]);
+        ...(manualAtCompletion ? ["manual-at-completion.txt"] : [])]);
     expect(getTurn("a", "follow-up")).toMatchObject({ endedAt: terminal?.endedAt, status: "completed", stopReason: "end_turn" });
     expect(getTurn("a", "opening")?.files.map(file => file.path)).toEqual(takingCheckpoint ? ["generated.txt"] : []);
-    if (when === "during") {
+    if (when === "during" || metadataOnly) {
       await request("turns.reset", { chatId: "a", turnId: "follow-up", mode: "filesOnly" });
       expect(readFileSync(path.join(root, "manual-at-completion.txt"), "utf8")).toBe("manual edit while the task was live\n");
       expect(existsSync(path.join(root, "generated.txt"))).toBe(false);

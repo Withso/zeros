@@ -349,6 +349,7 @@ interface TurnSnapshotContext {
   workspaceId: string | null;
   /** Earlier messages must not contribute to this turn's file attribution. */
   startIndex: number;
+  startedAt: number;
   /** Null for non-Git folders or a skipped snapshot. */
   pre: string | null;
   isGit: boolean;
@@ -7428,6 +7429,7 @@ export class ZerosEngine {
         root,
         workspaceId: loc?.workspaceId ?? null,
         startIndex,
+        startedAt,
         pre,
         isGit,
       };
@@ -7495,6 +7497,11 @@ export class ZerosEngine {
           post,
           inferPaths ? undefined : [...paths],
         )) as TurnFile[];
+        if (inferPaths) {
+          const otherPaths = otherChatPathsSince(ctx.root, ctx.chatId, ctx.startedAt);
+          files = files.filter(file => paths.has(file.path) ||
+            (!otherPaths.has(file.path) && !(file.oldPath && otherPaths.has(file.oldPath))));
+        }
       } else {
         // Without BOTH snapshots, a tool event is only an intent: permission
         // may have been denied, the tool may have failed, or the edit may have

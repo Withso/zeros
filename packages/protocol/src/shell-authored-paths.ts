@@ -417,6 +417,9 @@ function commandCandidates(
     const operands = literal ? args.slice(1) : args;
     if (!literal && operands.some(arg => arg.startsWith("-"))) return { candidates };
     if (operands.length >= 2 && operands.every(usablePathArg)) add(operands.slice(-1), "edit");
+  } else if (background && ["touch", "chmod", "chown", "chgrp"].includes(executable)) {
+    // Metadata alone does not account for a concurrent content edit.
+    return { candidates };
   } else if (
     [
       "cp",
