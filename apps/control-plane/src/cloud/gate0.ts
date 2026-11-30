@@ -318,11 +318,11 @@ export async function runCloudV2Gate0(options: CloudV2Gate0Options): Promise<Clo
         const samples = new Map<string, number[]>([["reply", []], ["sender_changed", []], ["peer_changed", []], ["skew", []], ["peer_list", []]]);
         const add = (name: string, ms: number) => samples.get(name)!.push(ms);
         const chatId = `gate0-fanout-${runId}`;
-        // The notice for this sample's write: a row-bearing worker (since #1390) must carry its row and title.
-        // An older worker sends no rows, so any chats notice is the best it can show.
+        // Only the notice for this sample's own write counts: it carries the chat's row with the sample title (workers
+        // send changed rows since #1390). Another chat's change, a deletion or a rowless hint is not this write.
         const changed = (title: string) => (frame: Frame) => frame.type === "DB_CHANGED" && Array.isArray(frame.kinds) && frame.kinds.includes("chats") &&
-          (!Array.isArray(frame.chats) || frame.chats.some(row => !!row && typeof row === "object" &&
-            (row as { id?: unknown }).id === chatId && (row as { title?: unknown }).title === title));
+          Array.isArray(frame.chats) && frame.chats.some(row => !!row && typeof row === "object" &&
+            (row as { id?: unknown }).id === chatId && (row as { title?: unknown }).title === title);
         const Listed = z.object({ chats: z.array(z.object({ id: z.string(), title: z.string().optional() }).passthrough()) });
         for (let sample = 0; sample < options.fanoutSamples; sample++) {
           const title = `Gate0 fanout ${sample}`;

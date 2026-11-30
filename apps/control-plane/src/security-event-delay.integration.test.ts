@@ -22,7 +22,7 @@ database("security event publisher delay", () => {
     `INSERT INTO security_events(kind, provider_session_id, expires_at, delivery_sequence) VALUES ('session.revoked', $1, now() + $2::interval, $3)`,
     [sessionId, expiresIn, delivered]));
 
-  it("answers exactly as the scan did with no events, only delivered events, and a pending one", async () => {
+  it("answers as the scan did: none, delivered only, pending (now) and an already expired delivered event", async () => {
     expect(await both()).toEqual({ indexed: null, scan: null });
     await insert("delivered-late", "20 days", 1);
     await insert("delivered-soon", "2 days", 2);
@@ -31,8 +31,23 @@ database("security event publisher delay", () => {
     expect(Number(delivered.indexed)).toBeCloseTo(Number(delivered.scan), 3);
     expect(Number(delivered.indexed)).toBeGreaterThan(24 * 3600 * 1000);
     await insert("pending", "30 days", null);
-    // Numerically equal (the publisher reads it with Number); the two queries format zero differently.
     const pending = await both();
+    expect(pending.indexed).not.toBeNull();
+    expect(pending.scan).not.toBeNull();
     expect([Number(pending.indexed), Number(pending.scan)]).toEqual([0, 0]);
+  });
+
+  it("asks for work now when a delivered event has already expired, with or without pending ones", async () => {
+    await withSystemTx(pool, tx => tx.query(`INSERT INTO security_events(kind, provider_session_id, created_at, expires_at, delivery_sequence)
+      VALUES ('session.revoked', 'expired', now() - interval '2 hours', now() - interval '1 hour', 1)`));
+    const expired = await both();
+    expect(expired.indexed).not.toBeNull();
+    expect(Number(expired.indexed)).toBeLessThan(0);
+    expect(Number(expired.indexed)).toBeCloseTo(Number(expired.scan), 3);
+    await insert("pending", "30 days", null);
+    const both_ = await both();
+    // The scan reports the expired event's negative delay; pending-first reports 0. Both mean "now" to the scheduler.
+    expect(Number(both_.indexed)).toBe(0);
+    expect(Number(both_.scan)).toBeLessThan(0);
   });
 });

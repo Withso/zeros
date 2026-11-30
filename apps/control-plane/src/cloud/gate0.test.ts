@@ -19,7 +19,9 @@ type Faults = { cancelAck?: "missing" | "request" | "chat" | "state"; completedB
   /** The chat list never shows the latest title. */
   fanoutStaleList?: true;
   /** The peer gets a notice for another chat instead of this sample's row. */
-  fanoutUnrelated?: true };
+  fanoutUnrelated?: true;
+  /** The peer gets a numbered deletion of another chat instead of this sample's row. */
+  fanoutDeletion?: true };
 async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults = {}) {
   const id = randomUUID(), organizationId = randomUUID();
   const repository = "example/project", root = `/home/user/${repository}`, branch = "zeros/gate0";
@@ -132,7 +134,8 @@ async function fixture(failAgent?: string, protocolVersion = 21, faults: Faults 
     // Row-bearing notices, as workers send since #1390.
     const chatsChanged = (row: Record<string, unknown>) => {
       for (const each of faults.fanoutPeerSilent ? [send] : bridges)
-        each({ type: "DB_CHANGED", kinds: ["chats"], ...(faults.fanoutUnrelated && each !== send ? { chats: [{ id: "unrelated", title: "Other" }] } : row) });
+        each({ type: "DB_CHANGED", kinds: ["chats"], ...(each !== send && faults.fanoutUnrelated ? { chats: [{ id: "unrelated", title: "Other" }] }
+          : each !== send && faults.fanoutDeletion ? { chatDeletions: ["other"], chatFeed: { epoch: "run", sequence: 2 } } : row) });
     };
     ws.on("message", raw => {
       const frame = JSON.parse(String(raw)); frames.push(frame);
@@ -250,6 +253,8 @@ describe("cloud v2 gate0 through a fake HTTP control plane and relay", () => {
     // Another chat's notice is not this sample's: the timer waits for the row it wrote.
     const unrelated = await fixture(undefined, 21, { fanoutUnrelated: true });
     await expect(runCloudV2Gate0({ ...unrelated.options, agents: ["codex"], timeoutMs: 300, fanoutSamples: 1 })).rejects.toThrow("fanout_peer_changed");
+    const deletion = await fixture(undefined, 21, { fanoutDeletion: true });
+    await expect(runCloudV2Gate0({ ...deletion.options, agents: ["codex"], timeoutMs: 300, fanoutSamples: 1 })).rejects.toThrow("fanout_peer_changed");
     const stale = await fixture(undefined, 21, { fanoutStaleList: true });
     await expect(runCloudV2Gate0({ ...stale.options, agents: ["codex"], fanoutSamples: 1 })).rejects.toThrow("fanout_peer_title");
     for (const samples of [0, 51, 2.5, Number.NaN]) {
