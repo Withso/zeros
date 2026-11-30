@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { basename } from "node:path";
 
 import { stripEngineAuthorityEnv } from "./config-isolation";
 import { withoutLocalDevelopment } from "../../../env/local-development";
@@ -9,13 +10,26 @@ import {
 
 // Electron started by launchd inherits a minimal PATH without user-installed CLIs.
 // A login shell loads the user's configured toolchain directories for native launches.
-const RESOLVE_TIMEOUT_MS = 3_000;
+// Boot warms the shared probe asynchronously. Leave enough time for shell
+// startup hooks such as nvm to finish before giving launches inherited PATH.
+const RESOLVE_TIMEOUT_MS = 30_000;
 
 /** `printf '%s\n'` prints PATH exactly. `echo` does not: zsh, dash and macOS
  *  /bin/sh expand backslash sequences, so one entry holding a literal `\n` (a
  *  mistyped /etc/paths.d file) split the output, and the text after it became
  *  the whole PATH. */
 const PROBE_ARGS = ["-ilc", `printf '%s\\n' "$PATH"`] as const;
+
+function probeArgs(shell: string): readonly string[] {
+  switch (basename(shell)) {
+    case "fish":
+      return ["-ilc", "/usr/bin/printenv PATH"];
+    case "nu":
+      return ["--login", "--interactive", "--commands", "/usr/bin/printenv PATH"];
+    default:
+      return PROBE_ARGS;
+  }
+}
 
 // Ordinary reads stop probing after cold-boot failures; a missing executable
 // explicitly revalidates even a cached fallback.
@@ -153,10 +167,11 @@ function pathFromProbeOutput(stdout: string): string | null {
 
 async function resolveOnce(): Promise<ProbeResult> {
   const shell = process.env.SHELL || "/bin/zsh";
+  const args = probeArgs(shell);
   const fallback = lastConfirmed ?? process.env.PATH ?? "";
   if (configuredRunner) {
     try {
-      const result = await configuredRunner.run(shell, PROBE_ARGS, {
+      const result = await configuredRunner.run(shell, args, {
         timeoutMs: RESOLVE_TIMEOUT_MS,
       });
       const value = pathFromProbeOutput(result.stdout);
@@ -171,9 +186,10 @@ async function resolveOnce(): Promise<ProbeResult> {
   }
   return new Promise((resolve) => {
     let stdout = "";
+    let overflow = false;
     let settled = false;
 
-    const child = spawn(shell, PROBE_ARGS, {
+    const child = spawn(shell, args, {
       env: withoutLocalDevelopment(process.env),
       stdio: ["ignore", "pipe", "pipe"],
       // Shell init can leave descendants holding probe pipes open; isolate their
@@ -182,7 +198,12 @@ async function resolveOnce(): Promise<ProbeResult> {
     });
     child.stdout.setEncoding("utf-8");
     child.stdout.on("data", (chunk: string) => {
+      if (overflow) return;
       stdout += chunk;
+      if (Buffer.byteLength(stdout, "utf8") > 64 * 1024) {
+        overflow = true;
+        stdout = "";
+      }
     });
 
     child.stderr.resume();

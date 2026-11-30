@@ -577,6 +577,8 @@ function assertInboundPayload(env: Record<string, unknown>): void {
       break;
     case "RESOLVE_AGENT_BINARY":
       if (!isNonEmptyStr(env.agentId)) bad("agentId");
+      if (env.configuredOnly !== undefined && typeof env.configuredOnly !== "boolean")
+        bad("configuredOnly");
       break;
     case "AGENT_VALIDATE_KEY":
       if (!isNonEmptyStr(env.agentId)) bad("agentId");

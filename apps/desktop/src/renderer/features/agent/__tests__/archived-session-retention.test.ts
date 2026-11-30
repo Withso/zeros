@@ -6,6 +6,7 @@ import { agentActivity } from "../agent-activity";
 import { hasBackgroundAgentWork } from "../background-task-state";
 import { BLANK, useSessionsStore } from "../sessions-store";
 import { invalidateTranscriptRequest, shouldEvictTranscriptPayload } from "../transcript-retention";
+import { TranscriptRereads } from "../transcript-rereads";
 
 const path = new URL("../sessions-provider.tsx", import.meta.url);
 const source = ts.createSourceFile(path.pathname, readFileSync(path, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -41,7 +42,7 @@ it.each([
     getStore, invalidateTranscriptRequest, shouldEvictTranscriptPayload, hasBackgroundAgentWork,
     useWorkspaceStore: { getState: () => ({ chats }) },
     pendingHydratesRef: { current: new Set() },
-    hydrateInFlightRef: mapRef(), reconcileInFlightRef: mapRef(),
+    hydrateInFlightRef: mapRef(), reconcileInFlightRef: mapRef(), transcriptRereadsRef: { current: new TranscriptRereads() },
     sendQueueRef: { current: queue }, sendingChatsRef: { current: new Set() },
     cloudSendPreparationRef: { current: new Set() },
     queueHeldRef: mapRef(), ensureInFlightRef: mapRef(), retainedChatIdsRef: { current: new Set() },

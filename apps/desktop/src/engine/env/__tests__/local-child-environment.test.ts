@@ -5,13 +5,53 @@ import { mergeSpawnEnv } from "../../settings/spawn-env";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import {
   getLoginShellPath,
   resetLoginShellPathForTests,
 } from "../../agents/adapters/shared/login-shell-path";
 import { materializeMcpServerRegistration } from "../../agents/mcp-registration";
+import { buildRunCommandEnv } from "../../pty/shell-setup";
+import { buildSetupCommandEnv } from "../../git/setup-hooks";
+import { completeAgentSpawnEnv } from "../../agents/adapters/shared/config-isolation";
 
 afterEach(() => vi.unstubAllEnvs());
+
+async function listen(server: Server): Promise<string> {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+it("bypasses a loopback proxy for local tools but keeps the proxy and existing exclusions", async () => {
+  const proxy = createServer((_request, response) => response.end("proxy"));
+  const tool = createServer((_request, response) => response.end("local tool"));
+  try {
+    vi.stubEnv("http_proxy", await listen(proxy));
+    vi.stubEnv("no_proxy", ".lower.invalid");
+    vi.stubEnv("NO_PROXY", ".upper.invalid");
+    const toolUrl = await listen(tool);
+    const cwd = process.cwd();
+    const contexts = [
+      mergeSpawnEnv("", completeAgentSpawnEnv(undefined))!,
+      await buildSetupCommandEnv({ workspaceId: "fixture", worktreePath: cwd, repoRoot: cwd, baseBranch: "main" }),
+      await buildRunCommandEnv({ cwd, workspaceId: "fixture" }),
+    ];
+    for (const env of contexts) {
+      expect((await runFile("/usr/bin/curl", ["-qfsS", "--max-time", "3", toolUrl], { env })).stdout).toBe("local tool");
+      expect((await runFile("/usr/bin/curl", ["-qfsS", "--max-time", "3", "http://fixture.invalid/"], { env })).stdout).toBe("proxy");
+      const loopback = ["localhost", "127.0.0.1", "::1", "[::1]"];
+      expect(env.NO_PROXY?.split(",")).toEqual([".upper.invalid", ...loopback]);
+      expect(env.no_proxy?.split(",")).toEqual([".lower.invalid", ...loopback]);
+    }
+  } finally {
+    proxy.close();
+    tool.close();
+  }
+});
 
 describe("Local admission at external process boundaries", () => {
   it("keeps Local admission out of provider login-shell initialization", async () => {
