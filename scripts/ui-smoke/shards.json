@@ -81,6 +81,7 @@
     "git-review-actions",
     "overlay-positioning",
     "create-composer",
+    "cloud-create-failure",
     "design-loading-edits",
     "design-authored-frame",
     "repo-settings",

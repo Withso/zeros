@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Button, Input } from "../../shared/ui";
+import { Button, Input, Textarea } from "../../shared/ui";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../shared/ui/primitives/tabs";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../shared/ui/primitives/dialog";
 import { UserEnvironmentPanel } from "../repositories/repositories-panel";
@@ -12,6 +12,28 @@ import { PlaceLabel, SettingsActions, SettingsField, SettingsGroup, SettingsRow,
 import { cloudEnvironmentCache, cloudEnvironmentError, cloudEnvironmentKey, readCloudEnvironment,
   saveCloudEnvironment, saveCloudEnvironmentFile } from "./cloud-environment-api";
 import { readEnvironmentSelection, saveEnvironmentSelection } from "./environment-selection";
+import "./environment-panel.css";
+
+const defaultEnvironmentPath = ".env.local";
+const textareaValue = (value: string) => value.replace(/\r\n?/g, "\n");
+
+// Textarea offsets count CRLF as one character, but the saved value retains both.
+function secretOffset(value: string, offset: number): number {
+  for (const match of value.matchAll(/\r\n/g)) {
+    if (match.index >= offset) break;
+    offset++;
+  }
+  return offset;
+}
+
+function editMultilineValue(previous: string, next: string): string {
+  if (!previous.includes("\r")) return next;
+  const shown = textareaValue(previous);
+  let start = 0, end = shown.length, nextEnd = next.length;
+  while (start < end && start < nextEnd && shown[start] === next[start]) start++;
+  while (end > start && nextEnd > start && shown[end - 1] === next[nextEnd - 1]) { end--; nextEnd--; }
+  return previous.slice(0, secretOffset(previous, start)) + next.slice(start, nextEnd) + previous.slice(secretOffset(previous, end));
+}
 
 /** `unified` shows this Mac and the cloud as two groups on one page instead of two tabs. */
 export function EnvironmentPanel({ surfaceActive = true, unified = false }: { surfaceActive?: boolean; unified?: boolean }) {
@@ -63,11 +85,12 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
 }) {
   const key = cloudEnvironmentKey(organizationId, repository);
   const snapshot = useRecoveringRead(cloudEnvironmentCache, key, readCloudEnvironment, { maxAgeMs: 30_000 });
-  const [name, setName] = useState(""), [value, setValue] = useState(""), [path, setPath] = useState(".env.local");
-  const [file, setFile] = useState<File | null>(null), [fileGeneration, setFileGeneration] = useState(0);
+  const [name, setName] = useState(""), [value, setValue] = useState(""), [path, setPath] = useState(defaultEnvironmentPath);
+  const [savedLines, setSavedLines] = useState(0);
+  const [file, setFile] = useState<File | string | null>(null), [fileGeneration, setFileGeneration] = useState(0);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [clearing, setClearing] = useState(false);
   const lifetime = useRef(new AbortController());
-  const valueInput = useRef<HTMLInputElement>(null), running = useRef(false);
+  const valueInput = useRef<HTMLTextAreaElement>(null), pathInput = useRef<HTMLInputElement>(null), running = useRef(false);
   useLayoutEffect(() => {
     if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
     return () => lifetime.current.abort();
@@ -84,7 +107,19 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
     } finally { running.current = false; if (current()) setBusy(false); }
   };
   const revision = snapshot.data?.revision ?? 0, disabled = busy || !snapshot.data || !!snapshot.readError;
-  const replace = (next: string) => { setName(next); setValue(""); valueInput.current?.focus(); };
+  const replace = (next: string) => { setName(next); setValue(""); setSavedLines(0); valueInput.current?.focus(); };
+  const shownValue = textareaValue(value);
+  const lines = shownValue.split("\n").length;
+  const pastedFile = typeof file === "string";
+  const saveFile = () => {
+    if (file === null) return;
+    const selected = typeof file === "string" ? { size: new TextEncoder().encode(file).byteLength, text: async () => file } : file;
+    void run(s => saveCloudEnvironmentFile(key, revision, path, selected, s), () => {
+      if (pastedFile) setValue(currentValue => currentValue === file ? "" : currentValue);
+      setFile(null);
+      setFileGeneration(g => g + 1);
+    });
+  };
   return <div className="flex flex-col gap-6">
     <p className="text-fg2 text-xs">Values are write-only. Agents, setup and terminals in your workspace can read them. They are never copied to the shared Cloud Computer.</p>
     {snapshot.loading && <p className="text-fg2 text-xs" role="status">Loading environment…</p>}
@@ -95,23 +130,52 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
           <Button variant="ghost" disabled={disabled} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, variables: { [variable.name]: null } }, s))} aria-label={`Remove ${variable.name}`}>Remove</Button></div>
       </SettingsRow>)}
       <SettingsField label="Variable name" htmlFor="cloud-environment-name"><Input id="cloud-environment-name" placeholder="APP_API_KEY" value={name} disabled={busy} autoComplete="off" spellCheck={false} maxLength={128} onChange={event => setName(event.target.value)} /></SettingsField>
-      <SettingsField label="New value" htmlFor="cloud-environment-value" hint="Saving the same name replaces its value."><Input id="cloud-environment-value" ref={valueInput} type="password" autoComplete="new-password" spellCheck={false} value={value} disabled={busy} onChange={event => setValue(event.target.value)} /></SettingsField>
-      <SettingsActions><Button disabled={disabled || !name} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, variables: { [name]: value } }, s), () => { setName(""); setValue(""); })}>Save variable</Button></SettingsActions>
+      <SettingsField label="New value" htmlFor="cloud-environment-value"
+        hint={<span id="cloud-environment-value-hint" className={savedLines > 1 ? "text-green-text" : undefined} aria-live="polite">
+          {savedLines > 1 ? `${savedLines} lines saved · stays hidden` : lines > 1 ? `${lines} lines · stays hidden after saving` : "Saving the same name replaces its value."}
+        </span>}>
+        <Textarea id="cloud-environment-value" className="cloud-environment-secret" ref={valueInput}
+          aria-describedby="cloud-environment-value-hint" autoComplete="new-password" autoCapitalize="off" autoCorrect="off"
+          spellCheck={false} value={shownValue} disabled={busy}
+          onCopy={event => event.preventDefault()} onCut={event => event.preventDefault()}
+          onChange={event => { setValue(editMultilineValue(value, event.target.value)); setSavedLines(0); }}
+          onPaste={event => {
+            const pasted = event.clipboardData.getData("text/plain");
+            if (!pasted.includes("\r")) return;
+            event.preventDefault();
+            const input = event.currentTarget;
+            const from = secretOffset(value, input.selectionStart), to = secretOffset(value, input.selectionEnd);
+            input.setRangeText(textareaValue(pasted), input.selectionStart, input.selectionEnd, "end");
+            setValue(value.slice(0, from) + pasted + value.slice(to));
+            setSavedLines(0);
+          }} />
+      </SettingsField>
+      <SettingsActions>
+        {lines > 1 && <Button variant="ghost" disabled={disabled} onClick={() => {
+          setPath(defaultEnvironmentPath);
+          setFile(value);
+          setFileGeneration(g => g + 1);
+          pathInput.current?.focus();
+        }}>Save as env file</Button>}
+        <Button disabled={disabled || !name} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, variables: { [name]: value } }, s), () => {
+          setName(""); setValue(""); setSavedLines(lines);
+        })}>Save variable</Button>
+      </SettingsActions>
     </SettingsGroup>
     <SettingsGroup title="Environment files" description="Choose up to 16 .env files, 64 KiB each. The destination must be untracked and ignored by Git; existing files are never replaced during initial setup.">
       {snapshot.data?.files.map(saved => <SettingsRow key={saved.path} label={saved.path} hint={`${saved.bytes} bytes · Contents saved`}>
         <div className="flex gap-2"><Button variant="ghost" disabled={disabled} onClick={() => { setPath(saved.path); setFile(null); setFileGeneration(g => g + 1); }} aria-label={`Replace ${saved.path}`}>Replace</Button>
           <Button variant="ghost" disabled={disabled} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, files: [{ path: saved.path, content: null }] }, s))} aria-label={`Remove ${saved.path}`}>Remove</Button></div>
       </SettingsRow>)}
-      <SettingsField label="Destination path" htmlFor="cloud-environment-path"><Input id="cloud-environment-path" placeholder="config/.env.local" autoComplete="off" spellCheck={false} value={path} disabled={busy} onChange={event => setPath(event.target.value)} /></SettingsField>
-      <SettingsField label="Choose file" htmlFor="cloud-environment-file"><Input key={fileGeneration} id="cloud-environment-file" type="file" disabled={busy} onChange={event => setFile(event.target.files?.[0] ?? null)} /></SettingsField>
-      <SettingsActions><Button disabled={disabled || !file || !path} onClick={() => { const selected = file; if (selected) void run(s => saveCloudEnvironmentFile(key, revision, path, selected, s), () => { setFile(null); setFileGeneration(g => g + 1); }); }}>Save file</Button></SettingsActions>
+      <SettingsField label="Destination path" htmlFor="cloud-environment-path"><Input id="cloud-environment-path" ref={pathInput} placeholder="config/.env.local" autoComplete="off" spellCheck={false} value={path} disabled={busy} onChange={event => setPath(event.target.value)} /></SettingsField>
+      <SettingsField label="Choose file" htmlFor="cloud-environment-file" hint={pastedFile ? "Pasted contents ready to save." : undefined}><Input key={fileGeneration} id="cloud-environment-file" type="file" disabled={busy} onChange={event => setFile(event.target.files?.[0] ?? null)} /></SettingsField>
+      <SettingsActions><Button disabled={disabled || file === null || !path} onClick={saveFile}>Save file</Button></SettingsActions>
     </SettingsGroup>
     <SettingsActions><Button variant="ghost" onClick={snapshot.refresh} disabled={busy}>Refresh</Button>
       <Button variant="ghost" disabled={disabled || !snapshot.data?.versionId} onClick={() => setClearing(true)}>Clear cloud defaults</Button></SettingsActions>
     <Dialog open={clearing} onOpenChange={setClearing}><DialogContent><DialogHeader><DialogTitle>Clear cloud defaults?</DialogTitle>
       <DialogDescription>New workspaces will have no saved variables or environment files. Existing workspaces keep their pinned version.</DialogDescription></DialogHeader><DialogBody />
-      <DialogFooter><Button variant="secondary" onClick={() => setClearing(false)}>Cancel</Button><Button disabled={disabled} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, clear: true }, s), () => { setClearing(false); setName(""); setValue(""); setFile(null); setFileGeneration(g => g + 1); })}>Clear defaults</Button></DialogFooter>
+      <DialogFooter><Button variant="secondary" onClick={() => setClearing(false)}>Cancel</Button><Button disabled={disabled} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, clear: true }, s), () => { setClearing(false); setName(""); setValue(""); setSavedLines(0); setFile(null); setFileGeneration(g => g + 1); })}>Clear defaults</Button></DialogFooter>
     </DialogContent></Dialog>
   </div>;
 }

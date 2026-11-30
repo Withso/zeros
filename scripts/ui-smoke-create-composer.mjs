@@ -478,3 +478,118 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
     await page.unrouteAll({ behavior: "wait" });
   }
 }
+
+export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
+  const initial = workspaceFixture({ name: "Empty repository fixture", repository: "example/empty-repo",
+    branch: "workspace/empty-repo", state: "creating" });
+  const failed = { ...initial, state: "failed", errorCode: "repository_empty", updatedAt: "2026-10-21T10:00:01Z" };
+  const successful = { ...initial, id: "44444444-4444-4444-8444-444444444444", name: "Successful retry" };
+  const createKeys = [];
+  let deletes = 0;
+  let workspace;
+  await page.route("https://api.example.test/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const method = request.method();
+    if (path.endsWith("/computer/repositories")) return route.fulfill({
+      json: { repositories: [{ repository: initial.repository, defaultBranch: "main" }] },
+    });
+    if (path.endsWith("/agent-connections")) return route.fulfill({
+      json: { credentials: [], connections: [{ provider: "claude", revision: 1, credentialId: null,
+        models: [], allModels: true, connected: true }] },
+    });
+    if (path === "/v1/cloud-v2/workspaces" && method === "GET")
+      return route.fulfill({ json: { workspaces: workspace ? [workspace] : [] } });
+    if (path === "/v1/cloud-v2/workspaces" && method === "POST") {
+      createKeys.push(request.headers()["idempotency-key"]);
+      if (createKeys.length === 1) return route.fulfill({ status: 409, json: { error: { code: "repository_empty",
+        message: "Add a first commit to example/empty-repo on GitHub, then press Create again." } } });
+      workspace = createKeys.length === 2 ? initial : successful;
+      return route.fulfill({ status: 201, json: { workspace } });
+    }
+    if (path === `/v1/cloud-v2/workspaces/${workspace?.id}` && method === "GET")
+      return route.fulfill({ json: { workspace } });
+    if (path.includes(initial.id) && method !== "GET") {
+      deletes++;
+      workspace = undefined;
+      return route.fulfill({ json: { workspace: { ...failed, state: "deleted", updatedAt: "2026-10-21T10:00:02Z" } } });
+    }
+    return route.fulfill({ status: 503, json: { error: { code: "fixture_unavailable", message: "Fixture unavailable" } } });
+  });
+  const publish = async update => {
+    workspace = update;
+    await page.evaluate(async value => {
+      const { acceptCloudWorkspaceDocument } = await import("/apps/desktop/src/renderer/state/cloud-workspace-catalog.ts");
+      const { cloudV2Document } = await import("/apps/desktop/src/renderer/platform/cloud-v2.ts");
+      acceptCloudWorkspaceDocument(cloudV2Document(value));
+    }, update);
+  };
+  try {
+    await page.goto(`${harnessBase}/harness-folder-workspace.html?create&cloud-enabled`);
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await page.evaluate(() => window.setCreateOrganization("organization"));
+    const cloud = page.getByRole("tab", { name: "Cloud", exact: true });
+    await cloud.click();
+    const card = page.locator("[data-dispatcher-composer]");
+    const editor = card.locator(".composer-pm");
+    const create = card.getByRole("button", { name: "Create", exact: true });
+    const empty = page.getByText("This repository is empty", { exact: true });
+    const prompt = "Keep this prompt and attachment";
+    await expect(create).toBeEnabled();
+    const model = card.locator("[data-model-pill-label]");
+    await model.click();
+    await page.getByPlaceholder("Search models…").fill("Haiku");
+    await page.getByRole("option").filter({ hasText: "Haiku 4.5" }).click();
+    await expect(model).toContainText("Haiku 4.5");
+    const selectedModel = await model.innerText();
+    const project = page.getByRole("button", { name: "Choose project", exact: true });
+    await expect(project).toHaveText("example/empty-repo");
+    await editor.fill(prompt);
+    await card.locator('input[type="file"]').setInputFiles({
+      name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from("# Retry notes\n"),
+    });
+    const attachment = card.getByRole("button", { name: "Open notes.md", exact: true });
+    await expect(attachment).toBeVisible();
+    const submittedText = await editor.textContent();
+    await create.click();
+    await expect(empty).toBeVisible();
+    await expect(page.getByText("Add a first commit to example/empty-repo on GitHub, then press Create again.", { exact: true })).toBeVisible();
+    await expect(editor).toHaveText(submittedText);
+    await expect(attachment).toBeVisible();
+    await expect(cloud).toHaveAttribute("aria-selected", "true");
+    await expect(model).toHaveText(selectedModel);
+    await create.click();
+    await expect(card).toHaveCount(0);
+    await publish(failed);
+    await expect(editor).toHaveText(submittedText);
+    await expect(attachment).toBeVisible();
+    await expect(cloud).toHaveAttribute("aria-selected", "true");
+    await expect(project).toHaveText("example/empty-repo");
+    await expect(model).toHaveText(selectedModel);
+    await attachment.click();
+    const preview = page.getByRole("complementary", { name: "Attachment preview" });
+    await expect(preview.getByRole("heading", { name: "Retry notes", exact: true })).toBeVisible();
+    await preview.getByRole("button", { name: "Close attachment preview" }).click();
+    await expect(empty).toHaveCount(1);
+    await expect.poll(() => deletes).toBe(1);
+    await expect(page.getByText(initial.name, { exact: true })).toHaveCount(0);
+    const failedChatExists = await page.evaluate(async workspaceId => {
+      const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+      return useWorkspaceStore.getState().chats.some(chat => chat.folder.includes(workspaceId));
+    }, initial.id);
+    expect(failedChatExists).toBe(false);
+    await page.screenshot({ path: ".context/cloud-create-empty-restored.png" });
+    await create.click();
+    await expect(card).toHaveCount(0);
+    expect(new Set(createKeys).size).toBe(3);
+    await publish({ ...successful, state: "running", updatedAt: "2026-10-21T10:00:02Z" });
+    await publish({ ...successful, state: "failed", errorCode: "worker_boot_timeout", updatedAt: "2026-10-21T10:00:03Z" });
+    await expect(card).toHaveCount(0);
+    expect(deletes).toBe(1);
+    await page.getByRole("button", { name: "Show Create", exact: true }).click();
+    await expect(editor).toBeEmpty();
+    check("Cloud Create restores the prompt, attachment, Cloud project and model after early and late failures, and drops the snapshot once ready", true);
+  } finally {
+    await page.unrouteAll({ behavior: "wait" });
+  }
+}

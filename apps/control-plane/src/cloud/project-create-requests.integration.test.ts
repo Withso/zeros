@@ -23,7 +23,8 @@ d("a project create's GitHub checks", () => {
     if (url.pathname === "/user") return Response.json({ id: 12, login: "fixture" });
     const id = /^\/repositories\/(\d+)/.exec(url.pathname)?.[1] ?? /^\/repos\/example\/r(\d+)$/.exec(url.pathname)?.[1];
     if (!id || denied.has(id)) return Response.json({ message: "Not found" }, { status: 404 });
-    if (url.pathname.endsWith("/branches")) return Response.json([]);
+    if (url.pathname.endsWith("/branches"))
+      return Response.json(url.searchParams.has("per_page") ? [{ name: "main" }] : []);
     if (url.pathname.endsWith("/branches/main")) return Response.json({ commit: { sha: sha(id) } });
     if (url.pathname.includes("/branches/")) return Response.json({ message: "Not found" }, { status: 404 });
     return Response.json({ id: Number(id), name: `r${id}`, owner: { login: "example" }, default_branch: "main", private: true, archived: false,

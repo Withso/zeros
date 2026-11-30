@@ -484,7 +484,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         await readyCopyBuilder?.reconcile(organizationId, projectId, change);
       } } } : {}),
     authorizeRepository, authorizeRepositories, authorizeSourceTargets, authorizeBuildRepository, authorizeSource, continueSource,
-    remoteHead: (org, user, target, branch) => github.remoteHead(org, user, target.repository, branch, target.repositoryId),
+    remoteHead: (org, user, target, branch) => github.remoteHead(org, user, target.repository, branch, target.repositoryId, true),
     github: { service: github.service, documents: github.documents },
     githubConnections: github.connections,
     environments,
@@ -813,7 +813,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     resolvePendingSource: createPendingSourceResolver({
       activeComputer: organizationId => store.activeComputer(organizationId),
       authorizeBuildRepository: (org, user, buildId, repository, options) => authorizeBuildRepository(org, user, buildId, repository, options),
-      remoteHead: (org, user, target, branch) => github.remoteHead(org, user, target.repository, branch, target.repositoryId),
+      remoteHead: (org, user, target, branch) => github.remoteHead(org, user, target.repository, branch, target.repositoryId, true),
       resolve: (id, input) => store.resolvePendingSource(id, input),
     }),
     ...(builder ? { builds: builder } : {}),

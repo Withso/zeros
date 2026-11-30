@@ -247,30 +247,41 @@ export function createCloudGithubServices(
       failedTokenSha256,
     );
   };
+  const checkedBranchHead = async (access: Awaited<ReturnType<CloudGithubConnections["access"]>>,
+    repository: string, repositoryId: string, branch: string, detectEmpty: boolean): Promise<string | null> => {
+    try {
+      const result = await access.api.http.json(
+        `/repositories/${repositoryId}/branches/${encodeURIComponent(branch)}`,
+        z.object({ commit: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }) }),
+      );
+      return result.commit.sha;
+    } catch (error) {
+      if (!(error instanceof HttpError) || error.status !== 404) throw error;
+      if (!detectEmpty) return null;
+      // A missing ref also occurs in repositories that already have commits.
+      const branches = await access.api.http.json(`/repositories/${repositoryId}/branches?per_page=1`, z.array(z.unknown()).max(1));
+      await access.assertCurrent();
+      if (branches.length === 0)
+        throw new HttpError(409, "repository_empty", `Add a first commit to ${repository} on GitHub, then press Create again.`);
+      return null;
+    }
+  };
   const remoteHead = async (
     organizationId: string,
     userId: string,
     repository: string,
     branch: string,
     repositoryId?: string,
+    detectEmpty = false,
   ) => {
     const access = await connections.access({ organizationId, userId });
     const identity = await access.api.repository({
       repository,
       ...(repositoryId ? { repositoryId } : {}),
     });
-    try {
-      const result = await access.api.http.json(
-        `/repositories/${identity.repositoryId}/branches/${encodeURIComponent(branch)}`,
-        z.object({ commit: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }) }),
-      );
-      await access.assertCurrent();
-      return result.commit.sha;
-    } catch (error) {
-      if (!(error instanceof HttpError) || error.status !== 404) throw error;
-      await access.assertCurrent();
-      return null;
-    }
+    const head = await checkedBranchHead(access, repository, identity.repositoryId, branch, detectEmpty);
+    await access.assertCurrent();
+    return head;
   };
   /** A project create's GitHub checks, as its creator: every repository's
    * access through the verification cache (a check from the last ten minutes,
@@ -288,16 +299,10 @@ export function createCloudGithubServices(
         // The repository's own default only when neither the request nor the project names a branch.
         const baseBranch = entry.baseBranch
           ?? (await access.api.repository({ repository: entry.repository, repositoryId: entry.repositoryId })).defaultBranch;
-        try {
-          const head = await access.api.http.json(
-            `/repositories/${entry.repositoryId}/branches/${encodeURIComponent(baseBranch)}`,
-            z.object({ commit: z.object({ sha: z.string().regex(/^[a-f0-9]{40}$/) }) }),
-          );
-          return { repository: entry.repository, repositoryId: entry.repositoryId, baseBranch, baseCommit: head.commit.sha };
-        } catch (error) {
-          if (!(error instanceof HttpError) || error.status !== 404) throw error;
+        const baseCommit = await checkedBranchHead(access, entry.repository, entry.repositoryId, baseBranch, true);
+        if (baseCommit === null)
           throw new HttpError(404, "repository_branch_not_found", `Branch ${baseBranch} does not exist in ${entry.repository}.`);
-        }
+        return { repository: entry.repository, repositoryId: entry.repositoryId, baseBranch, baseCommit };
       });
       await access.assertCurrent();
       return checked;
