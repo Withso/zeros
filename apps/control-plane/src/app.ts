@@ -63,7 +63,7 @@ import { createCloudApiRoutes, type CloudApiDependencies } from "./cloud/api/rou
 import { createCloudApiManagementRoutes } from "./cloud/api/management-routes.js";
 import { isLocalCommandResultPath } from "./cloud/local-commands/routes.js";
 import { AgentLoginRequired } from "./cloud/execution/errors.js";
-import { PREVIEW_LEASE_HEADER, previewLeaseAccepted } from "./development-environment.js";
+import { PREVIEW_LEASE_HEADER, PREVIEW_ROUTER_CHALLENGE_HEADER, previewLeaseAccepted, previewRouterAnswer } from "./development-environment.js";
 
 export type CreateAppDependencies = {
   cloudApi?: CloudApiDependencies;
@@ -226,7 +226,8 @@ export function createApp(
         dependencies.migrationStatus?.state === "controlled_migration_pending"
           ? { migrations: dependencies.migrationStatus }
           : {};
-      return c.json({ ok: true, ...migrationState, ...development });
+      const routerProof = previewRouterAnswer(config.previewRouterProof, c.req.header(PREVIEW_ROUTER_CHALLENGE_HEADER));
+      return c.json({ ok: true, ...migrationState, ...development, ...(routerProof ? { routerProof } : {}) });
     } catch (error) {
       c.header("Cache-Control", "no-store");
       if (error instanceof DatabaseAcquireTimeoutError) c.header("Retry-After", "1");

@@ -1,5 +1,5 @@
 import { parseDatabaseTarget } from "./database-target.js";
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { DEVELOPMENT_BUILD } from "./development-build.js";
 import type pg from "pg";
 
@@ -45,9 +45,10 @@ export function developmentIdentity(env: NodeJS.ProcessEnv): DevelopmentIdentity
 export function previewDevelopmentIdentity(env: NodeJS.ProcessEnv): PreviewDevelopmentIdentity {
   const slot = env.RAILWAY_ENVIRONMENT_NAME ?? "", id = env.ZEROS_PREVIEW_ID ?? "";
   const lease = env.ZEROS_PREVIEW_LEASE ?? "", commit = env.ZEROS_PREVIEW_COMMIT ?? "";
+  const routerProof = env.ZEROS_PREVIEW_ROUTER_PROOF ?? "";
   const fail = (): never => { throw new Error("Invalid Zeros Dev preview environment; expected the exact preview contract"); };
   if (env.ZEROS_DEV_ENVIRONMENT !== "preview" || !env.RAILWAY_PROJECT_ID || !/^[a-z0-9]{8}$/.test(id) ||
-      !(/^zd-[1-9][0-9]?$/.test(slot) || slot === `zd-${id}`) || !/^[0-9a-f]{12}$/.test(lease) || !/^[0-9a-f]{40}$/.test(commit) ||
+      !(/^zd-[1-9][0-9]?$/.test(slot) || slot === `zd-${id}`) || !/^[0-9a-f]{12}$/.test(lease) || !/^[0-9a-f]{40}$/.test(commit) || !/^[0-9a-f]{64}$/.test(routerProof) ||
       env.HOST !== "0.0.0.0" || env.DATABASE_MIGRATIONS_ON_BOOT !== "false" ||
       env.DATABASE_MIGRATION_URL || env.DATABASE_MIGRATION_ROLE || env.OPS_ORIGIN || env.ZEROS_SELF_HOSTED === "true" ||
       env.AUTH_PROVIDER !== "workos" || env.AUTH_AUDIENCE !== PREVIEW_API_ORIGIN ||
@@ -120,4 +121,23 @@ export function localDevelopmentIdentity(env: NodeJS.ProcessEnv): LocalDevelopme
       url.username !== "zeros_dev_runtime" || !url.password || url.search || url.hash ||
       (env.DATABASE_LISTEN_URL && env.DATABASE_LISTEN_URL !== env.DATABASE_URL)) return fail();
   return { owner, runId };
+}
+
+/** The Dev router cannot trust a Railway domain by name: after a preview is
+ * deleted anyone can claim it, and the lease is public. Zeros Internal gives
+ * each lease a secret proof, HMAC(router secret, "<slot>.<lease>"); the router
+ * sends a fresh challenge and forwards credentials only to a backend that can
+ * answer it. The proof itself is never published. */
+export const PREVIEW_ROUTER_CHALLENGE_HEADER = "x-zeros-router-challenge";
+export function previewRouterProof(env: NodeJS.ProcessEnv): string | undefined {
+  return env.ZEROS_DEV_ENVIRONMENT === "preview" ? previewDevelopmentIdentity(env) && env.ZEROS_PREVIEW_ROUTER_PROOF : undefined;
+}
+export function previewRouterAnswer(proof: string | undefined, challenge: string | null | undefined): string | undefined {
+  if (!proof || !challenge || !/^[0-9a-f]{32}$/.test(challenge)) return undefined;
+  return createHmac("sha256", Buffer.from(proof, "hex")).update(challenge).digest("hex");
+}
+/** Constant-time comparison for callers that verify an answer. */
+export function sameRouterAnswer(left: string, right: string): boolean {
+  const a = Buffer.from(left), b = Buffer.from(right);
+  return a.length === b.length && timingSafeEqual(a, b);
 }
