@@ -64,6 +64,23 @@ describe("bounded private VM review storage", () => {
     expect(f.list().threads).toEqual([first]);
   });
 
+  it("opens a legacy store at its page limit and keeps its existing discussions readable", async () => {
+    const f = await fixture();
+    const first = f.create();
+    f.store.close();
+    const { DatabaseSync } = require("node:sqlite");
+    const filename = join(f.state, "review.sqlite");
+    const db = new DatabaseSync(filename);
+    db.exec("DROP TABLE code_review_deletion_state; VACUUM");
+    db.close();
+    const reopened = new WorkerCodeReview(f.scope, f.state, vi.fn(), {
+      ...CLOUD_REVIEW_LIMITS, bytes: (await stat(filename)).size,
+    });
+    cleanups.push(() => reopened.close());
+    await reopened.configure(user);
+    expect(reopened.handle("codeReview.list", { workspaceId: f.scope.key })).toMatchObject({ threads: [first] });
+  });
+
   it("enforces the byte budget on an existing database with a different SQLite page size", async () => {
     const f = await fixture({ ...CLOUD_REVIEW_LIMITS, bytes: 64 * 1024 }, false);
     const { DatabaseSync } = require("node:sqlite");

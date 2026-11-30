@@ -121,11 +121,19 @@ export class WorkerCodeReview {
         const owner = db.prepare("SELECT workspace_key FROM review_owner WHERE id=1").get() as { workspace_key: string } | undefined;
         if (owner?.workspace_key !== this.scope.key)
           throw new CodeReviewError("CODE_REVIEW_AUTHORITY_REJECTED", "The review store belongs to another workspace.");
-        db.exec(CODE_REVIEW_DELETION_SCHEMA);
+        let reviewMetadataDeferred = false;
+        try {
+          db.exec(CODE_REVIEW_DELETION_SCHEMA);
+        } catch (error) {
+          if ((error as { errcode?: number } | null)?.errcode !== 13) throw error;
+          // A legacy store can already be at its page cap. Keep workspace startup
+          // and review reads available, and retry the DDL when a write needs it.
+          reviewMetadataDeferred = true;
+        }
         fs.fchmodSync(descriptor, 0o600);
         const database = sqliteAdapter(db);
         this.store = new CodeReviewStoreCore(() => database, {
-          hash, uuid: randomUUID, encode: value => Buffer.from(value).toString("base64url"),
+          hash, uuid: randomUUID, reviewMetadataDeferred, encode: value => Buffer.from(value).toString("base64url"),
           decode: value => Buffer.from(value, "base64url").toString("utf8"), beforeWrite: (...args) => this.checkBudget(...args),
         });
         this.db = db;
