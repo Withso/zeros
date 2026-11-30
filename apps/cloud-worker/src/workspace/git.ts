@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { boundedInteger, commandRunner, safeRef, type CommandOptions, type CommandRunner } from "./commands";
+import { boundedInteger, commandRunner, GitCommandError, safeRef, type CommandOptions, type CommandRunner } from "./commands";
 import { bucketPorcelain, parseNameStatus, parseNumstat, parseUnifiedDiff, type DiffFileSummary } from "./git-parsers";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 import { CheckedFiles } from "./checked-files";
@@ -73,15 +73,20 @@ export class GitService {
   }
   private literal(paths: string[]): string[] { return paths.map(path => `:(literal)${path}`); }
 
-  private async emptyPushDestination() {
+  private async pushDestination(remote: string, localRefsFirst = false): Promise<{ url: string; empty: boolean; branch: string | null } | null> {
     try {
-      const url = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
-      const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
-      if (/\r|\n/.test(url) || githubRemoteRepository(url)?.toLowerCase() !== repository.toLowerCase()) return null;
-      if ((await this.git(["ls-remote", "--refs", "--", url], { readOnly: true, timeout: 5_000 })).trim()) return null;
-      const branch = safeRef((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout: 5_000 })).stdout.trim());
-      await this.git(["check-ref-format", `refs/heads/${branch}`], { readOnly: true });
-      return { url, branch };
+      const url = await this.probe(["remote", "get-url", "--push", "--all", remote]);
+      if (!url || url.startsWith("-") || /\r|\n/.test(url)) return null;
+      if (localRefsFirst && await this.head() && await this.probe(["for-each-ref", "--count=1", "--format=%(objectname)", `refs/remotes/${remote}`]) &&
+          url === await this.probe(["remote", "get-url", remote])) return { url, empty: false, branch: null };
+      if ((await this.git(["ls-remote", "--refs", "--", url], { readOnly: true, timeout: 5_000 })).trim())
+        return { url, empty: false, branch: null };
+      const repository = githubRemoteRepository(url);
+      if (!repository) return { url, empty: true, branch: null };
+      try {
+        const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout: 5_000 })).stdout.trim());
+        return { url, empty: true, branch };
+      } catch { return { url, empty: true, branch: null }; }
     } catch { return null; }
   }
 
@@ -109,10 +114,13 @@ export class GitService {
       this.conflictState(), params.includeTracking === false ? { ahead: null, behind: null, upstream: null } : this.tracking(),
       this.probe(["rev-parse", "--is-shallow-repository"]),
     ]);
-    const destination = params.includeFirstPush === true ? await this.emptyPushDestination() : undefined;
-    const committed = destination ? Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) : false;
+    const destination = params.includeFirstPush === true ? await this.pushDestination("origin", true) : undefined;
+    const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
+    const firstPush = destination?.branch && githubRemoteRepository(destination.url)?.toLowerCase() === repository.toLowerCase()
+      ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
+      : null;
     return { ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
-      ...(destination === undefined ? {} : { firstPush: destination ? { branch: destination.branch, committed } : null }) };
+      ...(destination === undefined ? {} : { firstPush, firstPushRequired: destination?.empty === true }) };
   }
 
   private async headOrEmpty(): Promise<string> {
@@ -427,20 +435,37 @@ export class GitService {
       }
       case "git.push": {
         if (params.firstCommitTo !== undefined) {
-          const destination = await this.emptyPushDestination();
-          if (!destination || destination.branch !== params.firstCommitTo || (params.remote !== undefined && params.remote !== "origin"))
-            throw invalid("The remote is no longer empty or its default branch changed. Refresh Git and try again.");
+          const unavailable = "The remote is no longer empty or its default branch changed. Refresh Git and try again.";
+          const destination = await this.pushDestination("origin");
+          const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
+          if (!destination || githubRemoteRepository(destination.url)?.toLowerCase() !== repository.toLowerCase() ||
+              (destination.empty && destination.branch !== params.firstCommitTo) || (params.remote !== undefined && params.remote !== "origin"))
+            throw invalid(unavailable);
+          const target = await this.validBranch(params.firstCommitTo);
+          const ref = `refs/heads/${target}`, remoteRef = `origin/${target}`;
+          const fetchDefault = () => this.git(["fetch", "--no-tags", "--", destination.url, `+${ref}:refs/remotes/${remoteRef}`], { timeout: 10_000 }).then(() => true, () => false);
+          const race = () => new WorkspaceError("FIRST_PUSH_RACE", `Another push created ${target}. Rebase onto ${remoteRef} to continue with a pull request.`);
+          if (!destination.empty) throw await fetchDefault() ? race() : invalid(unavailable);
           await this.requireBranch();
           const head = await this.head();
           if (!head || !await this.probe(["ls-tree", "--name-only", head]))
             throw invalid("Commit your first file before pushing.");
-          const ref = `refs/heads/${destination.branch}`;
-          await this.git(["push", "--no-follow-tags", `--force-with-lease=${ref}:`, "--", destination.url, `${head}:${ref}`], { timeout: 120_000 });
-          await this.git(["fetch", "--no-tags", "--", destination.url, `${ref}:refs/remotes/origin/${destination.branch}`], { timeout: 10_000 }).catch(() => {});
-          if (this.baseBranch !== destination.branch) await this.options.setBaseBranch?.(destination.branch);
-          return { remoteRef: `origin/${destination.branch}`, ahead: 0, behind: 0 };
+          try {
+            await this.git(["push", "--no-follow-tags", `--force-with-lease=${ref}:`, "--", destination.url, `${head}:${ref}`], { timeout: 120_000 });
+          } catch (error) {
+            if (error instanceof GitCommandError && error.detail === "protected_branch")
+              throw invalid(`GitHub rules blocked the first push to ${target}. Ask a repository administrator to seed the default branch or allow the initial push.`);
+            if (error instanceof GitCommandError && error.detail === "remote_rejected" && await fetchDefault()) throw race();
+            throw error;
+          }
+          await fetchDefault();
+          if (this.baseBranch !== target) await this.options.setBaseBranch?.(target);
+          return { remoteRef, ahead: 0, behind: 0, publishedFirstCommit: true };
         }
-        const branch = await this.requireBranch(), remote = await this.remote(params.remote);
+        const remote = await this.remote(params.remote);
+        const destination = await this.pushDestination(remote);
+        if (destination?.empty) throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
+        const branch = await this.requireBranch();
         await this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);
         return { remoteRef: `${remote}/${branch}`, ahead, behind };

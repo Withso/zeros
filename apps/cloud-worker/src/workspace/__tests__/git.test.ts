@@ -19,6 +19,7 @@ it("publishes only the verified default branch for an empty GitHub origin", asyn
   const { root, scope, git } = await repositoryFixture();
   const destination = `https://github.com/${scope.workspace.repository}.git`;
   const gitCommand = commandRunner(root);
+  await git("remote", "add", "origin", destination);
   let pushed = false;
   const service = new GitService(scope, { run: async (program, args, options) => {
     if (program === "gh") return { stdout: "trunk\n", code: 0 };
@@ -34,9 +35,18 @@ it("publishes only the verified default branch for an empty GitHub origin", asyn
     return gitCommand(program, args, options);
   } });
   expect(await service.handle("git.status", { includeFirstPush: true })).toMatchObject({ firstPush: { branch: "trunk", committed: true } });
+  await expect(service.handle("git.push", {})).rejects.toThrow("Push the first commit to trunk first");
   await expect(service.handle("git.push", { firstCommitTo: "main" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  await writeFile(join(root, "staged-only.txt"), "keep this staged\n");
+  await git("add", "--", "staged-only.txt");
+  await rm(join(root, "staged-only.txt"));
+  await writeFile(join(root, "publish.txt"), "include this\n");
+  await service.handle("git.commit", { message: "Selected files", files: ["publish.txt"] });
+  expect(await git("show", "HEAD:publish.txt")).toBe("include this");
+  expect(await git("show", ":staged-only.txt")).toBe("keep this staged");
+  await expect(git("show", "HEAD:staged-only.txt")).rejects.toThrow();
   await expect(service.handle("git.push", { firstCommitTo: "trunk" })).resolves.toMatchObject({ remoteRef: "origin/trunk" });
-  await expect(service.handle("git.push", { firstCommitTo: "trunk" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  await expect(service.handle("git.push", { firstCommitTo: "trunk" })).rejects.toMatchObject({ code: "FIRST_PUSH_RACE" });
 });
 
 it("includes committed, worktree and untracked changes from the fork point", async () => {
