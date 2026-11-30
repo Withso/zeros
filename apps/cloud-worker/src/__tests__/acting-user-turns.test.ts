@@ -699,6 +699,31 @@ it("names why a person's push failed: a closed Git detail in the journal and on 
   expect(lines).toContain("workspace-request op=git.push failed class=operation_failed code=GIT_COMMAND_FAILED detail=remote_rejected");
 });
 
+it.each([ALEX, SAM])("queues a follow-up from %s behind credential-bound background work", async sender => {
+  const f = await setup();
+  const opening = delivery(ALEX);
+  const followUp = delivery(sender, "chat", "2");
+  const called = (op: string, messageId: string) =>
+    f.relay.calls.some(call => call.op === op && call.body.userMessageId === messageId);
+  f.relay.deliver(opening);
+  await until(() => f.drivers[0]?.prompts.length).toBe(1);
+  f.drivers[0]!.emit({ sessionUpdate: "background_tasks_update", tasks: [
+    { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
+  ], waiting: true, activity: { state: "idle", startedAt: 1 } });
+  f.drivers[0]!.complete();
+  await until(() => called("outcome", opening.payload.userMessageId)).toBe(true);
+
+  f.relay.deliver(followUp);
+  await until(() => called("ack", followUp.payload.userMessageId) && !!f.relay.waiting).toBe(true);
+  expect(called("begin", followUp.payload.userMessageId)).toBe(false);
+  expect(f.drivers[0]!.disposed).toBe(false);
+
+  f.drivers[0]!.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  await until(() => f.drivers[1]?.prompts.length).toBe(1);
+  expect(f.drivers[0]!.disposed).toBe(true);
+  f.drivers[1]!.complete();
+});
+
 it("ends a revoked person's background work too, and retires their context as revoked", async () => {
   const f = await setup();
   f.relay.deliver(delivery(ALEX));

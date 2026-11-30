@@ -1,4 +1,6 @@
 
+import type { BackgroundTask } from "./agent-events";
+
 export { selectRepositorySetup, quoteSetupArgument } from "./repository-setup";
 export type { RepositorySetupSelection } from "./repository-setup";
 
@@ -113,6 +115,12 @@ export function isRunSessionId(id: string): boolean {
 /** Check long-lived markers first so watch mode wins over test. */
 const LONG_LIVED_RE = /\b(dev|serve|server|start|watch|storybook|preview|tail)\b/i;
 const ONE_SHOT_RE = /\b(test|build|lint|typecheck|tsc|check|format|fmt|compile|ci)\b/i;
+
+/** Follow-up admission requires a known long-lived shell command. */
+export function isLongLivedBackgroundTask(task: BackgroundTask): boolean {
+  return (task.taskType === "local_bash" || task.taskType === "codex_terminal") &&
+    !!task.command && LONG_LIVED_RE.test(task.command);
+}
 
 /** Unknown commands default to long-lived to avoid showing a stopped server as failed. */
 export function isOneShotCommand(command: string): boolean {

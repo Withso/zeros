@@ -2,6 +2,7 @@ import { AgentInteractions } from "./interactions";
 import { INPUT_CANCELLED, INPUT_STOPPED, INPUT_TIMEOUT } from "./sessions/interaction-history";
 import { randomUUID } from "node:crypto";
 import { cloudModeId, cloudPermissionMode, cloudSessionModes, type CloudPermissionMode, type AttentionUpdate, type BackgroundTasksUpdate, type InitializeResponse, type PromptResponse, type SessionNotification } from "@zeros/protocol/agent-events";
+import { isLongLivedBackgroundTask } from "@zeros/protocol/run-actions";
 import { createMessage, type AgentLoadSessionMessage, type AgentNewSessionMessage, type AgentPromptMessage, type AgentSteerMessage, type BridgeAgentFailure, type BridgeMessage, type SteerOutcome } from "@zeros/protocol/messages";
 import { cloudFailureMessage, type CloudMcpFailure, type CloudV2Actor, type CloudV2Agent, type CloudV2ContextReason, type CloudV2TurnLease, type RuntimeMcpServer } from "@zeros/protocol/cloud-v2-relay";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
@@ -823,7 +824,7 @@ export class Agents {
             active: tool.status ? tool.status === "pending" || tool.status === "in_progress" : prior?.active ?? true });
           this.activity();
         }
-        const hadBackground = this.hasBackground(route);
+        const hadBlockingBackground = this.backgroundBlocksPrompt(route);
         if (active && notification.update.sessionUpdate === "error_notice" && !notification.update.parentToolId &&
             !notification.update.recoverable && notification.update.severity === "error" &&
             (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = providerFailure(route.agentId,
@@ -831,8 +832,8 @@ export class Agents {
         if (notification.update.sessionUpdate === "background_tasks_update") {
           route.background = notification.update; this.activity();
         }
-        const backgroundTurnId = hadBackground && notification.update.sessionUpdate === "background_tasks_update" &&
-          !this.hasBackground(route) && !route.nativeRunning ? route.checkpointTurnId : undefined;
+        const backgroundTurnId = hadBlockingBackground && notification.update.sessionUpdate === "background_tasks_update" &&
+          !this.backgroundBlocksPrompt(route) && !route.nativeRunning ? route.checkpointTurnId : undefined;
         route.events = route.events.then(async () => {
           // A replacement must not inherit queued events from the old agent.
           // Stop of this same execution still saves everything already received.
@@ -855,7 +856,7 @@ export class Agents {
             await this.publishRecordedTurn(route, prompt);
           }
         }).catch(() => { if (!route.closed) this.cancelForInput(route, INPUT_CANCELLED); });
-        if (!this.hasBackground(route) && !route.active) this.pump(route);
+        if (!route.active) this.pump(route);
       });
       try {
         const mcpServers = await (context ? this.mcpProviders?.(route.mcpExecutionId, { contextId: context.id, servers: context.lease.mcpServers ?? [] })
@@ -1061,11 +1062,11 @@ export class Agents {
   }
 
   private pump(route: Runtime): void {
-    if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || this.hasBackground(route)) return;
+    if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || this.backgroundBlocksPrompt(route)) return;
     route.pumping = (async () => {
-      while (!route.closed && !route.cancelling && !route.stopInFlight && !this.hasBackground(route)) {
+      while (!route.closed && !route.cancelling && !route.stopInFlight && !this.backgroundBlocksPrompt(route)) {
         await route.events;
-        if (route.closed || route.cancelling || route.stopInFlight || this.hasBackground(route)) break;
+        if (route.closed || route.cancelling || route.stopInFlight || this.backgroundBlocksPrompt(route)) break;
         // The finished turn's person leaves with its driver before anyone else's turn starts.
         if (route.context) await this.retireContext(route);
         const stopping = route.stopping;
@@ -1368,6 +1369,16 @@ export class Agents {
   }
 
   private hasBackground(route: Runtime): boolean { return !!route.background && (route.background.tasks.length > 0 || (!!route.background.activity && route.background.activity.state !== "idle")); }
+
+  private backgroundBlocksPrompt(route: Runtime): boolean {
+    // Shared execution must retire the previous person's context before a new turn.
+    if (this.acting || route.context) return this.hasBackground(route);
+    const background = route.background;
+    return !!background && (
+      (!!background.activity && background.activity.state !== "idle") ||
+      background.tasks.some(task => !isLongLivedBackgroundTask(task))
+    );
+  }
   private update(route: Runtime, notification: SessionNotification): Promise<void> {
     return this.broadcast(createMessage({ type: "AGENT_SESSION_UPDATE", source: "engine", agentId: route.agentId, executionId: route.id, chatId: route.chatId, notification }));
   }

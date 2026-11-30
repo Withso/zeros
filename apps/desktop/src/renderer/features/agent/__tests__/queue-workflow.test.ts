@@ -6,7 +6,8 @@ import { SendQueue } from "../send-queue";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
-import { hasBackgroundAgentWork } from "../background-task-state";
+import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../../state/cloud-workspace-catalog";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
 import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
 import type { LocalQueueJournal } from "../local-queue-journal";
@@ -124,6 +125,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     parseCloudScopedId: () => null,
     localQueueReadRef: { current: new Set<string>() },
     ...lifecycle,
+    backgroundBlocksPrompt,
     hasBackgroundAgentWork,
     definitiveCloudStopFailure,
     isCloudWorkspace,
@@ -352,6 +354,47 @@ describe("cloud steering preparation ownership", () => {
 describe.each(["/repo", "/organization/repo", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])(
   "background queue ownership in %s",
   cwd => {
+    it("drains the follow-up while the dev server remains live", async () => {
+      const h = setup("claude", "ready");
+      const slot = h.store.sessions.chat;
+      slot.cwd = cwd;
+      slot.backgroundTasks = [{ taskId: "server", taskType: "local_bash", name: "Dev server",
+        command: "npm run dev", startedAt: 1, updatedAt: 1 }];
+      slot.waitingForBackgroundTasks = true;
+      slot.backgroundActivity = { state: "idle", startedAt: 1 };
+
+      const cloud = parseCloudWorkspaceKey(cwd);
+      if (cloud) {
+        const { organizationId, workspaceId } = cloud;
+        const sharing = { createdByUserId: organizationId, viewerRole: "creator" as const, readOnly: false,
+          canManage: true, following: false, pinned: false, followerIds: [], followerCount: 0 };
+        const doc = { id: workspaceId, organizationId, teamId: organizationId, createdBy: organizationId,
+          name: "Fixture", placement: "cloud" as const, status: "ready" as const, version: 1,
+          createdAt: "2026-09-26T00:00:00Z", updatedAt: "2026-09-26T00:00:00Z", deletedAt: null, error: null,
+          capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null },
+          repository: { forge: "github.com" as const, owner: "example", name: "fixture", revision: "main" },
+          generation: { number: 1, architecture: "x86_64" as const,
+            resources: { cpuMillicores: 2000, memoryMiB: 4096, storageMiB: 20480 }, observedState: "running" as const, lastObservedAt: null } };
+
+        expect(backgroundBlocksPrompt(slot)).toBe(true);
+        acceptCloudWorkspaceDocument({ ...doc, sharing: { ...sharing, teamWriting: true, canExecute: true } });
+        expect(backgroundBlocksPrompt(slot)).toBe(true);
+        acceptCloudWorkspaceDocument({ ...doc, version: 2, sharing });
+      }
+
+      try {
+        h.actions.drainNextQueued("chat");
+        await Promise.resolve();
+
+        expect(h.sent).toEqual([["chat", "B"]]);
+        expect(slot.messages.find((message: { id: string }) => message.id === "B").queued).toBe(false);
+        expect(slot.backgroundTasks).toHaveLength(1);
+        expect(hasBackgroundAgentWork(slot)).toBe(true);
+      } finally {
+        if (cloud) clearCloudWorkspaceCatalog();
+      }
+    });
+
     it("accepts a new follow-up into the queue while only background work remains", () => {
       expect(lifecycle.shouldQueuePrompt({ status: "ready", hasLocalSend: false,
         hasQueuedSends: false, queueHeld: false, flushing: false, hasBackgroundWork: true })).toBe(true);

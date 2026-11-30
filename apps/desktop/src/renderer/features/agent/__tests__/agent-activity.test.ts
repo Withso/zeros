@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   agentActivity,
+  agentExecutionActivity,
   chatAgentActivity,
   chatWorkingActivity,
   combinedAgentActivity,
@@ -22,6 +23,15 @@ const waiting = {
 };
 
 describe("shared transcript and tab activity", () => {
+  it("rests the transcript after a reply while keeping a dev server live for workspace safety", () => {
+    const slot = { ...waiting, cwd: "/personal/project", backgroundTasks: [
+      { ...waiting.backgroundTasks[0]!, taskType: "local_bash", name: "Dev server", command: "npm run dev" },
+    ] };
+
+    expect(agentActivity(slot)).toBeNull();
+    expect(agentExecutionActivity(slot)).toBe("waiting");
+  });
+
   it.each(["codex", "claude", "cursor"])("does not call an unaccepted cloud %s send a running turn", agentId => {
     const pending = { ...BLANK, agentId, status: "streaming" as const, cloudPromptPending: true,
       cwd: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" };

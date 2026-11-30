@@ -152,6 +152,28 @@ it("repairs a missed hint with the outbound long poll and leaves legacy configur
   expect(legacy.relay.calls).toEqual([]);
 });
 
+it("admits an outbox follow-up on the same Claude driver while the dev server runs", async () => {
+  const f = await setup({ agent: "claude" });
+  const opening = delivery(randomUUID(), "chat", "0", "1", "claude");
+  const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
+  f.relay.enqueue({ prompts: [opening], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+    { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
+  ], waiting: true, activity: { state: "idle", startedAt: 1 } });
+  f.driver.complete();
+  await until(() => f.relay.calls.some(call => call.op === "outcome" &&
+    call.body.userMessageId === opening.payload.userMessageId && call.body.state === "completed")).toBe(true);
+
+  f.relay.enqueue({ prompts: [followUp], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(2);
+  expect(f.driver.disposed).toBe(false);
+  expect(f.driver.interrupts).toBe(0);
+  f.driver.complete();
+  await until(() => f.relay.calls.some(call => call.op === "outcome" &&
+    call.body.userMessageId === followUp.payload.userMessageId && call.body.state === "completed")).toBe(true);
+});
+
 it("does not call the provider when Stop wins the dispatch fence", async () => {
   const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   relay.onBegin = async () => ({ dispatch: false, state: "cancelled" });

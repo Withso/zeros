@@ -66,7 +66,7 @@ import { CloudSendPreparation } from "./cloud-send-preparation";
 import { CloudSendWait, CloudSendWaitError, type CloudSendWaitBudget } from "./cloud-send-wait";
 import { ControlPlaneError } from "../team/control-plane";
 import { chatChangeTargets } from "../../state/chat-change-targets";
-import { BackgroundTaskSnapshots, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
+import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
   deriveProviderEnv,
@@ -937,7 +937,7 @@ export function AgentSessionsProvider({
         if (chatId) queueMicrotask(() => {
           const slot = useSessionsStore.getState().sessions[chatId];
           if ((slot?.executionId ?? slot?.sessionId) === sourceExecution &&
-              slot?.status === "ready" && !hasBackgroundAgentWork(slot)) {
+              slot?.status === "ready" && !backgroundBlocksPrompt(slot)) {
             releaseQueueRef.current(chatId);
           }
         });
@@ -1689,7 +1689,7 @@ export function AgentSessionsProvider({
           !status ||
           status === "warming" ||
           status === "streaming" ||
-          !allowBackgroundWork && hasBackgroundAgentWork(slot)
+          !allowBackgroundWork && backgroundBlocksPrompt(slot)
         )
           return false;
         const remaining = sendQueueRef.current
@@ -1733,7 +1733,7 @@ export function AgentSessionsProvider({
       if (queueHeldRef.current.has(chatId)) return;
       if (!sendQueueRef.current.canDrain(chatId)) return;
       if (sendingChatsRef.current.has(chatId)) return;
-      if (hasBackgroundAgentWork(getStore().sessions[chatId])) return;
+      if (backgroundBlocksPrompt(getStore().sessions[chatId])) return;
       const q = sendQueueRef.current.get(chatId);
       if (!q || q.length === 0) return;
       if (q[0]?.cloud && !q[0].prepared) {
@@ -1759,7 +1759,7 @@ export function AgentSessionsProvider({
       const queued = sendQueueRef.current.get(chatId);
       if (!queued || queued.length === 0 || !sendQueueRef.current.canDrain(chatId)) return;
       const settled = getStore().sessions[chatId];
-      if (settled?.status === "ready" && hasBackgroundAgentWork(settled)) return;
+      if (settled?.status === "ready" && backgroundBlocksPrompt(settled)) return;
       // An admitted cloud send waits in the editable FIFO. Readiness failures
       // belong to its bounded editable wait, never the Local drop path.
       if (queued.some(entry => entry.cloud)) {
@@ -1769,7 +1769,7 @@ export function AgentSessionsProvider({
       const action = queueReleaseAction({
         status: settled?.status ?? "idle",
         queueHeld: queueHeldRef.current.has(chatId),
-        hasBackgroundWork: hasBackgroundAgentWork(settled),
+        hasBackgroundWork: backgroundBlocksPrompt(settled),
       });
       if (action === "hold") return;
       if (action === "drain") {
@@ -2438,9 +2438,9 @@ export function AgentSessionsProvider({
           transcriptState: slot.transcriptState, transcriptPresentation: slot.transcriptPresentation, transcriptDirty: slot.transcriptDirty });
         resumeQueue(chatId);
         onAccepted?.();
-        if (followUpBehavior === "steer" && (slot.status === "streaming" || hasBackgroundAgentWork(slot))) {
+        if (followUpBehavior === "steer" && (slot.status === "streaming" || backgroundBlocksPrompt(slot))) {
           steerSubmission(bubbleId);
-        } else if (slot.status !== "streaming" && !hasBackgroundAgentWork(slot) && !sendingChatsRef.current.has(chatId)) {
+        } else if (slot.status !== "streaming" && !backgroundBlocksPrompt(slot) && !sendingChatsRef.current.has(chatId)) {
           beginCloudSendWaitRef.current?.(chatId);
         }
         return;
@@ -2533,7 +2533,7 @@ export function AgentSessionsProvider({
       if (
         shouldQueuePrompt({
           status: entryStatus,
-          hasBackgroundWork: hasBackgroundAgentWork(getStore().sessions[chatId]),
+          hasBackgroundWork: backgroundBlocksPrompt(getStore().sessions[chatId]),
           ...queueFacts,
         })
       ) {
@@ -2599,7 +2599,7 @@ export function AgentSessionsProvider({
         // The queue may be parked in an IDLE chat (nothing in flight to
         // trigger the turn-completion drain) — kick it so this send isn't
         // stranded. No-op while held/in-flight/non-ready.
-        if (followUpBehavior === "steer" && (slot?.status === "streaming" || hasBackgroundAgentWork(slot))) {
+        if (followUpBehavior === "steer" && (slot?.status === "streaming" || backgroundBlocksPrompt(slot))) {
           steerSubmission(bubbleId);
         } else drainNextQueued(chatId);
         return;
