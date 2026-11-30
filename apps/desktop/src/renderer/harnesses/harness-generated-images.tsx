@@ -6,6 +6,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { AgentToolMessage } from "@zeros/protocol/agent-messages";
 import { EventRowRenderer } from "../features/agent/renderers/event-row-renderer";
+import { TextMessage } from "../features/agent/renderers/text-message";
 import type { RendererContext } from "../features/agent/renderers/types";
 import { Button, TooltipProvider } from "../shared/ui/primitives";
 import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-client";
@@ -15,6 +16,7 @@ import { relativeWorkspaceFilePath } from "../platform/workspace-file-path";
 import { useWorkspaceStore } from "../state/workspace-store";
 import { defaultScopeFor } from "../shell/workbench/tab-model";
 import { openFilePill } from "../shell/workbench/file-pill-navigation";
+import { MarkdownPreview } from "../shell/workbench/tabs/markdown-preview";
 
 const owners = {
   Local: { cwd: "/personal/project", root: "/personal/project" },
@@ -24,6 +26,7 @@ const owners = {
 type Owner = keyof typeof owners;
 const workspaces = Object.values(owners).map(({ cwd }) => ({ id: cwd, path: cwd, repoRoot: cwd, repoSlug: "image-fixture" }));
 const requests: unknown[] = [];
+const passiveReads: unknown[] = [];
 
 function imageData() {
   // Synthetic image content, not application chrome; Canvas owns these colors.
@@ -65,11 +68,16 @@ class FixtureBridge extends WorkspaceRuntimeClient {
     requests.push(message);
     return { type: "WORKSPACE_RESPONSE", result: { kind: "image", path: "beach.jpg", bytes: png.length, dataUrl: `data:image/png;base64,${png}` } } as unknown as T;
   }
+  override requestConnected<T extends BridgeMessage = BridgeMessage>(message: Parameters<WorkspaceRuntimeClient["requestConnected"]>[0]): Promise<T> {
+    passiveReads.push(message);
+    return this.request<T>(message);
+  }
 }
 setActiveBridge(new FixtureBridge());
 useWorkspaceStore.setState({ workbenchByScope: Object.fromEntries(Object.values(owners).map(({ cwd }) => [cwd, defaultScopeFor(cwd)])) });
 Object.assign(window, { __generatedImages: {
   requests: () => requests,
+  passiveReads: () => passiveReads,
   workbenches: () => useWorkspaceStore.getState().workbenchByScope,
 } });
 
@@ -93,6 +101,18 @@ function Fixture() {
         <Button onClick={() => setBroken(false)}>Repair preview</Button>
       </div>
       <div className="max-w-2xl space-y-4" data-image-owner={owner}>
+        <section data-markdown-image-fixture="">
+          <TextMessage ctx={ctx} message={{
+            id: "sent-link", kind: "text", role: "user", createdAt: 1,
+            text: "See https://example.test/reference.",
+            segments: [{ type: "text", text: "See https://example.test/reference." }],
+          }} />
+          <TextMessage ctx={ctx} message={{
+            id: "markdown-images", kind: "text", role: "agent", createdAt: 2,
+            text: `![Relative workspace image](./beach.jpg)\n![Absolute workspace image](${root}/beach.jpg)\n\n` +
+              "`~/outside.md` and [/outside.md](/outside.md)\n\n![Foreign image](/outside.png)",
+          }} />
+        </section>
         {rows.map(([kind, filename]) => {
           const message: AgentToolMessage = { kind: "tool", id: `${owner}-${kind}`, toolCallId: `${owner}-${kind}`,
             nativeToolCallId: `${owner}-${kind}`, title: "Generating image", toolKind: "other", status: "completed", createdAt: 1, updatedAt: 2,
@@ -106,6 +126,14 @@ function Fixture() {
             <EventRowRenderer message={message} ctx={ctx} />
           </article>;
         })}
+        <div className="max-h-40 overflow-y-auto" data-markdown-preview-fixture="">
+          <MarkdownPreview path="README.md" markdown={
+            "[Jump to the heading](#%63af%C3%A9--setup)\n\n" +
+            "Read more.\n\n".repeat(16) +
+            "## Café & `Setup`\n\n" +
+            "More information.\n\n".repeat(16)
+          } />
+        </div>
       </div>
     </main>
   </TooltipProvider>;

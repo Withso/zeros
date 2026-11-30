@@ -12,6 +12,26 @@ export async function runGeneratedImagesSmoke({ page, check, captureDirectory })
     for (const owner of ["Local", "Organization", "Cloud", "Local"]) {
       await page.getByRole("button", { name: owner, exact: true }).click();
       const fixture = page.locator(`[data-image-owner="${owner}"]`);
+      const markdown = fixture.locator("[data-markdown-image-fixture]");
+      await expect(markdown.getByRole("link", { name: "https://example.test/reference" }))
+        .toHaveAttribute("href", "https://example.test/reference");
+      for (const name of ["Relative workspace image", "Absolute workspace image"]) {
+        const image = markdown.getByAltText(name);
+        await image.scrollIntoViewIfNeeded();
+        await expect.poll(() => image.evaluate((el) => el.naturalWidth)).toBe(320);
+      }
+      await expect(markdown.getByAltText("Foreign image")).not.toHaveAttribute("src");
+      for (const path of ["~/outside.md", "/outside.md"]) {
+        await expect(markdown.getByText(path, { exact: true })).toBeVisible();
+        await expect(markdown.getByRole("link", { name: path, exact: true })).toHaveCount(0);
+      }
+      if (owner === "Cloud") {
+        const passive = await page.evaluate(() => window.__generatedImages.passiveReads());
+        expect(passive).toContainEqual({
+          type: "WORKSPACE_REQUEST", op: "file.read", params: { workspaceId: roots.Cloud, path: "beach.jpg" },
+        });
+      }
+      check(`${owner}/${theme}: sent URLs, workspace Markdown images, and inert foreign paths`, true);
       for (const kind of ["generation", "edit", "placeholder", "legacy"]) {
         const row = fixture.locator(`[data-generated-image-case="${kind}"]`);
         const toggle = row.getByRole("button", { name: /^Generate / });
@@ -47,6 +67,13 @@ export async function runGeneratedImagesSmoke({ page, check, captureDirectory })
       check(`${owner}/${theme}: generated and legacy previews, source-pill navigation and missing-image status`, true);
     }
   }
+  const preview = page.locator("[data-markdown-preview-fixture]");
+  const heading = preview.getByRole("heading", { name: "Café & Setup" });
+  await preview.getByRole("link", { name: "Jump to the heading" }).focus();
+  await expect(heading).not.toBeInViewport();
+  await page.keyboard.press("Enter");
+  await expect(heading).toBeInViewport();
+  check("Files Markdown heading links scroll their own preview with the keyboard", true);
   const broken = page.locator('[data-generated-image-case="broken"]');
   await broken.getByRole("button", { name: /^Generate / }).click();
   await expect(broken.getByText("Image saved by Codex", { exact: true })).toBeVisible();

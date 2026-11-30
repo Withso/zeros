@@ -8,27 +8,66 @@ import {
 } from "react";
 import { parseFragment, serialize, type DefaultTreeAdapterMap } from "parse5";
 import { parseLocalLink } from "@zeros/protocol/local-orchestration";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { useLocalLinks } from "./context";
 import { localLinkSpans } from "./model";
 import { LocalLinkPill } from "./pill";
+import { canOpenPathLocally } from "@/renderer/platform/app";
+import { chatMarkdownPathTarget } from "../chat-markdown-path";
+import { WorkspaceMarkdownImage, workspaceMarkdownImageReference } from "../renderers/workspace-markdown-image";
+import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { useBridgeStatus } from "@/renderer/platform/bridge/use-bridge";
+
+function webLinkSpans(text: string) {
+  const spans: { start: number; end: number; href: string }[] = [];
+  for (const match of text.matchAll(/(?<![\w/])https?:\/\/[^\s<>"'`]+/gi)) {
+    const url = match[0];
+    let parentheses = 0;
+    let end = url.length;
+    for (const char of url) {
+      if (char === "(") parentheses++;
+      if (char === ")") parentheses--;
+    }
+    while (end > 0 && (/[.,!?;:\]}]/.test(url[end - 1]) || (url[end - 1] === ")" && parentheses < 0))) {
+      if (url[--end] === ")") parentheses++;
+    }
+    const href = normalizeExternalHttpUrl(url.slice(0, end));
+    if (href) spans.push({ start: match.index, end: match.index + end, href });
+  }
+  return spans;
+}
 
 export const LocalLinkText = memo(function LocalLinkText({
   text,
+  webLinks = false,
 }: {
   text: string;
+  webLinks?: boolean;
 }) {
   const { enabled, scheme } = useLocalLinks();
-  const spans = useMemo(
-    () => (enabled ? localLinkSpans(text, scheme) : []),
-    [enabled, scheme, text],
-  );
+  const spans = useMemo(() => {
+    const local = enabled ? localLinkSpans(text, scheme) : [];
+    if (!webLinks) return local;
+    const ordered = [...local, ...webLinkSpans(text)].sort((a, b) => a.start - b.start);
+    let end = 0;
+    return ordered.filter((span) => {
+      if (span.start < end) return false;
+      end = span.end;
+      return true;
+    });
+  }, [enabled, scheme, text, webLinks]);
   if (spans.length === 0) return <>{text}</>;
   return (
     <>
       {spans.map((span, i) => (
         <Fragment key={span.start}>
           {text.slice(i ? spans[i - 1].end : 0, span.start)}
-          <LocalLinkPill href={span.href} />
+          {"link" in span ? <LocalLinkPill href={span.href} /> : (
+            <a className="zeros-message-link" href={span.href} target="_blank" rel="noopener noreferrer"
+              onClick={(event) => event.stopPropagation()}>
+              {text.slice(span.start, span.end)}
+            </a>
+          )}
         </Fragment>
       ))}
       {text.slice(spans[spans.length - 1].end)}
@@ -96,36 +135,46 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   html,
   className,
   id,
+  workspaceCwd,
+  workspaceActive = true,
 }: {
   html: string;
   className?: string;
   id?: string;
+  workspaceCwd?: string | null;
+  workspaceActive?: boolean;
 }) {
   const { enabled, scheme } = useLocalLinks();
+  const cloud = isCloudWorkspace(workspaceCwd);
+  const cloudConnected = useBridgeStatus(cloud ? workspaceCwd : null) === "connected";
   const content = useMemo(() => {
-    if (!enabled || !html.includes(`${scheme}://`)) return null;
-    const render = (node: HtmlNode, key: number): ReactNode => {
+    const hasLocalLinks = enabled && html.includes(`${scheme}://`);
+    const hasWorkspaceImages = workspaceCwd !== undefined && html.includes("<img");
+    const gateFileLinks = workspaceCwd !== undefined && !canOpenPathLocally(workspaceCwd) &&
+      (html.includes('data-file-path="/') || html.includes('data-file-path="~/'));
+    if (!hasLocalLinks && !hasWorkspaceImages && !gateFileLinks) return null;
+    const render = (node: HtmlNode, key: number, verbatim = false): ReactNode => {
       if (node.nodeName === "#text")
-        return (
+        return hasLocalLinks && !verbatim ? (
           <LocalLinkText
             key={key}
             text={(node as DefaultTreeAdapterMap["textNode"]).value}
           />
-        );
+        ) : (node as DefaultTreeAdapterMap["textNode"]).value;
       if (!("tagName" in node)) return null;
       const attrs = Object.fromEntries(
         node.attrs.map((attr) => [attr.name, attr.value]),
       );
       const href = attrs["data-local-link"] ?? attrs.href;
       if (
-        node.tagName === "a" &&
+        hasLocalLinks && !verbatim && node.tagName === "a" &&
         href &&
         parseLocalLink(href)?.scheme === scheme
       )
         return (
           <LocalLinkPill key={key} href={href} />
         );
-      const props: Record<string, unknown> = { key };
+      const props: Record<string, unknown> = {};
       for (const [name, value] of Object.entries(attrs)) {
         if (name.startsWith("on")) continue;
         if (name === "style") props.style = reactStyle(value);
@@ -137,20 +186,40 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
           props[ATTR_NAMES[name] ?? name] = true;
         else props[ATTR_NAMES[name] ?? name] = value;
       }
-      if (VOID.has(node.tagName)) return createElement(node.tagName, props);
+      const file = attrs["data-file-path"];
+      if (gateFileLinks && file && (
+        (cloud && file.startsWith("/") && !cloudConnected) ||
+        !chatMarkdownPathTarget(file, workspaceCwd, false)
+      )) {
+        delete props["data-file-path"];
+        delete props.role;
+        delete props.tabIndex;
+        delete props.title;
+        delete props.className;
+      }
+      if (node.tagName === "img" && hasWorkspaceImages && attrs.src &&
+          !/^(?:https?:\/\/|\/\/|data:image\/|blob:)/i.test(attrs.src)) {
+        const reference = workspaceMarkdownImageReference(attrs.src);
+        delete props.src;
+        if (workspaceCwd && reference && workspaceActive)
+          return <WorkspaceMarkdownImage {...props} key={key} cwd={workspaceCwd} reference={reference} />;
+        if (!workspaceActive) return null;
+      }
+      if (VOID.has(node.tagName)) return createElement(node.tagName, { ...props, key });
       // Sanitized HTML controls and foreign anchors must not gain a nested button.
       if (
-        VERBATIM.has(node.tagName) ||
+        (VERBATIM.has(node.tagName) && !(hasWorkspaceImages && node.tagName === "a")) ||
         node.namespaceURI !== "http://www.w3.org/1999/xhtml"
       )
         return createElement(node.tagName, {
-          ...props,
+          ...props, key,
           dangerouslySetInnerHTML: { __html: serialize(node) },
         });
-      return createElement(node.tagName, props, node.childNodes.map(render));
+      return createElement(node.tagName, { ...props, key },
+        node.childNodes.map((child, index) => render(child, index, verbatim || node.tagName === "a")));
     };
-    return parseFragment(html).childNodes.map(render);
-  }, [enabled, scheme, html]);
+    return parseFragment(html).childNodes.map((node, index) => render(node, index));
+  }, [enabled, scheme, html, workspaceCwd, workspaceActive, cloud, cloudConnected]);
   return content === null ? (
     <div
       id={id}

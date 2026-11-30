@@ -1,4 +1,6 @@
 import path from "node:path";
+import os from "node:os";
+import { mkdtempSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 
@@ -33,6 +35,16 @@ it("opens an explicitly requested directory in system Finder", async () => {
     expect.any(Function),
   );
   expect(shell.openPath).not.toHaveBeenCalled();
+});
+
+it("expands home paths when revealing a file or folder", async () => {
+  const folder = mkdtempSync(path.join(os.homedir(), "zeros-finder-test-"));
+  try {
+    await revealInFinder({ path: `~/${path.basename(folder)}` }, {} as never);
+    expect(shell.showItemInFolder).toHaveBeenLastCalledWith(folder);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
 });
 
 it("refuses package directories and relative paths on the open path", async () => {

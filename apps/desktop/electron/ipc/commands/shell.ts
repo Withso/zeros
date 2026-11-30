@@ -40,7 +40,10 @@ function runFinderHelper(executable: string, args: string[]): Promise<string> {
 
 /** Reveal an item, or explicitly open a regular workspace folder in Finder. */
 export const revealInFinder: CommandHandler = async (args) => {
-  const p = typeof args.path === "string" ? args.path : "";
+  const rawPath = typeof args.path === "string" ? args.path : "";
+  const p = args.open !== true && rawPath.startsWith("~/")
+    ? path.join(os.homedir(), rawPath.slice(2))
+    : rawPath;
   if (!p) throw new Error("reveal_in_finder: missing path");
   if (args.open !== true) {
     if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);

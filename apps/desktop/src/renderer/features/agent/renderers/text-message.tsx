@@ -67,6 +67,9 @@ import { LocalNoteRow } from "../local-links/note-row";
 import { parseReply, previewText } from "../chat-selection";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { MessageHoverActions } from "../message-hover-actions";
+import { canOpenPathLocally, revealInFinder } from "@/renderer/platform/app";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { chatMarkdownPathTarget } from "../chat-markdown-path";
 
 type ChatRole = "user" | "assistant" | "system";
 
@@ -98,9 +101,14 @@ function filePathFromMarkdownTarget(target: EventTarget | null): string | null {
  *  links, in-page anchors). */
 function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererContext): void {
   const path = filePathFromMarkdownTarget(e.target);
-  if (path && ctx.openFile) {
+  if (path) {
     e.preventDefault();
-    ctx.openFile(path);
+    if (ctx.attachmentImagesActive === false) return;
+    const target = chatMarkdownPathTarget(path, ctx.attachmentCwd, canOpenPathLocally(ctx.attachmentCwd));
+    if (target?.kind === "workspace") ctx.openFile?.(target.path);
+    if (target?.kind === "finder") {
+      void revealInFinder(target.path).catch(() => toast.error("Couldn’t show this path in Finder."));
+    }
     return;
   }
   // A link to THIS workspace's PR ("PR created: https://github.com/…/pull/13")
@@ -242,11 +250,13 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                     className="zeros-agent-md"
                     onPointerOver={(event) => {
                       const path = filePathFromMarkdownTarget(event.target);
-                      if (path && ctx.attachmentImagesActive !== false) ctx.warmFile?.(path);
+                      const target = path && chatMarkdownPathTarget(path, ctx.attachmentCwd, false);
+                      if (target && ctx.attachmentImagesActive !== false) ctx.warmFile?.(target.path);
                     }}
                     onFocus={(event) => {
                       const path = filePathFromMarkdownTarget(event.target);
-                      if (path && ctx.attachmentImagesActive !== false) ctx.warmFile?.(path);
+                      const target = path && chatMarkdownPathTarget(path, ctx.attachmentCwd, false);
+                      if (target && ctx.attachmentImagesActive !== false) ctx.warmFile?.(target.path);
                     }}
                     onClick={(e) => handleMarkdownActivate(e, ctx)}
                     onKeyDown={(e) => {
@@ -266,6 +276,8 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                           key={i}
                           className="zeros-md-prose"
                           html={seg.html}
+                          workspaceCwd={ctx.attachmentCwd ?? null}
+                          workspaceActive={ctx.attachmentImagesActive !== false}
                         />
                       ),
                     )}
@@ -281,7 +293,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                     <div className={cn(message.role === "system" ? "leading-5" : "text-reading", "wrap-anywhere whitespace-pre-wrap")}>
                       <LocalLinkText text={message.role === "user"
                         ? text.trimEnd()
-                        : text} />
+                        : text} webLinks={message.role === "user"} />
                     </div>
                   )
                 )}
@@ -352,7 +364,7 @@ function ReplyMessageText({ quote, reply, active }: { quote: string; reply: stri
       <div className="flex min-w-0 items-start gap-1.5">
         <CornerDownRight aria-hidden="true" className="text-fg3 mt-1 size-3.5 shrink-0" />
         <div className="text-reading min-w-0 wrap-anywhere whitespace-pre-wrap">
-          <LocalLinkText text={reply} />
+          <LocalLinkText text={reply} webLinks />
         </div>
       </div>
     </div>
@@ -388,7 +400,7 @@ function MessageSegmentView({
   attachmentCwd?: string | null;
   attachmentImagesActive?: boolean;
 }) {
-  if (seg.type === "text") return <LocalLinkText text={seg.text} />;
+  if (seg.type === "text") return <LocalLinkText text={seg.text} webLinks />;
   if (seg.type === "attachment-group") {
     const available = !!attachmentCwd && attachmentImagesActive !== false && seg.files.every(file => !!file.diskPath);
     return <Tooltip label={`${seg.name} · ${seg.files.length} files`}><Button variant="ghost" data-attachment-pill="" data-attachment-group=""

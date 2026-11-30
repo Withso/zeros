@@ -5,11 +5,35 @@ import { describe, expect, it } from "vitest";
 // rendering/split path is exercised in the app; this locks the detection +
 // safety boundary, the part most likely to regress.
 import { fileRefPath } from "../markdown-file-path";
+import { chatMarkdownPathTarget } from "../chat-markdown-path";
+
+describe("chat markdown file targets", () => {
+  const cloud = "cloud://f16d9d8d-b02f-4f37-b2e2-dd15a490c02a/181dd92e-8f7e-4eba-a814-ae863729733a";
+  it("keeps relative paths in their workspace in either placement", () => {
+    for (const cwd of ["/Users/dev/repo", cloud])
+      expect(chatMarkdownPathTarget("docs/setup.md", cwd, false)).toEqual({ kind: "workspace", path: "docs/setup.md" });
+  });
+
+  it("only offers Finder for Local host paths outside the chat workspace", () => {
+    const local = "/Users/dev/repo";
+    expect(chatMarkdownPathTarget("/Users/dev/repo/docs/setup.md", local, true)).toEqual({ kind: "workspace", path: "docs/setup.md" });
+    for (const path of ["/Users/dev/repo-second/setup.md", "~/notes/setup.md"]) {
+      expect(chatMarkdownPathTarget(path, local, true)).toEqual({ kind: "finder", path });
+      expect(chatMarkdownPathTarget(path, cloud, false)).toBeNull();
+      expect(chatMarkdownPathTarget(path, null, false)).toBeNull();
+    }
+  });
+});
 
 // fileRefPath decides which inline-code spans (and which `[name](href)` links)
 // become clickable "open in workbench" references — and is the safety boundary:
 // absolute paths, drive letters and `..` traversal must never resolve.
 describe("fileRefPath", () => {
+  it("recognizes home-relative paths without admitting another user's home or traversal", () => {
+    expect(fileRefPath("~/notes/login.md")).toBe("~/notes/login.md");
+    expect(fileRefPath("~someone/notes/login.md")).toBeNull();
+    expect(fileRefPath("~/notes/../login.md")).toBeNull();
+  });
   it("opens generated artifacts, including encoded spaces, without accepting traversal or URLs", () => {
     expect(fileRefPath(".context/local/artifacts/report/overview.png")).toBe(".context/local/artifacts/report/overview.png");
     expect(fileRefPath(".context/local/artifacts/Project%20report.pdf")).toBe(".context/local/artifacts/Project report.pdf");

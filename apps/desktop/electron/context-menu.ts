@@ -1,12 +1,12 @@
 // ──────────────────────────────────────────────────────────
-// Right-click context menu — standard text edit only
+// Right-click context menu
 // ──────────────────────────────────────────────────────────
 //
 // Default Electron BrowserWindows have NO context menu — right-click
 // is silently ignored. We add a minimal one with:
 //   - Cut / Copy / Paste / Select All (only over an editable area)
 //   - Copy (when there's a non-editable text selection)
-//
+//   - Copy image / Save image… (over a loaded image)
 //   - Inspect Element, but ONLY while DevTools is already open
 //
 // Inspect Element is deliberately conditional rather than always-on. A shipped
@@ -19,8 +19,11 @@
 // browser behaviour exactly when it's wanted and keeps it invisible otherwise.
 // ──────────────────────────────────────────────────────────
 
-import { Menu, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
+import { dialog, Menu, type BrowserWindow, type MenuItemConstructorOptions } from "electron";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { FILE_MEDIA_SCHEME } from "@zeros/protocol/file-media";
 import { editHistoryItem } from "./edit-history";
+import { downloadWindowFileMedia } from "./file-media-protocol";
 
 export function setupContextMenu(win: BrowserWindow): void {
   win.webContents.on("context-menu", (_event, params) => {
@@ -39,6 +42,36 @@ export function setupContextMenu(win: BrowserWindow): void {
       );
     } else if (params.selectionText && params.selectionText.length > 0) {
       items.push({ role: "copy" });
+    }
+
+    if (params.mediaType === "image" && params.hasImageContents) {
+      if (items.length > 0) items.push({ type: "separator" });
+      items.push({
+        label: "Copy image",
+        click: () => {
+          if (!win.isDestroyed()) win.webContents.copyImageAt(params.x, params.y);
+        },
+      });
+      const source = params.srcURL;
+      const workspaceMedia = source.startsWith(`${FILE_MEDIA_SCHEME}:`);
+      if (workspaceMedia || source.startsWith("blob:") || /^data:image\//i.test(source) || normalizeExternalHttpUrl(source)) {
+        items.push({
+          label: "Save image…",
+          click: () => {
+            if (win.isDestroyed()) return;
+            if (!workspaceMedia) {
+              win.webContents.downloadURL(source);
+              return;
+            }
+            void downloadWindowFileMedia(win, source, params.altText || "image").catch(() => {
+              if (!win.isDestroyed()) void dialog.showMessageBox(win, {
+                type: "error",
+                message: "Couldn’t save image",
+              });
+            });
+          },
+        });
+      }
     }
 
     if (win.webContents.isDevToolsOpened()) {
