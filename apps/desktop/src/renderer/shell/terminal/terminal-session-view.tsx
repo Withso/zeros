@@ -24,6 +24,7 @@ import {
 } from "../../platform/pty";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
+import { registerTerminalKeyboard } from "./terminal-keyboard";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
 import { startLocalTerminalOutput } from "./local-terminal-output";
 import { WheelLineAccumulator } from "./wheel-scroll";
@@ -175,6 +176,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const restartOnKeyRef = useRef(restartOnKey);
   restartOnKeyRef.current = restartOnKey;
   const xtermRef = useRef<XTerm | null>(null);
+  const keyboardRef = useRef<ReturnType<typeof registerTerminalKeyboard>>(undefined);
   const fitRef = useRef<FitAddon | null>(null);
   const trySpawnRef = useRef<((allowFallback?: boolean) => void) | null>(null);
   const spawnStartedRef = useRef(false);
@@ -279,6 +281,15 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       term.textarea?.setAttribute("aria-label", "Sign-in terminal");
     xtermRef.current = term;
     fitRef.current = fit;
+    const writeToPty = (data: string) => {
+      void ptyWrite({ sessionId, data }).catch(() => {
+        /* drop — pty likely exited */
+      });
+    };
+    const keyboard = registerTerminalKeyboard(term, (reply) => {
+      if (!exitedRef.current) writeToPty(reply);
+    });
+    keyboardRef.current = keyboard;
     if (persistLocalOutput) {
       localOutputRef.current = startLocalTerminalOutput(term, cwd, sessionId, () =>
         useTerminalStore.getState().sessions.some((session) =>
@@ -294,8 +305,6 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       const clear = () => {
         if (userInput === pending) userInput = undefined;
       };
-      // xterm can emit a composition in the next task, after the textarea's
-      // value has been committed. Queue expiry after xterm schedules its work.
       queueMicrotask(() => {
         if (deferred) window.setTimeout(clear, 0);
         else clear();
@@ -306,7 +315,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     if (input) {
       host.addEventListener("paste", noteBrowserInput, true);
       host.addEventListener("input", noteBrowserInput, true);
-      host.addEventListener("compositionend", noteBrowserInput, true);
+      // xterm's textarea listener queues the committed text for a timer.
+      // Observe compositionend on the way back up so expiry queues after it.
+      host.addEventListener("compositionend", noteBrowserInput);
     }
 
     // Cmd/Ctrl shortcuts: bracketed-paste-safe Ctrl/Cmd+V and copy-
@@ -321,7 +332,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       const mod = evt.metaKey || evt.ctrlKey;
       if (
         evt.key === "Enter" && evt.shiftKey && !mod && !evt.altKey &&
-        !evt.isComposing && evt.keyCode !== 229
+        !evt.isComposing && evt.keyCode !== 229 &&
+        !exitedRef.current && keyboard.disambiguates()
       ) {
         evt.preventDefault();
         if (input) noteInput();
@@ -423,9 +435,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         recordWorkspaceActivity(cwd);
         if (isCloudWorkspace(cwd)) cloudCommandsRan.add(sessionId);
       }
-      void ptyWrite({ sessionId, data }).catch(() => {
-        /* drop — pty likely exited */
-      });
+      writeToPty(data);
     });
     // Mirror xterm grid resizes to the PTY. Also bound once; the
     // dim-equality check + createdRef latch keep a resize fired during
@@ -533,7 +543,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       input?.dispose();
       host.removeEventListener("paste", noteBrowserInput, true);
       host.removeEventListener("input", noteBrowserInput, true);
-      host.removeEventListener("compositionend", noteBrowserInput, true);
+      host.removeEventListener("compositionend", noteBrowserInput);
+      keyboard.dispose();
+      keyboardRef.current = undefined;
       localOutputRef.current?.dispose();
       localOutputRef.current = undefined;
       term.dispose();
@@ -626,6 +638,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         reconnectPendingRef.current = true;
         return;
       }
+      if (resuming) keyboardRef.current?.resetAfterOutput();
       // A resumed shell that ran commands announces itself before its new
       // prompt. Hold output until this client's own create settles, so a peer's
       // reattach or a failed create never prints the line or loses it.
@@ -837,6 +850,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     return bindPtyExitHandler(sessionId, (evt) => {
       markExited(sessionId);
       createdRef.current = false;
+      keyboardRef.current?.resetAfterOutput();
       // Ephemeral one-shot: the parent disposes on exit (the inline
       // command terminal is a transient runner, not a restartable tab),
       // so hand off and skip the "press any key to restart" affordance.

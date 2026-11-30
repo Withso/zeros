@@ -35,6 +35,7 @@ function harness(cwd = folder, engine = "new-engine", visible = true, commandsRa
     cloudWorkspaceDocument: () => ({ status: "ready", capabilities: { canWrite: true }, deletedAt: null, error: null }),
     cloudCommandsRan: new Set(commandsRan ? ["shell"] : []), RESUMED_LINE,
     createOutputRef: { current: null }, localOutputRef: { current: undefined },
+    keyboardRef: { current: { resetAfterOutput: vi.fn() } },
   };
   vm.runInNewContext(code, context);
   context.row = row;
@@ -51,6 +52,7 @@ describe("cloud terminal resume", () => {
     expect(h.ptyCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "shell", cwd: folder }));
     expect(h.term.writeln).toHaveBeenCalledExactlyOnceWith(RESUMED_LINE);
     expect(h.markExited).not.toHaveBeenCalled(); expect(h.setReadFailure).not.toHaveBeenCalledWith(expect.any(Error));
+    expect(h.keyboardRef.current.resetAfterOutput).toHaveBeenCalledBefore(h.ptyCreate);
   });
   it("keeps a same-engine closed shell exited without automatically recreating it", async () => {
     const h = harness(folder, "old-engine"); h.row.resumePending = false;

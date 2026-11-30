@@ -430,9 +430,8 @@ export function WorkbenchPane({
   // A newly-created workspace may reuse stale persisted UI state if its path was
   // used before, so defaults are asserted once after BOTH its createdAt and cwd
   // arrive: workbench is reset to Open file / Changes / Review with Open file active;
-  // Setup has its own primary tab; no terminal is docked. The terminal panel height is a single global preference
-  // shared across workspaces and repos (like the column widths), so it is
-  // deliberately NOT reset here.
+  // Setup has its own primary tab and no terminal is docked. Keep the saved
+  // panel height for this workspace.
   useEffect(() => {
     if (!activeWorkspace) return;
     const id = activeWorkspace.id;

@@ -206,16 +206,41 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     expect(transport.openUrl.mock.calls).toEqual([[url], ["https://example.org/docs"]]);
   });
 
-  it("sends one distinct Shift+Enter sequence and leaves Enter unchanged", async () => {
+  it("uses legacy Enter until the program enables disambiguation, and restores it on pop", async () => {
     const id = createSession(folder);
     const term = await mount(folder, id);
     transport.replies.mockClear();
-    expect(term.pressEnter({ shiftKey: true }).defaultPrevented).toBe(true);
+    const send = async (sequence: string) => {
+      write(id, sequence);
+      await rendered(term);
+    };
+    term.pressEnter({ shiftKey: true });
+    await send("\x1b[?u\x1b[>1u\x1b[?u");
+    term.pressEnter({ shiftKey: true });
     term.pressEnter();
-    expect(transport.replies.mock.calls).toEqual([
-      [{ sessionId: id, data: "\x1b[13;2u" }],
-      [{ sessionId: id, data: "\r" }],
-    ]);
+    await send("\x1b[<u\x1b[?u");
+    term.pressEnter({ shiftKey: true });
+    expect(transport.replies.mock.calls.map(([message]) => message)).toEqual(
+      ["\r", "\x1b[?0u", "\x1b[?1u", "\x1b[13;2u", "\r", "\x1b[?0u", "\r"]
+        .map((data) => ({ sessionId: id, data })),
+    );
+  });
+
+  it("applies set modes and keeps independent keyboard stacks for each screen", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    transport.replies.mockClear();
+    for (const sequence of [
+      "\x1b[=1u\x1b[>0u\x1b[=1;2u\x1b[?u",
+      "\x1b[?1049h\x1b[?u\x1b[>1u\x1b[=1;3u\x1b[?u",
+      "\x1b[?1049l\x1b[?u\x1b[<2u\x1b[?u",
+    ]) {
+      write(id, sequence);
+      await rendered(term);
+    }
+    expect(transport.replies.mock.calls.map(([message]) => message)).toEqual(
+      [1, 0, 0, 1, 0].map((flags) => ({ sessionId: id, data: `\x1b[?${flags}u` })),
+    );
   });
 });
 
@@ -429,8 +454,8 @@ describe("Local terminal output at app restart", () => {
 
   it.each([
     ["paste", () => new Event("paste"), "pasted text"],
-    ["IME composition", () => new CompositionEvent("compositionend", { data: "日本語" }), "日本語"],
-  ] as const)("restarts an exited Local shell on %s and forwards the input to the new PTY", async (_label, event, data) => {
+    ["IME composition", () => new CompositionEvent("compositionend", { bubbles: true, data: "日本語" }), "日本語"],
+  ] as const)("restarts an exited Local shell on %s and forwards the input to the new PTY", async (label, event, data) => {
     const id = createSession(local);
     const term = await mount(local, id);
     transport.exit?.({ sessionId: id, exitCode: 0, signal: null });
@@ -441,10 +466,21 @@ describe("Local terminal output at app restart", () => {
     transport.create.mockImplementationOnce(() => new Promise((resolve) => {
       completeRestart = () => resolve({ sessionId: id, pid: 2, cwd: local, cols: 80, rows: 24 });
     }));
-    term.host.addEventListener(event().type, () => {
-      setTimeout(() => term.input(data, true), 0);
+    const textarea = term.host.appendChild(document.createElement("textarea"));
+    if (label === "IME composition") {
+      textarea.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", data }));
+      await Promise.resolve();
+    }
+    textarea.addEventListener(event().type, () => {
+      // Chromium can drain microtasks between the capture listener and xterm's
+      // compositionend listener, which schedules the committed text for a timer.
+      if (label === "IME composition") {
+        queueMicrotask(() => setTimeout(() => term.input(data, true), 0));
+      } else {
+        term.input(data, true);
+      }
     }, { once: true });
-    term.host.dispatchEvent(event());
+    textarea.dispatchEvent(event());
     await vi.waitFor(() => expect(transport.create).toHaveBeenCalledTimes(2));
     expect(transport.replies).not.toHaveBeenCalled();
     completeRestart();
