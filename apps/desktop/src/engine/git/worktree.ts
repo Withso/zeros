@@ -398,14 +398,22 @@ async function resolvePullRequestBase(
       throw new Error("Unverified pull request source");
     }
     const target = assertSafeGitRef(targetBranch, "pull request target branch");
-    await runGit(repoRoot, ["check-ref-format", `refs/heads/${target}`]);
+    const targetRef = `refs/heads/${target}`;
+    const trackingRef = `refs/remotes/${remote}/${target}`;
+    await runGit(repoRoot, ["check-ref-format", targetRef]);
+    const refspecs = [`${ref}:${fetchedRef}`];
+    // Single-branch clones may lack the PR's comparison branch. Fetch that
+    // named branch explicitly so workspace diffs can resolve the saved target.
+    if (!(await refExists(repoRoot, targetRef)) && !(await refExists(repoRoot, trackingRef))) {
+      refspecs.push(`${targetRef}:${trackingRef}`);
+    }
     // An isolated ref keeps simultaneous creates and ordinary fetches from
     // replacing the selected commit while this request verifies it.
     await runGit(
       repoRoot,
       [
-        "fetch", "--no-tags", "--no-prune", "--no-write-fetch-head",
-        "--no-recurse-submodules", "--refmap=", "--", remote, `${ref}:${fetchedRef}`,
+        "fetch", "--atomic", "--no-tags", "--no-prune", "--no-write-fetch-head",
+        "--no-recurse-submodules", "--refmap=", "--", remote, ...refspecs,
       ],
       { timeoutMs: 15_000 },
     );

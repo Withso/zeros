@@ -41,6 +41,7 @@ import {
   closeState,
   commit,
   createWorkspace,
+  diff,
   prepareWorkspaceCreate,
   getWorkspaceLifecycleStatus,
   reconcileInterruptedWorkspaceLifecycles,
@@ -208,6 +209,34 @@ describe("worktree lifecycle (integration)", () => {
       basePullRequest: { number: 58, remote: "origin", headSha, targetBranch: "main" },
     })).rejects.toThrow("Couldn't open pull request #58");
     expect(listWorkspaces()).toHaveLength(0);
+  });
+
+  it("does not show the source PR's changes when its target branch was not tracked", async () => {
+    const git = (args: string[]) => execFileAsync("git", args, { cwd: repoRoot });
+    const targetBranch = "topic/pr-source";
+    const origin = path.join(workdir, "remote");
+    await git(["switch", "-qc", targetBranch]);
+    try {
+      await writeFile(path.join(repoRoot, "pr-only.txt"), "Already in the PR\n");
+      await git(["add", "pr-only.txt"]);
+      await git(["commit", "-qm", "PR change"]);
+      await git(["push", "-q", origin, "HEAD:refs/pull/58/head", `HEAD:refs/heads/${targetBranch}`]);
+    } finally {
+      await git(["switch", "-q", "main"]);
+      await git(["branch", "-D", targetBranch]);
+    }
+    await expect(git(["show-ref", "--verify", `refs/remotes/origin/${targetBranch}`])).rejects.toThrow();
+    const { stdout } = await git(["ls-remote", origin, `refs/heads/${targetBranch}`]);
+    const headSha = stdout.split("\t")[0];
+
+    const result = await createWorkspace({
+      repoRoot,
+      basePullRequest: { number: 58, remote: "origin", headSha, targetBranch },
+    });
+    expect(await readFile(path.join(result.path, "pr-only.txt"), "utf8")).toBe("Already in the PR\n");
+    expect(getWorkspace(result.workspaceId)?.baseBranch).toBe(targetBranch);
+    const changes = await diff({ workspaceId: result.workspaceId, mode: "worktree-vs-base" });
+    expect(changes.hunks).toEqual([]);
   });
 
   it("creates a design-at-birth workspace as a full territorial checkout with the code pipeline", async () => {
