@@ -157,6 +157,8 @@ interface PeerEntry extends CloudPeer {
    * (and open transcripts) may lack changes made while away. */
   chatReconnects?: number;
   chatResyncedThrough?: number;
+  /** The latest reconnect whose catch-up published a refresh. */
+  chatPublishedThrough?: number;
   chatCatchUp?: Promise<void>;
   /** A paced successor for a catch-up that ended with the gap still open. */
   chatRepairTimer?: ReturnType<typeof setTimeout>;
@@ -661,8 +663,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const kept = this.historyRetries.get(cacheKey)?.timer ? this.history.peekSnapshot(cacheKey).data : undefined;
     if (kept) return kept;
     let snapshot: WireRecord;
-    // A mirror list this call fetched; it orders against worker copies only if the cache actually kept it.
-    let fetched: WireRecord | undefined;
+    // A mirror list this call fetched; it orders against worker copies only if the cache published this fetch.
+    let fetched: WireRecord | undefined, committed = false;
     try { snapshot = await this.history.load(cacheKey, async () => {
       assertAccess();
       let result: WireRecord;
@@ -696,7 +698,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         return kept;
       }
       return result;
-    }, { maxAgeMs: Math.max(reuseMs, (this.historyIntents.get(cacheKey) ?? -1) >= performance.now() ? 15_000 : 1000) }); }
+    }, { maxAgeMs: Math.max(reuseMs, (this.historyIntents.get(cacheKey) ?? -1) >= performance.now() ? 15_000 : 1000),
+      onCommit: () => { committed = true; } }); }
     catch (error) {
       // Only a temporary GitHub verification failure can reuse a confirmed transcript and retry quietly.
       const confirmed = temporaryGithubFailure(error) ? this.history.peekSnapshot(cacheKey).data : undefined;
@@ -704,7 +707,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       this.retryHistoryQuietly(cacheKey, () => this.readHistory(target, op, params));
       snapshot = confirmed;
     }
-    if (fetched && this.history.peekSnapshot(cacheKey).data === fetched) {
+    if (fetched && committed) {
       this.mirrorAcceptedAt.delete(cacheKey);
       this.mirrorAcceptedAt.set(cacheKey, ++this.chatAcceptSequence);
       while (this.mirrorAcceptedAt.size > 128) this.mirrorAcceptedAt.delete(this.mirrorAcceptedAt.keys().next().value!);
@@ -1040,8 +1043,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         }
         // A completed round that started after the latest reconnect has what that reconnect missed. Transcripts may
         // have changed while away too, even with the list unchanged: drop their cached reads and tell them once.
-        if (reconnects > (entry.chatResyncedThrough ?? 0)) {
-          entry.chatResyncedThrough = reconnects;
+        // Only the round for the latest reconnect publishes that refresh; an earlier one is already superseded.
+        if (reconnects > (entry.chatResyncedThrough ?? 0)) entry.chatResyncedThrough = reconnects;
+        if (reconnects === (entry.chatReconnects ?? 0) && reconnects > (entry.chatPublishedThrough ?? 0)) {
+          entry.chatPublishedThrough = reconnects;
           this.invalidateHistory(entry.scope);
           this.changed(key);
         } else if (entry.snapshot !== before) this.changed(key);
@@ -1185,14 +1190,15 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           if (!entry.retired && status === "disconnected" && entry.client.lastRejection) this.retirePeer(entry);
           this.workspaceStatusChanged(key);
           if (entry.retired || status !== "connected" || epoch !== this.accountEpoch) return;
-          // Numbered changes resume from the last one this copy holds; otherwise read the whole list.
-          // A catch-up from before the drop may still be failing, so wait it out rather than share it. Until one
-          // succeeds the copy may lack changes made while away, so a failure gets paced successors.
+          // Numbered changes resume from the last one this copy holds; otherwise read the whole list. Until a round
+          // started after this reconnect succeeds, the copy may lack changes made while away.
           entry.chatReconnects = (entry.chatReconnects ?? 0) + 1;
           clearTimeout(entry.chatRepairTimer);
           entry.chatRepairTimer = undefined;
           entry.chatRepairAttempts = 0;
-          void (entry.chatCatchUp ?? Promise.resolve()).catch(() => {}).then(() => this.catchUpChats(entry)).catch(() => {});
+          // A catch-up already running continues past this reconnect (its next round, or its paced successor if
+          // the dropped connection fails it), so only an idle peer starts one.
+          if (!entry.chatCatchUp) void this.catchUpChats(entry).catch(() => {});
         });
         // Read before first-attach writes so a stale boot cache cannot recreate a deletion or overwrite a newer title.
         try {

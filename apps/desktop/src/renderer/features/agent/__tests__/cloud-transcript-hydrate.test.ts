@@ -22,6 +22,7 @@ import { groupMessagesIntoTurns } from "../turn-grouping";
 import { presentLeadingPrompt } from "../transcript-leading-prompt";
 import { bumpCancelGeneration, clearPrebindGoalSnapshotsForChat } from "../session-reload-lifecycle";
 import { chatChangeTargets } from "../../../state/chat-change-targets";
+import { TranscriptRereads } from "../transcript-rereads";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const folder = cloudWorkspaceKey(target), id = cloudScopedId(target, "chat");
@@ -59,7 +60,7 @@ function harness(backgroundAllowed = true) {
     console: { warn: vi.fn() }, BLANK, parseCloudScopedId, isCloudWorkspace, cloudComputerV2: true, HYDRATE_WINDOW: 200,
     reconcileHistoryMessages, messageSnapshotsEqual, retainMessageReferences, isCurrentTranscriptRequest, releaseTranscriptRequest,
     canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => backgroundAllowed,
-    reconcileInFlightRef: { current: new Map() }, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: new Set() },
+    reconcileInFlightRef: { current: new Map() }, transcriptRereadsRef: { current: new TranscriptRereads() }, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: new Set() },
     getStore: useSessionsStore.getState, useWorkspaceStore: { getState: () => ({ chats: [{ id, folder }], dispatch: vi.fn() }) },
     bridge: { status: "connecting", request: vi.fn(() => new Promise(() => {})), on: (_type: string, fn: (message: unknown) => void) => { changed = fn; return () => {}; } },
     persistMessageWindow: read, reconcileChatMessages: vi.fn(async () => {}), reconcileChatMessagesRef: { current: vi.fn() },

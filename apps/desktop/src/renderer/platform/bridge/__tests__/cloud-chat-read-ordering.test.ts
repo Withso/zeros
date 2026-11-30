@@ -366,6 +366,29 @@ describe("worker copy versus mirror, under concurrency", () => {
     expect(titles(await client.chatSnapshot("retained"))).not.toEqual(["Older mirror"]);
   });
 
+  it("does not let a discarded mirror reply identical to the cached list win either", async () => {
+    vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+    const mirror = [{ id: "chat", folder: scope.root, title: "Older mirror", updatedAt: 1 }];
+    let hold: Promise<void> | undefined = undefined;
+    const readHistory = vi.fn(async () => { const reply = { chats: structuredClone(mirror), chatDeletions: [] }; await hold; return reply; });
+    const fixtureWorker = peerWithHeldReads();
+    const client = new WorkspaceRuntimeClient({ open: async () => fixtureWorker.peer, workspaces: () => [], readHistory, historyRoot: () => scope.root });
+    clients.push(client);
+    await client.warmHistoryWorkspace(scope);
+    await client.warmWorkspace(scope);
+    (client as unknown as { retirePeer(entry: unknown): void }).retirePeer((client as unknown as { peers: Map<string, unknown> }).peers.get(folder));
+    let release!: () => void;
+    hold = new Promise(resolve => { release = resolve; });
+    client.refreshHistoryWorkspace(scope);
+    const refreshing = client.warmHistoryWorkspace(scope).catch(() => {});
+    await vi.waitFor(() => expect(readHistory).toHaveBeenCalledTimes(2));
+    client.refreshHistoryWorkspace(scope); // the same content comes back, but this read is superseded
+    release();
+    await refreshing;
+    await settle();
+    expect(titles(await client.chatSnapshot("retained"))).toEqual(["Opened"]);
+  });
+
   it("keeps a mirror's deletions while an early push lands on a new worker that has not read yet", async () => {
     vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
     const handlers = new Map<string, (message: unknown) => void>();

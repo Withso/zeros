@@ -66,6 +66,7 @@ import { CloudSendPreparation } from "./cloud-send-preparation";
 import { CloudSendWait, CloudSendWaitError, type CloudSendWaitBudget } from "./cloud-send-wait";
 import { ControlPlaneError } from "../team/control-plane";
 import { chatChangeTargets } from "../../state/chat-change-targets";
+import { TranscriptRereads } from "./transcript-rereads";
 import { BackgroundTaskSnapshots, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
@@ -504,11 +505,13 @@ export function AgentSessionsProvider({
   useEffect(() => {
     const pending = pendingHydratesRef.current;
     const inFlight = hydrateInFlightRef.current;
-    return () => { pending.clear(); inFlight.clear(); };
+    const rereads = transcriptRereadsRef.current;
+    return () => { pending.clear(); inFlight.clear(); rereads.clear(); };
   }, []);
   // Warm retained chats reconcile against durable history in the background.
   // Hover intent followed by selection must share that same window read.
   const reconcileInFlightRef = useRef(new Map<string, Promise<void>>());
+  const transcriptRereadsRef = useRef(new TranscriptRereads());
   const conversationResetFlightsRef = useRef(new Map<string, Promise<void>>());
   const promptAbortRef = useRef(new Map<string, AbortController>());
   // Exact chat ids owned by the committed 12-view renderer deck. This is
@@ -5340,7 +5343,7 @@ export function AgentSessionsProvider({
       if (cloud && !canBackgroundSyncCloudWorkspace(cloud)) return Promise.resolve();
       const existingRequest = reconcileInFlightRef.current.get(chatId);
       if (existingRequest) return existingRequest;
-      let retryAfterChange = false;
+      let retryAfterChange = false, readFailed = false;
       // Assigned immediately after declaration; `let` is required because the
       // request's post-await race guard compares against its own identity.
       let request!: Promise<void>;
@@ -5435,15 +5438,20 @@ export function AgentSessionsProvider({
             ...(page.source === "worker" || page.source === "control-plane" ? { transcriptSource: page.source } : {}),
           });
         } catch (err) {
+          readFailed = true;
           console.warn("[Zeros agent-history] message reconcile failed:", err);
         }
       })().finally(() => {
         const current = isCurrentTranscriptRequest(reconcileInFlightRef.current, chatId, request);
         releaseTranscriptRequest(reconcileInFlightRef.current, chatId, request);
+        if (current) {
+          if (readFailed) transcriptRereadsRef.current.failed(chatId, () => void Promise.resolve().then(() => reconcileChatMessagesRef.current(chatId)).catch(() => {}));
+          else transcriptRereadsRef.current.succeeded(chatId);
+        }
         // A DB nudge during the stale read shared that in-flight request. Keep
         // its waiters attached to the fresh read, so reconnect recovery cannot
         // release queued work before the missing transcript is applied.
-        if (current && retryAfterChange) return reconcileChatMessagesRef.current(chatId);
+        if (current && (retryAfterChange || transcriptRereadsRef.current.take(chatId))) return reconcileChatMessagesRef.current(chatId);
       });
       reconcileInFlightRef.current.set(chatId, request);
       return request;
@@ -5724,6 +5732,8 @@ export function AgentSessionsProvider({
           continue;
         }
         if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
+        // A read already in flight may predate this change (or belong to a dropped connection): read again after it.
+        if (reconcileInFlightRef.current.has(id)) transcriptRereadsRef.current.requested(id);
         void reconcileChatMessages(id);
       }
     });

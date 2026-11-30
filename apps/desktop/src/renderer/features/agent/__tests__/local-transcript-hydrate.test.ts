@@ -19,6 +19,7 @@ import { groupMessagesIntoTurns } from "../turn-grouping";
 import { presentLeadingPrompt } from "../transcript-leading-prompt";
 import { bumpCancelGeneration, clearPrebindGoalSnapshotsForChat } from "../session-reload-lifecycle";
 import { forgetFreshLocalChat } from "../local-transcript-presentation";
+import { TranscriptRereads } from "../transcript-rereads";
 
 const ast = ts.createSourceFile("sessions-provider.tsx", readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let hydrateSource = "", reconcileSource = "", resetContextSource = "", prepareSource = "", cacheSubscriptionSource = "";
@@ -52,7 +53,7 @@ function harness(connected = true) {
   const context: Record<string, unknown> = {
     console: { warn: vi.fn() }, BLANK, parseCloudScopedId, isCloudWorkspace, cloudComputerV2: false, HYDRATE_WINDOW: 200,
     reconcileHistoryMessages, messageSnapshotsEqual, retainMessageReferences, isCurrentTranscriptRequest, releaseTranscriptRequest,
-    canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => true, reconcileInFlightRef: { current: new Map() },
+    canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => true, reconcileInFlightRef: { current: new Map() }, transcriptRereadsRef: { current: new TranscriptRereads() },
     getStore: useSessionsStore.getState, bridge: { status: connected ? "connected" : "connecting" }, reconcileChatMessages: vi.fn(async () => {}),
     persistMessageWindow: read, hydrateCloudSendRef: { current: vi.fn() }, reconcileChatMessagesRef: { current: vi.fn() },
     hydrateInFlightRef: { current: requests },
@@ -88,6 +89,8 @@ function harness(connected = true) {
     resetContext: context.resetContext as (chatId: string) => void,
     prepare: context.prepare as (chatId: string) => Promise<void> | null,
     refs,
+    rereads: (context.transcriptRereadsRef as { current: TranscriptRereads }).current,
+    rerun: (context.reconcileChatMessagesRef as { current: ReturnType<typeof vi.fn> }).current,
   };
 }
 
@@ -464,5 +467,30 @@ describe("Local transcript hydration", () => {
     expect(slot("chat-legacy")!.transcriptPresentation).toBeNull();
     h.resolve({ source: "local", messages: [] });
     await result;
+  });
+});
+
+describe("transcript refreshes during an in-flight read", () => {
+  it("reads again once a read that was already in flight when the refresh came has finished", async () => {
+    useSessionsStore.getState().setSession("chat-r", { ...BLANK, cwd: "/repo", transcriptState: "resident", messages: [user("a")] });
+    const h = harness();
+    const refresh = h.reconcile("chat-r");
+    h.rereads.requested("chat-r"); // a change notice arrived while this read was out
+    h.resolve({ messages: [user("a")], source: "local" });
+    await refresh;
+    expect(h.rerun).toHaveBeenCalledWith("chat-r");
+  });
+
+  it("retries a failed read, paced, without another notice", async () => {
+    vi.useFakeTimers();
+    try {
+      useSessionsStore.getState().setSession("chat-f", { ...BLANK, cwd: "/repo", transcriptState: "resident", messages: [user("a")] });
+      const h = harness();
+      h.read.mockRejectedValueOnce(new Error("Request timed out"));
+      await h.reconcile("chat-f");
+      expect(h.rerun).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.rerun).toHaveBeenCalledWith("chat-f");
+    } finally { vi.useRealTimers(); }
   });
 });

@@ -434,3 +434,26 @@ it("tells open transcripts to re-read once a reconnect's catch-up finally succee
   worker.reconnect();
   await vi.waitFor(() => expect(published.some(message => message.kinds.includes("messages"))).toBe(true), { timeout: 3000 });
 });
+
+it("handles two reconnects close together with one catch-up and one refresh for the latest", async () => {
+  const { worker, client, titles } = await open();
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+  const published: Array<{ kinds: string[] }> = [];
+  client.on("DB_CHANGED", message => published.push(message as unknown as { kinds: string[] }));
+  let release!: () => void;
+  request.mockImplementationOnce(async (message: Record<string, unknown>) => {
+    const reply = await numbered(message);
+    await new Promise<void>(resolve => { release = resolve; });
+    return reply;
+  });
+  worker.reconnect();
+  await vi.waitFor(() => expect(worker.ops).toEqual(["chats.changes"]));
+  worker.change("a", "A2");
+  worker.reconnect();
+  release();
+  await vi.waitFor(async () => expect((await titles()).a).toBe("A2"));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  expect(worker.ops).toEqual(["chats.changes", "chats.changes"]);
+  expect(published.filter(message => message.kinds.includes("messages"))).toHaveLength(1);
+});

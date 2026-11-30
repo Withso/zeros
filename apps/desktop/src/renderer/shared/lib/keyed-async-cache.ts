@@ -56,6 +56,8 @@ export interface AsyncCacheLoadOptions {
   force?: boolean;
   /** Skip a non-forced request while a successful snapshot is this fresh. */
   maxAgeMs?: number;
+  /** Called only when this call's own fetch is published, never for a result the generation fence discarded. */
+  onCommit?: () => void;
 }
 
 export interface KeyedAsyncCacheOptions<T> {
@@ -236,6 +238,7 @@ export class KeyedAsyncCache<T> {
             updatedAt: Date.now(),
             invalidationVersion: entry.snapshot.invalidationVersion,
           });
+          options.onCommit?.();
         }
         return data;
       })
