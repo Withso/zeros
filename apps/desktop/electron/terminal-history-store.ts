@@ -1,0 +1,232 @@
+import { closeSync, constants, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  isTerminalHistoryKey,
+  isTerminalHistoryOutput,
+  terminalHistoryKey,
+  type TerminalHistoryEntry,
+  type TerminalHistoryKey,
+  type TerminalHistoryOutput,
+} from "../shared/terminal-history";
+
+const MAX_RECORDS = 50;
+const MAX_BYTES = 8 * 1024 * 1024;
+const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+interface RecordOnDisk extends TerminalHistoryOutput, TerminalHistoryKey {
+  updatedAt: number;
+  accessedAt: number;
+}
+
+interface HistoryCodec {
+  isEncryptionAvailable(): boolean;
+  encryptString(value: string): Buffer;
+  decryptString(value: Buffer): string;
+}
+
+export class TerminalHistoryStore {
+  private readonly records = new Map<string, RecordOnDisk>();
+  private readonly temporary: string;
+  private needsRewrite = false;
+  private encryptedFile = false;
+  private locked = false;
+  private retainedWhileLocked: Set<string> | undefined;
+  private readonly removedWhileLocked = new Set<string>();
+
+  constructor(
+    private readonly file: string,
+    private readonly codec: HistoryCodec,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.temporary = `${file}.tmp`;
+    rmSync(this.temporary, { force: true });
+    this.load();
+    this.pruneExpired();
+  }
+
+  private load(): void {
+    const values = this.readFile();
+    if (this.locked) return;
+    for (const value of values) {
+      if (isTerminalHistoryKey(value) && isTerminalHistoryOutput(value)) {
+        const record = value as RecordOnDisk;
+        if (Number.isFinite(record.updatedAt) && Number.isFinite(record.accessedAt)) {
+          const key = terminalHistoryKey(record);
+          if (!this.removedWhileLocked.has(key) && (this.retainedWhileLocked?.has(key) ?? true)) {
+            this.records.set(key, record);
+            continue;
+          }
+        }
+      }
+      this.needsRewrite = true;
+    }
+    this.retainedWhileLocked = undefined;
+    this.removedWhileLocked.clear();
+    this.needsRewrite ||= this.records.size > MAX_RECORDS;
+  }
+
+  private readFile(): unknown[] {
+    this.locked = false;
+    try {
+      const fd = openSync(this.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      let bytes: Buffer;
+      try {
+        const stat = fstatSync(fd);
+        if (!stat.isFile() || stat.size > MAX_BYTES) {
+          this.needsRewrite = true;
+          return [];
+        }
+        this.needsRewrite = (stat.mode & 0o777) !== 0o600;
+        bytes = readFileSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      const encrypted = bytes[0] === 1;
+      if (bytes[0] !== 0 && !encrypted) {
+        this.needsRewrite = true;
+        return [];
+      }
+      this.encryptedFile = encrypted;
+      let plaintext: string;
+      if (encrypted) {
+        try {
+          if (!this.codec.isEncryptionAvailable()) {
+            this.locked = true;
+            return [];
+          }
+          plaintext = this.codec.decryptString(bytes.subarray(1));
+        } catch {
+          this.locked = true;
+          return [];
+        }
+      } else {
+        plaintext = bytes.subarray(1).toString("utf8");
+        this.needsRewrite ||= this.codec.isEncryptionAvailable();
+      }
+      const value: unknown = JSON.parse(plaintext);
+      this.needsRewrite ||= !Array.isArray(value);
+      return Array.isArray(value) ? value : [];
+    } catch (error) {
+      this.needsRewrite ||= (error as NodeJS.ErrnoException).code !== "ENOENT";
+      return [];
+    }
+  }
+
+  private commit(): void {
+    this.needsRewrite = true;
+    if (this.records.size === 0) {
+      rmSync(this.file, { force: true });
+      this.encryptedFile = false;
+      this.needsRewrite = false;
+      return;
+    }
+    const records = [...this.records.entries()].sort(([, a], [, b]) => a.accessedAt - b.accessedAt);
+    const encrypt = this.codec.isEncryptionAvailable();
+    if (this.encryptedFile && !encrypt) throw new Error("Terminal history encryption is unavailable.");
+    let start = Math.max(0, records.length - MAX_RECORDS);
+    let bytes: Buffer;
+    do {
+      const json = JSON.stringify(records.slice(start).map(([, record]) => record));
+      bytes = encrypt ? this.codec.encryptString(json) : Buffer.from(json);
+      if (bytes.length < MAX_BYTES) break;
+      start++;
+    } while (start < records.length);
+    if (start === records.length) {
+      rmSync(this.file, { force: true });
+      this.encryptedFile = false;
+    } else {
+      try {
+        writeFileSync(this.temporary, Buffer.concat([Buffer.from([encrypt ? 1 : 0]), bytes]), {
+          mode: 0o600, flag: "wx",
+        });
+        renameSync(this.temporary, this.file);
+        this.encryptedFile = encrypt;
+      } finally {
+        rmSync(this.temporary, { force: true });
+      }
+    }
+    for (const [key] of records.slice(0, start)) this.records.delete(key);
+    this.needsRewrite = false;
+  }
+
+  private removeWhere(remove: (record: RecordOnDisk) => boolean): boolean {
+    let changed = false;
+    for (const [key, record] of this.records) {
+      if (remove(record)) changed = this.records.delete(key) || changed;
+    }
+    return changed;
+  }
+
+  private pruneExpired(): void {
+    if (this.locked) return;
+    const cutoff = this.now() - RETENTION_MS;
+    if (this.removeWhere(({ updatedAt }) => updatedAt <= cutoff) || this.needsRewrite) this.commit();
+  }
+
+  expire(): void {
+    if (this.locked) this.load();
+    this.pruneExpired();
+  }
+
+  read(key: TerminalHistoryKey): TerminalHistoryOutput | undefined {
+    this.expire();
+    const record = this.records.get(terminalHistoryKey(key));
+    if (!record) return;
+    record.accessedAt = this.now();
+    const { text, prefixLength, pid, hasInput } = record;
+    return { text, prefixLength, pid, hasInput };
+  }
+
+  retain(keys: TerminalHistoryKey[]): void {
+    this.expire();
+    const retained = new Set(keys.map(terminalHistoryKey));
+    if (this.locked) {
+      for (const key of retained) {
+        if (this.retainedWhileLocked && !this.retainedWhileLocked.has(key)) retained.delete(key);
+      }
+      this.retainedWhileLocked = retained;
+      return;
+    }
+    if (this.removeWhere((record) => !retained.has(terminalHistoryKey(record)))) this.commit();
+  }
+
+  remove(keys: TerminalHistoryKey[]): void {
+    if (this.locked) this.load();
+    const removed = new Set(keys.map(terminalHistoryKey));
+    if (this.locked) {
+      for (const key of removed) this.removedWhileLocked.add(key);
+      return;
+    }
+    if (this.removeWhere((record) => removed.has(terminalHistoryKey(record))) || this.needsRewrite) this.commit();
+  }
+
+  save(key: TerminalHistoryKey, output: TerminalHistoryOutput): void {
+    this.saveAll([{ key, output }]);
+  }
+
+  saveAll(entries: TerminalHistoryEntry[]): void {
+    if (this.locked) this.load();
+    if (this.locked) throw new Error("Terminal history encryption is unavailable.");
+    const now = this.now();
+    const cutoff = now - RETENTION_MS;
+    let changed = this.removeWhere(({ updatedAt }) => updatedAt <= cutoff);
+    for (const { key, output, observedAt } of entries) {
+      const updatedAt = Math.min(observedAt ?? now, now);
+      if (updatedAt <= cutoff) continue;
+      const identity = terminalHistoryKey(key);
+      const existing = this.records.get(identity);
+      if (!output.text) {
+        changed = this.records.delete(identity) || changed;
+        continue;
+      }
+      if (existing?.text === output.text && existing.pid === output.pid &&
+          existing.prefixLength === output.prefixLength && existing.hasInput === output.hasInput) continue;
+      changed = true;
+      this.records.set(identity, {
+        folder: key.folder, id: key.id,
+        text: output.text, pid: output.pid, prefixLength: output.prefixLength, hasInput: output.hasInput,
+        accessedAt: now, updatedAt: existing?.text === output.text ? existing.updatedAt : updatedAt,
+      });
+    }
+    if (changed || this.needsRewrite) this.commit();
+  }
+}

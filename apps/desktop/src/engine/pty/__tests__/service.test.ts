@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -240,16 +240,25 @@ describe("PtyService", () => {
       () => mirror,
     );
 
-    svc.create({ sessionId: "m1" });
-    svc.write("m1", "ls\n");
-    expect(mstate.writes).toContain("echo:ls\n");
-    svc.resize("m1", 120, 40);
-    expect(mstate.resizes).toContainEqual([120, 40]);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      svc.create({ sessionId: "m1" });
+      clock.mockReturnValue(2_000);
+      svc.write("m1", "ls\n");
+      expect(mstate.writes).toContain("echo:ls\n");
+      clock.mockReturnValue(3_000);
+      svc.resize("m1", 120, 40);
+      expect(mstate.resizes).toContainEqual([120, 40]);
 
-    const again = svc.create({ sessionId: "m1" });
-    expect(again.reattached).toBe(true);
-    const snap = await svc.snapshot("m1");
-    expect(snap?.data).toBe("SNAP:echo:ls\n");
+      const again = svc.create({ sessionId: "m1" });
+      expect(again.reattached).toBe(true);
+      expect(await svc.snapshot("m1")).toMatchObject({
+        data: "SNAP:echo:ls\n",
+        observedAt: 2_000,
+      });
+    } finally {
+      clock.mockRestore();
+    }
 
     svc.kill("m1");
     expect(mstate.disposed).toBe(true);

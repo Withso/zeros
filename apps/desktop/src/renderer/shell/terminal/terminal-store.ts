@@ -8,6 +8,12 @@
 import { create } from "zustand";
 import { clearTerminalTabIndicators } from "./terminal-tab-indicators";
 import { runPreviewCache } from "./run-preview-cache";
+import { isTerminalHistoryKey } from "../../../../shared/terminal-history";
+import {
+  initializeLocalTerminalOutput,
+  removeLocalTerminalOutput,
+  retainLocalTerminalOutputs,
+} from "./local-terminal-output";
 
 import { isRunSessionId } from "../../platform/workspace-run-identity";
 
@@ -356,6 +362,7 @@ function closeSessionImpl(
     (s) => s.folder === target.folder,
   );
   if (!force && siblingsBefore.length <= 1) return;
+  removeLocalTerminalOutput(target.folder, id);
   if (target.alive) {
     void ptyKill({ sessionId: id }).catch(() => {
       /* main-side dead already — fine */
@@ -534,6 +541,7 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
           } else kept.push(sess);
         } else if (sess.engineSeen) {
           // Was registered, now GONE → CLOSED on another device. Drop it.
+          removeLocalTerminalOutput(sess.folder, sess.id);
           changed = true;
         } else {
           // Local + not yet registered (its ptyCreate is in flight) → keep.
@@ -674,6 +682,10 @@ export function clearTerminalFolders(
   const removedSessions = current.sessions.filter((session) =>
     folderWasRemoved(session.folder),
   );
+  const retained = current.sessions.filter((session) =>
+    terminalSupportsLocalHistory(session) && !folderWasRemoved(session.folder),
+  );
+  retainLocalTerminalOutputs(retained.map(({ folder, id }) => ({ folder, id })));
   for (const session of removedSessions) {
     if (!session.alive) continue;
     void ptyKill({ sessionId: session.id }).catch(() => {
@@ -704,6 +716,19 @@ export function clearTerminalFolders(
     };
   });
 }
+
+export function terminalSupportsLocalHistory(session: TerminalSession): boolean {
+  return isTerminalHistoryKey(session) && !session.agentId && !session.initialCommand &&
+    !isRunSessionId(session.id) && !isSetupSessionId(session.id);
+}
+
+export function startTerminalHistory() {
+  return initializeLocalTerminalOutput(() => useTerminalStore.getState().sessions
+    .filter(terminalSupportsLocalHistory)
+    .map(({ folder, id }) => ({ folder, id })));
+}
+
+startTerminalHistory();
 
 /** Select sessions scoped to a given folder, ordered by createdAt. */
 export function selectSessionsForFolder(

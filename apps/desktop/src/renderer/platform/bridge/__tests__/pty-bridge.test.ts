@@ -49,7 +49,7 @@ describe("pty-bridge", () => {
     expect((info as { reattached?: boolean }).reattached).toBeUndefined();
   });
 
-  it("bridgePtyCreate passes a reattach snapshot (reattached + replay) through", async () => {
+  it.each([undefined, 1_700_000_000_000])("bridgePtyCreate preserves a reattach snapshot with timestamp %s", async (replayObservedAt) => {
     const bridge = {
       request: async () => ({
         type: "PTY_CREATED",
@@ -63,6 +63,7 @@ describe("pty-bridge", () => {
         replay: "\x1b[2JHELLO",
         replayTruncated: false,
         replayBytes: 9,
+        ...(replayObservedAt === undefined ? {} : { replayObservedAt }),
       }),
     } as unknown as RuntimeClient;
     const info = await bridgePtyCreate(bridge, {
@@ -77,6 +78,7 @@ describe("pty-bridge", () => {
       replay: "\x1b[2JHELLO",
       replayTruncated: false,
       replayBytes: 9,
+      replayObservedAt,
     });
   });
 

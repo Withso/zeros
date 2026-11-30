@@ -52,6 +52,7 @@ export interface PtySessionInfo {
   reattached?: boolean;
   /** Reattach gets a bounded snapshot of the resolved grid, not raw history that can replay stale redraws. */
   replay?: string;
+  replayObservedAt?: number;
   /** Only old scrollback is dropped; the visible screen stays intact. */
   replayTruncated?: boolean;
   replayBytes?: number;

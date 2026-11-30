@@ -42,6 +42,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "local_storage_cancel",
   "local_storage_clear_cache",
   "local_storage_measure",
+  "terminal_history",
   "local_storage_reveal",
   "keep_awake_get",
   "keep_awake_set",

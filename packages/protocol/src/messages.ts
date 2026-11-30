@@ -1261,6 +1261,8 @@ export interface PtyCreatedMessage extends BaseMessage {
    *  write verbatim into a fresh same-size xterm so a reattach restores what was
    *  on screen. Empty/omitted on a fresh spawn. */
   replay?: string;
+  /** Unix timestamp in milliseconds of the latest PTY output in the replay. */
+  replayObservedAt?: number;
   /** True when scrollback was trimmed to fit the snapshot byte budget — the
    *  visible screen is always intact. */
   replayTruncated?: boolean;

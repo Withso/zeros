@@ -33,7 +33,8 @@ function harness(cwd = folder, engine = "new-engine", visible = true, commandsRa
     setReadPending: vi.fn(), setReadFailure: vi.fn(), setHasScrollback: vi.fn(), markExited: vi.fn(), markAlive: vi.fn(),
     useTerminalStore: { getState: () => ({ sessions: [row] }) }, isCloudWorkspace, parseCloudWorkspaceKey, managed: true,
     cloudWorkspaceDocument: () => ({ status: "ready", capabilities: { canWrite: true }, deletedAt: null, error: null }),
-    cloudCommandsRan: new Set(commandsRan ? ["shell"] : []), RESUMED_LINE, resumeHoldRef: { current: null },
+    cloudCommandsRan: new Set(commandsRan ? ["shell"] : []), RESUMED_LINE,
+    createOutputRef: { current: null }, localOutputRef: { current: undefined },
   };
   vm.runInNewContext(code, context);
   context.row = row;
@@ -148,7 +149,7 @@ describe("cloud terminal resume races", () => {
   });
   it("writes the restored line before output the new shell produced during create", async () => {
     const h = harness();
-    h.ptyCreate.mockImplementation(async () => { h.resumeHoldRef.current?.push("prompt$ "); return { cols: 80, rows: 24, reattached: false }; });
+    h.ptyCreate.mockImplementation(async () => { h.createOutputRef.current?.push("prompt$ "); return { cols: 80, rows: 24, reattached: false }; });
     const order: string[] = [];
     h.term.writeln.mockImplementation((line: string) => order.push(line));
     h.term.write.mockImplementation((data: string) => order.push(data));
@@ -156,4 +157,3 @@ describe("cloud terminal resume races", () => {
     expect(order).toEqual([RESUMED_LINE, "prompt$ "]);
   });
 });
-

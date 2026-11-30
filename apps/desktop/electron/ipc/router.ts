@@ -52,6 +52,7 @@ const commandTable: Record<string, CommandHandler> = {
   full_disk_access_status: notImpl("full_disk_access_status", 1),
   full_disk_access_open_settings: notImpl("full_disk_access_open_settings", 1),
   local_storage_measure: notImpl("local_storage_measure", 1),
+  terminal_history: notImpl("terminal_history", 1),
   local_storage_cancel: notImpl("local_storage_cancel", 1),
   local_storage_clear_cache: notImpl("local_storage_clear_cache", 1),
   local_storage_reveal: notImpl("local_storage_reveal", 1),

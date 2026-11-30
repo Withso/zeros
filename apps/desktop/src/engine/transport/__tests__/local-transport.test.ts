@@ -323,6 +323,24 @@ describe("LocalTransport — C1 HTTP route gate", () => {
       ).status,
     ).toBe(403);
   });
+
+  it("restricts terminal history to native requests with the launch token", async () => {
+    const handleHttp = vi.fn(async () => ({
+      status: 200, headers: { "Cache-Control": "no-store" }, body: Buffer.from("fixture history"),
+    }));
+    const path = "/terminal-history?id=fixture";
+    const t = await startTransport({ token: TOKEN, allowedOrigins: [DEV_ORIGIN], handleHttp });
+    expect((await httpRequest(t.actualPort, { path })).status).toBe(403);
+    expect((await httpRequest(t.actualPort, { path, engineToken: "incorrect" })).status).toBe(403);
+    expect((await httpRequest(t.actualPort, { path, engineToken: TOKEN, origin: DEV_ORIGIN })).status).toBe(403);
+    const standalone = await startTransport({ handleHttp });
+    expect((await httpRequest(standalone.actualPort, { path })).status).toBe(403);
+    expect(handleHttp).not.toHaveBeenCalled();
+    expect(await httpRequest(t.actualPort, { path, engineToken: TOKEN })).toEqual({
+      status: 200, body: "fixture history",
+    });
+    expect(handleHttp).toHaveBeenCalledOnce();
+  });
 });
 
 // ── Early ownership + bounded port walk ───────────────────────────────────

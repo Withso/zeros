@@ -24,6 +24,7 @@ import {
 } from "../../platform/pty";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
+import { startLocalTerminalOutput } from "./local-terminal-output";
 import { WheelLineAccumulator } from "./wheel-scroll";
 import { useAppearance } from "../../shared/theme/provider";
 import { useThemeId } from "../../shared/theme/use-theme-variant";
@@ -135,6 +136,7 @@ interface TerminalSessionViewProps {
    *  (so callers can share one stable callback); returns null = nothing to
    *  replay. Ignored unless `attachOnly`. */
   replayOnMiss?: (sessionId: string) => Promise<string | null>;
+  persistLocalOutput?: boolean;
   /** CSS token name for the terminal's background surface, fed to the xterm
    *  theme so the grid matches whatever it sits on. Defaults to `--bg1`,
    *  which both conversation pane agent terminals and the workbench panel use today; kept
@@ -158,6 +160,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   restartOnKey = true,
   attachOnly = false,
   replayOnMiss,
+  persistLocalOutput,
   surfaceToken = "--bg1",
 }: TerminalSessionViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -174,8 +177,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const fitRef = useRef<FitAddon | null>(null);
   const trySpawnRef = useRef<((allowFallback?: boolean) => void) | null>(null);
   const spawnStartedRef = useRef(false);
-  /** Output held while a resumed shell's announcement waits on its create. */
-  const resumeHoldRef = useRef<string[] | null>(null);
+  /** Keep an early prompt behind any history the create result will restore. */
+  const createOutputRef = useRef<string[] | null>(null);
+  const localOutputRef = useRef<ReturnType<typeof startLocalTerminalOutput>>(undefined);
   const resizeSchedulerRef = useRef<ReturnType<
     typeof createTerminalResizeScheduler
   > | null>(null);
@@ -270,6 +274,25 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       term.textarea?.setAttribute("aria-label", "Sign-in terminal");
     xtermRef.current = term;
     fitRef.current = fit;
+    if (persistLocalOutput) {
+      localOutputRef.current = startLocalTerminalOutput(term, cwd, sessionId, () =>
+        useTerminalStore.getState().sessions.some((session) =>
+          session.id === sessionId && session.folder === cwd,
+        ),
+        () => visibleRef.current,
+      );
+    }
+    let userInput = false;
+    const noteInput = () => {
+      userInput = true;
+      if (!exitedRef.current) localOutputRef.current?.noteInput();
+      queueMicrotask(() => { userInput = false; });
+    };
+    const input = localOutputRef.current ? term.onKey(noteInput) : undefined;
+    if (input) {
+      host.addEventListener("paste", noteInput, true);
+      host.addEventListener("input", noteInput, true);
+    }
 
     // Cmd/Ctrl shortcuts: bracketed-paste-safe Ctrl/Cmd+V and copy-
     // when-selection on Ctrl/Cmd+C. Returning `false` from the
@@ -361,7 +384,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         // Run-action terminals don't key-restart — respawning here would give
         // a plain shell under the run id; their Rerun button re-runs the
         // command through the engine instead.
-        if (!restartOnKeyRef.current || restartBlockedRef.current) return;
+        if (!restartOnKeyRef.current || restartBlockedRef.current || (input && !userInput)) return;
         exitedRef.current = false;
         void restart(term);
         return;
@@ -479,6 +502,11 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       stopSpawnObserver();
       host.removeEventListener("wheel", onWheelCapture, { capture: true });
       onTerminalReady?.(null);
+      input?.dispose();
+      host.removeEventListener("paste", noteInput, true);
+      host.removeEventListener("input", noteInput, true);
+      localOutputRef.current?.dispose();
+      localOutputRef.current = undefined;
       term.dispose();
       xtermRef.current = null;
       fitRef.current = null;
@@ -554,10 +582,12 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
           markExited(sessionId);
           createdRef.current = false;
           exitedRef.current = true;
-          if (reconnect && !attachOnly && restartOnKeyRef.current)
-            term.writeln(
-              "\r\n\x1b[2m[terminal session ended — press any key to restart]\x1b[0m",
-            );
+          if (reconnect && !attachOnly && restartOnKeyRef.current) {
+            const message = "\x1b[2m[terminal session ended — press any key to restart]\x1b[0m";
+            term.write("\r\n");
+            if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+            else term.writeln(message);
+          }
           return;
         }
       }
@@ -570,7 +600,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // A resumed shell that ran commands announces itself before its new
       // prompt. Hold output until this client's own create settles, so a peer's
       // reattach or a failed create never prints the line or loses it.
-      if (resuming && cloudCommandsRan.has(sessionId)) resumeHoldRef.current = [];
+      const localOutput = localOutputRef.current;
+      if (localOutput || (resuming && cloudCommandsRan.has(sessionId))) {
+        createOutputRef.current = [];
+      }
       let info: Awaited<ReturnType<typeof ptyCreate>>;
       try {
         info = await ptyCreate({
@@ -585,11 +618,19 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
           ...(isCloudWorkspace(cwd) && !attachOnly && !ephemeral && !loginProvider &&
             !initialCommand?.trim() && !agentId ? { restore: true } : {}),
         });
-        if (info && !info.reattached && xtermRef.current === term) announceResume();
+        if (info && xtermRef.current === term) {
+          await localOutput?.attach(info);
+          if (!info.reattached) {
+            announceResume();
+          }
+        }
       } finally {
-        const held = resumeHoldRef.current;
-        resumeHoldRef.current = null;
-        if (held && xtermRef.current === term) for (const data of held) term.write(data);
+        const held = createOutputRef.current;
+        createOutputRef.current = null;
+        if (held?.length && xtermRef.current === term) {
+          localOutput?.noteOutput();
+          for (const data of held) term.write(data);
+        }
       }
       if (xtermRef.current !== term) return;
       if (!info) {
@@ -619,7 +660,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // history), taken at our measured size, so it reproduces the pre-refresh screen
       // including a live TUI's last frame. The reset and replay are queued together
       // to keep their order with live writes.
-      if (info.reattached && typeof info.replay === "string") {
+      if (!localOutput && info.reattached && typeof info.replay === "string") {
         // Queue the reset with the snapshot, after any already queued live bytes.
         // Reconnect replaces the old grid instead of appending duplicate history.
         term.write(`\x1bc${info.replay}`);
@@ -729,7 +770,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     const mayFocus = captureDeferredFocus(hostRef.current);
     agentLaunchedRef.current = false;
     markAlive(sessionId);
-    term.writeln("\x1b[2m[restarting…]\x1b[0m");
+    const message = "\x1b[2m[restarting…]\x1b[0m";
+    if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+    else term.writeln(message);
     await spawn(term);
     try {
       if (visibleRef.current && xtermRef.current === term && mayFocus()) term.focus();
@@ -746,7 +789,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // replay. Appending live bytes now would duplicate that history. Once
       // attachment starts, continue buffering output through later hides.
       if (!spawnStartedRef.current) return;
-      if (resumeHoldRef.current) { resumeHoldRef.current.push(data); return; }
+      if (createOutputRef.current) { createOutputRef.current.push(data); return; }
+      localOutputRef.current?.noteOutput();
       xtermRef.current?.write(data);
     });
   }, [sessionId]);
@@ -796,9 +840,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         const hint = restartOnKeyRef.current
           ? " — press any key to restart"
           : "";
-        term.writeln(
-          `\r\n\x1b[2m[process exited${code !== null ? ` with code ${code}` : ""}]${hint}\x1b[0m`,
-        );
+        const message = `\x1b[2m[process exited${code !== null ? ` with code ${code}` : ""}]${hint}\x1b[0m`;
+        term.write("\r\n");
+        if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+        else term.writeln(message);
       }
     });
   }, [sessionId, markExited, cwd]);
