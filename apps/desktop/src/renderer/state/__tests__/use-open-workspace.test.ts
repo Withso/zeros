@@ -140,6 +140,16 @@ describe("useOpenWorkspace", () => {
     expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "OPEN_WORKSPACE", folder, chatHydrationPending: true }));
     expect(spawnDefaultChatForWorkspace).not.toHaveBeenCalled();
   });
+  it("waits for the exact linked Cloud chat even when an older chat can be restored", () => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    selectChatToRestoreForFolder.mockReturnValue("saved-chat");
+    useOpenWorkspace()({ path: folder, repoRoot: folder }, { wake: false, chatId: "notified-chat" });
+    expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      type: "OPEN_WORKSPACE", folder, chatId: null, chatHydrationPending: true,
+    }));
+    expect(hydrateChat).not.toHaveBeenCalled();
+    expect(spawnDefaultChatForWorkspace).not.toHaveBeenCalled();
+  });
   it.each([{ archivedAt: 100 }, { present: false }])(
     "opens history without creating a chat or preparing a live surface: %j",
     (availability) => {

@@ -57,7 +57,6 @@ const BLANK_AGENT: TerminalAgent = {
   promptTransport: "interactive",
   promptArgs: [],
   additionalArgs: [],
-  autoApproveFlag: "",
   loginArgs: [],
   imported: false,
 };
@@ -353,23 +352,6 @@ function TerminalAgentCard({
           autoComplete="off"
           className="font-mono text-xs"
           placeholder="--model"
-        />
-      </SettingsField>
-
-      <SettingsField
-        label="Auto-approve CLI flag"
-        htmlFor={`auto-approve-${idBase}`}
-      >
-        <Input
-          id={`auto-approve-${idBase}`}
-          value={draft.autoApproveFlag}
-          onChange={(e) =>
-            setDraft({ ...draft, autoApproveFlag: e.target.value })
-          }
-          spellCheck={false}
-          autoComplete="off"
-          className="font-mono text-xs"
-          placeholder="--dangerously-skip-permissions"
         />
       </SettingsField>
 

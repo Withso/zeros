@@ -1,10 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { chmod, link, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceEnvironment } from "@zeros/protocol/cloud-v2-relay";
-import { seedEnvironment } from "../environment-seed";
+import { reloadSeededEnvironment, seedEnvironment } from "../environment-seed";
+import { FileService } from "../files";
 import { repositoryFixture } from "./repository-fixture";
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, rename: vi.fn(actual.rename) };
+});
 
 const material = (): CloudWorkspaceEnvironment => ({ versionId: randomUUID(), repositoryId: "42", variables: { APP_SECRET: "synthetic-app-secret" },
   files: [{ path: ".env.local", content: "VALUE=synthetic-file-secret\n" }, { path: "private-env/.env.local", content: "VALUE=synthetic-nested-secret\n" }] });
@@ -28,6 +35,18 @@ describe("durable cloud environment seeds", () => {
       expect(JSON.stringify(journal).includes(value)).toBe(false);
     expect(await f.git("diff", "--cached", "--name-only")).toBe("");
   });
+  it("keeps a file recreated by the user after Settings removed it", async () => {
+    const f = await fixture(); await f.seed();
+    const file = f.environment.files[0]!;
+    const path = join(f.root, file.path);
+    const signal = new AbortController().signal;
+    await reloadSeededEnvironment(f.scope, f.state, undefined, signal);
+    await writeFile(path, file.content);
+    const updated = { ...file, content: "VALUE=synthetic-settings\n" };
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated] }, signal)).resolves.toBe(1);
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated] }, signal)).resolves.toBe(1);
+    expect((await readFile(path, "utf8")) === file.content).toBe(true);
+  });
   it("preserves completed edits and deletions on a fresh seed service", async () => {
     const f = await fixture(); await f.seed();
     await writeFile(join(f.root, ".env.local"), "user-edited\n");
@@ -37,6 +56,142 @@ describe("durable cloud environment seeds", () => {
     await expect(stat(join(f.root, "private-env/.env.local"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(f.seed({ ...f.environment, versionId: randomUUID() })).rejects.toMatchObject({ code: "cloud_environment_pin_changed" });
     await expect(seedEnvironment(f.scope, f.state, undefined, new AbortController().signal)).rejects.toMatchObject({ code: "cloud_environment_pin_changed" });
+  });
+  it("restores a file removed by Settings while preserving a user's deliberate deletion", async () => {
+    const f = await fixture(); await f.seed();
+    const [managed, userDeleted] = f.environment.files;
+    const path = join(f.root, managed!.path);
+    await rm(join(f.root, userDeleted!.path));
+    const signal = new AbortController().signal;
+    await reloadSeededEnvironment(f.scope, f.state, undefined, signal);
+    await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await f.seed();
+    const files = [managed!, { ...userDeleted!, content: "VALUE=synthetic-readded\n" }];
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files }, signal)).resolves.toBe(1);
+    expect((await readFile(path, "utf8")) === files[0]!.content).toBe(true);
+    await expect(stat(join(f.root, userDeleted!.path))).rejects.toMatchObject({ code: "ENOENT" });
+    await rm(path);
+    const updated = [{ ...managed!, content: "VALUE=synthetic-next\n" }];
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: updated }, signal)).resolves.toBe(1);
+    await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  it("keeps an editor draft when a guarded save overlaps publication", async () => {
+    const f = await fixture(); await f.seed();
+    const [file, other] = f.environment.files;
+    const updated = { ...file!, content: "VALUE=synthetic-cloud-update\n" };
+    const draft = "VALUE=synthetic-editor-draft\n";
+    let publishing!: () => void, resume!: () => void;
+    const publishingStarted = new Promise<void>(resolve => { publishing = resolve; });
+    const publishAllowed = new Promise<void>(resolve => { resume = resolve; });
+    const realRename = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).rename;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (String(from).includes("/reload-") && String(to).endsWith(`/${updated.path}`)) {
+        publishing();
+        await publishAllowed;
+      }
+      await realRename(from, to);
+    });
+    const refresh = reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated, other!] }, new AbortController().signal);
+    try {
+      await Promise.race([publishingStarted, refresh]);
+      const editor = new FileService(f.scope);
+      const params = { workspaceId: f.scope.workspace.id, path: updated.path, content: draft };
+      const save = await editor.handle("file.write", { ...params, expectedContent: file!.content });
+      resume();
+      await expect(refresh).resolves.toBe(0);
+      expect(save).toMatchObject({ kind: "error", error: expect.stringContaining("your draft is still available") });
+      expect(await readFile(join(f.root, updated.path), "utf8")).toBe(updated.content);
+      await expect(editor.handle("file.write", { ...params, expectedContent: updated.content })).resolves.toMatchObject({ kind: "success" });
+      expect(await readFile(join(f.root, updated.path), "utf8")).toBe(draft);
+    } finally {
+      resume();
+      await refresh.catch(() => {});
+      vi.mocked(rename).mockImplementation(realRename);
+    }
+  });
+  it("retries refresh after a concurrent editor save leaves the seeded bytes intact", async () => {
+    const f = await fixture(); await f.seed();
+    const [file, other] = f.environment.files;
+    const updated = { ...file!, content: "VALUE=synthetic-cloud-update\n" };
+    const environment = { ...f.environment, files: [updated, other!] };
+    const signal = new AbortController().signal;
+    const realRename = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).rename;
+    let editorPublishing!: () => void, resume!: () => void;
+    const started = new Promise<void>(resolve => { editorPublishing = resolve; });
+    const allowed = new Promise<void>(resolve => { resume = resolve; });
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (String(from).includes("/.zeros-write-") && String(to).endsWith(`/${updated.path}`)) {
+        editorPublishing();
+        await allowed;
+      }
+      await realRename(from, to);
+    });
+    const save = new FileService(f.scope).handle("file.write", {
+      workspaceId: f.scope.workspace.id, path: updated.path, content: file!.content, expectedContent: file!.content,
+    });
+    try {
+      await Promise.race([started, save]);
+      await expect(reloadSeededEnvironment(f.scope, f.state, environment, signal)).rejects.toThrow("A file save is in progress");
+      resume();
+      await expect(save).resolves.toMatchObject({ kind: "success" });
+      await expect(reloadSeededEnvironment(f.scope, f.state, environment, signal)).resolves.toBe(0);
+      expect(await readFile(join(f.root, updated.path), "utf8")).toBe(updated.content);
+    } finally {
+      resume();
+      await save.catch(() => {});
+      vi.mocked(rename).mockImplementation(realRename);
+    }
+  });
+
+  it("preserves an existing managed file's mode during refresh", async () => {
+    const f = await fixture(); await f.seed();
+    const [file, other] = f.environment.files;
+    const updated = { ...file!, content: "VALUE=synthetic-cloud-update\n" };
+    const path = join(f.root, updated.path);
+    await chmod(path, 0o640);
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated, other!] },
+      new AbortController().signal)).resolves.toBe(0);
+    expect(await readFile(path, "utf8")).toBe(updated.content);
+    expect((await stat(path)).mode & 0o777).toBe(0o640);
+  });
+  it.each([false, true])("recovers a managed rewrite interrupted around publication (published=%s)", async published => {
+    const f = await fixture(); await f.seed();
+    const [file, other] = f.environment.files;
+    const path = join(f.root, file!.path);
+    const change = (content: string) => ({ ...f.environment, files: [{ ...file!, content }, other!] });
+    const updated = "VALUE=synthetic-short\n";
+    const signal = new AbortController().signal;
+    const realRename = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).rename;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (!String(to).endsWith(`/${file!.path}`)) return realRename(from, to);
+      if (published) await realRename(from, to);
+      throw new Error("Interrupted managed file publication");
+    });
+    try {
+      await expect(reloadSeededEnvironment(f.scope, f.state, change(updated), signal)).rejects.toThrow("Interrupted managed file publication");
+      expect(await readFile(path, "utf8")).toBe(published ? updated : file!.content);
+    } finally { vi.mocked(rename).mockImplementation(realRename); }
+    const next = "VALUE=synthetic-latest\n";
+    await expect(reloadSeededEnvironment(f.scope, f.state, change(next), signal)).resolves.toBe(0);
+    expect(await readFile(path, "utf8")).toBe(next);
+  });
+  it("recovers a Settings removal interrupted after moving the file", async () => {
+    const f = await fixture();
+    await f.seed();
+    const [file] = f.environment.files;
+    const path = join(f.root, file!.path);
+    const signal = new AbortController().signal;
+    const realRename = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).rename;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      await realRename(from, to);
+      if (String(from).endsWith(`/${file!.path}`)) throw new Error("Interrupted managed file removal");
+    });
+    try {
+      await expect(reloadSeededEnvironment(f.scope, f.state, undefined, signal)).rejects.toThrow("Interrupted managed file removal");
+      await expect(readFile(path, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    } finally { vi.mocked(rename).mockImplementation(realRename); }
+    await expect(reloadSeededEnvironment(f.scope, f.state, f.environment, signal)).resolves.toBe(0);
+    expect((await readFile(path, "utf8")) === file!.content).toBe(true);
   });
   it.each(["tracked", "visible", "existing", "symlink", "nested-owner"])("refuses %s paths before publishing any seed", async kind => {
     const f = await fixture();
@@ -57,6 +212,30 @@ describe("durable cloud environment seeds", () => {
     expect(await readFile(lock, "utf8")).toBe("another-writer");
     await expect(stat(join(f.root, ".env.local"))).rejects.toMatchObject({ code: "ENOENT" });
     await rm(lock); await f.seed(); expect((await f.journal()).complete).toBe(true);
+  });
+  it("reclaims an interrupted worker's Git lock and preserves the same proof for a live worker", async () => {
+    const f = await fixture();
+    await f.seed();
+    const lock = join(f.root, ".git/index.lock");
+    const acquire = async (pid: number) => {
+      const directory = join(f.root, ".git", `zeros-environment-${pid}-test00`);
+      await mkdir(directory);
+      const proof = join(directory, "lock");
+      await writeFile(proof, "", { mode: 0o600 });
+      await link(proof, lock);
+      return directory;
+    };
+    const signal = new AbortController().signal;
+    const active = await acquire(process.pid);
+    await expect(reloadSeededEnvironment(f.scope, f.state, undefined, signal)).rejects.toMatchObject({ code: "EEXIST" });
+    expect((await stat(lock)).nlink).toBe(2);
+    await rm(lock);
+    await rm(active, { recursive: true });
+    const exited = spawnSync(process.execPath, ["-e", ""]).pid;
+    const orphan = await acquire(exited);
+    await expect(reloadSeededEnvironment(f.scope, f.state, undefined, signal)).resolves.toBe(0);
+    await expect(stat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(stat(orphan)).rejects.toMatchObject({ code: "ENOENT" });
   });
   it("retires a completed seed's private alias after a crash before cleanup", async () => {
     const f = await fixture(), env = { ...f.environment, files: [f.environment.files[0]!] };

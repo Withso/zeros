@@ -1993,7 +1993,7 @@ export class CloudV2Store {
   async replaceSandbox(id: string, attempt: string, sandboxId: string, renewedAt: Date): Promise<CloudV2WorkspaceState | null> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ state: CloudV2WorkspaceState }>(
       `UPDATE cloud_v2_workspaces SET boat_sandbox_id=$3, lease_renewed_at=$4,
-         ready_copy_restore_sandbox_id=NULL
+         ready_copy_restore_sandbox_id=NULL, ready_copy_restore_empty_repository_ids=NULL
        WHERE id=$1 AND restore_attempt=$2 AND restore_pending AND boat_sandbox_id IS NULL AND state<>'deleted' RETURNING state`,
       [id, attempt, sandboxId, renewedAt]));
     return rows[0]?.state ?? null;
@@ -2405,17 +2405,18 @@ export class CloudV2Store {
    * that has no backup at all (then it records that the latest stop's work did not come back). It
    * needs no checkpoint and no pending restore: it is recorded only once it holds the workspace. It reads the raw probe:
    * the lost machine took its archive with it, suspect or not, and lost work means work off GitHub, which a clean probe
-   * found none of. */
-  async replaceLostSandbox(id: string, lostSandboxId: string | null, sandboxId: string, renewedAt: Date, forked: boolean): Promise<boolean> {
+   * found none of. A null repository list denotes a direct clone. An empty list denotes a fully built ready copy. */
+  async replaceLostSandbox(id: string, lostSandboxId: string | null, sandboxId: string, renewedAt: Date, emptyRepositoryIds: string[] | null): Promise<boolean> {
     const result = await withSystemTx(this.pool, tx => tx.query(
       `UPDATE cloud_v2_workspaces SET boat_sandbox_id=$3, lease_renewed_at=$4,
-         ready_copy_restore_sandbox_id=CASE WHEN $5::boolean THEN $3 ELSE NULL END,
+         ready_copy_restore_sandbox_id=CASE WHEN $5::text[] IS NOT NULL THEN $3 ELSE NULL END,
+         ready_copy_restore_empty_repository_ids=$5::text[],
          lost_work_machine=CASE WHEN backup_probe='clean' AND backup_probe_generation=stop_generation THEN lost_work_machine ELSE coalesce($2::text, lost_work_machine) END,
          lost_work_restored=CASE WHEN backup_probe='clean' AND backup_probe_generation=stop_generation THEN lost_work_restored ELSE 'none' END,
          lost_work_since=CASE WHEN backup_probe='clean' AND backup_probe_generation=stop_generation THEN lost_work_since ELSE coalesce(stopped_at, updated_at) END
        WHERE id=$1 AND state='starting' AND boat_sandbox_id IS NOT DISTINCT FROM $2::text AND NOT restore_pending
          AND ((backup_probe='clean' AND backup_probe_generation=stop_generation) OR checkpoint_object IS NULL)`,
-      [id, lostSandboxId, sandboxId, renewedAt, forked]));
+      [id, lostSandboxId, sandboxId, renewedAt, emptyRepositoryIds]));
     return Boolean(result.rowCount);
   }
 

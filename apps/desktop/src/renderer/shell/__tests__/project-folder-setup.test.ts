@@ -78,6 +78,12 @@ describe("automatic folder Git setup", () => {
     expect(mocks.init).toHaveBeenCalledTimes(1);
   });
 
+  it("leaves a remote clone unborn for workspace creation", async () => {
+    const emptyClone = { ...plain, isRepo: true, originUrl: "https://github.com/example/empty.git" };
+    expect(await prepareProjectFolder("/folder", emptyClone)).toEqual(emptyClone);
+    expect(mocks.init).not.toHaveBeenCalled();
+  });
+
   it("leaves existing Git history and uncommitted files untouched", async () => {
     expect(await prepareProjectFolder("/folder", ready)).toEqual(ready);
     expect(mocks.init).not.toHaveBeenCalled();

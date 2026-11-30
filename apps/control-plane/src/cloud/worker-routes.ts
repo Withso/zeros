@@ -16,7 +16,8 @@ import { CLOUD_V2_PROMPT_POLL_MS, CloudV2PromptAckSchema, CloudV2PromptBeginSche
 import { CloudGithubCheckoutSchema, type CloudGithubCheckout } from "./github-pr-contract.js";
 import type { CloudSourceContinuation, CloudSourceProof } from "./source-authority.js";
 import { cloudGithubFailure } from "./github-failure.js";
-import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, type CloudEnvironmentReport } from "./environment-contract.js";
+import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, ENVIRONMENT_RELOAD_FEATURE, EnvironmentReloadRequestSchema,
+  type CloudEnvironmentReport, type EnvironmentReloadReply } from "./environment-contract.js";
 import type { RuntimeAdoption } from "./runtime-adoption.js";
 import type { RuntimeHandoffStore } from "./runtime-handoff-store.js";
 import { CloudRuntimeUpdateRequestSchema } from "./runtime-update-contract.js";
@@ -82,6 +83,10 @@ export type CloudV2WorkerRouteDeps = {
   githubToken(workspace: CloudV2Workspace, purpose?: "git" | "gh", failedTokenSha256?: string, repository?: string): Promise<{ token: string; expiresAt: number }>;
   githubCheckout?(token: string, bootId: string, value: CloudGithubCheckout): Promise<void>;
   environmentReport?(token: string, bootId: string, value: CloudEnvironmentReport): Promise<void>;
+  environmentReload?: {
+    read(workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]>;
+    wait(workspaceId: string, waitMs: number, signal: AbortSignal): { wait: Promise<void>; dispose(): void };
+  };
   /** workspace-repositories-v1: a repository after the first reports its own seeding. */
   repositoryEnvironmentReport?(token: string, bootId: string, repository: string, value: CloudEnvironmentReport): Promise<void>;
   mcpAuthorization?(workspace: CloudV2Workspace, id: string, force: boolean): Promise<{ headers: Record<string, string>; expiresAt?: number }>;
@@ -179,7 +184,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
     if (!after || !sameMaterialAuthority(before, after)) throw unauthorized();
     const revision = active ? config.loginRevision ?? before.loginRevision : before.loginRevision;
     if (revision === after.loginRevision) {
-      const { api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser: _notifyUser, mcpServers, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, bootTimings: _bootTimings, environment, runtimeUpdate: _runtimeUpdate, pushSignals, ...legacy } = config;
+      const { api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser: _notifyUser, mcpServers, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, bootTimings: _bootTimings, environment, environmentReload: _environmentReload, runtimeUpdate: _runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !features.has("workspace-environment-v1"))
         throw new HttpError(409, "cloud_environment_runtime_required", "Update the cloud runtime before opening this workspace.");
       const { setup, setupScript, baseCommit, github, root, repositories, submodules, ...workspaceConfig } = config.workspace;
@@ -207,6 +212,7 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
         ...(localCommandsEnabled && features.has(LOCAL_COMMANDS_REASON_FEATURE) ? { localCommandReason: 1 } : {}),
         ...(features.has(NOTIFY_USER_FEATURE) && deps.promptOutbox && deps.notifications ? { notifyUser: 1 } : {}),
         ...(environment ? { environment } : {}),
+        ...(!active && deps.environmentReload && features.has(ENVIRONMENT_RELOAD_FEATURE) ? { environmentReload: 1 } : {}),
         ...(features.has(BOOT_TIMINGS_FEATURE) ? { bootTimings: 1 } : {}),
         ...(features.has("runtime-update-v1") && deps.runtimeUpdates ? { runtimeUpdate: 1 } : {}),
         ...(features.has("push-signals-v1") && deps.promptOutbox && pushSignals === 1 ? { pushSignals } : {}),
@@ -606,6 +612,27 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       ? await deps.execution?.deps.logins.refreshAvailability(auth.workspace.id) : null;
     return c.json({ loginRevision: loginRevision ?? auth.workspace.loginRevision, state: auth.workspace.state });
   });
+  app.post(`${CLOUD_V2_WORKER_API}/environment-reload`, async c => {
+    const reload = deps.environmentReload;
+    if (!reload || !workerFeatures(c).has(ENVIRONMENT_RELOAD_FEATURE))
+      throw new HttpError(404, "not_found", "Environment reload is unavailable");
+    c.header("Cache-Control", "no-store");
+    const { workspace, token, bootId } = await session(c, deps, true);
+    assertLegacyMaterial(workspace);
+    if (workspace.executionMode === "active") return c.json({ updates: [] });
+    const { known, waitMs } = await body(c, EnvironmentReloadRequestSchema);
+    const waiter = waitMs ? reload.wait(workspace.id, waitMs, c.req.raw.signal) : undefined;
+    try {
+      let updates = await reload.read(workspace, known);
+      if (!updates.length && waiter) { await waiter.wait; updates = await reload.read(workspace, known); }
+      if (updates.length) {
+        await deps.continueSource?.(workspace, workspace);
+        const current = await currentSession(deps, token, bootId, c.req.header("x-zeros-runtime-handoff"));
+        if (!sameMaterialAuthority(workspace, current) || current?.creatorUserId !== workspace.creatorUserId) throw unauthorized();
+      }
+      return c.json({ updates });
+    } finally { waiter?.dispose(); }
+  });
   app.get(`${CLOUD_V2_WORKER_API}/config`, async c => {
     const auth = await session(c, deps, true);
     return c.json({ config: await configuration(deps, auth.workspace, auth.token, auth.bootId, workerFeatures(c), "continuation", c.req.header("x-zeros-runtime-handoff")) });
@@ -666,9 +693,13 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const forWorker = async (batch: CloudV2PromptPullReply): Promise<CloudV2PromptPullReply> => {
         if (!features.has("chat-edit-v1")) { const { chatEdits: _edits, ...legacy } = batch; batch = legacy; }
         if (!features.has("session-name-v1")) batch = { ...batch, prompts: batch.prompts.map(({ sessionName: _name, ...item }) => item) };
-        if (features.has("agent-interactions-v1")) return batch;
         const prompts: CloudV2PromptPullReply["prompts"] = [];
         for (const item of batch.prompts) {
+          if (item.payload.planReview && (!features.has("plan-review-v1") || !features.has("agent-interactions-v1"))) {
+            await outbox.outcome(auth.token, auth.bootId, { userMessageId: item.payload.userMessageId, deliveryId: item.deliveryId, state: "failed" });
+            continue;
+          }
+          if (features.has("agent-interactions-v1")) { prompts.push(item); continue; }
           // Older workers reject unknown payload fields. Explicit Plan can
           // never be stripped into a full-access dispatch.
           if (item.payload.permissionMode === "plan") {

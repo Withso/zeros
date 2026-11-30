@@ -5,6 +5,7 @@ import {
 import type { ChatRowWire } from "../features/agent/agent-history-client";
 import type { Workspace } from "../platform/git";
 import type { LocalLinkSnapshot } from "../platform/local-link-snapshot";
+import type { LocalNotificationLink } from "../platform/local-links";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
 import { buildLocalMainWorkspace } from "./local-main-workspace";
 import { isPersonalLocalLinkWorkspace } from "./local-link-scope";
@@ -28,7 +29,7 @@ const sameRoot = (a: string, b: string) =>
 /** Resolve against fresh native metadata and the user's registered projects.
  * No root adoption, archive restore, provider admission or create is involved. */
 export function resolveLocalLinkDestination(
-  link: LocalLink,
+  link: LocalLink | LocalNotificationLink,
   snapshot: LocalLinkSnapshot,
   registeredProjects: readonly Project[],
   preferredChatId?: string | null,
@@ -44,12 +45,18 @@ export function resolveLocalLinkDestination(
       )[0];
     if (
       owner &&
-      (owner.organizationId != null ||
+      ((owner.organizationId != null && !("source" in link && link.source === "notification")) ||
         owner.placement === "cloud" ||
         isCloudWorkspace(owner.repoRoot))
     )
       return foreign;
-    if (owner && !isPersonalLocalLinkWorkspace(owner)) return missing;
+    if (owner) {
+      if (owner.organizationId == null) {
+        if (!isPersonalLocalLinkWorkspace(owner)) return missing;
+      } else if (!owner.id.startsWith("ws_") || owner.archivedAt != null || owner.present === false) {
+        return missing;
+      }
+    }
     const managed = owner?.id.startsWith("ws_") ? owner : null;
     const project = managed
       ? snapshot.projects.find((row) =>

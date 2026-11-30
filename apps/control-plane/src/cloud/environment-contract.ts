@@ -2,6 +2,13 @@
 import { z } from "zod";
 import { isCredentialRedirectEnvName, isDangerousEnvName } from "./environment-names.js";
 
+export const ENVIRONMENT_RELOAD_FEATURE = "workspace-environment-reload-v1";
+export const ENVIRONMENT_RELOAD_WAIT_MS = 60_000;
+export const EnvironmentReloadRequestSchema = z.object({
+  known: z.array(z.string().uuid()).max(10),
+  waitMs: z.number().int().min(0).max(ENVIRONMENT_RELOAD_WAIT_MS),
+}).strict();
+
 export const CLOUD_ENVIRONMENT_LIMITS = { variables: 128, nameBytes: 128, valueBytes: 16 * 1024,
   files: 16, fileBytes: 64 * 1024, totalBytes: 256 * 1024, pathBytes: 512, heads: 128 } as const;
 export const CLOUD_ENVIRONMENT_ERRORS = ["cloud_environment_invalid", "cloud_environment_reserved", "cloud_environment_variable_limit",
@@ -91,6 +98,15 @@ export const CloudWorkspaceEnvironmentSchema = z.object({
   const issue = materialIssue({ variables: value.variables, files: value.files }, false);
   if (issue) ctx.addIssue({ code: "custom", message: issue });
 }).transform(value => value as CloudWorkspaceEnvironment);
+
+export const EnvironmentReloadReplySchema = z.object({
+  updates: z.array(z.object({
+    repository: z.string().min(1).max(512),
+    updateId: versionId,
+    environment: CloudWorkspaceEnvironmentSchema.optional(),
+  }).strict()).max(10),
+}).strict();
+export type EnvironmentReloadReply = z.infer<typeof EnvironmentReloadReplySchema>;
 
 export const CLOUD_ENVIRONMENT_SEED_ERRORS = ["cloud_environment_path_conflict", "cloud_environment_path_untracked_required",
   "cloud_environment_path_ignored_required", "cloud_environment_seed_uncertain", "cloud_environment_pin_changed", "cloud_environment_runtime_required"] as const;

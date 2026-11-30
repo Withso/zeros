@@ -2,9 +2,10 @@ import { constants } from "node:fs";
 import { open, readdir, rename, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
+import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
 import { MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
 import { boundedInteger, commandRunner, type CommandRunner } from "./commands";
-import { CheckedFiles, descriptorPath } from "./checked-files";
+import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 
 const TEXT_LIMIT = 2_000_000, IMAGE_LIMIT = 5 * 1024 * 1024;
@@ -132,22 +133,27 @@ export class FileService {
       if (bytes > TEXT_LIMIT) return { kind: "too-large", path, bytes };
       const { parent, mode } = await this.checked.writeParent(input);
       const temporary = `${descriptorPath(parent)}/.zeros-write-${randomUUID()}`;
-      const target = `${descriptorPath(parent)}/${basename(path)}`;
+      const name = basename(path), target = `${descriptorPath(parent)}/${name}`;
       // A guarded write replaces only the exact text the client showed; read it
       // again just before the rename so a change in between is not overwritten.
       const stillExpected = async () => expectedContent === undefined || await currentText(target) === expectedContent;
+      let releaseFile: (() => void) | undefined;
       try {
         if (!await stillExpected()) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
         await this.checked.assertDescriptor(parent);
         const handle = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
         try { await handle.writeFile(content, "utf8"); await handle.chmod(mode); await handle.sync(); }
         finally { await handle.close(); }
+        if (isCloudEnvironmentPath(name)) {
+          releaseFile = await tryFilePublication(parent, name);
+          if (!releaseFile) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
+        }
         await this.checked.assertDescriptor(parent);
         if (!await stillExpected()) return { kind: "error", path, bytes: 0, error: FILE_CHANGED };
         await rename(temporary, target);
         await parent.sync(); this.changed();
         return { kind: "success", path, bytes };
-      } finally { await rm(temporary, { force: true }).catch(() => {}); await parent.close(); }
+      } finally { releaseFile?.(); await rm(temporary, { force: true }).catch(() => {}); await parent.close(); }
     } catch { return { kind: "error", path, bytes: 0, error: "The file could not be written within this workspace." }; }
   }
 

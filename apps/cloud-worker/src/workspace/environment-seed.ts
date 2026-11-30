@@ -1,10 +1,10 @@
-import { constants } from "node:fs";
-import { link, lstat, mkdir, mkdtemp, open, rename, rm, rmdir, unlink, type FileHandle } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { link, lstat, mkdir, mkdtemp, open, readdir, rename, rm, rmdir, unlink, type FileHandle } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { CLOUD_ENVIRONMENT_LIMITS, isCloudEnvironmentPath, type CloudEnvironmentSeedError, type CloudWorkspaceEnvironment } from "@zeros/protocol/cloud-v2-relay";
-import { CheckedFiles, descriptorPath } from "./checked-files";
+import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
 import { NoFollowRefusal, openDirectoryNoFollow } from "../sharing/no-follow";
 import type { CloudV2BootCleanRefusal } from "@zeros/protocol/cloud-v2-relay";
 import { commandRunner } from "./commands";
@@ -22,6 +22,13 @@ const journalSchema = z.object({ version: z.union([z.literal(1), z.literal(2)]),
 }).strict();
 type Journal = z.infer<typeof journalSchema>;
 type Entry = Journal["files"][number];
+const inode = { dev: z.number().int().nonnegative(), ino: z.number().int().nonnegative() };
+const reloadIntentSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("replace"), ...inode, sha256: z.string().regex(/^[0-9a-f]{64}$/), restore: z.boolean() }),
+  z.object({ kind: z.literal("remove"), ...inode }),
+  z.object({ kind: z.literal("removed") }),
+]);
+type ReloadIntent = z.infer<typeof reloadIntentSchema>;
 const bytesDigest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 /** The exact bytes seedEnvironment writes for this content (Buffer.from(content)). */
 const contentDigest = (content: string) => bytesDigest(Buffer.from(content));
@@ -50,35 +57,84 @@ async function readBounded(file: FileHandle, maximum: number): Promise<Buffer> {
   return buffer.subarray(0, offset);
 }
 
-async function save(directory: FileHandle, journal: Journal): Promise<void> {
+async function save(directory: FileHandle, journal: Journal | ReloadIntent, name = "manifest.json"): Promise<void> {
   const temporary = `${descriptorPath(directory)}/${randomUUID()}`;
   const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try { await file.writeFile(JSON.stringify(journal)); await file.sync(); }
   finally { await file.close(); }
-  await rename(temporary, `${descriptorPath(directory)}/manifest.json`);
+  await rename(temporary, `${descriptorPath(directory)}/${name}`);
   await directory.sync();
 }
 
-async function retire(path: string, identity: Pick<Entry, "dev" | "ino">): Promise<void> {
+async function readReloadIntent(path: string): Promise<ReloadIntent | undefined> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    .catch(error => { if (!missing(error)) throw error; });
+  if (!file) return;
+  try {
+    const parsed = reloadIntentSchema.safeParse(JSON.parse((await readBounded(file, 1024)).toString("utf8")));
+    if (!parsed.success) return refuse("cloud_environment_seed_uncertain");
+    return parsed.data;
+  } catch (error) { if (error instanceof SyntaxError) return refuse("cloud_environment_seed_uncertain"); throw error; }
+  finally { await file.close(); }
+}
+
+async function retire(path: string, identity: Pick<Entry, "dev" | "ino">): Promise<boolean> {
   const privateDirectory = await mkdtemp(join(dirname(path), "retired-")), captured = join(privateDirectory, "entry");
   try {
     await rename(path, captured);
-    if (owns(identity, await lstat(captured))) await unlink(captured);
-    else await link(captured, path).catch(() => {});
+    if (owns(identity, await lstat(captured))) { await unlink(captured); return true; }
+    await link(captured, path).catch(() => {});
   } catch (error) { if (!missing(error)) throw error; }
   finally { await rmdir(privateDirectory).catch(() => {}); }
+  return false;
+}
+
+async function recoverIndexLock(index: string, publicLock: string): Promise<boolean> {
+  const owner = await noEntry(publicLock);
+  if (!owner?.isFile() || owner.nlink !== 2 || owner.uid !== process.getuid?.() || owner.size !== 0) return false;
+  for (const name of await readdir(dirname(index))) {
+    const match = /^zeros-environment-(\d{1,10})-[a-zA-Z0-9]{6}$/.exec(name);
+    const pid = match ? Number(match[1]) : 0;
+    if (pid < 1 || pid > 2_147_483_647) continue;
+    try { process.kill(pid, 0); continue; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue; }
+    const directory = join(dirname(index), name);
+    const handle = await openDirectoryNoFollow(directory).catch(error => {
+      if (!(error instanceof NoFollowRefusal)) throw error;
+    });
+    if (!handle) continue;
+    try {
+      const privateLock = `${descriptorPath(handle)}/lock`;
+      const proof = await noEntry(privateLock);
+      if (!proof?.isFile() || !owns(owner, proof)) continue;
+      const current = await noEntry(publicLock);
+      if (!current || !owns(owner, current)) return false;
+      if (!await retire(publicLock, owner)) return false;
+      await unlink(privateLock);
+      await rmdir(directory).catch(() => {});
+      return true;
+    } finally { await handle.close(); }
+  }
+  return false;
 }
 
 async function indexLock(scope: WorkspaceScope, action: (assertOwned: () => Promise<void>) => Promise<void>): Promise<void> {
   const git = commandRunner(scope.root);
   const index = (await git("git", ["rev-parse", "--path-format=absolute", "--git-path", "index"])).stdout.replace(/\n$/, "");
   if (!isAbsolute(index) || index.includes("\0")) throw new Error("The environment index lock is unavailable.");
-  const directory = await mkdtemp(join(dirname(index), "zeros-environment-")), privateLock = join(directory, "lock"), publicLock = `${index}.lock`;
+  const directory = await mkdtemp(join(dirname(index), `zeros-environment-${process.pid}-`)), privateLock = join(directory, "lock"), publicLock = `${index}.lock`;
   const file = await open(privateLock, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   const owner = await file.stat();
   let acquired = false;
   try {
-    await link(privateLock, publicLock); acquired = true;
+    try { await link(privateLock, publicLock); }
+    catch (error) {
+      // A killed worker leaves two links to its lock inode. A Git lock
+      // without that proof, or an owner that is still alive, stays in place.
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !await recoverIndexLock(index, publicLock)) throw error;
+      await link(privateLock, publicLock);
+    }
+    acquired = true;
     await action(async () => { if (!owns(owner, await lstat(publicLock))) throw new Error("The environment index lock changed."); });
   } finally {
     if (acquired) await retire(publicLock, owner);
@@ -216,6 +272,192 @@ export async function seedEnvironment(scope: WorkspaceScope, stateDirectory: str
   } finally { await directory?.close(); await state.close(); }
 }
 
+/** Keep boot proof readable by older runtimes while updating the file digests
+ * used by checkpointing and by the shared-execution cutover. */
+export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirectory: string,
+  environment: CloudWorkspaceEnvironment | undefined, signal: AbortSignal, admit?: () => Promise<() => void>): Promise<number> {
+  const state = await openDirectoryNoFollow(join(stateDirectory, SEED_DIRECTORY));
+  if (!state) return environment?.files.length ?? 0;
+  const desired = new Map(environment?.files.map(file => [file.path, file.content]));
+  try {
+    const stored = await open(`${descriptorPath(state)}/manifest.json`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      .catch(error => {
+        if (missing(error) || (error as NodeJS.ErrnoException).code === "ELOOP") return refuse("cloud_environment_seed_uncertain");
+        throw error;
+      });
+    let journal: Journal;
+    try {
+      const parsed = journalSchema.safeParse(JSON.parse((await readBounded(stored, 32 * 1024)).toString("utf8")));
+      if (!parsed.success) return refuse("cloud_environment_seed_uncertain");
+      journal = parsed.data;
+    } catch (error) { if (error instanceof SyntaxError) return refuse("cloud_environment_seed_uncertain"); throw error; }
+    finally { await stored.close(); }
+    if (!journal.complete || journal.version !== 2 || journal.workspace !== scope.key ||
+        (environment && environment.repositoryId !== journal.repositoryId)) return refuse("cloud_environment_seed_uncertain");
+    if (!journal.files.length) return desired.size;
+    const git = commandRunner(scope.root), checked = new CheckedFiles(scope);
+    const eligible = async (path: string) => {
+      const tracked = await git("git", ["ls-files", "--cached", "-z", "--", `:(literal)${path}`], { readOnly: true });
+      const ignored = await git("git", ["check-ignore", "--quiet", "--", path], { readOnly: true, allowExitCodes: [1] });
+      return !tracked.stdout && ignored.code === 0;
+    };
+    let kept = 0;
+    await indexLock(scope, async assertOwned => {
+      const leave = await admit?.();
+      try {
+        for (const entry of journal.files) {
+          signal.throwIfAborted();
+          const content = desired.get(entry.path);
+          desired.delete(entry.path);
+          const digest = content === undefined ? undefined : contentDigest(content);
+          // Keep the boot journal format readable by older workers. The sidecar
+          // ties an interrupted publication or removal to a specific inode.
+          const intentName = `reload-${entry.alias}.json`;
+          const intentPath = `${descriptorPath(state)}/${intentName}`, staged = `${descriptorPath(state)}/reload-${entry.alias}`;
+          let intent = await readReloadIntent(intentPath);
+          const discard = async (path: string) => {
+            await unlink(path).catch(error => { if (!missing(error)) throw error; });
+            await state.sync();
+          };
+          const saveIntent = (next: ReloadIntent) => save(state, next, intentName);
+          const keepReplacement = async () => {
+            delete entry.sha256;
+            await save(state, journal);
+            await discard(intentPath);
+            kept++;
+          };
+          if (!intent && digest === entry.sha256) { if (await noEntry(staged)) await discard(staged); continue; }
+          let parent: FileHandle | undefined, releaseFile: (() => void) | undefined;
+          try {
+            parent = await openDirectoryNoFollow(dirname(scope.path(entry.path)));
+            if (!parent) { if (content !== undefined) kept++; continue; }
+            const name = basename(entry.path);
+            releaseFile = await tryFilePublication(parent, name);
+            // Recheck the saved bytes on the next poll before deciding to keep the file.
+            if (!releaseFile) throw new Error("A file save is in progress.");
+            const target = `${descriptorPath(parent)}/${name}`;
+            const current = await noEntry(target);
+            const captured = await noEntry(staged);
+            if (intent?.kind === "remove") {
+              if (captured && !owns(intent, captured)) return refuse("cloud_environment_seed_uncertain");
+              if (captured) {
+                await parent.sync();
+                intent = { kind: "removed" };
+                await saveIntent(intent);
+              } else {
+                await discard(intentPath);
+                intent = undefined;
+              }
+            }
+            if (intent?.kind === "replace") {
+              if (current && owns(intent, current)) {
+                await parent.sync();
+                entry.sha256 = intent.sha256;
+                await save(state, journal);
+                await discard(intentPath);
+                intent = undefined;
+              } else if (intent.restore) {
+                intent = { kind: "removed" };
+                await saveIntent(intent);
+              } else {
+                await discard(intentPath);
+                intent = undefined;
+              }
+            }
+            if (captured) await discard(staged);
+            const removedBySettings = intent?.kind === "removed";
+            if (removedBySettings && current) { await keepReplacement(); continue; }
+            if (removedBySettings ? content === undefined : digest === entry.sha256) continue;
+            const publish = async (previous: Stats | undefined, verifyTarget: () => Promise<boolean>) => {
+              const restore = previous === undefined;
+              const output = await open(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+              try {
+                await output.writeFile(content!);
+                const info = await output.stat();
+                if (previous) {
+                  if (info.gid !== previous.gid) {
+                    try { await output.chown(previous.uid, previous.gid); }
+                    catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") return false; throw error; }
+                  }
+                  await output.chmod(previous.mode & 0o777);
+                }
+                await output.sync();
+                await saveIntent({ kind: "replace", sha256: digest!, dev: info.dev, ino: info.ino, restore });
+              } finally { await output.close(); }
+              await checked.assertDescriptor(parent!);
+              await assertOwned();
+              signal.throwIfAborted();
+              if (!await verifyTarget()) return false;
+              if (restore) {
+                try { await link(staged, target); }
+                catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return false; throw error; }
+              } else await rename(staged, target);
+              await parent!.sync();
+              entry.sha256 = digest;
+              await save(state, journal);
+              await discard(staged);
+              await discard(intentPath);
+              return true;
+            };
+            if (removedBySettings) {
+              if (!await eligible(entry.path)) { kept++; continue; }
+              if (!await publish(undefined, async () => !await noEntry(target))) {
+                await discard(staged);
+                await keepReplacement();
+              }
+              continue;
+            }
+            const file = await open(target, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch((error: NodeJS.ErrnoException) => {
+              if (["ENOENT", "ELOOP", "EISDIR", "ENXIO", "EACCES"].includes(error.code ?? "")) return undefined;
+              throw error;
+            });
+            if (!file) {
+              if (content !== undefined || await noEntry(target)) kept++;
+              continue;
+            }
+            try {
+              const info = await file.stat();
+              if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || info.size > CLOUD_ENVIRONMENT_LIMITS.fileBytes ||
+                  bytesDigest(await readBounded(file, CLOUD_ENVIRONMENT_LIMITS.fileBytes)) !== entry.sha256) { kept++; continue; }
+              if (!await eligible(entry.path)) { kept++; continue; }
+              const unchanged = async () => {
+                const latest = await noEntry(target);
+                return !!latest && owns(info, latest) && latest.nlink === 1 && latest.ctimeMs === info.ctimeMs && latest.mtimeMs === info.mtimeMs;
+              };
+              if (content === undefined) {
+                await saveIntent({ kind: "remove", dev: info.dev, ino: info.ino });
+                await checked.assertDescriptor(parent);
+                await assertOwned();
+                signal.throwIfAborted();
+                if (!await unchanged()) { await discard(intentPath); kept++; continue; }
+                await rename(target, staged);
+                if (!owns(info, await lstat(staged))) {
+                  await link(staged, target);
+                  await discard(staged);
+                  await discard(intentPath);
+                  kept++;
+                  continue;
+                }
+                await parent.sync();
+                await saveIntent({ kind: "removed" });
+                await discard(staged);
+              } else if (!await publish(info, unchanged)) {
+                await discard(staged);
+                await discard(intentPath);
+                kept++;
+              }
+            } finally { await file.close(); }
+          } catch (error) {
+            if (error instanceof NoFollowRefusal || error instanceof EnvironmentSeedError && error.code === "cloud_environment_seed_uncertain") kept++;
+            else throw error;
+          } finally { releaseFile?.(); await parent?.close(); }
+        }
+      } finally { leave?.(); }
+    });
+    return kept + desired.size;
+  } finally { await state.close(); }
+}
+
 export type LegacyRemoval = "none" | "removed" | "refused";
 
 /** Team sharing slice D (wire Q-D2): the first activated boot removes the
@@ -255,7 +497,6 @@ async function removeSeededFiles(root: string, state: FileHandle, seed: FileHand
   // Seed proof v2: a version-1 journal's inode proof does not survive a Stop/Start; one legacy Start/Stop upgrades it.
   if (journal.version === 1) return refused("seed_journal_outdated");
   if (!journal.complete || journal.files.some(file => file.phase !== "complete")) return refused("seed_journal_incomplete");
-  if (journal.files.some(file => file.sha256 === undefined)) return refused("seed_journal_invalid");
   // Each target's parent, opened component by component without following links.
   // Each target's parent through the one root-anchored walk: no link anywhere, and nothing below the first
   // user-owned directory (the checkout's nested parents included) belongs to anyone else (J-S1).
@@ -277,7 +518,12 @@ async function removeSeededFiles(root: string, state: FileHandle, seed: FileHand
         if (!info.isFile()) return refused("seed_target_not_regular");
         if (info.uid !== process.getuid?.()) return refused("checkout_foreign");
         if (info.size > CLOUD_ENVIRONMENT_LIMITS.fileBytes) return refused("seed_target_modified");
-        if (bytesDigest(await readBounded(file, CLOUD_ENVIRONMENT_LIMITS.fileBytes)) !== entry.sha256) return refused("seed_target_modified");
+        const intent = await readReloadIntent(`${descriptorPath(seed)}/reload-${entry.alias}.json`);
+        const digest = bytesDigest(await readBounded(file, CLOUD_ENVIRONMENT_LIMITS.fileBytes));
+        if (intent?.kind === "removed" || intent?.kind === "remove" && !owns(intent, info))
+          return refused("seed_target_modified");
+        if (digest !== entry.sha256 &&
+            !(intent?.kind === "replace" && digest === intent.sha256 && owns(intent, info))) return refused("seed_target_modified");
         target.identity = { dev: info.dev, ino: info.ino };
       } finally { await file.close(); }
     }

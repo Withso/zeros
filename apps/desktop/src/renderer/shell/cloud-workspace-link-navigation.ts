@@ -1,6 +1,5 @@
 import {
   isCloudWorkspacePageOwner,
-  type CloudWorkspaceLink,
   type OrganizationWorkspaceLink,
 } from "@zeros/protocol/cloud-workspace-link";
 import type { WorkspaceAddress } from "@zeros/protocol/local-orchestration";
@@ -16,6 +15,7 @@ import {
   cloudWorkspaceKey,
   type CloudWorkspaceTarget,
 } from "../platform/bridge/cloud-workspace-key";
+import type { CloudWorkspaceNavigationLink } from "../platform/local-links";
 import { toast } from "../shared/ui/primitives/elements";
 import { selectCloudChatWhenLoaded } from "../state/cloud-chat-link-selection";
 import {
@@ -27,7 +27,7 @@ import {
 } from "../state/cloud-workspace-catalog";
 import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 
-export type CloudNavigationLink = CloudWorkspaceLink | OrganizationWorkspaceLink;
+export type CloudNavigationLink = CloudWorkspaceNavigationLink | OrganizationWorkspaceLink;
 
 const WORKSPACE_UNAVAILABLE = "You don't have access to that cloud workspace.";
 const CHAT_UNAVAILABLE = "You don't have access to that chat.";
@@ -41,13 +41,13 @@ const FAILED = "Couldn't open that cloud workspace. Try again in a moment.";
 export async function navigateCloudWorkspaceLink(
   link: CloudNavigationLink,
   options: {
-    openWorkspace: (workspace: WorkspaceNavigationTarget, open: { wake: false }) => void;
+    openWorkspace: (workspace: WorkspaceNavigationTarget, open: { wake: false; chatId?: string }) => void;
     current: () => boolean;
     beforeCommit: () => void;
   },
 ): Promise<void> {
   const { current } = options;
-  const session = link.kind === "chat" ? link.id : null;
+  const session = link.kind === "cloud-workspace" ? link.chatId : link.kind === "chat" ? link.id : undefined;
   const unavailable = session ? CHAT_UNAVAILABLE : WORKSPACE_UNAVAILABLE;
   if (!isFeatureEnabled("cloud-workspaces")) {
     toast.info("Cloud workspaces aren't available in this version of Zeros.");
@@ -113,13 +113,14 @@ export async function navigateCloudWorkspaceLink(
       return;
     }
     const key = cloudWorkspaceKey(target);
+    const chatId = session ? cloudScopedId(target, session) : undefined;
     // A link opens without starting the workspace (anyone can send one); the
     // first click or key inside it starts it, as for a restored tab.
     options.openWorkspace(
       getCloudWorkspaceRows().find((row) => row.path === key) ?? { path: key, repoRoot: key },
-      { wake: false },
+      { wake: false, ...(chatId ? { chatId } : {}) },
     );
-    if (session) selectCloudChatWhenLoaded(key, cloudScopedId(target, session));
+    if (chatId) selectCloudChatWhenLoaded(key, chatId);
   } catch {
     toast.error(FAILED);
   }

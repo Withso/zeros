@@ -17,6 +17,7 @@ import { computerSourceReviewRequired, readComputerSourceTargets, type CloudV2Co
 import { RepositorySetupPathSchema } from "./repository-setup-contract.js";
 import { buildClaimAllowed } from "./runtime-build-drain.js";
 import type { SharedBaseState } from "./shared-base.js";
+import { EMPTY_REPOSITORY_HEAD, type RemoteBranchHead } from "./pending-create.js";
 export { cloudV2SnapshotName } from "./resource-names.js";
 
 const MAX_LOG_BYTES = 1024 * 1024;
@@ -1295,9 +1296,10 @@ export function foldSharedRepoints<T extends Pick<CloudV2Build, "id" | "reason" 
 
 /** Reuse checkouts so ignored dependencies survive; credentials stay in a
  * per-command header, never a saved remote URL. */
-export function checkoutScript(entry: RecipeEntry, dir: string, canonicalRepository = entry.repository): string[] {
+export function checkoutScript(entry: RecipeEntry, dir: string, canonicalRepository = entry.repository, defaultBranch?: string): string[] {
   const q = shellQuote, d = q(dir);
   const header = "--config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER";
+  const emptyBranch = entry.ref ?? defaultBranch;
   // Fetch pinned commits directly when moved or deleted refs no longer reach them.
   const pinned = entry.commit ? [
     `if ! git -C ${d} cat-file -e ${q(`${entry.commit}^{commit}`)} 2>/dev/null; then git -C ${d} ${header} fetch --quiet origin ${q(entry.commit)} || true; fi`,
@@ -1322,11 +1324,21 @@ export function checkoutScript(entry: RecipeEntry, dir: string, canonicalReposit
     // Always prune, so a deleted branch is never recorded as a workspace base.
     `  git -C ${d} ${header} fetch --quiet --prune --force --tags origin`,
     `  git -C ${d} ${header} remote set-head origin --auto >/dev/null 2>&1 || true`,
-    ...target,
     "else",
     `  mkdir -p ${q(dir.slice(0, dir.lastIndexOf("/")))}`,
-    `  git ${header} clone ${entry.ref && !entry.commit ? `--branch ${q(entry.ref)} ` : ""}${q(`https://github.com/${canonicalRepository}.git`)} ${d}`,
+    `  git ${header} clone --no-checkout ${q(`https://github.com/${canonicalRepository}.git`)} ${d}`,
     "fi",
+    ...(!entry.commit ? [
+      `if [ -z "$(git -C ${d} for-each-ref --format='%(objectname)' refs/remotes/origin refs/tags)" ] && ! git -C ${d} rev-parse --verify --quiet HEAD >/dev/null; then`,
+      `  zeros_remote_refs=$(git -C ${d} ${header} ls-remote --refs origin)`,
+      '  if [ -z "$zeros_remote_refs" ]; then',
+      emptyBranch ? `    git -C ${d} symbolic-ref HEAD ${q(`refs/heads/${emptyBranch}`)}` : "    :",
+      `    printf '\\nzeros-build-branch=%s\\n' "$(git -C ${d} symbolic-ref --quiet --short HEAD)"`,
+      "    exit 0",
+      "  fi",
+      "fi",
+    ] : []),
+    ...target,
     ...pinned,
     // A pinned build's branch hint: its ref while that branch still exists,
     // else the default branch below. Otherwise HEAD's branch after checkout.
@@ -1380,7 +1392,8 @@ export class CloudV2ComputerBuilder {
     cloneToken(organizationId: string, userId: string, target: CloudSourceTarget): Promise<string>;
     /** The commit at the tip of a remote branch, or null when it cannot be read
      * now. Without it every daily refresh is assumed to have new commits. */
-    remoteHead?(organizationId: string, userId: string, target: CloudSourceTarget, branch: string): Promise<string | null>;
+    remoteHead?(organizationId: string, userId: string, target: CloudSourceTarget, branch: string): Promise<RemoteBranchHead>;
+    defaultBranch?(organizationId: string, userId: string, target: CloudSourceTarget): Promise<string>;
     /** Candidates visited per refresh scan. */
     refreshPage?: number;
     /** How long a new replica waits before its first automatic refresh. A
@@ -1505,13 +1518,13 @@ export class CloudV2ComputerBuilder {
         await this.deps.computers.buildSourceTargets(candidate.organizationId, candidate.activeBuildId));
     } catch { return null; }
     for (const [index, entry] of candidate.recipe.repositories.entries()) {
-      if (!entry.commit || (!entry.ref && !entry.branch)) return true;
+      if (!entry.ref && !entry.branch) return true;
       // A tag does not move; an explicit or default branch does.
       const branch = entry.ref ? (entry.ref === entry.branch ? entry.ref : null) : entry.branch!;
       if (!branch) continue;
       const head = await remoteHead(candidate.organizationId, candidate.createdBy, targets[index]!, branch).catch(() => null);
       if (head === null) return null;
-      if (head !== entry.commit) return true;
+      if (head === EMPTY_REPOSITORY_HEAD ? Boolean(entry.commit) : head !== entry.commit) return true;
     }
     return false;
   }
@@ -1714,16 +1727,20 @@ export class CloudV2ComputerBuilder {
       const dir = `/home/user/${entry.repository}`;
       const auth = Buffer.from(`x-access-token:${token}`).toString("base64");
       assertHeld();
-      const clone = await compute.execLong(sandboxId, asZeros(checkoutScript(entry, dir, target!.repository)), 900, `Authorization: Basic ${auth}\n`);
+      const defaultBranch = !entry.ref && !entry.commit && this.deps.defaultBranch
+        ? await reach(() => this.deps.defaultBranch!(job.organizationId, creator, target!))
+        : undefined;
+      const clone = await compute.execLong(sandboxId, asZeros(checkoutScript(entry, dir, target!.repository, defaultBranch)), 900, `Authorization: Basic ${auth}\n`);
       await log(`[zeros] clone ${entry.repository}: exit ${clone.exitCode}\n`);
       if (clone.exitCode !== 0) throw Object.assign(new Error("clone failed"), { code: "computer_clone_failed" });
       const commit = clone.stdout.trim().split("\n").pop() ?? "";
+      const hasCommit = /^[0-9a-f]{40}$/.test(commit);
       const branch = /(?:^|\n)zeros-build-branch=([^\r\n]*)/.exec(clone.stdout)?.[1];
       await current();
       assertHeld();
       if (!await computers.running(job.id)) return [];
       if (entry.setupScript) await log(`[zeros] workspace setup ${entry.repository}: ${entry.setupScript}\n`);
-      if (entry.setup) {
+      if (entry.setup && hasCommit) {
         assertHeld();
         const setup = await compute.execLong(sandboxId, `${asZeros([`cd ${shellQuote(dir)}`, entry.setup])} 2>&1`, 3600);
         await log(setup.stdout.slice(-64 * 1024) + `\n[zeros] setup ${entry.repository}: exit ${setup.exitCode}\n`);
@@ -1742,7 +1759,7 @@ export class CloudV2ComputerBuilder {
         }
       }
       const { branch: _previousBranch, ...recipe } = entry;
-      pinned.push({ ...recipe, ...(branch ? { branch } : {}), ...(/^[0-9a-f]{40}$/.test(commit) ? { commit } : {}) });
+      pinned.push({ ...recipe, ...(branch ? { branch } : {}), ...(hasCommit ? { commit } : {}) });
     }
     return pinned;
   }

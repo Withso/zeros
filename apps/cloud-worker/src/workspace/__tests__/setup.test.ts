@@ -1,9 +1,12 @@
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceSetup, type SetupRunner } from "../setup";
+import { RepositorySetupSource } from "../repository-setup";
+import { WorkspaceScope } from "../scope";
+import { WorkspaceService } from "../service";
 import { config } from "../../__tests__/worker-fixtures";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -11,15 +14,102 @@ afterEach(async () => {
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function fixture(script: string, runner?: SetupRunner) {
+async function fixture(script: string, runner?: SetupRunner, unborn?: boolean) {
   const directory = await mkdtemp(join(tmpdir(), "worker-setup-process-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const activity = vi.fn();
   const setup = new WorkspaceSetup({ directory, workspace: { ...config.workspace, checkoutPath: directory, setup: script },
-    gitEnvironment: {}, runner, activity });
+    gitEnvironment: {}, runner, activity, unborn, recordNoop: unborn });
   cleanups.push(() => setup.dispose());
   return { directory, setup, activity, statusPath: join(directory, "workspace-setup", `${config.workspace.id}.json`) };
 }
+
+it("records a setup no-op for an unborn checkout even when a setup command is selected", async () => {
+  const runner = vi.fn(async () => 0);
+  const f = await fixture("echo configured", runner, true);
+  f.setup.start(true);
+  await f.setup.done();
+  expect(f.setup.selected()).toBe(false);
+  expect(await f.setup.outcome()).toBe("noop");
+  expect(JSON.parse(await readFile(f.statusPath, "utf8"))).toMatchObject({ state: "succeeded", exitCode: 0 });
+  expect(runner).not.toHaveBeenCalled();
+});
+
+it("runs deferred setup once the checkout has a commit, including after a worker restart", async () => {
+  const runner = vi.fn(async () => 0);
+  const f = await fixture("echo configured", runner, true);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: f.directory });
+  git("init", "-q");
+  f.setup.start(true);
+  await f.setup.done();
+  await f.setup.startDeferred();
+  expect(runner).not.toHaveBeenCalled();
+  await f.setup.dispose();
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "First commit");
+  const restarted = new WorkspaceSetup({ directory: f.directory, workspace: { ...config.workspace, checkoutPath: f.directory, setup: "echo configured" },
+    gitEnvironment: {}, runner, activity: () => {} });
+  cleanups.push(() => restarted.dispose());
+  await Promise.all([restarted.startDeferred(), restarted.startDeferred()]);
+  await restarted.done();
+  expect(runner).toHaveBeenCalledTimes(1);
+  expect(await restarted.outcome()).toBe("succeeded");
+});
+
+it("waits for the configured script to appear at HEAD before running deferred setup once", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "worker-deferred-script-")));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const checkoutPath = join(directory, "checkout");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: checkoutPath, encoding: "utf8" }).trim();
+  const commit = (message: string) => git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", message);
+  await mkdir(checkoutPath);
+  git("init", "-q");
+  const workspace = { ...config.workspace, checkoutPath, setupScript: "setup.sh" };
+  const runner = vi.fn<SetupRunner>(async () => 0);
+  const setup = new WorkspaceSetup({ directory, workspace, gitEnvironment: {}, runner, activity() {}, unborn: true });
+  cleanups.push(() => setup.dispose());
+  // On Linux this also exercises the source reader's procfs-bound checkout.
+  if (process.platform !== "linux") {
+    const read = vi.spyOn(RepositorySetupSource, "read").mockImplementation(async (cwd, path, _env, _signal, revision) => {
+      const commit = revision ?? git("rev-parse", "HEAD");
+      return {
+        cwd, path, commit, blob: git("rev-parse", `${commit}:${path}`),
+        bytes: Buffer.from(git("show", `${commit}:${path}`)), assertCurrent() {}, async close() {},
+      } as RepositorySetupSource;
+    });
+    cleanups.push(async () => { read.mockRestore(); });
+  }
+  setup.start(true);
+  await setup.done();
+  let admission: Promise<void> | undefined;
+  const service = await WorkspaceService.open(new WorkspaceScope(workspace), directory, {
+    watch: false,
+    onHeadChanged: () => { admission = setup.startDeferred(); },
+  });
+  cleanups.push(() => service.dispose());
+  const poll = async () => { await service.poll(); await admission; await setup.done(); };
+
+  await writeFile(join(checkoutPath, "README.md"), "# First commit\n");
+  git("add", "README.md");
+  commit("Add README");
+  await writeFile(join(checkoutPath, workspace.setupScript), "echo configured\n");
+  await poll();
+  const status = async () => JSON.parse(await readFile(join(directory, "workspace-setup", `${workspace.id}.json`), "utf8"));
+  expect(await status()).toMatchObject({ deferred: true });
+  expect(runner).not.toHaveBeenCalled();
+
+  git("add", workspace.setupScript);
+  commit("Add configured setup script");
+  await poll();
+  expect(runner).toHaveBeenCalledOnce();
+  expect(await status()).toMatchObject({ state: "succeeded", source: { commit: git("rev-parse", "HEAD") } });
+  expect(await status()).not.toHaveProperty("deferred");
+
+  await writeFile(join(checkoutPath, "README.md"), "# Third commit\n");
+  git("add", "README.md");
+  commit("Update README");
+  await poll();
+  expect(runner).toHaveBeenCalledOnce();
+});
 
 it("fails setup after one hour, joining cancellation before releasing busy", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

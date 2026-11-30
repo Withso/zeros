@@ -1,7 +1,7 @@
 import { buildQuestionStamp } from "@zeros/protocol/agent-messages";
 import type { QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse, SessionNotification } from "@zeros/protocol/agent-events";
 
-export type SavedInteraction = { id: string; expiresAt: number } & (
+export type SavedInteraction = { id: string; expiresAt: number; userId?: string } & (
   | { kind: "question"; request: QuestionRequest }
   | { kind: "permission"; request: RequestPermissionRequest }
 );

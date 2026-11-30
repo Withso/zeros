@@ -20,7 +20,28 @@ afterEach(() => {
 });
 
 describe("login-shell PATH execution boundary", () => {
+  it("allows a shared slow probe to finish beyond three seconds", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = vi.fn(async (_command: string, _args: readonly string[], { timeoutMs }: { timeoutMs: number }) => {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(timeoutMs, 4_000)));
+        if (timeoutMs < 4_000) throw Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+        return { stdout: "/slow-profile/bin:/usr/bin\n" };
+      });
+      configureLoginShellPathRunner({ cacheKey: "slow-profile", run });
+      const warming = getLoginShellPath();
+      const launch = getLoginShellPath();
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(warming).resolves.toBe("/slow-profile/bin:/usr/bin");
+      await expect(launch).resolves.toBe("/slow-profile/bin:/usr/bin");
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("uses the configured ZSR runner for shell startup bytes", async () => {
+    vi.stubEnv("SHELL", "/bin/zsh");
     const run = vi.fn(async () => ({
       stdout: "/opt/homebrew/bin:/usr/bin:/bin\n",
     }));
@@ -30,10 +51,21 @@ describe("login-shell PATH execution boundary", () => {
       "/opt/homebrew/bin:/usr/bin:/bin",
     );
     expect(run).toHaveBeenCalledWith(
-      process.env.SHELL || "/bin/zsh",
+      "/bin/zsh",
       ["-ilc", `printf '%s\\n' "$PATH"`],
-      { timeoutMs: 3_000 },
+      { timeoutMs: 30_000 },
     );
+  });
+
+  it.each([
+    ["/opt/homebrew/bin/fish", ["-ilc", "/usr/bin/printenv PATH"]],
+    ["/opt/homebrew/bin/nu", ["--login", "--interactive", "--commands", "/usr/bin/printenv PATH"]],
+  ])("reads the exported PATH for %s", async (shell, args) => {
+    vi.stubEnv("SHELL", shell);
+    const run = vi.fn(async () => ({ stdout: "/fixture/bin:/usr/bin\n" }));
+    configureLoginShellPathRunner({ cacheKey: shell, run });
+    await expect(getLoginShellPath()).resolves.toBe("/fixture/bin:/usr/bin");
+    expect(run).toHaveBeenCalledWith(shell, args, { timeoutMs: 30_000 });
   });
 
   it("falls back without caching the first bounded-runner failure", async () => {

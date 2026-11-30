@@ -94,6 +94,16 @@ export async function resolveAgentBinary(agentId: string): Promise<string> {
   return bridgeResolveAgentBinary(bridge, agentId);
 }
 
+export async function resolveConfiguredAgentBinary(
+  agentId: "claude" | "codex",
+): Promise<string | undefined> {
+  const bridge = getActiveBridge();
+  if (bridge?.executionIdentity?.kind !== "local") return undefined;
+  const path = await bridgeResolveAgentBinary(bridge, agentId, { configuredOnly: true });
+  if (bridge !== getActiveBridge() || path === agentId) return undefined;
+  return path;
+}
+
 export async function ptyWrite(args: {
   sessionId: string;
   data: string;

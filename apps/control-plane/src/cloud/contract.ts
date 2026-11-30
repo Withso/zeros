@@ -177,6 +177,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       token: z.string().regex(/^zw2a_[A-Za-z0-9_-]{43}$/),
     }).strict().optional(),
     environment: CloudWorkspaceEnvironmentSchema.optional(),
+    environmentReload: z.literal(1).optional(),
     promptOutbox: z.literal(1).optional(),
     messageAuthority: z.literal(1).optional(),
     runtimeUpdate: z.literal(1).optional(),
@@ -360,8 +361,8 @@ export const CloudV2TerminalLeaseSchema = z.object({ contextId: z.uuid(), userId
   personName: CloudV2GitIdentitySchema.shape.name.optional(),
   gitIdentity: CloudV2GitIdentitySchema.nullable(), environment: CloudWorkspaceEnvironmentSchema.optional(), api: contextApi.optional() }).strict();
 export type CloudV2TerminalLease = z.infer<typeof CloudV2TerminalLeaseSchema>;
-/** The worker's real client mutations that need a person (closed list; git.repoBranchCatalog only with params.fetch === true). */
-export const CLOUD_V2_CLIENT_OPERATIONS = ["git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push",
+/** Closed list of worker operations that may require a person's credentials. */
+export const CLOUD_V2_CLIENT_OPERATIONS = ["git.status", "git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push",
   "git.pull", "git.rebase", "git.fetch", "git.stashSave", "git.stashPop", "git.stashApply", "git.stashDrop", "git.checkoutBranch", "git.createBranch",
   "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue", "git.abort", "git.deleteBranch",
   "git.tagCreate", "git.tagDelete", "workspace.prepareGithub", "file.write", "attachment.write", "git.reset", "git.restore",

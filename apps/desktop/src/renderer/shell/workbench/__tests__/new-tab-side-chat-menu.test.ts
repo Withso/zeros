@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatThread } from "../../../state/store";
 import { resetSideChatSeedsForTesting, setSideChatSeed } from "../../../features/agent/side-chat-seeds";
@@ -63,4 +65,28 @@ describe("sideChatListLabel", () => {
     expect(sideChatListLabel(0, false)).toBe("No side chats yet");
     expect(sideChatListLabel(2, true)).toBe("In this workspace · 2");
   });
+});
+
+it("keeps closed activity outside title truncation so long source titles cannot hide it", () => {
+  const file = new URL("../new-tab-side-chat-menu.tsx", import.meta.url);
+  const source = ts.createSourceFile(file.pathname, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  let status: ts.JsxSelfClosingElement | undefined;
+  function visit(node: ts.Node) {
+    if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === "ClosedSideChatStatus") status = node;
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  expect(status).toBeDefined();
+  const classes: string[] = [];
+  for (let node = status!.parent; node; node = node.parent) {
+    if (!ts.isJsxElement(node)) continue;
+    if (node.openingElement.tagName.getText(source) === "DropdownMenuItem") break;
+    const attribute = node.openingElement.attributes.properties.find((property) =>
+      ts.isJsxAttribute(property) && property.name.getText(source) === "className");
+    if (attribute && ts.isJsxAttribute(attribute) && attribute.initializer && ts.isStringLiteral(attribute.initializer)) {
+      classes.push(attribute.initializer.text);
+    }
+  }
+  expect(classes[0]?.split(" ")).toContain("shrink-0");
+  expect(classes.flatMap((value) => value.split(" "))).not.toContain("truncate");
 });

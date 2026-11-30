@@ -2,6 +2,7 @@ import React from "react";
 import { useNativeRuntime } from "../../platform/runtime";
 import {
   gitPush,
+  gitStatus,
   gitPull,
   ghPrMarkReady,
   gitErrorDescription,
@@ -14,6 +15,7 @@ import { useGitRemote } from "../../features/settings/use-git-remote";
 import { useRepositoryRemote } from "../../features/repositories/use-repository-remote";
 import { notifyWorkspacesChanged } from "../../state/use-projects";
 import { CreatePrButton } from "../pr/create-pr-button";
+import { firstPushReason } from "../pr/create-pr-action";
 import { isGithubDotComRemote } from "../pr/github-url";
 import { useShowReviewTab } from "../pr/use-open-review-tab";
 import { useSendToActiveChat } from "../pr/use-send-to-active-chat";
@@ -131,6 +133,15 @@ export function SummaryGitStatus({
       releaseWorkspaceGitAction(owner);
     };
     if (!direct) {
+      if (row.action === "push" || row.action === "commit-and-push" || row.action === "pull-base") {
+        const status = await gitStatus(workspace.id, { includeTracking: false, includeFirstPush: true }).catch(() => null);
+        const reason = status && firstPushReason(status, { requireVerifiedDestination: false });
+        if (reason) {
+          toast.error("Couldn't prepare the push", { description: reason });
+          releaseWorkspaceGitAction(owner);
+          return;
+        }
+      }
       const text =
         foreignUpstream && (row.action === "push" || row.action === "pull")
           ? `Inspect this branch's tracking configuration before ${row.action === "pull" ? "pulling" : "pushing"}: its upstream is ${facts.upstream}, while the configured push destination is ${remote}/${facts.branch ?? workspace.branch}. Reconcile the intended branch safely, preserving all commits and uncommitted work. Do not push into the base branch, discard work, or force-push.`

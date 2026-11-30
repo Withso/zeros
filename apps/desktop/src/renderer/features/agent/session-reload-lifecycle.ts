@@ -583,6 +583,7 @@ export function queuedFirstTurnAction(input: {
   status: SessionStatus;
   /** The chat's workspace is still being created (optimistic create window). */
   provisioning: boolean;
+  cloudWorkspaceExists?: boolean;
   hasPermissionGate: boolean;
   composerEmpty: boolean;
   /** A send is already being prepared for this chat. */
@@ -592,8 +593,11 @@ export function queuedFirstTurnAction(input: {
   // Nothing to send and nothing to report: the user cleared the composer, and
   // the cancel effect retires that intent silently.
   if (input.composerEmpty) return "wait";
+  if (input.cloudWorkspaceExists)
+    return input.hasPermissionGate || input.sendInFlight ? "wait" : "send";
   if (
     input.status === "ready" &&
+    input.cloudWorkspaceExists === undefined &&
     !input.provisioning &&
     !input.hasPermissionGate &&
     !input.sendInFlight
@@ -603,7 +607,7 @@ export function queuedFirstTurnAction(input: {
     return "send";
   }
   if (input.armedForMs > QUEUED_FIRST_TURN_MAX_WAIT_MS) return "release";
-  if (input.provisioning) return "wait";
+  if (input.provisioning || input.cloudWorkspaceExists === false) return "wait";
   return input.status === "failed" || input.status === "auth-required"
     ? "release"
     : "wait";

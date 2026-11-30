@@ -15,6 +15,7 @@ import { HttpError } from "../authz.js";
 import { CloudProviderError } from "./provider-error.js";
 import { CloudV2Store } from "./store.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
+import { EMPTY_REPOSITORY_HEAD, type RemoteBranchHead } from "./pending-create.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const commit = "a".repeat(40);
@@ -638,6 +639,33 @@ d("cloud v2 Cloud Computer builds", () => {
     const queued = (await computers.overview(org)).builds[0]!;
     expect(queued).toMatchObject({ reason: "refresh", state: "queued", baseSnapshot: cloudV2SnapshotName("alpha", org, 1),
       recipe: { repositories: [{ repository: "withso/zeros", setup: "pnpm install" }] } });
+  });
+
+  it("keeps an empty build current until its first default-branch commit", async () => {
+    const boat = compute();
+    vi.mocked(boat.execLong).mockImplementation(async (_id, command) => ({
+      exitCode: 0, timedOut: false, stdout: command.includes("rev-parse") ? "\nzeros-build-branch=trunk\n" : "installed",
+    }));
+    let head: RemoteBranchHead = EMPTY_REPOSITORY_HEAD;
+    const remoteHead = vi.fn(async () => head);
+    const builder = () => new CloudV2ComputerBuilder({ refreshDelayMs: 0, computers, compute: boat,
+      channel: "alpha", runtime, cloneToken: async () => "synthetic", defaultBranch: async () => "trunk", remoteHead });
+    await computers.enqueue(org, admin, recipe);
+    await builder().tick();
+    expect((await computers.overview(org)).builds[0]).toMatchObject({
+      state: "succeeded", recipe: { repositories: [{ branch: "trunk" }] },
+    });
+    await pool.query(`UPDATE cloud_v2_computer_builds SET created_at = now() - interval '25 hours', finished_at = now() - interval '25 hours' WHERE org_id = $1`, [org]);
+    await new CloudV2Store(pool).createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: admin, name: "w",
+      repository: "withso/zeros", branch: "zeros/w", baseBranch: "trunk", computerBuildId: null });
+    await builder().scheduleRefreshes();
+    expect(remoteHead).toHaveBeenCalledWith(org, admin, expect.objectContaining({ repository: "withso/zeros" }), "trunk");
+    expect((await computers.overview(org)).builds).toHaveLength(1);
+
+    head = commit;
+    await pool.query(`UPDATE cloud_v2_computers SET refresh_next_at = now() - interval '1 minute' WHERE org_id = $1`, [org]);
+    await builder().scheduleRefreshes();
+    expect((await computers.overview(org)).builds[0]).toMatchObject({ reason: "refresh", state: "queued" });
   });
 
   it("does not refresh an earlier build an admin activated again, except for a new runtime", async () => {

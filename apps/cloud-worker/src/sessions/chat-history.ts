@@ -67,8 +67,16 @@ function userRow(row: CloudV2MessageRow, openingOnly = false): boolean {
 /** Array position + 1 is the persisted insertion ordinal. Updating a row never
  * moves it. Tail reads snap contiguously; older pages retain their exact cursor. */
 export function messageWindow(rows: CloudV2MessageRow[], limit = 200, before?: number): MessageWindow {
+  const range = messageWindowRange(rows, limit, before);
+  const result: MessageWindow = { messages: rows.slice(range.start, range.end) };
+  if (range.opening !== undefined) result.turnOpening = rows[range.opening];
+  return structuredClone(result);
+}
+
+/** The rows `messageWindow` returns, as positions: `rows.slice(start, end)`, plus the turn's opening row. */
+export function messageWindowRange(rows: CloudV2MessageRow[], limit = 200, before?: number): { start: number; end: number; opening?: number } {
   const cap = Number.isFinite(limit) ? (limit < 0 ? WINDOW_MAX_ROWS : Math.min(WINDOW_MAX_ROWS, Math.floor(limit))) : 200;
-  if (cap === 0) return { messages: [] };
+  if (cap === 0) return { start: 0, end: 0 };
   const end = before ? Math.max(0, Math.min(rows.length, Math.ceil(before) - 1)) : rows.length;
   let start = Math.max(0, end - cap);
   const anchor = (floor: number, ceiling: number): number => {
@@ -82,12 +90,11 @@ export function messageWindow(rows: CloudV2MessageRow[], limit = 200, before?: n
     const opening = anchor(Math.max(0, start - budget), start);
     if (opening >= 0) start = opening;
   }
-  const result: MessageWindow = { messages: rows.slice(start, end) };
   if (!before && rows[start] && !userRow(rows[start])) {
     const opening = anchor(0, start);
-    if (opening >= 0) result.turnOpening = rows[opening];
+    if (opening >= 0) return { start, end, opening };
   }
-  return structuredClone(result);
+  return { start, end };
 }
 
 export function upsertRows(existing: CloudV2MessageRow[], incoming: CloudV2MessageRow[]): void {

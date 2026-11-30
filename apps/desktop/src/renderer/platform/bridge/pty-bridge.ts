@@ -122,16 +122,18 @@ export function bridgePtyKill(
 export async function bridgeResolveAgentBinary(
   bridge: RuntimeClient,
   agentId: string,
-  timeoutMs = 5_000,
+  { configuredOnly = false, timeoutMs = 5_000 } = {},
 ): Promise<string> {
   try {
     const resp = (await bridge.request(
       {
         type: "RESOLVE_AGENT_BINARY",
         agentId,
+        ...(configuredOnly ? { configuredOnly: true } : {}),
       } as Partial<BridgeMessage> & { type: string },
       timeoutMs,
-    )) as { path?: string };
+    )) as { path?: string; resolvedVia?: string };
+    if (configuredOnly && resp.resolvedVia !== "override") return agentId;
     return typeof resp.path === "string" && resp.path ? resp.path : agentId;
   } catch {
     return agentId;

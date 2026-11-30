@@ -37,6 +37,21 @@ describe("queuedFirstTurnAction", () => {
     expect(queuedFirstTurnAction({ ...base, status: "ready" })).toBe("send");
   });
 
+  it.each(["idle", "warming", "reconnecting", "failed", "auth-required"] as const)(
+    "hands the first cloud prompt to durable delivery once its workspace exists (%s)",
+    (status) => {
+      const cloud = { ...base, status, cloudWorkspaceExists: true, armedForMs: QUEUED_FIRST_TURN_MAX_WAIT_MS + 1 };
+      expect(queuedFirstTurnAction(cloud)).toBe("send");
+    },
+  );
+
+  it("still waits during cloud creation and while another send prepares", () => {
+    const creating = { ...base, provisioning: true, cloudWorkspaceExists: false };
+    const busy = { ...base, sendInFlight: true, cloudWorkspaceExists: true };
+    expect(queuedFirstTurnAction(creating)).toBe("wait");
+    expect(queuedFirstTurnAction(busy)).toBe("wait");
+  });
+
   it("waits through every pre-ready state", () => {
     // `idle` is a chat whose spawn has not started yet (chat-view arms it off
     // the park itself), `warming` is one in flight, and `reconnecting` is the

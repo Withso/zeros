@@ -950,6 +950,24 @@ describe("cloud v2 relay", () => {
       expect(frame.bootTimings).toBe(features === "boot-timings-v1" ? 1 : undefined);
   });
 
+  it.each([
+    { feature: "", acting: false, expected: undefined },
+    { feature: "workspace-environment-reload-v10", acting: false, expected: undefined },
+    { feature: "workspace-environment-reload-v1", acting: false, expected: 1 },
+    { feature: "workspace-environment-reload-v1", acting: true, expected: undefined },
+  ])("gates environment reload on initial and refreshed relay config: $feature, acting=$acting", async ({ feature, acting, expected }) => {
+    workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: acting-user-v1,${feature}`); });
+    const original = deps.config;
+    deps.config = async workspace => ({ ...await original(workspace), environmentReload: 1, ...(acting ? { actingUser: 1 } : {}) });
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+    loginRevision = "1"; await relay.refreshLogins();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+    for (const frame of frames.filter(frame => frame.t === "config")) expect(frame.environmentReload).toBe(expected);
+  });
+
   it.each(["","notify-user-v10","notify-user-v1"])("negotiates NotifyUser with durable outbox on initial and refreshed config: %s",async features => {
     workerServer.on("headers",headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const original = deps.config;
@@ -1273,6 +1291,22 @@ describe("cloud v2 relay", () => {
     const reply = nextMessage(a);
     w.send(JSON.stringify({ t: "frame", clientId: open.clientId, frame: { type: "WORKSPACE_RESPONSE", requestId: "r1" } }));
     expect(await reply).toEqual({ type: "WORKSPACE_RESPONSE", requestId: "r1" });
+  });
+
+  it("invalidates ready copies when the worker confirms a first publication", async () => {
+    deps.firstCommitPublished = vi.fn(async () => {});
+    const w = await worker();
+    const openFrame = nextMessage(w);
+    const a = await app();
+    const open = await openFrame;
+    for (const [requestId, result] of [["regular", { remoteRef: "origin/workspace" }],
+      ["first", { remoteRef: "origin/trunk", publishedFirstCommit: true }]] as const) {
+      const reply = nextMessage(a);
+      const frame = { type: "WORKSPACE_RESPONSE", requestId, op: "git.push", result };
+      w.send(JSON.stringify({ t: "frame", clientId: open.clientId, frame }));
+      expect(await reply).toEqual(frame);
+    }
+    expect(deps.firstCommitPublished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ organizationId: workspace("running").organizationId }));
   });
 
   it("revalidates an already-open app socket before forwarding once the authority window passes after membership removal", async () => {

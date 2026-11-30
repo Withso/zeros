@@ -65,6 +65,18 @@ beforeEach(() => {
   fixture.discover.mockResolvedValue(undefined);
 });
 
+it.each([
+  [{ firstPush: { branch: "trunk", committed: true } }, "Push the first commit to trunk first"],
+  [{ firstPush: null, firstPushProbeUnavailable: true }, "Couldn't verify the push destination. Check the remote and try again."],
+])("refuses a Create PR prompt before sending it when status is %j", async (status, description) => {
+  fixture.status.mockResolvedValue(status);
+  render("personal-local");
+  fixture.menu.get("Create draft PR")!();
+  await vi.waitFor(() => expect(fixture.toast).toHaveBeenCalledWith("Couldn't create the pull request", { description }));
+  expect(fixture.send).not.toHaveBeenCalled();
+  expect(fixture.create).not.toHaveBeenCalled();
+});
+
 it.each(["fixture/repo", "personal/fork"])("keeps cloud PR instructions on the verified repository when origin names %s", async repository => {
   fixture.catalog.mockResolvedValue({ effectiveRemote: "origin", remotes: [{ name: "origin", url: `https://github.com/${repository}.git`, isGitHub: true }] });
   fixture.send.mockReturnValue(false);

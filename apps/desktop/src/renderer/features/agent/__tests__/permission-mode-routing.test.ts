@@ -35,12 +35,8 @@ describe("permission-mode UI routing", () => {
     expect(source).toContain("rememberPermissionMode(chatAgentId, modeId);");
   });
 
-  it("keeps exact permission ids across cross-agent and /clear chat creation", () => {
+  it("keeps exact permission ids across /clear chat creation", () => {
     const source = agentChatSource();
-    expect(source).toContain("lastModeId: born.lastModeId,");
-    expect(source).toContain(
-      "...(born.lastModeId ? { lastModeId: born.lastModeId } : {}),",
-    );
     expect(source).toContain("lastModeId: chatThread.lastModeId,");
     expect(source).toContain("prePlanModeId: chatThread.prePlanModeId,");
   });

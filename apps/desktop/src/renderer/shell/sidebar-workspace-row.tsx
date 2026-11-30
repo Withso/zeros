@@ -223,8 +223,10 @@ export interface SidebarWorkspaceRowProps {
   /** Retire hover intent when the signed-in owner changes, even for a reused row. */
   previewOwner?: string;
   activeAt?: number;
-  /** Live coding-chat ids in this worktree, used for agent activity state. */
+  /** Unarchived chat ids for unread state and the hover card. */
   chatIds: readonly string[];
+  /** Includes closed side chats whose execution or input still needs attention. */
+  activityChatIds?: readonly string[];
   /** Includes closed chats whose unsent drafts are still recoverable. */
   draftChatIds?: readonly string[];
   /** Owner repository; its logo leads the row. */
@@ -268,6 +270,7 @@ export function SidebarWorkspaceRow({
   previewOwner,
   activeAt,
   chatIds,
+  activityChatIds = chatIds,
   draftChatIds = chatIds,
   project,
   grouped,
@@ -291,9 +294,9 @@ export function SidebarWorkspaceRow({
   const designWorkspace = workspace.kind === "design";
   // A chat whose turn waits on the user rests (see parkedOnUser); the square
   // keeps moving only while some chat's agent actually works.
-  const activity = useAnyChatWorkingActivity(chatIds);
+  const activity = useAnyChatWorkingActivity(activityChatIds);
   const working = activity !== null;
-  const awaitingKind = useAnyChatAwaitingKind(chatIds);
+  const awaitingKind = useAnyChatAwaitingKind(activityChatIds);
   const islandKind = usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber);
   const runActionRunning = useAnyRunActionRunning(workspace.path);
   const localFolder = isLocalMainWorkspace(workspace);

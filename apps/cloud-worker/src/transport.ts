@@ -4,6 +4,7 @@ import type { CloudEnvironmentReport, CloudRecoveryReply, CloudRecoveryRequest, 
 import type { LocalCommandInput, LocalCommandResult } from "@zeros/protocol/local-commands";
 import type { McpAuthorizationRequest } from "./mcp/gateway";
 import type { ReportGithubCheckout } from "./workspace/github-checkout";
+import type { EnvironmentReloadReply } from "@zeros/protocol/cloud-v2-relay";
 
 export type PromptOperation = "pull" | "ack" | "begin" | "outcome" | "stop-ack" | "stop";
 export type PromptRequest = (operation: PromptOperation, body: unknown, signal?: AbortSignal) => Promise<unknown>;
@@ -39,6 +40,7 @@ export interface Transport {
   reportGithubCheckout?: ReportGithubCheckout;
   reportCheckoutFailure?: () => Promise<void>;
   reportEnvironment?: (report: CloudEnvironmentReport, signal?: AbortSignal) => Promise<void>;
+  environmentUpdates?: (known: readonly string[], waitMs: number, signal: AbortSignal) => Promise<EnvironmentReloadReply["updates"]>;
   /** workspace-repositories-v1: a repository after the first reports its own seeding; it never stops the workspace. */
   reportRepositoryEnvironment?: (repository: string, report: CloudEnvironmentReport, signal?: AbortSignal) => Promise<void>;
   /** notify-user-v1: POST notifications (202); 409 already_notified and 429 are answers, not failures. */

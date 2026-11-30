@@ -25,7 +25,7 @@ const GIT_FAILURE_PATTERNS: Array<[RegExp, GitFailureDetail]> = [
   [/Authentication failed|Invalid username or password|HTTP Basic: Access denied/i, "auth_rejected"],
   [/Permission to \S+ denied|Write access to repository not granted|returned error: 403/i, "permission_denied"],
   [/Repository not found|returned error: 404/i, "repository_not_found"],
-  [/GH006|protected branch/i, "protected_branch"],
+  [/GH006|GH013|protected branch/i, "protected_branch"],
   [/pre-receive hook declined/i, "hook_declined"],
   [/\[rejected\]|\[remote rejected\]|non-fast-forward|fetch first/i, "remote_rejected"],
   [/Could not resolve host|Failed to connect|Connection (?:timed out|refused|reset)|Operation timed out|SSL|TLS/i, "network"],

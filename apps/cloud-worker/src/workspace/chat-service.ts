@@ -16,6 +16,7 @@ export const UNSUPPORTED_CHAT_OPS = [
 export interface ChatMutationOptions {
   historyReplacement?: () => boolean;
   mutate?: <T>(chatId: string, resetContext: boolean, action: () => Promise<T>) => Promise<T>;
+  switchIdleAgent?: (chatId: string, action: () => Promise<boolean>) => Promise<boolean>;
   files?: <T>(action: () => Promise<T>) => Promise<T>;
 }
 
@@ -112,8 +113,17 @@ export class ChatService {
         return { ok: true };
       }
       case "messages.window": {
-        const id = chatId();
-        return { ...this.store.window(id, number("limit"), number("before")), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
+        const id = chatId(), before = number("before");
+        return { ...this.store.window(id, number("limit"), before), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}),
+          // The latest window holds every transcript change up to this number; messages.changes continues from it.
+          ...(before === undefined ? { messageFeed: this.store.messageFeed(id) } : {}) };
+      }
+      case "messages.changes": {
+        const id = chatId(), epoch = reqString(params, "epoch"), after = params.after;
+        if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new WorkspaceError("VALIDATION_FAILED", "Invalid message change number.");
+        // History state is negotiated exactly as for messages.window, so a rebuilt window carries the same field.
+        return { ...this.store.messageChangesSince(id, epoch, after, number("limit")),
+          ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
       }
       case "messages.search": return this.store.search(params.query, params.limit, params.chatId === undefined ? undefined : chatId());
       case "messages.windowOlder": {
@@ -164,9 +174,9 @@ export class ChatService {
         if (!chat || chat.archived || chat.kind === "terminal") throw new WorkspaceError("WORKSPACE_NOT_FOUND", "Unknown chat.");
         if (chat.agentId !== fromAgentId) return { ok: false };
         if (this.store.hasPendingInput(id)) throw new WorkspaceError("VALIDATION_FAILED", "Send or remove queued messages before switching agent.");
-        // Stops a running turn and retires the old provider's route first.
-        await this.closeChat(id);
-        return { ok: await this.store.switchAgent(id, { fromAgentId, agentId, agentName, model, effort, fast: params.fast === true, row: row?.data }) };
+        if (this.store.running(id)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before switching agent.");
+        const commit = () => this.store.switchAgent(id, { fromAgentId, agentId, agentName, model, effort, fast: params.fast === true, row: row?.data });
+        return { ok: await (this.mutations.switchIdleAgent ? this.mutations.switchIdleAgent(id, commit) : commit()) };
       }
       default: return unsupported();
     }
