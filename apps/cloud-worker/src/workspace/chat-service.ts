@@ -173,6 +173,10 @@ export class ChatService {
 
   private chat(raw: unknown) {
     const chat = coerceChat(raw);
-    return chat ? { ...chat, folder: this.scope.folder(chat.folder), additionalDirectories: chat.additionalDirectories.map((dir) => this.scope.folder(dir)) } : null;
+    if (!chat) return null;
+    // A newer desktop's edit intent (which stored version it edited, which fields it changed); the store validates it.
+    const { baseUpdatedAt, fields } = raw as { baseUpdatedAt?: unknown; fields?: unknown };
+    return { ...chat, folder: this.scope.folder(chat.folder), additionalDirectories: chat.additionalDirectories.map((dir) => this.scope.folder(dir)),
+      ...(baseUpdatedAt !== undefined ? { baseUpdatedAt, fields } : {}) };
   }
 }

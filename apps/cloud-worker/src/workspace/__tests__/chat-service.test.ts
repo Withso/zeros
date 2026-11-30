@@ -109,3 +109,11 @@ it("refuses an agent switch while input is still queued for the old agent", asyn
   await expect(service.handle("chats.switchAgent", { chatId: "missing", fromAgentId: "claude", agentId: "codex" }))
     .rejects.toMatchObject({ code: "WORKSPACE_NOT_FOUND" });
 });
+
+it("carries a desktop's edit intent through chats.bulkUpsert", async () => {
+  const { store, service, chat, root } = await setup();
+  await chat("c", { title: "Newer elsewhere", effort: "low", updatedAt: Date.now() + 600_000 });
+  await service.handle("chats.bulkUpsert", { chats: [{ id: "c", folder: root, agentId: "codex", createdAt: 100, title: "Old", effort: "high",
+    updatedAt: Date.now(), baseUpdatedAt: 1, fields: ["effort"] }] });
+  expect(store.list().chats.find(row => row.id === "c")).toMatchObject({ title: "Newer elsewhere", effort: "high" });
+});

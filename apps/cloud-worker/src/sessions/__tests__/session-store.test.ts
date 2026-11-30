@@ -381,3 +381,38 @@ it("answers chat changes only for numbers it still remembers, and never numbers 
   expect(store.chatChangesSince(start.epoch, end - 512)).toMatchObject({ chats: [{ id: "chat", title: "T513" }], chatDeletions: [] });
   expect(store.chatChangesSince(start.epoch, end - 513)).toMatchObject({ reset: true });
 });
+
+describe("chat edits from devices whose clocks disagree", () => {
+  const now = Date.now();
+  async function stored() {
+    const { store } = await setup();
+    // Another Mac, ten minutes ahead, wrote last.
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac A title", effort: "low", createdAt: 42, updatedAt: now + 600_000 });
+    return store;
+  }
+  const row = (store: SessionStore) => store.list().chats.find(chat => chat.id === "chat")!;
+
+  it("applies an edit of the latest stored row whatever the sender's clock says, and stamps it newer", async () => {
+    const store = await stored();
+    const base = row(store).updatedAt;
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Mac A title", effort: "high", createdAt: 42, updatedAt: now, baseUpdatedAt: base, fields: ["effort"] });
+    expect(row(store)).toMatchObject({ effort: "high", title: "Mac A title" });
+    expect(row(store).updatedAt).toBeGreaterThan(base);
+  });
+
+  it("applies only the fields a device changed when its copy is older than the stored row", async () => {
+    const store = await stored();
+    // Mac B edited effort on a copy from before Mac A's title change.
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Old title", effort: "max", createdAt: 42, updatedAt: now, baseUpdatedAt: now - 1000, fields: ["effort"] });
+    expect(row(store)).toMatchObject({ title: "Mac A title", effort: "max" });
+    // Fields a device cannot set this way (worker-owned or identity) are ignored.
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "x", createdAt: 1, updatedAt: now, sessionId: "s", baseUpdatedAt: now - 1000, fields: ["createdAt", "sessionId"] });
+    expect(row(store)).toMatchObject({ title: "Mac A title", createdAt: 42 });
+  });
+
+  it("keeps the timestamp rule for a device that sends no base", async () => {
+    const store = await stored();
+    await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: "Stale", effort: "max", createdAt: 42, updatedAt: now });
+    expect(row(store)).toMatchObject({ title: "Mac A title", effort: "low" });
+  });
+});

@@ -261,6 +261,16 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
 
 /** One atomic JSON snapshot per chat. The VM disk owns the inbox and native
  * identity; changed canonical rows are also mirrored to the control plane. */
+/** Chat fields a device may set by naming them in an edit; the worker owns identity, times and provider state. */
+const EDITABLE_CHAT_FIELDS = new Set<keyof ChatRow>(["title", "model", "effort", "fast", "permissionMode", "lastModeId",
+  "prePlanModeId", "pinned", "archived", "additionalDirectories", "agentName"]);
+
+function chatEditIntent(input: unknown): { baseUpdatedAt: number; fields: Array<keyof ChatRow> } | undefined {
+  const { baseUpdatedAt, fields } = (input ?? {}) as { baseUpdatedAt?: unknown; fields?: unknown };
+  if (typeof baseUpdatedAt !== "number" || !Number.isFinite(baseUpdatedAt) || !Array.isArray(fields)) return undefined;
+  return { baseUpdatedAt, fields: fields.filter((field): field is keyof ChatRow => typeof field === "string" && EDITABLE_CHAT_FIELDS.has(field as keyof ChatRow)) };
+}
+
 export class SessionStore {
   private readonly sessions = new Map<string, SessionData>();
   private readonly unreadableFiles = new Set<string>();
@@ -561,17 +571,29 @@ export class SessionStore {
   async upsert(input: unknown): Promise<void> {
     const chat = coerceChat(input);
     if (!chat) return;
+    const intent = chatEditIntent(input);
     await this.change(chat.id, (draft) => {
       const previous = draft.chat;
       if (previous) {
-        // Devices push whole rows. An older one comes from a copy compared
+        if (established(draft) && chat.agentId !== previous.agentId) throw new Error("This chat belongs to a different agent.");
+        const kept = { createdAt: previous.createdAt, composerModeRevision: previous.composerModeRevision,
+          sessionId: previous.sessionId, providerBinding: previous.providerBinding, providerMetadata: previous.providerMetadata };
+        // Newer desktops say which stored version they edited and which fields they changed. An edit of the stored
+        // version applies whatever the sending device's clock says; one of an older version applies only its own
+        // fields over the stored row, so another device's change to other fields survives. Either way the stored
+        // time moves forward, so every copy (including the sender's) sees it as the newest.
+        if (intent) {
+          const updatedAt = Math.max(chat.updatedAt, previous.updatedAt + 1);
+          if (intent.baseUpdatedAt === previous.updatedAt) draft.chat = { ...chat, ...kept, updatedAt };
+          else if (intent.fields.length) draft.chat = { ...previous, ...Object.fromEntries(intent.fields.map(field => [field, chat[field]])), updatedAt };
+          return;
+        }
+        // Older desktops push whole rows. An older one comes from a copy compared
         // against stale data; accepting it lets two devices overwrite each
         // other forever. Equal times still apply: older builds changed pickers
         // without touching updatedAt.
         if (chat.updatedAt < previous.updatedAt) return;
-        if (established(draft) && chat.agentId !== previous.agentId) throw new Error("This chat belongs to a different agent.");
-        draft.chat = { ...chat, createdAt: previous.createdAt, composerModeRevision: previous.composerModeRevision,
-          sessionId: previous.sessionId, providerBinding: previous.providerBinding, providerMetadata: previous.providerMetadata };
+        draft.chat = { ...chat, ...kept };
       } else draft.chat = chat;
     }, chat);
   }

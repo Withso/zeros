@@ -3,6 +3,7 @@ import { hasPendingCloudChatEdit, onCloudChatEditFallback } from "./state/cloud-
 import { LocalCommandApprovalHost } from "./features/agent/local-command-approvals";
 import { NotifyUserHost } from "./features/agent/notify-user-host";
 import { subscribeChatSnapshots } from "./state/chat-snapshot-subscription";
+import { cloudChatEditIntent } from "./state/chat-reconciliation";
 
 import React, { useEffect, useRef } from "react";
 import { CloudWorkspaceLifecycle } from "./state/cloud-workspace-lifecycle";
@@ -378,7 +379,7 @@ function ChatsPersistence() {
       // reset harmless if the engine has already learned a newer binding.
       const failedIdentityClears =
         await persistChatRowsWithBestEffortIdentityClears(
-          rows.map(threadToRow),
+          rows.map((row) => ({ ...threadToRow(row), ...cloudChatEditIntent(row, previous.get(row.id)) })),
           identityClears,
           dbClearChatProviderIdentity,
           dbReplaceAllChats,

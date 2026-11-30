@@ -13,6 +13,7 @@ import { subscribeChatSnapshots } from "../../../state/chat-snapshot-subscriptio
 import { ChatEngineMirror } from "../../../state/chat-engine-mirror";
 import { ChatSyncMetrics } from "../../../state/chat-sync-metrics";
 import { threadToRow } from "../../../state/chat-row-wire";
+import { cloudChatEditIntent } from "../../../state/chat-reconciliation";
 import { nextChatUpdatedAt } from "../../../state/workspace-store";
 import type { ChatThread } from "../../../state/store";
 
@@ -108,7 +109,8 @@ async function twoDevices() {
     cleanups.push(() => client.dispose());
     let chats: ChatThread[] = [];
     const mirror = new ChatEngineMirror({
-      persist: rows => bridgeChatBulkUpsert(client, rows.map(threadToRow)),
+      // As ChatsPersistence sends them: a cloud row names the stored version it edits and the fields it changed.
+      persist: (rows, previous) => bridgeChatBulkUpsert(client, rows.map(row => ({ ...threadToRow(row), ...cloudChatEditIntent(row, previous.get(row.id)) }))),
       deleteChat: async () => {},
       hasPendingEdit: () => false,
       canSyncCloud: () => true,
@@ -137,8 +139,9 @@ async function twoDevices() {
         });
         cleanups.push(stop);
       },
-      edit(id: string, updates: Partial<ChatThread>) {
-        setChats(chats.map(chat => chat.id === id ? { ...chat, ...updates, updatedAt: nextChatUpdatedAt(chat) } : chat));
+      /** `at` stands in for a device clock that disagrees with the others. */
+      edit(id: string, updates: Partial<ChatThread>, at?: number) {
+        setChats(chats.map(chat => chat.id === id ? { ...chat, ...updates, updatedAt: at ?? nextChatUpdatedAt(chat) } : chat));
       },
     };
   }
@@ -180,4 +183,19 @@ it("converges two desktops that edit one cloud chat at once, within a bounded wr
   expect(pushes.a).toBeLessThanOrEqual(3);
   expect(pushes.b).toBeLessThanOrEqual(3);
   expect(writes).toBeLessThanOrEqual(3);
+}, 20_000);
+
+it("keeps both devices' edits when one device's clock runs ten minutes ahead", async () => {
+  const { relay, root, chatId, a, b } = await twoDevices();
+  await relay.request(CLIENT_A, browserFrame("WORKSPACE_REQUEST", { op: "chats.upsert", params: {
+    chat: { id: "chat", folder: root, agentId: "codex", title: "Start", effort: "high", createdAt: 100, updatedAt: 100 },
+  } }));
+  await a.connect(); await b.connect();
+  await vi.waitFor(() => { expect(a.chat(chatId)?.title).toBe("Start"); expect(b.chat(chatId)?.title).toBe("Start"); }, { timeout: 5_000 });
+  // Mac A renames with a clock ten minutes ahead; Mac B, before seeing that, changes effort on its own clock.
+  a.edit(chatId, { title: "Mac A title" }, Date.now() + 600_000);
+  b.edit(chatId, { effort: "max" });
+  await vi.waitFor(() => {
+    for (const device of [a, b]) expect({ title: device.chat(chatId)?.title, effort: device.chat(chatId)?.effort }).toEqual({ title: "Mac A title", effort: "max" });
+  }, { timeout: 5_000, interval: 50 });
 }, 20_000);

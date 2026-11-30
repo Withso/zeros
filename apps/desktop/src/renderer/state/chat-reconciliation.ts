@@ -95,6 +95,14 @@ export function chatsAheadOfEngine(chats: readonly ChatThread[], engine: Readonl
   });
 }
 
+/** For a cloud chat its worker already stores: the stored version this edit started from and the fields it changed.
+ * A worker that understands it applies those fields over its row whatever this device's clock says, instead of
+ * dropping an edit stamped earlier than another device's. Local rows and new chats send none. */
+export function cloudChatEditIntent(chat: ChatThread, engine: ChatThread | undefined): { baseUpdatedAt: number; fields: string[] } | undefined {
+  if (!engine || !isCloudWorkspace(chat.folder)) return undefined;
+  return { baseUpdatedAt: engine.updatedAt, fields: persistedChatDiff(engine, chat) };
+}
+
 /** Names (never values) of the persisted fields that differ, for diagnostics. */
 export function persistedChatDiff(left: ChatThread, right: ChatThread): string[] {
   return PERSISTED_CHAT_FIELDS.flatMap(([name, same]) => same(left, right) ? [] : [name]);
