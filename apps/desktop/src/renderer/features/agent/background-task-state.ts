@@ -1,5 +1,4 @@
 import type { BackgroundTasksUpdate } from "@zeros/protocol/agent-events";
-import { isLongLivedBackgroundTask } from "@zeros/protocol/run-actions";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { cloudWorkspaceDocument } from "../../state/cloud-workspace-catalog";
 import type { AgentSessionState } from "./use-agent-session";
@@ -25,7 +24,6 @@ export function backgroundBlocksPrompt(slot?: BackgroundSlot): boolean {
   if (hasActiveBackgroundAgent(slot)) return true;
   const tasks = slot?.backgroundTasks;
   if (!tasks?.length) return slot?.waitingForBackgroundTasks === true;
-  if (tasks.some(task => !isLongLivedBackgroundTask(task))) return true;
   if (!isCloudWorkspace(slot?.cwd)) return false;
   // An activated cloud worker keeps the sender's lease while its tasks live.
   const target = parseCloudWorkspaceKey(slot?.cwd);

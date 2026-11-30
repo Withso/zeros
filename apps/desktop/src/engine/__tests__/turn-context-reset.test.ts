@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,6 +101,59 @@ afterEach(() => {
   closeZerosDb();
   setZerosDbPathForTesting(null);
   rmSync(root, { recursive: true, force: true });
+});
+
+describe("Local background file history", () => {
+  it.each(["during", "after", "with another chat"])("keeps a background write observed %s the follow-up on that turn", async (when) => {
+    execFileSync("git", ["init", "-q"], { cwd: root });
+    writeFileSync(path.join(root, ".gitignore"), "zeros.db*\n");
+    upsertChat({ ...chat("a", "claude"), folder: realpathSync(root) });
+    const sessionId = route("a", "claude");
+    const emit = (update: SessionNotification["update"]) =>
+      state.agents.events.onSessionUpdate("claude", { sessionId, update });
+    const run = (id: string) => state.handleMessage({
+      type: "AGENT_PROMPT", source: "browser", id, timestamp: Date.now(),
+      agentId: "claude", sessionId, userMessageId: id,
+      prompt: [{ type: "text", text: id }],
+    }, client);
+    const task = (taskId: string) => ({ taskId, taskType: "local_bash" as const, name: taskId, startedAt: 1, updatedAt: 1 });
+    const tasks = (ids: string[]) => emit({ sessionUpdate: "background_tasks_update",
+      tasks: ids.map(task), waiting: true, activity: { state: "idle", startedAt: 1 } });
+    const finishTask = () => {
+      writeFileSync(path.join(root, "generated.txt"), "late output\n");
+      tasks(["other-live-task"]);
+    };
+    const prompt = vi.spyOn(state.agents, "prompt");
+    prompt.mockImplementationOnce(async () => {
+      tasks(["finite-task", "other-live-task"]);
+      return { stopReason: "end_turn" };
+    });
+    await run("opening");
+    writeFileSync(path.join(root, "manual.txt"), "manual edit before follow-up\n");
+    prompt.mockImplementationOnce(async () => {
+      writeFileSync(path.join(root, "follow-up.txt"), "own edit\n");
+      emit({ sessionUpdate: "tool_call", toolCallId: "edit", title: "Edit", kind: "edit",
+        status: "completed", rawInput: { path: "follow-up.txt" } });
+      if (when === "during") finishTask();
+      return { stopReason: "end_turn" };
+    });
+    await run("follow-up");
+    const terminal = getTurn("a", "follow-up");
+    if (when !== "during") expect(terminal?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
+    if (when === "with another chat") {
+      upsertChat({ ...chat("b", "claude"), folder: realpathSync(root) });
+      route("b", "claude");
+      writeFileSync(path.join(root, "other-chat.txt"), "separate chat edit\n");
+      emit({ sessionUpdate: "tool_call", toolCallId: "generated", title: "Edit", kind: "edit",
+        status: "completed", rawInput: { path: "generated.txt" } });
+    }
+    if (when !== "during") finishTask();
+    await expect.poll(() => getTurn("a", "follow-up")?.files.map(file => file.path).sort())
+      .toEqual(["follow-up.txt", "generated.txt"]);
+    expect(getTurn("a", "follow-up")).toMatchObject({ endedAt: terminal?.endedAt, status: "completed", stopReason: "end_turn" });
+    expect(getTurn("a", "opening")?.files).toEqual([]);
+    windowChatMessages("a", 20);
+  });
 });
 
 describe("reset provider context", () => {

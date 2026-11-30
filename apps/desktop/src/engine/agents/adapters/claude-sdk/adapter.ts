@@ -817,6 +817,15 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       },
     },
     browser: { nativeSession: true },
+    backgroundWork: {
+      promptAdmission: ({ sessionId, browserEnabled }) => {
+        const state = this.sessions.get(sessionId);
+        if (!state?.translator.hasProcessWork) return;
+        return state.pendingRestart || state.pendingHistoryCarry ||
+          state.browserUse !== browserEnabled || !state.query || state.input.closed
+          ? "restart" : "reuse";
+      },
+    },
     runtimeConfiguration: {
       updateCredentials: (opts) => this.updateCredentials(opts),
     },
@@ -2210,6 +2219,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           console.warn(`[agents] claude-sdk translate failed: ${String(err)}`);
         }
         if (hadProcessWork !== state.translator.hasProcessWork) {
+          if (hadProcessWork && !state.translator.hasActiveWork) {
+            state.translator.publishProcessWorkReleased();
+          }
           this.refreshIdleTeardown(state);
         }
         this.observeNativePromptOutput(state, q, msg, translated && accepted, receivedAtMs);
@@ -2883,6 +2895,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       this.permissionModeRevisions.set(state, revision);
       const stillCurrent = () => this.sessions.get(opts.sessionId) === state && this.permissionModeRevisions.get(state) === revision;
       state.permissionMode = mode;
+      // The following native settings write awaits its acknowledgement.
+      // Publish creation-only drift before any new prompt can be admitted.
+      if (state.query && (mode === "bypass") !== state.queryAllowsBypass) {
+        state.pendingRestart = true;
+      }
       // Apply live to an alive query (the SDK supports mid-session mode
       // changes — a per-turn-spawn adapter can't do this). This does NOT
       // interrupt the current turn; it changes the gate for subsequent
@@ -2925,10 +2942,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // turn's buildOptions re-derives both — once only (queryAllowsBypass tracks
       // the built-with state), never mid-turn (pendingRestart consumed at the
       // next prompt).
-      if (state.query && (mode === "bypass") !== state.queryAllowsBypass) {
-        state.pendingRestart = true;
-      }
-
       // For code-only sessions, if the user switches to "Full Access"
       // (bypass) while a tool-permission prompt is OPEN, the turn is
       // blocked inside canUseTool waiting on a decision — and setMode alone
@@ -3066,6 +3079,13 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.env = { ...carried, ...opts.env };
     delete state.env.CLAUDE_FALLBACK_MODEL;
     delete state.env.CLAUDE_MAX_BUDGET_USD;
+    const maxTurnsChanged =
+      prevEnv.CLAUDE_MAX_TURNS !== state.env.CLAUDE_MAX_TURNS;
+    const maxEffortToggled =
+      (prevEnv.ZEROS_THINKING_EFFORT === "max") !==
+      (state.env.ZEROS_THINKING_EFFORT === "max");
+    // Stage creation-only changes before the live model update can suspend.
+    if (maxTurnsChanged || maxEffortToggled) state.pendingRestart = true;
     // The composer sends a complete native-config snapshot. Keep the live SDK
     // query and the creation-time state aligned even when this update arrives
     // without a preceding AGENT_SET_MODEL (relay/recovery paths do exactly
@@ -3077,11 +3097,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     // timeout below time already elapsed releases immediately; lengthening it
     // extends the same idle interval rather than restarting the clock.
     this.refreshIdleTeardown(state);
-    const maxTurnsChanged =
-      prevEnv.CLAUDE_MAX_TURNS !== state.env.CLAUDE_MAX_TURNS;
-    const maxEffortToggled =
-      (prevEnv.ZEROS_THINKING_EFFORT === "max") !==
-      (state.env.ZEROS_THINKING_EFFORT === "max");
     if (!maxTurnsChanged && !maxEffortToggled) {
       try {
         const settings = {
@@ -3107,13 +3122,6 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
       return;
     }
-    // CLAUDE_MAX_TURNS / the "max" effort tier can't ride the live flag-settings
-    // layer — they need a fresh query. Stage a restart for the NEXT prompt()
-    // (which recreates with resume) rather than tearing down here: an immediate
-    // config-driven teardown could race a concurrent prompt, and a mid-turn
-    // teardown would abort the running turn. The separate idle timer is
-    // generation-guarded and rechecks all activity at its boundary.
-    state.pendingRestart = true;
   }
 
   /** Local connection change (API key, CLI login or saved account). The CLI

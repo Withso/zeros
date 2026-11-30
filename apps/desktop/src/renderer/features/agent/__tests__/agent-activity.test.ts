@@ -44,8 +44,9 @@ describe("shared transcript and tab activity", () => {
       expect(chatWorkingActivity({ ...pending, cwd }, "submitted")).toBe("running");
   });
 
-  it("shows Claude waiting at every effort and resumes on parent work even after the task set clears", () => {
-    expect(agentActivity(waiting)).toBe("waiting");
+  it("keeps Claude waiting visible in shared cloud and resumes on parent work after the task set clears", () => {
+    const cloud = { ...waiting, cwd: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" };
+    expect(agentActivity(cloud)).toBe("waiting");
     expect(
       agentActivity({
         ...waiting,
@@ -92,7 +93,8 @@ describe("shared transcript and tab activity", () => {
   });
   it("does not invent Claude-style background continuation for Codex or Cursor", () => {
     for (const agentId of ["codex", "cursor"]) {
-      expect(agentActivity({ ...waiting, agentId })).toBe("running");
+      expect(agentActivity({ ...waiting, agentId })).toBeNull();
+      expect(agentExecutionActivity({ ...waiting, agentId })).toBe("running");
       expect(chatAgentActivity({ ...waiting, agentId })).toBeNull();
       expect(
         agentActivity({

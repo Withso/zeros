@@ -11,9 +11,15 @@ async function setup(agentId: "claude" | "codex" | "cursor") {
   const fixture = await repositoryFixture();
   const store = await SessionStore.open(fixture.state, fixture.scope.key);
   const driver = new FakeDriver();
+  const otherDriver = new FakeDriver();
+  let firstDriver = true;
   const frames: BridgeMessage[] = [];
   const client = { id: "fixture", send: async (frame: BridgeMessage) => { frames.push(frame); } };
-  const agents = new Agents(store, fixture.scope, { [agentId]: () => driver }, {
+  const agents = new Agents(store, fixture.scope, { [agentId]: () => {
+    if (!firstDriver) return otherDriver;
+    firstDriver = false;
+    return driver;
+  } }, {
     ...config, workspace: fixture.scope.workspace,
     agents: { ...config.agents, claude: { apiKey: "fixture-key" }, cursor: { apiKey: "fixture-key" } },
   }, client.send, () => {});
@@ -24,8 +30,8 @@ async function setup(agentId: "claude" | "codex" | "cursor") {
   const prompt = browserFrame("AGENT_PROMPT", { agentId, sessionId, userMessageId: "opening", prompt: [{ type: "text", text: "Change files" }] });
   const send = () => agents.handle(client, prompt as BridgeMessage);
   const completed = () => frames.some(frame => frame.type === "AGENT_PROMPT_COMPLETE" && frame.requestId === prompt.id);
-  const close = async () => { await agents.closeChat("chat", true); await store.flush(); };
-  return { ...fixture, store, driver, agents, client, frames, sessionId, send, completed, close };
+  const close = async () => { await agents.closeChat("chat", true); await agents.closeChat("other-chat", true); await store.flush(); };
+  return { ...fixture, store, driver, otherDriver, agents, client, frames, sessionId, send, completed, close };
 }
 
 it.each(["claude", "codex", "cursor"] as const)("records %s before native dispatch and publishes the summary before completion", async agentId => {
@@ -124,40 +130,76 @@ it("refreshes the same turn after background edits without attributing the next 
   } finally { await close(); }
 });
 
-it.each([false, true])("refreshes a settled dev-server turn only before a follow-up starts (follow-up=%s)", async followUp => {
-  const { root, store, driver, agents, client, sessionId, frames, send, completed, close } = await setup("claude");
+it.each(["before", "during", "after", "alongside another chat's edit"] as const)("records dev-server edits that arrive %s the follow-up turn", async timing => {
+  const { root, scope, store, driver, otherDriver, agents, client, sessionId, frames, send, completed, close } = await setup("claude");
+  const afterFollowUp = timing !== "before" && timing !== "during";
   const paths = (turnId: string) => store.turnRecord("chat", turnId)?.files.map(file => file.path);
+  const finishBackground = async () => {
+    await writeFile(join(root, "generated.txt"), "server output after the reply\n");
+    driver.emit({ sessionUpdate: "background_tasks_update",
+      tasks: timing === "before" ? [] : [{ taskId: "other-server", taskType: "local_bash", name: "Still running", startedAt: 1, updatedAt: 1 }],
+      waiting: timing !== "before", activity: timing === "before" ? null : { state: "idle", startedAt: 1 } });
+    driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "after-server", content: { type: "text", text: "Done" } });
+    await expect.poll(() => store.history("chat").some(row => JSON.parse(row.payload).messageId === "after-server")).toBe(true);
+  };
   try {
     await send(); await expect.poll(() => driver.prompts.length).toBe(1);
     driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
       { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
+      ...(timing === "before" ? [] : [{ taskId: "other-server", taskType: "local_bash" as const, name: "Still running", startedAt: 1, updatedAt: 1 }]),
     ], waiting: true, activity: { state: "idle", startedAt: 1 } });
-    driver.emit({ sessionUpdate: "tool_call", toolCallId: "server-output", title: "Edit", kind: "edit",
-      status: "completed", rawInput: { path: "generated.txt" } });
     driver.complete(); await expect.poll(completed).toBe(true);
     expect(paths("opening")).toEqual([]);
     const opening = store.turnRecord("chat", "opening");
-    if (followUp) {
-      const next = browserFrame("AGENT_PROMPT", { agentId: "claude", sessionId, userMessageId: "next",
-        prompt: [{ type: "text", text: "Change a different file" }] });
-      await agents.handle(client, next as BridgeMessage);
-      await expect.poll(() => driver.prompts.length).toBe(2);
-      await writeFile(join(root, "follow-up.txt"), "follow-up edit\n");
-      driver.emit({ sessionUpdate: "tool_call", toolCallId: "follow-up-edit", title: "Edit", kind: "edit",
-        status: "completed", rawInput: { path: "follow-up.txt" } });
-      driver.complete();
-      await expect.poll(() => frames.some(frame => frame.type === "AGENT_PROMPT_COMPLETE" && frame.requestId === next.id)).toBe(true);
-      expect(paths("next")).toEqual(["follow-up.txt"]);
+    if (timing === "before") await finishBackground();
+    await writeFile(join(root, "manual.txt"), "manual edit before the follow-up checkpoint\n");
+
+    const next = browserFrame("AGENT_PROMPT", { agentId: "claude", sessionId, userMessageId: "next",
+      prompt: [{ type: "text", text: "Change a different file" }] });
+    await agents.handle(client, next as BridgeMessage);
+    await expect.poll(() => driver.prompts.length).toBe(2);
+    await writeFile(join(root, "follow-up.txt"), "follow-up edit\n");
+    if (afterFollowUp) await writeFile(join(root, "manual-late.txt"), "manual edit before the terminal checkpoint\n");
+    driver.emit({ sessionUpdate: "tool_call", toolCallId: "follow-up-edit", title: "Edit", kind: "edit",
+      status: "completed", rawInput: { path: "follow-up.txt" } });
+    if (timing === "during") await finishBackground();
+    driver.complete();
+    await expect.poll(() => frames.some(frame => frame.type === "AGENT_PROMPT_COMPLETE" && frame.requestId === next.id)).toBe(true);
+    const recordedNext = store.turnRecord("chat", "next");
+    if (timing === "alongside another chat's edit") {
+      await agents.handle(client, browserFrame("AGENT_NEW_SESSION", {
+        agentId: "claude", chatId: "other-chat", cwd: root, workspaceId: scope.workspace.id,
+      }) as BridgeMessage);
+      const created = frames.filter(frame => frame.type === "AGENT_SESSION_CREATED").at(-1)!;
+      await agents.handle(client, browserFrame("AGENT_PROMPT", {
+        agentId: "claude", sessionId: created.session.sessionId, userMessageId: "other",
+        prompt: [{ type: "text", text: "Edit a separate file" }],
+      }) as BridgeMessage);
+      await expect.poll(() => otherDriver.prompts.length).toBe(1);
+      await writeFile(join(root, "other.txt"), "separate chat edit\n");
+      otherDriver.emit({ sessionUpdate: "tool_call", toolCallId: "other-edit", title: "Edit", kind: "edit",
+        status: "completed", rawInput: { path: "other.txt" } });
+      driver.emit({ sessionUpdate: "tool_call", toolCallId: "background-edit", title: "Edit", kind: "edit",
+        status: "completed", rawInput: { path: "generated.txt" } });
     }
-    const next = store.turnRecord("chat", "next");
-    await writeFile(join(root, "generated.txt"), "server output after the reply\n");
-    driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
-    driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "after-server", content: { type: "text", text: "Done" } });
-    await expect.poll(() => store.history("chat").some(row => JSON.parse(row.payload).messageId === "after-server")).toBe(true);
-    expect(paths("opening")).toEqual(followUp ? [] : ["generated.txt"]);
-    if (followUp) {
-      expect(store.turnRecord("chat", "opening")).toEqual(opening);
-      expect(store.turnRecord("chat", "next")).toEqual(next);
+    if (afterFollowUp) await finishBackground();
+
+    expect(paths("next")?.sort()).toEqual(
+      timing === "before" ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt"],
+    );
+    if (afterFollowUp) {
+      expect(recordedNext?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
+      expect(store.turnRecord("chat", "next")).toMatchObject({
+        endedAt: recordedNext?.endedAt, status: recordedNext?.status, stopReason: recordedNext?.stopReason,
+      });
+    } else {
+      expect(store.turnRecord("chat", "next")).toEqual(recordedNext);
+    }
+    expect(paths("opening")).toEqual(timing === "before" ? ["generated.txt"] : []);
+    if (timing !== "before") expect(store.turnRecord("chat", "opening")).toEqual(opening);
+    if (timing === "alongside another chat's edit") {
+      otherDriver.complete();
+      await expect.poll(() => store.turnRecord("other-chat", "other")?.files.map(file => file.path)).toEqual(["other.txt"]);
     }
   } finally { await close(); }
 });

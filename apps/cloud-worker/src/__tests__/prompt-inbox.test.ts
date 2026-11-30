@@ -152,14 +152,15 @@ it("repairs a missed hint with the outbound long poll and leaves legacy configur
   expect(legacy.relay.calls).toEqual([]);
 });
 
-it("admits an outbox follow-up on the same Claude driver while the dev server runs", async () => {
+it.each(["npm run dev -- --port 3000", "pnpm test src/server/router.test.ts", "pnpm build --filter server", undefined])(
+  "admits an outbox follow-up on the same Claude driver while %s runs", async command => {
   const f = await setup({ agent: "claude" });
   const opening = delivery(randomUUID(), "chat", "0", "1", "claude");
   const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
   f.relay.enqueue({ prompts: [opening], stops: [] });
   await until(() => f.driver.prompts.length).toBe(1);
   f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
-    { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev -- --port 3000", startedAt: 1, updatedAt: 1 },
+    { taskId: "task", taskType: "local_bash", name: "Background task", command, startedAt: 1, updatedAt: 1 },
   ], waiting: true, activity: { state: "idle", startedAt: 1 } });
   f.driver.complete();
   await until(() => f.relay.calls.some(call => call.op === "outcome" &&
@@ -169,37 +170,11 @@ it("admits an outbox follow-up on the same Claude driver while the dev server ru
   await until(() => f.driver.prompts.length).toBe(2);
   expect(f.driver.disposed).toBe(false);
   expect(f.driver.interrupts).toBe(0);
+  f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
   f.driver.complete();
   await until(() => f.relay.calls.some(call => call.op === "outcome" &&
     call.body.userMessageId === followUp.payload.userMessageId && call.body.state === "completed")).toBe(true);
 });
-
-it.each(["pnpm test src/server/router.test.ts", "pnpm build --filter server"])(
-  "holds an outbox follow-up until %s exits",
-  async command => {
-    const f = await setup({ agent: "claude" });
-    const opening = delivery(randomUUID(), "chat", "0", "1", "claude");
-    const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
-    f.relay.enqueue({ prompts: [opening], stops: [] });
-    await until(() => f.driver.prompts.length).toBe(1);
-    f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
-      { taskId: "verify", taskType: "local_bash", name: "Verify", command, startedAt: 1, updatedAt: 1 },
-    ], waiting: true, activity: { state: "idle", startedAt: 1 } });
-    f.driver.complete();
-    await until(() => f.relay.calls.some(call => call.op === "outcome" &&
-      call.body.userMessageId === opening.payload.userMessageId && call.body.state === "completed")).toBe(true);
-
-    f.relay.enqueue({ prompts: [followUp], stops: [] });
-    await until(() => f.relay.calls.filter(call => call.op === "ack").length).toBe(2);
-    await expect(until(() => f.driver.prompts.length).toBe(2)).rejects.toThrow();
-    expect(f.relay.calls.filter(call => call.op === "begin")).toHaveLength(1);
-    expect(f.driver.prompts).toHaveLength(1);
-
-    f.driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
-    await until(() => f.driver.prompts.length).toBe(2);
-    f.driver.complete();
-  },
-);
 
 it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
   const drivers: FakeDriver[] = [];

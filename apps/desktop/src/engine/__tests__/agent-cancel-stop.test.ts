@@ -63,6 +63,7 @@ interface TestEngineInternals {
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
     newSession: (...args: unknown[]) => Promise<unknown>;
     prompt: (...args: unknown[]) => Promise<unknown>;
+    admitLocalPrompt: (...args: unknown[]) => { kind: "deferred" };
     cancel: (...args: unknown[]) => Promise<void>;
     endSession: (...args: unknown[]) => Promise<void>;
     loadSession: (...args: unknown[]) => Promise<unknown>;
@@ -81,6 +82,8 @@ interface TestEngineInternals {
   activeTurnSnapshots: Map<string, TurnSnapshotRecord>;
   sessionLoadResponses: Map<string, LoadSessionResponse>;
   agentSpawnOpts: (...args: unknown[]) => Promise<unknown>;
+  beginTurn: (...args: unknown[]) => Promise<unknown>;
+  persistUserPrompt: (...args: unknown[]) => void;
   finishTurn(
     ctx: TurnSnapshotRecord,
     status: string,
@@ -243,6 +246,35 @@ afterEach(() => {
 });
 
 describe("prompt start time continuity", () => {
+  it.each([
+    ["local", false, true],
+    ["local", true, false],
+    ["cloud", true, false],
+  ] as const)("protects Local restart deferral on %s with override %s", async (kind, override, deferred) => {
+    const { state } = testEngine(29_943);
+    const { client, messages } = testClient("sender", kind);
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "cursor");
+    const admission = vi.spyOn(state.agents, "admitLocalPrompt").mockReturnValue({ kind: "deferred" });
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const beginTurn = vi.spyOn(state, "beginTurn").mockResolvedValue(null);
+    const persist = vi.spyOn(state, "persistUserPrompt").mockImplementation(() => {});
+    await state.handleMessage({
+      ...promptMessage(),
+      ...(override ? { localBackgroundOverride: true } : {}),
+    } as EngineMessage, client);
+    expect(admission).toHaveBeenCalledTimes(deferred ? 1 : 0);
+    expect(beginTurn).toHaveBeenCalledTimes(deferred ? 0 : 1);
+    expect(persist).toHaveBeenCalledTimes(deferred ? 0 : 1);
+    expect(prompt).toHaveBeenCalledTimes(deferred ? 0 : 1);
+    if (deferred) {
+      expect(messages).toContainEqual(expect.objectContaining({
+        type: "AGENT_PROMPT_FAILED", requestId: "prompt-req-1", localPromptDeferred: "background-restart",
+      }));
+    } else {
+      expect(messages).not.toContainEqual(expect.objectContaining({ localPromptDeferred: expect.anything() }));
+    }
+  });
   it.each([
     ["org_config_required_unavailable", "protocol-error"],
     ["org_config_refused", "auth-required"],

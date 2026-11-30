@@ -149,25 +149,25 @@ export class TurnService {
       startedAt: entry.startedAt, endedAt: null, status: "running", stopReason: null, preSnapshot, postSnapshot: null, files: [] });
   }
 
-  finish(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage">): Promise<AgentTextMessage | undefined> {
+  finish(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage">, observingBackground = false): Promise<AgentTextMessage | undefined> {
     // A background completion can overlap the first terminal capture. Read the
     // record only after its prior capture commits, so a refresh cannot restore
     // running status or replace a newer comparison with an older tree.
     const key = JSON.stringify([chatId, turnId]);
     const next = (this.finishing.get(key) ?? Promise.resolve()).catch(() => undefined)
-      .then(() => this.finishTurn(chatId, turnId, state));
+      .then(() => this.finishTurn(chatId, turnId, state, observingBackground));
     this.finishing.set(key, next);
     const release = () => { if (this.finishing.get(key) === next) this.finishing.delete(key); };
     void next.then(release, release);
     return next;
   }
 
-  private async finishTurn(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage">): Promise<AgentTextMessage | undefined> {
+  private async finishTurn(chatId: string, turnId: string, state: Pick<TurnInfo, "status" | "stopReason" | "usage"> | undefined, observingBackground: boolean): Promise<AgentTextMessage | undefined> {
     const turn = this.store.turnRecord(chatId, turnId);
     if (!turn) return;
     const messages = this.store.messagesForTurn(chatId, turnId);
-    const paths = authoredPathsFromMessages(messages, this.scope.root)
-      .map(file => file.path).filter(path => { try { this.scope.path(path); return true; } catch { return false; } });
+    const paths = new Set(authoredPathsFromMessages(messages, this.scope.root)
+      .map(file => file.path).filter(path => { try { this.scope.path(path); return true; } catch { return false; } }));
     // Commits this turn's shell tools reported, kept only when they exist here.
     const commits = state ? await this.resolveCommits(commitShasFromMessages(messages)) : turn.commits;
     const postSnapshot = turn.preSnapshot ? await this.snapshot(chatId, turnId, "post") : null;
@@ -175,7 +175,17 @@ export class TurnService {
     let confirmedPost = turn.postSnapshot;
     if (turn.preSnapshot && postSnapshot) {
       try {
-        const nextFiles = (await this.metadata(turn.preSnapshot, postSnapshot, paths)).map(({ path, oldPath, status, additions, deletions }) =>
+        for (const file of turn.files) {
+          paths.add(file.path);
+          if (file.oldPath) paths.add(file.oldPath);
+        }
+        // At the task edge, infer paths only from changes since the last
+        // captured tree. Existing unrelated paths stay outside the turn.
+        if (observingBackground) for (const file of await this.metadata(turn.postSnapshot ?? turn.preSnapshot, postSnapshot)) {
+          paths.add(file.path);
+          if (file.oldPath) paths.add(file.oldPath);
+        }
+        const nextFiles = (await this.metadata(turn.preSnapshot, postSnapshot, [...paths])).map(({ path, oldPath, status, additions, deletions }) =>
           ({ path, oldPath, status: status as TurnInfo["files"][number]["status"], additions, deletions }));
         await this.pin(ref(chatId, turnId, "post"), postSnapshot);
         files = nextFiles; confirmedPost = postSnapshot;
@@ -298,10 +308,11 @@ export class TurnService {
     }
   }
 
-  private async metadata(pre: string, post: string, paths: string[]): Promise<DiffFileSummary[]> {
-    if (!paths.length) return [];
+  private async metadata(pre: string, post: string, paths?: string[]): Promise<DiffFileSummary[]> {
+    if (paths?.length === 0) return [];
     const files: DiffFileSummary[] = [];
-    for (const [repository, inside] of this.byRepository(paths)) {
+    const targets = paths ? this.byRepository(paths) : this.repositories.map(repository => [repository, []] as const);
+    for (const [repository, inside] of targets) {
       const from = this.trees(pre).get(repository.folder), to = this.trees(post).get(repository.folder);
       if (!from || !to) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");
       const args = ["--no-ext-diff", "--no-textconv", "--no-renames", "-z", from, to, "--", ...inside.map(path => `:(literal)${path}`)];

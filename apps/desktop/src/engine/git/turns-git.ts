@@ -770,10 +770,10 @@ export async function turnFileDiffs(
   cwd: string,
   pre: string,
   post: string,
-  paths: string[],
+  paths?: string[],
 ): Promise<TurnFileDiff[]> {
-  if (paths.length === 0) return [];
-  const pathArgs = ["--", ...paths];
+  if (paths?.length === 0) return [];
+  const pathArgs = ["--", ...(paths ?? [])];
   // name-status: A/M/D/R<score>. -z makes rename emit old\0new.
   const statusByPath = new Map<
     string,

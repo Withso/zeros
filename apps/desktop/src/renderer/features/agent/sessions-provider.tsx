@@ -181,7 +181,8 @@ import {
   takePrebindGoalSnapshot,
   takePrebindDirty,
 } from "./session-reload-lifecycle";
-import { queueBehindRunningTurn } from "./busy-turn-queue";
+import { queueBehindRunningTurn, returnPromptToQueue } from "./busy-turn-queue";
+import { isLocalPromptDeferred, type LocalPromptOverride } from "./local-prompt-admission";
 import {
   trackAgentSessionStarted,
   trackAgentTurnStarted,
@@ -539,6 +540,7 @@ export function AgentSessionsProvider({
   );
   const retriedAnswersRef = useRef(new Set<string>());
   const promptActivityRef = useRef(new Map<string, () => void>());
+  const promptBackgroundIdleRef = useRef(new Map<string, (executionId: string) => void>());
   const questionChatRef = useRef(new Map<string, string>());
   /** Declared below the bridge effect, so the flush reaches them through refs. A
    *  provider that raises its own effort still needs the new env pushed into the
@@ -936,8 +938,15 @@ export function AgentSessionsProvider({
         if (chatId) promptActivityRef.current.get(chatId)?.();
         if (chatId) queueMicrotask(() => {
           const slot = useSessionsStore.getState().sessions[chatId];
-          if ((slot?.executionId ?? slot?.sessionId) === sourceExecution &&
-              slot?.status === "ready" && !backgroundBlocksPrompt(slot)) {
+          if ((slot?.executionId ?? slot?.sessionId) !== sourceExecution) return;
+          if (!hasBackgroundAgentWork(slot)) {
+            promptBackgroundIdleRef.current.get(chatId)?.(sourceExecution);
+            for (const queued of sendQueueRef.current.get(chatId) ?? []) {
+              if (queued.backgroundRestartExecution === sourceExecution)
+                queued.backgroundRestartExecution = undefined;
+            }
+          }
+          if (slot?.status === "ready" && !backgroundBlocksPrompt(slot)) {
             releaseQueueRef.current(chatId);
           }
         });
@@ -1294,6 +1303,7 @@ export function AgentSessionsProvider({
       /** One user attempt, retained through readiness retries, never admission. */
       wakeIntent?: CloudWorkspaceWakeIntent;
       retryAdmission?: boolean;
+      backgroundRestartExecution?: string;
       /** Toast identity survives explicit renewal of a refused delivery ID. */
       queueEntryId?: string;
       /** Id of the greyed placeholder bubble shown while this send waits. */
@@ -1440,6 +1450,7 @@ export function AgentSessionsProvider({
   // bubble at the transcript end. If the session cannot be re-established,
   // demotion keeps the user's text.
   const flushBubbleRef = useRef(new Map<string, string>());
+  const localOverrideFlushRef = useRef(new Set<string>());
 
   /** Chats whose queue is held while the user edits a queued message, so a
    *  settling turn cannot send the edit target. releaseQueue drains when idle
@@ -1666,6 +1677,7 @@ export function AgentSessionsProvider({
         retryAdmission?: boolean;
       },
       allowBackgroundWork = false,
+      explicitOverride = false,
     ): Promise<boolean> => {
       if (!sendQueueRef.current.claim(chatId, entry.bubbleId)) return false;
       const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
@@ -1699,6 +1711,10 @@ export function AgentSessionsProvider({
         else sendQueueRef.current.delete(chatId);
         sendQueueRef.current.release(chatId, entry.bubbleId);
         flushBubbleRef.current.set(chatId, entry.bubbleId);
+        if (explicitOverride && !entry.cloud && bridge?.executionIdentity?.kind === "local" &&
+            !isCloudWorkspace(slot.cwd) && hasBackgroundAgentWork(slot)) {
+          localOverrideFlushRef.current.add(chatId);
+        }
         if (entry.cloud) cloudFlushRef.current.set(chatId, entry);
         void sendPromptRef.current?.(...entry.args);
         return true;
@@ -1721,7 +1737,7 @@ export function AgentSessionsProvider({
         if (ownsEntry()) markQueuedDelivery(chatId, entry.bubbleId, undefined);
       }
     },
-    [getStore, markQueuedDelivery, pauseQueue, refreshQueuedAttachments],
+    [bridge, getStore, markQueuedDelivery, pauseQueue, refreshQueuedAttachments],
   );
 
   /** Flush the HEAD of a chat's send queue if (and only if) it may fire now:
@@ -1733,9 +1749,12 @@ export function AgentSessionsProvider({
       if (queueHeldRef.current.has(chatId)) return;
       if (!sendQueueRef.current.canDrain(chatId)) return;
       if (sendingChatsRef.current.has(chatId)) return;
-      if (backgroundBlocksPrompt(getStore().sessions[chatId])) return;
+      const slot = getStore().sessions[chatId];
+      if (backgroundBlocksPrompt(slot)) return;
       const q = sendQueueRef.current.get(chatId);
       if (!q || q.length === 0) return;
+      if (q[0]?.backgroundRestartExecution &&
+          q[0].backgroundRestartExecution === (slot?.executionId ?? slot?.sessionId)) return;
       if (q[0]?.cloud && !q[0].prepared) {
         if (!getStore().sessions[chatId]?.cloudSendWait) beginCloudSendWaitRef.current?.(chatId);
         return;
@@ -2438,7 +2457,7 @@ export function AgentSessionsProvider({
           transcriptState: slot.transcriptState, transcriptPresentation: slot.transcriptPresentation, transcriptDirty: slot.transcriptDirty });
         resumeQueue(chatId);
         onAccepted?.();
-        if (followUpBehavior === "steer" && (slot.status === "streaming" || backgroundBlocksPrompt(slot))) {
+        if (followUpBehavior === "steer" && (slot.status === "streaming" || hasBackgroundAgentWork(slot))) {
           steerSubmission(bubbleId);
         } else if (slot.status !== "streaming" && !backgroundBlocksPrompt(slot) && !sendingChatsRef.current.has(chatId)) {
           beginCloudSendWaitRef.current?.(chatId);
@@ -2452,6 +2471,8 @@ export function AgentSessionsProvider({
       // enqueue branch below cannot re-queue a flush and loop the head.
       const flushBubbleId = flushBubbleRef.current.get(chatId);
       if (flushBubbleId) flushBubbleRef.current.delete(chatId);
+      const localBackgroundOverride = bridge.executionIdentity?.kind === "local" &&
+        !!flushBubbleId && localOverrideFlushRef.current.delete(chatId);
       const entrySlot = getStore().sessions[chatId];
       const registryAgent = getAgentsSnapshot()?.find(
         (agent) => agent.id === entrySlot?.agentId,
@@ -2599,7 +2620,7 @@ export function AgentSessionsProvider({
         // The queue may be parked in an IDLE chat (nothing in flight to
         // trigger the turn-completion drain) — kick it so this send isn't
         // stranded. No-op while held/in-flight/non-ready.
-        if (followUpBehavior === "steer" && (slot?.status === "streaming" || backgroundBlocksPrompt(slot))) {
+        if (followUpBehavior === "steer" && (slot?.status === "streaming" || hasBackgroundAgentWork(slot))) {
           steerSubmission(bubbleId);
         } else drainNextQueued(chatId);
         return;
@@ -2837,12 +2858,26 @@ export function AgentSessionsProvider({
             ensureSessionRef.current
           ) {
             try {
-              await ensureSessionRef.current(chatId, current.agentId, {
-                cwd: current.cwd ?? undefined,
-                env: expected,
-                ...executionActorForRecovery(current),
-                force: true,
-              });
+              if (bridge.executionIdentity?.kind === "local" && !isCloudWorkspace(current.cwd) &&
+                  hasBackgroundAgentWork(current) && agentAppliesConfigLive(current.agentId)) {
+                // The engine owns restart admission. Staging the config keeps
+                // the current process and lets it defer before persistence.
+                bridge.send({
+                  type: "AGENT_UPDATE_CONFIG",
+                  agentId: current.agentId,
+                  sessionId: current.sessionId,
+                  executionId: current.executionId ?? current.sessionId,
+                  env: expected,
+                });
+                getStore().patchSession(chatId, { appliedChatEnvKey: chatEnvDriftKey(expected) });
+              } else {
+                await ensureSessionRef.current(chatId, current.agentId, {
+                  cwd: current.cwd ?? undefined,
+                  env: expected,
+                  ...executionActorForRecovery(current),
+                  force: true,
+                });
+              }
             } catch {
               /* ensureSession patches the slot with the failure */
             }
@@ -3057,6 +3092,7 @@ export function AgentSessionsProvider({
         // Minted before runPrompt so the AGENT_PROMPT wire payload and local
         // telemetry share one durable correlation id across rebuild/retry.
         const promptId = newPromptDiagnosticId();
+        let backgroundReleasedAfterDispatch = false;
 
         // The prompt is a parameter so rebuildAndRetry can prepend a
         // <previous_conversation> replay preamble.
@@ -3100,6 +3136,9 @@ export function AgentSessionsProvider({
               if (promptActivityRef.current.get(chatId) === touchActivity) {
                 promptActivityRef.current.delete(chatId);
               }
+              if (promptBackgroundIdleRef.current.get(chatId) === backgroundIdle) {
+                promptBackgroundIdleRef.current.delete(chatId);
+              }
             };
             const finishResolve = (
               value: AgentPromptCompleteMessage | AgentPromptFailedMessage,
@@ -3129,6 +3168,9 @@ export function AgentSessionsProvider({
                 finishReject(err);
               }, PROMPT_INACTIVITY_TIMEOUT_MS);
             };
+            const backgroundIdle = (executionId: string) => {
+              if (executionId === sessionId) backgroundReleasedAfterDispatch = true;
+            };
 
             promptActivityRef.current.set(chatId, touchActivity);
             touchActivity();
@@ -3145,6 +3187,13 @@ export function AgentSessionsProvider({
               // Mode application can await while another client starts work.
               // The original send must not dispatch over that successor.
               if (!ownsPromptTurn() || stoppedByUser()) return Promise.reject(new DOMException("Prompt turn superseded", "AbortError"));
+              backgroundReleasedAfterDispatch = false;
+              const localRoute = !isCloudWorkspace(current.cwd) && bridge.executionIdentity?.kind === "local";
+              if (localRoute) {
+                promptBackgroundIdleRef.current.set(chatId, backgroundIdle);
+              }
+              const override: LocalPromptOverride = localBackgroundOverride && localRoute
+                ? { localBackgroundOverride: true } : {};
               const request = {
                 type: "AGENT_PROMPT" as const,
                 agentId: current.agentId!,
@@ -3159,6 +3208,7 @@ export function AgentSessionsProvider({
                 userMessageId: userMessage.id,
                 // Durable correlation for PostHog/logs across renderer reload.
                 promptId,
+                ...override,
                 ...(replay?.text ? { bubble: { ...bubble, displayText: userMessage.text } } : bubble ? { bubble } : {}),
               };
               return isCloudWorkspace(current.cwd)
@@ -3598,6 +3648,35 @@ export function AgentSessionsProvider({
               return;
             }
             if (abandonedCloudPrompt()) return;
+            if (!cloudSend && bridge.executionIdentity?.kind === "local" &&
+                isLocalPromptDeferred(resp)) {
+              const slot = getStore().sessions[chatId];
+              const execution = resp.executionId ?? resp.sessionId;
+              if (!slot || (slot.executionId ?? slot.sessionId) !== execution) return;
+              const messages = returnPromptToQueue({
+                messages: slot.messages,
+                bubbleId: userMessage.id,
+                editable: !autoAction && !/^\s*<(?:from_previous_chat|context_handoff)/.test(text),
+              });
+              if (!messages) return;
+              requeuedBehindTurn = true;
+              for (const dir of announcedNow) announcedDirsRef.current.get(chatId)?.delete(dir);
+              const queue = sendQueueRef.current.get(chatId) ?? [];
+              queue.unshift({
+                args: [chatId, text, displayText, attachments, bubbleAttachments, segments, autoAction],
+                bubbleId: userMessage.id,
+                // The exact-execution idle update may have arrived before
+                // this response. In that case the existing drain can retry.
+                ...(hasBackgroundAgentWork(slot) || !backgroundReleasedAfterDispatch
+                  ? { backgroundRestartExecution: execution } : {}),
+              });
+              sendQueueRef.current.set(chatId, queue);
+              getStore().patchSession(chatId, {
+                messages, status: "ready", lastStopReason: null,
+                activeTurnStartedAt: null,
+              });
+              return;
+            }
             // Another turn already runs on this session (a Local CLI message, another
             // window). Nothing was delivered, so queue behind it instead of showing a
             // failure.
@@ -3962,7 +4041,7 @@ export function AgentSessionsProvider({
             const slot = getStore().sessions[chatId];
             const ph = slot?.messages.find((m) => m.id === flushBubbleId);
             if (ph && ph.kind === "text" && ph.queued &&
-                !(cloudSend && sendQueueRef.current.get(chatId)?.some(entry => entry.bubbleId === flushBubbleId))) {
+                !sendQueueRef.current.get(chatId)?.some(entry => entry.bubbleId === flushBubbleId)) {
               getStore().patchSession(chatId, {
                 messages: capUserAppend(
                   slot!.messages.filter((m) => m.id !== flushBubbleId),
@@ -5020,7 +5099,7 @@ export function AgentSessionsProvider({
   );
 
   const steerQueued = useCallback<SessionsActions["steerQueued"]>(
-    async (chatId, messageId) => {
+    async (chatId, messageId, explicit) => {
       if (!bridge) return false;
       const q = sendQueueRef.current.get(chatId);
       const entry = q?.find((e) => e.bubbleId === messageId);
@@ -5103,7 +5182,7 @@ export function AgentSessionsProvider({
           sendQueueRef.current.canDrain(chatId) &&
           slot.status !== "warming"
         ) {
-          return flushQueuedPrompt(chatId, entry, true);
+          return flushQueuedPrompt(chatId, entry, true, explicit);
         } else drainNextQueued(chatId);
         return true;
       }

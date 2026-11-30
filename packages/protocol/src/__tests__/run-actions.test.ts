@@ -2,7 +2,6 @@ import { describe, it, expect } from "vitest";
 
 import {
   filterRunActionsForPlatform,
-  isLongLivedBackgroundTask,
   isOneShotCommand,
   isRunSessionId,
   LEGACY_RUN_ACTION_ID,
@@ -128,31 +127,6 @@ describe("one-shot heuristic", () => {
     expect(runActionOneShot({ id: "t", name: "T", command: "pnpm test" })).toBe(
       true,
     );
-  });
-});
-
-describe("long-lived background task admission", () => {
-  it.each([
-    ["npm run dev -- --port 3000", true],
-    ["pnpm dev", true],
-    ["pnpm exec vite serve --port 3000", true],
-    ["vitest --watch", true],
-    ["webpack serve", true],
-    ["python -m http.server 3000", true],
-    ["tail -f app.log", true],
-    ["pnpm test src/server/router.test.ts", false],
-    ["pnpm build --filter server", false],
-    ["git log --grep watch", false],
-    ["vite build --outDir preview", false],
-    ["node app.js --watch", false],
-    ["npm run dev -- --help", false],
-    ["npm run dev && pnpm test", false],
-    ["pnpm test; npm run dev", false],
-    ["npm run dev | tee server.log", false],
-    ["./custom-watcher.sh", false],
-  ] as const)("classifies %s as %s", (command, longLived) => {
-    expect(isLongLivedBackgroundTask({ taskId: "task", taskType: "local_bash",
-      name: "Command", command, startedAt: 1, updatedAt: 1 })).toBe(longLived);
   });
 });
 

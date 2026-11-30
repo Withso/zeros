@@ -4981,7 +4981,8 @@ function AgentChatBody({
             onDelete={deleteQueued}
             onSendNow={(id) => void sendNowQueued(id)}
             steeringSupported={steeringSupported}
-            streaming={composerStreaming}
+            streaming={composerStreaming && (isCloudWorkspace(session.cwd) || session.status === "streaming" || pendingLocalTurnId !== null)}
+            mayReplaceBackgroundProcess={!isCloudWorkspace(session.cwd) && session.status === "ready" && !!session.backgroundTasks?.length}
             paused={session.queuePaused}
             waiting={isCloudWorkspace(session.cwd) && (session.cloudSendWait?.state === "waiting" || session.cloudPromptPending || queuedMessages.some(message => message.queuedDelivery === "sending"))}
             notSent={isCloudWorkspace(session.cwd) && session.cloudSendWait?.state === "failed"}
