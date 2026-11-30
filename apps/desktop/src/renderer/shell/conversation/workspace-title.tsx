@@ -4,7 +4,7 @@ import {
   hasUnsupportedWorkspaceNameCharacters,
   UNSUPPORTED_WORKSPACE_NAME,
   WORKSPACE_NAME_LIMIT,
-} from "@/engine/git/workspace-display-name";
+} from "../../../../shared/workspace-display-name";
 import { IconButton, Input, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 

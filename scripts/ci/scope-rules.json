@@ -170,6 +170,11 @@
       "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]
     },
     {
+      "id": "desktop-workspace-display-name",
+      "include": ["apps/desktop/shared/workspace-display-name.ts"],
+      "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]
+    },
+    {
       "id": "renderer-sources-imported-by-electron",
       "include": [
         "apps/desktop/src/renderer/shell/workbench/tabs/localhost-url.ts",

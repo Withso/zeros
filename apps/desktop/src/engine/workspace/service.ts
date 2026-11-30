@@ -312,7 +312,7 @@ import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
-import { hasUnsupportedWorkspaceNameCharacters, UNSUPPORTED_WORKSPACE_NAME, WORKSPACE_NAME_LIMIT } from "../git/workspace-display-name";
+import { hasUnsupportedWorkspaceNameCharacters, UNSUPPORTED_WORKSPACE_NAME, WORKSPACE_NAME_LIMIT } from "../../../shared/workspace-display-name";
 import { unfenceDesignDirectory } from "../design/workspace-lock";
 
 import { forgetDesignScreenshots } from "../design/screenshots";
