@@ -1552,27 +1552,29 @@ export function AgentSessionsProvider({
    *  status, gates, questions, task wake-ups and config updates remain live. */
   const evictUnretainedTranscripts = useCallback((): void => {
     const store = getStore();
-    const openChatIds = new Set(
-      useWorkspaceStore
-        .getState()
-        .chats.filter((chat) => !chat.archived)
-        .map((chat) => chat.id),
-    );
+    const chats = new Map(useWorkspaceStore.getState().chats.map((chat) => [chat.id, chat]));
     for (const [chatId, slot] of Object.entries(store.sessions)) {
-      if (!openChatIds.has(chatId)) {
+      const chat = chats.get(chatId);
+      if (!chat) {
         pendingHydratesRef.current.delete(chatId);
         invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
         invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
         store.detachSession(chatId);
         continue;
       }
-      const queued = (sendQueueRef.current.get(chatId)?.length ?? 0) > 0;
+      const queued = (sendQueueRef.current.get(chatId)?.length ?? 0) > 0 ||
+        (slot.cloudOutbox?.pendingCount ?? 0) > 0;
+      const live = slot.status === "streaming" || slot.activeTurnStartedAt != null ||
+        !!slot.pendingPermission || slot.pendingPermissions.length > 0 ||
+        slot.pendingQuestions.length > 0 || hasBackgroundAgentWork(slot) ||
+        !!slot.cloudPromptPending || !!slot.cloudStop || !!store.pendingLocalTurns[chatId] ||
+        cloudSendPreparationRef.current.has(chatId);
       if (
         !shouldEvictTranscriptPayload({
           retained: retainedChatIdsRef.current.has(chatId),
-          sending: sendingChatsRef.current.has(chatId),
+          sending: sendingChatsRef.current.has(chatId) || live,
           queued,
-          queueHeld: queueHeldRef.current.has(chatId) && queued,
+          queueHeld: queueHeldRef.current.has(chatId),
           ensuring: ensureInFlightRef.current.has(chatId),
         })
       ) {

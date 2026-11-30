@@ -23,7 +23,7 @@ import {
   workbenchScopeForFolder,
 } from "../workspace-store";
 import type { Action, ChatThread } from "../store";
-import { closeSideChat, isSideChat, sideChatCloseConfirmation } from "../../features/agent/side-chat";
+import { closeSideChat, isSideChat } from "../../features/agent/side-chat";
 import { cloudScopedId, cloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 
 const dispatch = (action: Action) => useWorkspaceStore.getState().dispatch(action);
@@ -173,14 +173,15 @@ describe("OPEN_SIDE_CHAT", () => {
     const scopeKey = workbenchScopeForFolder(folder);
     const tab = useWorkspaceStore.getState().workbenchByScope[scopeKey]!.tabs.find((item) => item.chatId === "side-close")!;
     const closed: string[] = [];
-    closeSideChat(dispatch, {
-      closeSession: (id) => void closed.push(id),
+    const sessions = {
+      closeSession: (id: string) => void closed.push(id),
       getCloseActivity: () => ({ running: false, queuedCount: 0 }),
-    }, tab.id, "side-close");
+    };
+    closeSideChat(dispatch, sessions, tab.id, "side-close");
     const state = useWorkspaceStore.getState();
     expect(state.workbenchByScope[scopeKey]!.tabs.some((item) => item.chatId === "side-close")).toBe(false);
     expect(state.chats.find((chat) => chat.id === "side-close")?.archived).toBe(true);
-    expect(closed).toEqual(["side-close"]);
+    expect(closed).toEqual([]);
     expect(state.activeChatId).toBe("source-close");
   });
 
@@ -194,30 +195,17 @@ describe("OPEN_SIDE_CHAT", () => {
     const scopeKey = workbenchScopeForFolder(folder);
     const tab = useWorkspaceStore.getState().workbenchByScope[scopeKey]!.tabs.find((item) => item.chatId === side.id)!;
     let stopped: string | null = null;
-    closeSideChat(dispatch, {
-      closeSession: async (id) => { stopped = id; return true; },
+    const sessions = {
+      closeSession: async (id: string) => { stopped = id; return true; },
       getCloseActivity: () => ({ running: true, queuedCount: 0 }),
-    }, tab.id, side.id);
+    };
+    closeSideChat(dispatch, sessions, tab.id, side.id);
     await Promise.resolve();
     const state = useWorkspaceStore.getState();
-    expect(stopped).toBe(side.id);
+    expect(stopped).toBeNull();
     expect(state.workbenchByScope[scopeKey]!.tabs.some((item) => item.chatId === side.id)).toBe(false);
     expect(state.chats.find((chat) => chat.id === side.id)?.archived).toBe(true);
     expect(state.activeChatId).toBe(source.id);
   });
 
-  it("asks before closing a side chat that is running or has queued messages", () => {
-    const folder = "/repo/side-chat-confirm";
-    dispatch({ type: "OPEN_SIDE_CHAT", chat: thread("side-confirm", folder, { agentName: "Claude" }) });
-    const activity = (running: boolean, queuedCount: number) => ({ getCloseActivity: () => ({ running, queuedCount }) });
-    expect(sideChatCloseConfirmation(activity(false, 0), "side-confirm")).toBeNull();
-    expect(sideChatCloseConfirmation(activity(true, 0), "side-confirm")?.title).toBe("Close running chat?");
-    expect(sideChatCloseConfirmation(activity(true, 2), "side-confirm")?.description).toContain("stop Claude and discard 2 queued messages");
-    expect(sideChatCloseConfirmation(activity(false, 1), "side-confirm")?.description).toContain("discard its queued message");
-    expect(sideChatCloseConfirmation(activity(true, 0), "missing-side-chat")).toBeNull();
-    const target = { organizationId: "55555555-5555-4555-8555-555555555555", workspaceId: "66666666-6666-4666-8666-666666666666" };
-    const cloudSide = thread(cloudScopedId(target, "side-confirm"), cloudWorkspaceKey(target), { agentName: "Codex" });
-    dispatch({ type: "OPEN_SIDE_CHAT", chat: cloudSide });
-    expect(sideChatCloseConfirmation(activity(true, 0), cloudSide.id)?.description).toContain("stop Codex");
-  });
 });

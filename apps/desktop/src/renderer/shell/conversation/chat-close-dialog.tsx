@@ -11,7 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../../shared/ui/primitives";
-import type { ChatCloseConfirmationCopy } from "./chat-close";
 
 /** Destructive confirmation for a tab whose provider still owns work. Escape
  * and the default-focused Cancel leave both tab and agent untouched; only the
@@ -21,7 +20,7 @@ export function ChatCloseDialog({
   onCancel,
   onConfirm,
 }: {
-  copy: ChatCloseConfirmationCopy;
+  copy: { title: string; description: string };
   onCancel: () => void;
   onConfirm: () => void;
 }) {

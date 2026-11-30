@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as close from "../chat-close";
 import { BLANK } from "../../../features/agent/sessions-store";
 
-// Execute the real pane gesture, with its asynchronous session boundary held.
+// Execute the real pane gesture with a spy on the session boundary.
 // No copy of archive or selection logic lives in the test.
 const file = new URL("../pane-layout.tsx", import.meta.url);
 const ast = ts.createSourceFile(file.pathname, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -24,7 +24,7 @@ const code = ts.transpileModule(`globalThis.closeTab = ${callback};`, {
 function harness(local = false, running = false, pristine = false) {
   const chat = { id: "chat-a", folder: local ? "/personal/project" :
     "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222", title: pristine ? "" : "A saved chat", kind: "chat", agentName: "Codex" };
-  const state = { chats: [chat], activeChatId: chat.id, chatComposerDrafts: {}, navigationVersion: 0 };
+  const state = { chats: [chat], activeChatId: chat.id, chatComposerDrafts: {}, navigationVersion: 0, pendingAutoSend: {} };
   const actions: Array<{ type: string; id?: string }> = [];
   const dispatch = vi.fn((action: { type: string; id?: string }) => {
     actions.push(action);
@@ -59,26 +59,11 @@ function harness(local = false, running = false, pristine = false) {
 }
 
 describe("cloud tab close is instant", () => {
-  it("archives at once and lets the shared cloud close finish in the background", () => {
+  it("archives a shared cloud chat at once and leaves the execution alone", () => {
     const h = harness(); h.close();
-    expect(h.closeSession).toHaveBeenCalledOnce();
+    expect(h.closeSession).not.toHaveBeenCalled();
     expect(h.actions[0]).toEqual({ type: "ARCHIVE_CHAT", id: h.chat.id });
     expect(h.spawn).toHaveBeenCalledOnce();
-  });
-
-  it("offers to reopen a working chat whose background Stop is not confirmed", async () => {
-    const h = harness(false, true); h.close(); h.confirm(false);
-    await vi.waitFor(() => expect(h.toast.error).toHaveBeenCalledOnce());
-    const [, options] = h.toast.error.mock.calls[0] as [string, { action: { onClick: () => void } }];
-    options.action.onClick();
-    expect(h.actions).toContainEqual({ type: "UNARCHIVE_CHAT", id: h.chat.id });
-    expect(h.actions).toContainEqual({ type: "SET_ACTIVE_CHAT", id: h.chat.id });
-  });
-
-  it.each([[true, true], [false, false]])("stays quiet when Stop confirms (%s) or an idle detach is unconfirmed", async (running, confirmed) => {
-    const h = harness(false, running); h.close(); h.confirm(confirmed);
-    await Promise.resolve(); await Promise.resolve();
-    expect(h.toast.error).not.toHaveBeenCalled();
   });
 
   it("archives rather than discards a pristine-looking chat that was working", () => {
@@ -86,10 +71,10 @@ describe("cloud tab close is instant", () => {
     expect(h.actions[0]).toEqual({ type: "ARCHIVE_CHAT", id: h.chat.id });
   });
 
-  it("closes a working cloud chat through today's path: archive at once, Stop in the background, no control-plane edit", () => {
+  it("uses the busy archive path for a working cloud chat without retiring its route", () => {
     const h = harness(false, true); h.close();
     expect(h.actions[0]).toEqual({ type: "ARCHIVE_CHAT", id: h.chat.id });
-    expect(h.closeSession).toHaveBeenCalledOnce();
+    expect(h.closeSession).not.toHaveBeenCalled();
     expect(h.edits).toEqual([{ id: h.chat.id, change: { archived: true }, options: { busy: true } }]);
     const idle = harness(); idle.close();
     expect(idle.edits).toEqual([{ id: idle.chat.id, change: { archived: true }, options: { busy: false } }]);

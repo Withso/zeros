@@ -1554,7 +1554,6 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
           wasActive && replacementId === null
             ? target.folder
             : state.newAgentFolder,
-        pendingAutoSend: removeRecordKey(state.pendingAutoSend, action.id),
       };
     }
     case "UNARCHIVE_CHAT": {

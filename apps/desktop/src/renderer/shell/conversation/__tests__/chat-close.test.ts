@@ -5,14 +5,14 @@
 import { describe, it, expect } from "vitest";
 
 import {
-  chatCloseConfirmation,
+  canDiscardUnboundChat,
   draftHasContent,
   isChatDiscardableOnClose,
   messageCountForChatClose,
-  tabCloseResourceAction,
   type ChatCloseInputs,
 } from "../chat-close";
-import type { ComposerDraft } from "../../../state/store";
+import type { ChatThread, ComposerDraft } from "../../../state/store";
+import { BLANK } from "../../../features/agent/sessions-store";
 
 /** Build a ComposerDraft. Only `.text` and `.attachments.length` are read by
  *  the code under test, so the attachment shape is intentionally loose. */
@@ -146,72 +146,12 @@ describe("messageCountForChatClose", () => {
   });
 });
 
-describe("tabCloseResourceAction", () => {
-  it("stops every chat execution when its tab closes", () => {
-    expect(tabCloseResourceAction({ kind: "chat", discard: false })).toBe(
-      "close-session",
-    );
-    expect(tabCloseResourceAction({ kind: "chat", discard: true })).toBe(
-      "close-session",
-    );
-  });
-
-  it("still kills a terminal process when its tab closes", () => {
-    expect(tabCloseResourceAction({ kind: "terminal", discard: false })).toBe(
-      "kill-terminal",
-    );
-  });
-});
-
-describe("chatCloseConfirmation", () => {
-  it("asks before stopping a running turn for every provider", () => {
-    for (const agentName of ["Claude", "Codex", "Cursor"]) {
-      expect(
-        chatCloseConfirmation({
-          agentName,
-          running: true,
-          queuedCount: 0,
-        }),
-      ).toEqual({
-        title: "Close running chat?",
-        description: `This chat is currently running. Closing it will stop ${agentName}.`,
-      });
-    }
-  });
-
-  it("warns that queued prompts will be discarded", () => {
-    expect(
-      chatCloseConfirmation({
-        agentName: "Claude",
-        running: true,
-        queuedCount: 2,
-      }),
-    ).toEqual({
-      title: "Close running chat?",
-      description:
-        "This chat is currently running. Closing it will stop Claude and discard 2 queued messages.",
-    });
-
-    expect(
-      chatCloseConfirmation({
-        agentName: "Codex",
-        running: false,
-        queuedCount: 1,
-      }),
-    ).toEqual({
-      title: "Close chat with queued message?",
-      description:
-        "Closing this chat will discard its queued message before it is sent.",
-    });
-  });
-
-  it("does not interrupt an ordinary idle close", () => {
-    expect(
-      chatCloseConfirmation({
-        agentName: "Cursor",
-        running: false,
-        queuedCount: 0,
-      }),
-    ).toBeNull();
-  });
+it("only considers unbound Local parent chats eligible for discard", () => {
+  const local = { folder: "/repo", id: "empty" } as ChatThread;
+  const cloud = { ...local, folder: "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" };
+  expect(canDiscardUnboundChat(local, undefined)).toBe(true);
+  expect(canDiscardUnboundChat(local, { ...BLANK, executionId: "live" })).toBe(false);
+  expect(canDiscardUnboundChat(local, { ...BLANK, status: "warming" })).toBe(false);
+  expect(canDiscardUnboundChat({ ...local, parentChatId: "parent" }, undefined)).toBe(false);
+  expect(canDiscardUnboundChat(cloud, undefined)).toBe(false);
 });

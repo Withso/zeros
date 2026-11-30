@@ -6,8 +6,6 @@ import type { Action, ChatThread } from "../../state/store";
 import { requestWorkbenchReveal } from "../../shell/workbench/workbench-visibility-controller";
 import { useWorkspaceStore } from "../../state/store";
 import { editChat } from "../../state/cloud-chat-edits";
-import { chatCloseConfirmation, type ChatCloseConfirmationCopy } from "../../shell/conversation/chat-close";
-import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { loadTranscriptSnapshot, transcriptPillLabel, type TranscriptSnapshot } from "./chat-transcript-attach";
 import { createForkedChat } from "./fork-chat";
 import { HANDOFF_CONTEXT_OPEN } from "./harness-switch";
@@ -172,21 +170,11 @@ export function sessionViewChatId(
   return columnChatIdForSideChat(chats, active, columnChatFor(folder));
 }
 
-export function sideChatCloseConfirmation(
-  sessions: { getCloseActivity(chatId: string): { running: boolean; queuedCount: number } },
-  chatId: string,
-): ChatCloseConfirmationCopy | null {
-  const chat = useWorkspaceStore.getState().chats.find((row) => row.id === chatId && !row.archived);
-  if (!chat) return null;
-  const agentName = chat.agentName?.trim() || chat.agentId?.trim() || "the agent";
-  return chatCloseConfirmation({ agentName, ...sessions.getCloseActivity(chatId) });
-}
-
 /** Closing a side chat tab closes the side chat, as closing a chat tab does,
  *  and hands focus back to the chat column. */
 export function closeSideChat(
   dispatch: (action: Action) => void,
-  sessions: { closeSession(chatId: string): unknown; getCloseActivity(chatId: string): { running: boolean; queuedCount: number } },
+  sessions: { getCloseActivity(chatId: string): { running: boolean; queuedCount: number } },
   tabId: string,
   chatId: string,
 ): void {
@@ -197,16 +185,7 @@ export function closeSideChat(
   if (!chat || chat.archived) return;
   const activity = sessions.getCloseActivity(chatId);
   const busy = activity.running || activity.queuedCount > 0;
-  const closing = sessions.closeSession(chatId);
   editChat(dispatch, chatId, { archived: true }, { busy });
-  if (busy && closing instanceof Promise) {
-    void closing.then((confirmed) => {
-      if (confirmed !== false) return;
-      toast.error("Couldn't confirm the side chat stopped", {
-        description: "It may still be running in the cloud workspace.",
-      });
-    }).catch(() => {});
-  }
   if (!wasActive) return;
   const live = useWorkspaceStore.getState().chats;
   const back = [columnChatFor(chat.folder), chat.sourceChatId, chat.parentChatId].find(
