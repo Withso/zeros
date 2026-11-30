@@ -863,6 +863,7 @@ export class CloudWorker {
           ...(this.options.onSync ? { log: this.options.onSync } : {}) });
       workspace = await measureStartup("worker_services_workspace", () => WorkspaceService.open(scope, this.options.directory, {
         onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
+        onHeadAvailable: () => this.resumeRepositorySetup(setup),
         historyDiff: params => agents!.turns.historyDiff(params),
         ...this.options.workspaceServices,
         codeReview: reviews,
@@ -994,12 +995,19 @@ export class CloudWorker {
       const refreshing = refresh?.start();
       // Before start: a file a hard stop left running reads as interrupted, never as this run.
       void setup.reportCurrent();
-      if (!this.options.runtimeResume) asStarter(() => setup!.start(this.initialSetupNeeded || restored));
+      if (!this.options.runtimeResume) {
+        asStarter(() => setup!.start(this.initialSetupNeeded || restored));
+        this.resumeRepositorySetup(setup);
+      }
       // Each other repository's setup runs in its own folder after the first's, one at a time.
       for (const entry of repositories.values()) entry.refresh?.start().catch(() => {});
       if (!this.options.runtimeResume && repositories.size) void asStarter(async () => {
         await setup!.done();
-        for (const entry of repositories.values()) { entry.setup?.start(entry.createdBranch || restored); await entry.setup?.done(); }
+        for (const entry of repositories.values()) {
+          entry.setup?.start(entry.createdBranch || restored);
+          await this.resumeRepositorySetup(entry.setup);
+          await entry.setup?.done();
+        }
       });
       if (holdTurns) {
         this.turnsHeld = true;
@@ -1134,12 +1142,16 @@ export class CloudWorker {
 
   private async handleRepositoryGit(service: WorkspaceService, setup: WorkspaceSetup | undefined, op: string, params: Record<string, unknown>) {
     const result = await service.handle(op, params);
-    if (setup && ((op === "git.push" && (result as { publishedFirstCommit?: boolean })?.publishedFirstCommit) ||
-        (op === "git.pull" && !(result as { conflicts?: string[] })?.conflicts?.length))) {
-      // The Git request's authority retires when its response is sent.
-      void operationEnvironment.exit(() => setup.startDeferred()).catch(() => this.options.onError?.("storage"));
+    if ((op === "git.push" && (result as { publishedFirstCommit?: boolean })?.publishedFirstCommit) ||
+        ((op === "git.pull" || op === "git.rebase") && !(result as { conflicts?: string[] })?.conflicts?.length)) {
+      this.resumeRepositorySetup(setup);
     }
     return result;
+  }
+
+  private resumeRepositorySetup(setup: WorkspaceSetup | undefined) {
+    // Deferred setup must outlive whichever Git request or boot context noticed the commit.
+    return setup && operationEnvironment.exit(() => setup.startDeferred()).catch(() => this.options.onError?.("storage"));
   }
 
   /** Creator path: a repository after the first seeds its own pinned environment from its own
@@ -1199,6 +1211,7 @@ export class CloudWorker {
         const run = commandRunner(repositoryScope.root, this.gitEnvironment);
         runtime.service = await WorkspaceService.open(repositoryScope, directory, {
           onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
+          onHeadAvailable: () => this.resumeRepositorySetup(runtime.setup),
           pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
           activity: () => this.runtimeGate.activity(),
           run: async (program, args, options) => {

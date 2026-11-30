@@ -13,6 +13,7 @@ import { cloudIncoming } from "../../../desktop/src/renderer/platform/bridge/clo
 import { cloudScopedId } from "../../../desktop/src/renderer/platform/bridge/cloud-workspace-key";
 import { SessionStore } from "../sessions/session-store";
 import { UNSUPPORTED_CHAT_OPS } from "../workspace/chat-service";
+import { commandRunner } from "../workspace/commands";
 import { CLIENT_A, CLIENT_B, WORKSPACE_ID, WORKSPACE_KEY, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -50,7 +51,7 @@ async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex
 }
 
 describe("worker bridge routing through a fake relay", () => {
-  it("runs deferred repository setup once after a pull gives the checkout its first commit", async () => {
+  it.each(["pull", "terminal", "rebase", "wake", "first push"] as const)("runs deferred repository setup once when the first commit is available via %s", async arrival => {
     const directory = await realpath(await mkdtemp(join(tmpdir(), "zeros-worker-deferred-setup-")));
     cleanups.push(() => rm(directory, { recursive: true, force: true }));
     const checkoutPath = join(directory, "checkout"), source = join(directory, "source");
@@ -60,29 +61,63 @@ describe("worker bridge routing through a fake relay", () => {
     git(checkoutPath, "symbolic-ref", "HEAD", `refs/heads/${config.workspace.branch}`);
     const setupRunner = vi.fn(async () => 0);
     const reportSetup = vi.fn(async (_status: CloudV2SetupStatus) => {});
-    const relay = Object.assign(new FakeRelay(), { reportSetup });
-    const worker = new CloudWorker({ directory, transport: relay, setupRunner,
-      prepareCheckout: async () => ({ createdBranch: true, unborn: true }), drivers: {} });
-    cleanups.push(() => worker.dispose());
-    worker.start();
-    await relay.receive({ ...config, workspace: { ...config.workspace, checkoutPath, setup: "echo configured" } });
-    await relay.receive({ t: "open", clientId: CLIENT_A });
+    const url = `https://github.com/${config.workspace.repository}.git`;
+    const run = commandRunner(checkoutPath);
+    const runFirstPush: typeof run = (program, args, options) => {
+      if (program === "gh") return Promise.resolve({ stdout: config.workspace.branch, code: 0 });
+      if (args[0] === "remote" && args[1] === "get-url") return Promise.resolve({ stdout: url, code: 0 });
+      return run(program, args.map(arg => arg === url ? source : arg), options);
+    };
+    const start = async (unborn: boolean) => {
+      const relay = Object.assign(new FakeRelay(), { reportSetup });
+      const worker = new CloudWorker({ directory, transport: relay, setupRunner, workspaceServices: {
+        watch: arrival === "terminal", ...(arrival === "first push" ? { run: runFirstPush } : {}),
+      },
+        prepareCheckout: async () => ({ createdBranch: unborn, unborn }), drivers: {} });
+      cleanups.push(() => worker.dispose());
+      worker.start();
+      await relay.receive({ ...config, workspace: { ...config.workspace, checkoutPath, setup: "echo configured" } });
+      await relay.receive({ t: "open", clientId: CLIENT_A });
+      return { relay, worker };
+    };
+    let { relay, worker } = await start(true);
     await vi.waitFor(() => expect(reportSetup).toHaveBeenCalledWith(expect.objectContaining({ state: "succeeded" })));
     expect(setupRunner).not.toHaveBeenCalled();
 
-    await writeFile(join(source, "readme.txt"), "first source\n");
-    git(source, "add", "readme.txt");
-    git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "First commit");
-    const pull = async () => {
-      const request = browserFrame("WORKSPACE_REQUEST", { op: "git.pull", params: { strategy: "merge" } });
+    if (arrival === "wake") await worker.dispose();
+    const commitAt = arrival === "pull" ? source : checkoutPath;
+    await writeFile(join(commitAt, "readme.txt"), "first source\n");
+    git(commitAt, "add", "readme.txt");
+    git(commitAt, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "First commit");
+    if (arrival === "terminal" || arrival === "first push")
+      git(source, "config", "receive.denyCurrentBranch", "updateInstead");
+    if (arrival === "terminal") {
+      git(checkoutPath, "push", "-q", "origin", `HEAD:refs/heads/${config.workspace.branch}`);
+    }
+    if (arrival === "rebase") {
+      await writeFile(join(source, "upstream.txt"), "upstream source\n");
+      git(source, "add", "upstream.txt");
+      git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Upstream first commit");
+      git(checkoutPath, "fetch", "-q", "origin");
+      git(checkoutPath, "config", "user.name", "Fixture");
+      git(checkoutPath, "config", "user.email", "fixture@example.test");
+    }
+    if (arrival === "wake") ({ relay, worker } = await start(false));
+    const integrate = async () => {
+      const request = arrival === "rebase"
+        ? browserFrame("WORKSPACE_REQUEST", { op: "git.rebase", params: { ontoBranch: `origin/${config.workspace.branch}` } })
+        : browserFrame("WORKSPACE_REQUEST", { op: "git.pull", params: { strategy: "merge" } });
       await relay.request(CLIENT_A, request);
       await expect.poll(() => relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { conflicts: [] } });
     };
-    await pull();
-    await vi.waitFor(() => {
-      expect(reportSetup.mock.calls.map(([status]) => status.state)).toEqual(["succeeded", "running", "succeeded"]);
-    });
-    await pull();
+    if (arrival === "pull" || arrival === "rebase") await integrate();
+    if (arrival === "first push") {
+      const request = browserFrame("WORKSPACE_REQUEST", { op: "git.push", params: { firstCommitTo: config.workspace.branch } });
+      await relay.request(CLIENT_A, request);
+      await expect.poll(() => relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { publishedFirstCommit: true } });
+    }
+    await vi.waitFor(() => expect(reportSetup.mock.calls.slice(-2).map(([status]) => status.state)).toEqual(["running", "succeeded"]));
+    if (arrival === "pull" || arrival === "rebase") await integrate();
     await worker.dispose();
     expect(setupRunner).toHaveBeenCalledTimes(1);
   });
