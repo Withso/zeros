@@ -5,7 +5,7 @@ import { chatsAheadOfEngine, persistedChatDiff, sameMirroredChat, samePersistedC
 import { RuntimeClient } from "../../platform/bridge/ws-client";
 import type { ChatThread } from "../store";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 function clocked() {
   let now = 0;
@@ -214,5 +214,41 @@ it("traces when a numbered cloud change was painted, for pairing two Macs' logs"
   expect(traces[0]!.receiptToPaintMs).toBeGreaterThanOrEqual(0);
   off();
   expect(windows.at(-1)).toMatchObject({ paints: 2 });
+  bridge.dispose();
+});
+
+it("leaves a change applied after a frame starts for the next frame", async () => {
+  const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  const runFrames = () => { for (const frame of frames.splice(0)) frame(performance.now()); };
+  vi.spyOn(RuntimeClient.prototype, "request").mockImplementation(async () =>
+    ({ type: "WORKSPACE_RESPONSE", result: { chats: [], chatDeletions: [], cloudReadAt: { [cloud]: Number.MAX_SAFE_INTEGER } } }) as never);
+  const bridge = new RuntimeClient();
+  (bridge as unknown as { setStatus(next: string): void }).setStatus("connected");
+  const traces: ChatPaintTrace[] = [];
+  const onSnapshot = vi.fn();
+  const off = subscribeChatSnapshots({ bridge, onSnapshot, onError: vi.fn(), onLocalReadinessChange: vi.fn(),
+    metrics: new ChatSyncMetrics(() => {}), trace: line => traces.push(line) });
+  const incoming = bridge as unknown as { handleIncoming(message: unknown): void };
+  const notice = (sequence: number) => incoming.handleIncoming({ type: "DB_CHANGED", kinds: ["chats"], cloudWorkspace: cloud,
+    chatChangeSource: "delta", chatChangeAt: performance.now(), chatChangeFeed: { epoch: "0123456789abcdef", sequence } });
+  await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(1));
+  notice(50);
+  await vi.waitFor(() => expect(onSnapshot).toHaveBeenCalledTimes(2));
+  expect(frames).toHaveLength(1);
+  runFrames();
+  // The frame has started and its logging timer is queued; this change's snapshot is applied before that timer runs.
+  notice(51);
+  for (let turn = 0; turn < 20 && onSnapshot.mock.calls.length < 3; turn++) await Promise.resolve();
+  expect(onSnapshot).toHaveBeenCalledTimes(3);
+  await vi.waitFor(() => expect(traces.map(line => line.sequence)).toEqual([50]));
+  // It waits for a frame of its own.
+  expect(frames).toHaveLength(1);
+  for (let turn = 0; turn < 2; turn++) await new Promise(resolve => setTimeout(resolve, 0));
+  expect(traces.map(line => line.sequence)).toEqual([50]);
+  runFrames();
+  await vi.waitFor(() => expect(traces.map(line => line.sequence)).toEqual([50, 51]));
+  off();
   bridge.dispose();
 });
