@@ -45,6 +45,22 @@ it("matches Local's resolved-grid replay for native redraw, colors, wrapping and
   } finally { worker.dispose(); local.dispose(); }
 });
 
+it("preserves live keyboard modes but omits them from a replacement shell's saved screen", async () => {
+  const worker = new TerminalMirror(40, 8), local = new LocalMirror(40, 8);
+  try {
+    const data = "prompt\r\n\x1b[>1u\x1b[?1049h\x1b[>1uagent";
+    worker.write(data); local.write(data);
+    const snapshot = await worker.snapshot();
+    expect(snapshot).toEqual(await local.snapshot());
+    expect(snapshot.data).toContain("\x1b[>1u");
+    const saved = await worker.snapshot(undefined, { restore: true });
+    expect(saved.data).toContain("prompt");
+    expect(saved.data).not.toMatch(/agent|\x1b\[[=>]/);
+  } finally {
+    worker.dispose(); local.dispose();
+  }
+});
+
 it("shares one shell, survives detach, and reattaches with a screen snapshot", async () => {
   const { scope } = await repositoryFixture(); const native = new FakeProcess(); let spawns = 0; const notices: BridgeMessage[] = [];
   const service = new Terminals(scope, { spawn: async () => { spawns++; return native; }, broadcast: message => { notices.push(message); } }); services.push(service);

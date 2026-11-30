@@ -1,9 +1,25 @@
-import type { Terminal } from "@xterm/xterm";
+interface KeyboardTerminal {
+  buffer: { active: { type: "normal" | "alternate" } };
+  parser: {
+    registerCsiHandler(
+      id: { prefix: string; final: string },
+      handler: (params: (number | number[])[]) => boolean,
+    ): { dispose(): void };
+    registerEscHandler(id: { final: string }, handler: () => boolean): { dispose(): void };
+  };
+  write(data: string, callback: () => void): void;
+}
 
 const DISAMBIGUATE = 1;
 const MAX_STACK_DEPTH = 32;
 
-export function registerTerminalKeyboard(term: Terminal, reply: (data: string) => void) {
+function serializeScreen({ flags, stack }: { flags: number; stack: number[] }): string {
+  if (!flags && !stack.length) return "";
+  const [base, ...pushed] = [...stack, flags];
+  return `\x1b[=${base}u` + pushed.map((value) => `\x1b[>${value}u`).join("");
+}
+
+export function registerTerminalKeyboard(term: KeyboardTerminal, reply?: (data: string) => void) {
   const normal = { flags: 0, stack: [] as number[] };
   const alternate = { flags: 0, stack: [] as number[] };
   const active = () => term.buffer.active.type === "alternate" ? alternate : normal;
@@ -43,7 +59,7 @@ export function registerTerminalKeyboard(term: Terminal, reply: (data: string) =
       return true;
     }),
     term.parser.registerCsiHandler({ prefix: "?", final: "u" }, () => {
-      reply(`\x1b[?${active().flags}u`);
+      reply?.(`\x1b[?${active().flags}u`);
       return true;
     }),
     term.parser.registerEscHandler({ final: "c" }, () => {
@@ -55,6 +71,12 @@ export function registerTerminalKeyboard(term: Terminal, reply: (data: string) =
   return {
     disambiguates: () => (active().flags & DISAMBIGUATE) !== 0,
     resetAfterOutput: () => term.write("", reset),
+    // Restore both stacks before drawing either screen. The grid serializer
+    // puts the cursor and active screen back after this prelude.
+    serialize: () => {
+      const alt = serializeScreen(alternate);
+      return serializeScreen(normal) + (alt ? `\x1b[?47h${alt}\x1b[?47l` : "");
+    },
     dispose: () => handles.forEach((handle) => handle.dispose()),
   };
 }

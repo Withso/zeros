@@ -6,6 +6,7 @@
 import { Terminal } from "@xterm/headless";
 import type { ITerminalAddon } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
+import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 
 // Bound retained history per PTY and on reattach; live clients may keep deeper scrollback.
 const MIRROR_SCROLLBACK_LINES = 2000;
@@ -39,6 +40,7 @@ export interface TerminalSnapshot {
 export class TerminalMirror {
   private readonly term: Terminal;
   private readonly serializer: SerializeAddon;
+  private readonly keyboard: ReturnType<typeof registerTerminalKeyboard>;
 
   constructor(cols: number, rows: number) {
     this.term = new Terminal({
@@ -49,6 +51,7 @@ export class TerminalMirror {
       // resolves identically here.
       allowProposedApi: true,
     });
+    this.keyboard = registerTerminalKeyboard(this.term);
     this.serializer = new SerializeAddon();
     // The addon supports headless buffer/cols/rows/options at runtime; this cast
     // bridges only the packages' nominal Terminal types.
@@ -89,10 +92,11 @@ export class TerminalMirror {
     await this.flush();
     let data = "";
     let bytes = 0;
+    const keyboard = options.restore ? "" : this.keyboard.serialize();
     for (let rung = 0; rung < SNAPSHOT_SCROLLBACK_LADDER.length; rung++) {
       let blob: string;
       try {
-        blob = this.serializer.serialize({
+        blob = keyboard + this.serializer.serialize({
           scrollback: SNAPSHOT_SCROLLBACK_LADDER[rung],
           ...(options.restore ? { excludeAltBuffer: true, excludeModes: true } : {}),
         });

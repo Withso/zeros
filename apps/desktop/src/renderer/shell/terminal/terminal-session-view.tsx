@@ -11,6 +11,7 @@ import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
 import { useWorkbenchStatusSource } from "../workbench/tab-status";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import "@xterm/xterm/css/xterm.css";
 // DOM renderer by design: xterm v6 has no canvas addon, and `@xterm/addon-webgl`
 // would hit Chromium's ~16 active WebGL contexts per renderer, which
@@ -24,7 +25,6 @@ import {
 } from "../../platform/pty";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
-import { registerTerminalKeyboard } from "./terminal-keyboard";
 import { activateTerminalLink, terminalLinksAt } from "./terminal-links";
 import { startLocalTerminalOutput } from "./local-terminal-output";
 import { WheelLineAccumulator } from "./wheel-scroll";
@@ -661,6 +661,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
             !initialCommand?.trim() && !agentId ? { restore: true } : {}),
         });
         if (info && xtermRef.current === term) {
+          if (localOutput && info.reattached) keyboardRef.current?.resetAfterOutput();
           await localOutput?.attach(info);
           if (!info.reattached) {
             announceResume();

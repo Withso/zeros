@@ -6,6 +6,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalHistoryKey, TerminalHistoryOutput, TerminalHistorySnapshot } from "../../../../../shared/terminal-history";
+import { TerminalMirror } from "../../../../engine/pty/mirror";
 import { TerminalSessionView } from "../terminal-session-view";
 import { clearTerminalFolders, startTerminalHistory, useTerminalStore } from "../terminal-store";
 
@@ -241,6 +242,35 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     expect(transport.replies.mock.calls.map(([message]) => message)).toEqual(
       [1, 0, 0, 1, 0].map((flags) => ({ sessionId: id, data: `\x1b[?${flags}u` })),
     );
+  });
+
+  it("restores the live program's keyboard stack on reattach", async () => {
+    const id = createSession(folder);
+    const mirror = new TerminalMirror(80, 24);
+    try {
+      mirror.write("shell\r\n\x1b[>1u\x1b[?1049h\x1b[H\x1b[>1uagent");
+      const replay = (await mirror.snapshot()).data;
+      const term = await mount(folder, id, { pid: 1, replay, prompt: "" });
+      await rendered(term);
+      expect(term.buffer.active.type).toBe("alternate");
+      expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe("agent");
+      transport.replies.mockClear();
+      term.pressEnter({ shiftKey: true });
+      write(id, "\x1b[<u");
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      write(id, "\x1b[?1049l");
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      write(id, "\x1b[<u");
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      expect(transport.replies.mock.calls.map(([message]) => message.data)).toEqual(
+        ["\x1b[13;2u", "\r", "\x1b[13;2u", "\r"],
+      );
+    } finally {
+      mirror.dispose();
+    }
   });
 });
 
