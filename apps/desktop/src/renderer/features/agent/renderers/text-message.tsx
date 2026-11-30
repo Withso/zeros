@@ -95,6 +95,18 @@ function filePathFromMarkdownTarget(target: EventTarget | null): string | null {
   return null;
 }
 
+function warmMarkdownTarget(event: SyntheticEvent, ctx: RendererContext): void {
+  if (ctx.attachmentImagesActive === false) return;
+  const path = filePathFromMarkdownTarget(event.target);
+  if (!path) return;
+  if (path.startsWith("~/") && canOpenPathLocally(ctx.attachmentCwd)) {
+    void getLocalHomeDirectory().catch(() => {});
+    return;
+  }
+  const target = chatMarkdownPathTarget(path, ctx.attachmentCwd, false);
+  if (target) ctx.warmFile?.(target.path);
+}
+
 /** Open a file in workbench when the user activates a file reference in the
  *  agent's markdown, and route the ACTIVE workspace's PR link to the workbench
  *  PR tab; otherwise let the event proceed (text selection, other external
@@ -257,16 +269,8 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                   <div
                     ref={proseRef}
                     className="zeros-agent-md"
-                    onPointerOver={(event) => {
-                      const path = filePathFromMarkdownTarget(event.target);
-                      const target = path && chatMarkdownPathTarget(path, ctx.attachmentCwd, false);
-                      if (target && ctx.attachmentImagesActive !== false) ctx.warmFile?.(target.path);
-                    }}
-                    onFocus={(event) => {
-                      const path = filePathFromMarkdownTarget(event.target);
-                      const target = path && chatMarkdownPathTarget(path, ctx.attachmentCwd, false);
-                      if (target && ctx.attachmentImagesActive !== false) ctx.warmFile?.(target.path);
-                    }}
+                    onPointerOver={(event) => warmMarkdownTarget(event, ctx)}
+                    onFocus={(event) => warmMarkdownTarget(event, ctx)}
                     onClick={(e) => handleMarkdownActivate(e, ctx)}
                     onKeyDown={(e) => {
                       if (e.key !== "Enter" && e.key !== " ") return;
