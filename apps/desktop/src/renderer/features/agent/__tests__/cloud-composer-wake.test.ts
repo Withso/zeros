@@ -104,7 +104,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     ensureSessionRef: { current: vi.fn(async () => { await initialize.promise; Object.assign(store.sessions.chat, { status: "ready", sessionId: "replacement-route" }); }) },
     sendPromptRef: { current: (...args: unknown[]) => {
       const dispatch = takeQueuedPromptDispatch(flush, "chat"); provider.cloudFlushRef.current.delete("chat"); delivered(dispatch?.bubbleId, args); sending.add("chat"); store.sessions.chat.status = "streaming";
-      store.sessions.chat.messages = store.sessions.chat.messages.map((m: any) => m.id === id ? { ...m, queued: false } : m);
+      store.sessions.chat.messages = store.sessions.chat.messages.map((m: any) => m.id === dispatch?.bubbleId ? { ...m, queued: false } : m);
     } },
     chatComposerEnv: () => undefined, chatEnvDriftKey: () => "", CloudSendWaitError, CloudWorkspaceWakeEndedError, isRecoverable,
     ControlPlaneError: class extends Error {}, performance, Date,

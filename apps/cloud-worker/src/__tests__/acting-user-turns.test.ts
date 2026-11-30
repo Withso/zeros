@@ -731,12 +731,19 @@ it("ends a revoked person's background work too, and retires their context as re
   const contextId = f.relay.calls.find(call => call.op === "turn-lease")!.body.contextId;
   f.drivers[0]!.emit({ sessionUpdate: "background_tasks_update", tasks: [{ id: "bg-1", description: "watching", status: "running" }] as never, waiting: false,
     activity: { state: "running", startedAt: Date.now() } });
+  f.drivers[0]!.emit({ sessionUpdate: "workflow_progress_update", workflows: [
+    { taskId: "workflow", name: "Verify", status: "running", startedAt: 1, updatedAt: 1, phases: [] },
+  ] });
+  const { agents } = f.worker as unknown as { agents: { chats: Map<string, unknown> } };
+  const route = agents.chats.get("chat");
+  expect(route).toMatchObject({ workflowRunning: true, background: expect.any(Object) });
   f.drivers[0]!.complete();
   await new Promise(resolve => setTimeout(resolve, 50));
   expect(f.relay.calls.some(call => call.op === `execution-leases/${contextId}/retired`)).toBe(false);
   await f.relay.receive({ t: "revoke-context", contextId, reason: "access_revoked" });
   await until(() => f.relay.calls.find(call => call.op === `execution-leases/${contextId}/retired`)?.body.reason).toBe("revoked");
   expect(f.drivers[0]!.disposed).toBe(true);
+  expect(route).toMatchObject({ workflowRunning: undefined, background: undefined });
 });
 
 it("cancels, never fails, a removed person's turn or steer when begin answers member_access_revoked", async () => {

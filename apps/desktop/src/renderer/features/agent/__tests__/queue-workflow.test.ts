@@ -10,7 +10,7 @@ import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../
 import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
 import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
-import { takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
+import { restoreDeferredLocalPrompt, takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import type { LocalQueueJournal } from "../local-queue-journal";
 // Loaded lazily so this suite still runs (and fails on its assertions) on a
 // tree without the journal, which is how its zstack replay proves the bug.
@@ -130,6 +130,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     backgroundBlocksPrompt,
     hasBackgroundAgentWork,
     takeQueuedPromptDispatch,
+    restoreDeferredLocalPrompt,
     definitiveCloudStopFailure,
     isCloudWorkspace,
     parseCloudWorkspaceKey,

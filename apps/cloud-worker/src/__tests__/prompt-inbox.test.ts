@@ -375,6 +375,27 @@ it("settles a cold-start failure without a dispatch permit and saves a safe fail
   expect(driver.prompts).toHaveLength(0);
 });
 
+it("clears background and workflow state when a driver fails to open", async () => {
+  const driver = new FakeDriver();
+  const open = driver.open.bind(driver);
+  driver.open = async input => {
+    await open(input);
+    driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+      { taskId: "server", taskType: "local_bash", name: "Dev server", startedAt: 1, updatedAt: 1 },
+    ], waiting: true, activity: null });
+    driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [
+      { taskId: "workflow", name: "Verify", status: "running", startedAt: 1, updatedAt: 1, phases: [] },
+    ] });
+    throw new Error("open failed");
+  };
+  const { worker, relay } = await setup({ driver, agent: "claude" });
+  relay.enqueue({ prompts: [delivery(randomUUID(), "chat", "0", "1", "claude")], stops: [] });
+  await until(() => relay.calls.some(call => call.op === "outcome" && call.body.state === "failed")).toBe(true);
+  const { agents } = worker as unknown as { agents: { chats: Map<string, unknown> } };
+  expect(driver.disposed).toBe(true);
+  expect(agents.chats.get("chat")).toMatchObject({ workflowRunning: undefined, background: undefined });
+});
+
 it.each(["open", "prompt"] as const)("keeps a failed %s outcome unreported until its notice is durable", async stage => {
   const relay = new PullRelay(), driver = new FakeDriver(), item = delivery(), write = defer();
   const storage = SessionStore.prototype as unknown as { save(data: SessionData): Promise<void> };

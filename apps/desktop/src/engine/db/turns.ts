@@ -489,7 +489,7 @@ export function listTurnsForChat(chatId: string, options?: { resettableOnly: boo
   return rows.map(row => toTurnRow(row, options?.resettableOnly));
 }
 
-/** Paths already recorded by another chat in the same worktree since a checkpoint. */
+/** Whether another chat had a turn in this worktree during the observation window. */
 export function hasOverlappingSiblingTurn(folder: string, chatId: string, since: number, through: number): boolean {
   return !!openZerosDb().prepare(
     `SELECT 1 FROM turns WHERE folder = ? AND chat_id <> ?

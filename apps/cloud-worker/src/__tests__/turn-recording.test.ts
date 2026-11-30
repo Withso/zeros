@@ -257,7 +257,7 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
       expect(paths("next")).toEqual(["follow-up.txt"]);
       await writeFile(join(root, "later-generated.txt"), "uncontested background output\n");
       driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
-      await expect.poll(() => paths("next")?.toSorted()).toEqual(["follow-up.txt", "later-generated.txt"]);
+      await expect.poll(() => paths("next")?.sort()).toEqual(["follow-up.txt", "later-generated.txt"]);
     }
 
     expect(paths("next")?.sort()).toEqual(

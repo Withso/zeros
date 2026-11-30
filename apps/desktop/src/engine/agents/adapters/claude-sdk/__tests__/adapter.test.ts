@@ -5028,6 +5028,27 @@ describe("ClaudeSdkAdapter", () => {
     }
   });
 
+  it("releases restart admission when the only remaining workflow pauses", async () => {
+    const live = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: live.queryFn });
+    try {
+      const { session: { sessionId } } = await adapter.newSession({ cwd: "/tmp" });
+      const admission = () => adapter.capabilityPorts.backgroundWork.promptAdmission({ sessionId, browserEnabled: false });
+      const turn = adapter.prompt({ sessionId, prompt: [textBlock("start")] });
+      await flushMicrotasks();
+      live.push(initMsg("same"), {
+        type: "system", subtype: "task_started", task_id: "workflow", task_type: "local_workflow",
+      }, resultOk("same"));
+      await turn;
+      await adapter.setMode({ sessionId, modeId: "bypass" });
+      expect(admission()).toBe("restart");
+      live.push({ type: "system", subtype: "task_updated", task_id: "workflow", patch: { status: "paused" } });
+      await vi.waitFor(() => expect(admission()).toBeUndefined());
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
   it("does not let an older rejected Auto change overwrite a newer Plan selection", async () => {
     const emitted:SessionNotification[]=[];
     let reject!: (reason:Error)=>void;
