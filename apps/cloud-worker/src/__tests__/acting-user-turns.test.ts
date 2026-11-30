@@ -10,6 +10,8 @@ import { brokerRequest } from "../credentials/client";
 import { operationEnvironment } from "../sharing/operation-environment";
 import { CloudWorker } from "../worker";
 import { turnLeaseRetry } from "../agents";
+import { CLOUD_INPUT_TIMEOUT_MS } from "../drivers/shared/native-input";
+import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, WORKSPACE_ID, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
 import { SessionStore } from "../sessions/session-store";
 
@@ -29,7 +31,7 @@ const delivery = (sender: string, chatId = "chat", sequence = "1") => {
     payload: { chatId, userMessageId: id, agentId: "claude" as const, model: "claude-opus-4-8", effort: "low", prompt: [{ type: "text" as const, text: "ok" }], startedAt: 1,
       mode: undefined as "steer" | undefined } };
 };
-type Delivery = ReturnType<typeof delivery>;
+type Delivery = CloudV2PromptDelivery & { senderUserId: string };
 
 class ActingRelay extends FakeRelay {
   queued: Array<{ prompts: Delivery[]; stops: [] }> = [];
@@ -107,7 +109,7 @@ class ActingRelay extends FakeRelay {
   }
 }
 
-async function setup(options: { identitySource?: "creator" | "actor"; creatorIdentity?: { name: string; email: string }; agentLogins?: Record<string, true>; freshCheckout?: boolean; bootstrapError?: unknown; activated?: boolean; bootstrap?: string; survivors?: number; noSweep?: boolean; beforeStart?: (home: string) => Promise<void>; environment?: unknown; log?: (line: string) => void; setupRunner?: (...args: any[]) => Promise<number>; checkout?: () => void; clone?: (repository: string) => void; several?: boolean; webEnvironment?: boolean; repositoryReports?: unknown[] } = {}) {
+async function setup(options: { interactions?: boolean; identitySource?: "creator" | "actor"; creatorIdentity?: { name: string; email: string }; agentLogins?: Record<string, true>; freshCheckout?: boolean; bootstrapError?: unknown; activated?: boolean; bootstrap?: string; survivors?: number; noSweep?: boolean; beforeStart?: (home: string) => Promise<void>; environment?: unknown; log?: (line: string) => void; setupRunner?: (...args: any[]) => Promise<number>; checkout?: () => void; clone?: (repository: string) => void; several?: boolean; webEnvironment?: boolean; repositoryReports?: unknown[] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-acting-")); directories.push(directory);
   const root = join(directory, "checkout"); await mkdir(root);
   // An existing checkout (a later process on this boot, or an earlier boot's): nothing to clone without a bootstrap.
@@ -141,10 +143,71 @@ async function setup(options: { identitySource?: "creator" | "actor"; creatorIde
     ...(options.bootstrap ? { bootstrapContextId: options.bootstrap } : {}),
     ...(options.environment ? { environment: options.environment } : {}), agents: options.activated === false ? { claude: { apiKey: "creator-claude-key-000" } } : {},
     ...(options.agentLogins ? { agentLogins: options.agentLogins } : {}),
+    ...(options.interactions ? { agentInteractions: 1 } : {}),
     ...(options.activated === false ? {} : { actingUser: 1, gitIdentity: options.creatorIdentity ?? null }),
     ...(options.identitySource ? { gitIdentitySource: options.identitySource } : {}) }));
   return { relay, drivers, home, root, directory, worker, socketPath: () => socketPath };
 }
+
+async function leasedPlanQuestion(captureTimeout?: (fire: () => void) => void) {
+  const f = await setup({ interactions: true });
+  await f.relay.receive({ t: "open", clientId: CLIENT_A, userId: ALEX, contextId: randomUUID() });
+  await f.relay.receive({ t: "open", clientId: CLIENT_B, userId: SAM, contextId: randomUUID() });
+  const first: Delivery = delivery(ALEX);
+  first.payload.permissionMode = "plan";
+  f.relay.deliver(first);
+  await until(() => f.drivers[0]?.prompts.length).toBe(1);
+  const opened = f.drivers[0]!.opened!;
+  const timer = globalThis.setTimeout;
+  const timeout = captureTimeout && vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
+    if (delay && delay > CLOUD_INPUT_TIMEOUT_MS - 100 && delay <= CLOUD_INPUT_TIMEOUT_MS) captureTimeout(() => callback(...args));
+    return timer(callback, delay, ...args);
+  });
+  const result = opened.onPermission!({ sessionId: opened.sessionId, nativeRequestId: "leased-plan",
+    toolCall: { toolCallId: "plan", title: "ExitPlanMode", kind: "switch_mode", rawInput: { plan: "Add a login test" } },
+    options: [{ optionId: "allow", name: "Approve", kind: "allow_once" }] });
+  timeout?.mockRestore();
+  await until(() => f.relay.bridge("AGENT_PERMISSION_REQUEST").length).toBeGreaterThan(0);
+  const frame = f.relay.bridge("AGENT_PERMISSION_REQUEST")[0]?.frame;
+  if (frame?.type !== "AGENT_PERMISSION_REQUEST") throw new Error("Expected a plan permission");
+  const store = (f.worker as unknown as { store: SessionStore }).store;
+  return { ...f, result, frame, store, executionId: opened.sessionId };
+}
+
+it("actingUser: 1 binds pending and settled permission answers to the turn's lease user", async () => {
+  const f = await leasedPlanQuestion();
+  const answer = () => browserFrame("AGENT_PERMISSION_RESPONSE", { chatId: "chat", executionId: f.executionId,
+    permissionId: f.frame.permissionId, response: { outcome: { outcome: "selected", optionId: "allow" } } });
+  for (const [client, type] of [[CLIENT_B, "AGENT_ERROR"], [CLIENT_A, "WORKSPACE_RESPONSE"], [CLIENT_B, "AGENT_ERROR"]] as const) {
+    const reply = answer();
+    await f.relay.request(client, reply);
+    expect(f.relay.response(reply.id)).toMatchObject({ type });
+    if (client === CLIENT_A) expect(await f.result).toMatchObject({ outcome: { outcome: "selected", optionId: "allow" } });
+  }
+  f.drivers[0]!.complete();
+});
+
+it("actingUser: 1 parks the lease owner and admits only that person's review", async () => {
+  let fire!: () => void;
+  const f = await leasedPlanQuestion(timeout => { fire = timeout; });
+  fire();
+  expect(await f.result).toMatchObject({ outcome: { outcome: "cancelled" } });
+  expect(f.store.snapshot("chat")?.parkedPlan).toMatchObject({ id: f.frame.permissionId, userId: ALEX });
+  const action = (userId: string): Delivery => {
+    const item = delivery(userId, "chat", "2");
+    const { model: _model, effort: _effort, ...payload } = item.payload;
+    return { ...item, payload: { ...payload, mode: "prompt", planReview: { id: f.frame.permissionId, decision: "approve" } } };
+  };
+  const mismatch = action(SAM);
+  const agents = (f.worker as unknown as { agents: import("../agents").Agents }).agents;
+  await expect(agents.receiveOutbox(mismatch)).rejects.toThrow("no longer waiting for your review");
+  const accepted = action(ALEX);
+  f.relay.deliver(accepted);
+  await until(() => f.drivers[1]?.prompts.length).toBe(1);
+  expect(f.drivers[1]!.modes).toEqual(["bypass"]);
+  expect(f.store.hasParkedPlan("chat")).toBe(false);
+  f.drivers[1]!.complete();
+});
 
 it("attests a clean boot before its first begin, and starts no one's turn when cleanup is unproven", async () => {
   const f = await setup();

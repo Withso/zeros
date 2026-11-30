@@ -6,6 +6,7 @@ export function readParkedCloudPlan(cwd: string | null, messages: readonly Agent
   if (!isCloudWorkspace(cwd)) return null;
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
+    if (message.kind === "text" && message.role === "user" && !message.queued) return null;
     if (message.kind !== "tool" || message.status !== "pending" || !/^ExitPlanMode$/i.test(message.title ?? "")) continue;
     const id = (message.rawOutput as { zerosPlanReview?: unknown } | null)?.zerosPlanReview;
     const text = readPlan(message.rawInput);

@@ -41,6 +41,7 @@ export interface PromptInput {
   startedAt: number;
   promptId?: string;
   planReview?: CloudV2Prompt["planReview"];
+  reviewerUserId?: string;
   /** Present only for capability-gated HTTPS sends, never for Local/legacy. */
   outbox?: OutboxInput;
 }
@@ -288,11 +289,19 @@ function parkPlan(draft: SessionData, value: SavedInteraction): SessionNotificat
   return notification;
 }
 
-function dismissParkedPlan(draft: SessionData): void {
+function dismissParkedPlan(draft: SessionData): SessionNotification | undefined {
   const waiting = draft.parkedPlan;
   if (!waiting) return;
-  recordNotification(draft, interactionSettled(waiting, cancelledInteraction(waiting), INPUT_CANCELLED));
+  const notification = interactionSettled(waiting, cancelledInteraction(waiting), INPUT_CANCELLED);
+  recordNotification(draft, notification);
   delete draft.parkedPlan;
+  return notification;
+}
+
+function advanceDeliveryEpoch(draft: SessionData, epoch: string): void {
+  if (BigInt(epoch) <= BigInt(draft.deliveryEpoch ?? "0")) return;
+  draft.deliveryEpoch = epoch;
+  dismissParkedPlan(draft);
 }
 
 function currentParkedPlan(draft: SessionData | undefined, id: string) {
@@ -916,6 +925,7 @@ export class SessionStore {
   async saveInteraction(chatId: string, value: SavedInteraction, notification: SessionNotification): Promise<void> {
     await this.update(chatId, draft => {
       if (draft.executionId !== value.request.executionId) throw new WorkspaceError("session-expired", "This execution has ended.");
+      if (value.kind === "permission") dismissParkedPlan(draft);
       (draft.pendingInteractions ??= []).push(value);
       recordNotification(draft, notification);
     });
@@ -945,23 +955,28 @@ export class SessionStore {
     return !!this.sessions.get(chatId)?.parkedPlan;
   }
 
-  parkedPlanText(chatId: string, id: string): string {
+  async dismissParkedPlan(chatId: string): Promise<SessionNotification | undefined> {
+    return this.change(chatId, dismissParkedPlan);
+  }
+
+  parkedPlanText(chatId: string, id: string, userId: string | undefined): string {
     const waiting = currentParkedPlan(this.sessions.get(chatId), id);
+    if (waiting.userId !== userId) throw new WorkspaceError("session-expired", "This plan is no longer waiting for your review.");
     return (waiting.request.toolCall.rawInput as { plan: string }).plan;
   }
 
   async settleParkedPlan(chatId: string, executionId: string, requestId: string, mode: CloudPermissionMode,
-    current: () => boolean, applyMode: () => Promise<void>): Promise<SessionNotification> {
-    return this.change(chatId, async draft => {
+    current: () => boolean, reviewerUserId: string | undefined): Promise<SessionNotification> {
+    return this.change(chatId, draft => {
       const entry = draft.inbox.find(item => item.requestId === requestId);
       if (!current() || draft.executionId !== executionId || !entry?.planReview || !entry.outbox || entry.state !== "running" || entry.cancelRequested ||
-          BigInt(entry.outbox.epoch) < BigInt(draft.deliveryEpoch ?? "0"))
+          entry.outbox.epoch !== (draft.deliveryEpoch ?? "0"))
         throw new WorkspaceError("session-expired", "This plan review is no longer current.");
       const waiting = currentParkedPlan(draft, entry.planReview.id);
+      if (waiting.userId !== reviewerUserId || entry.reviewerUserId !== reviewerUserId)
+        throw new WorkspaceError("session-expired", "This plan is no longer waiting for your review.");
       const approved = entry.planReview.decision === "approve";
       if (mode !== (approved ? "bypass" : "plan")) throw new WorkspaceError("invalid-params", "Invalid Cloud plan review mode.");
-      await applyMode();
-      if (!current()) throw new WorkspaceError("session-expired", "This plan review is no longer current.");
       const choice = waiting.request.options.find(option => option.kind === (approved ? "allow_once" : "reject_once"));
       const response = choice ? { outcome: { outcome: "selected" as const, optionId: choice.optionId } } : cancelledInteraction(waiting);
       const notification = interactionSettled(waiting, response);
@@ -970,6 +985,7 @@ export class SessionStore {
       }
       draft.chat!.permissionMode = approved ? "danger" : "plan";
       draft.chat!.lastModeId = mode;
+      recordUser(draft, entry);
       recordNotification(draft, notification);
       delete draft.parkedPlan;
       return notification;
@@ -1021,15 +1037,24 @@ export class SessionStore {
   async enqueue(chatId: string, input: PromptInput, admit?: () => void): Promise<{ entry: InboxEntry; duplicate: boolean }> {
     return this.change(chatId, (draft) => {
       admit?.();
-      if (input.outbox && BigInt(input.outbox.epoch) > BigInt(draft.deliveryEpoch ?? "0")) draft.deliveryEpoch = input.outbox.epoch;
       const existing = draft.inbox.find((entry) => entry.requestId === input.requestId || entry.userMessageId === input.userMessageId);
       if (existing) {
-        if (JSON.stringify(existing.prompt) !== JSON.stringify(input.prompt) || JSON.stringify(existing.bubble) !== JSON.stringify(input.bubble))
+        if (JSON.stringify(existing.prompt) !== JSON.stringify(input.prompt) || JSON.stringify(existing.bubble) !== JSON.stringify(input.bubble) ||
+            existing.planReview?.id !== input.planReview?.id || existing.planReview?.decision !== input.planReview?.decision ||
+            existing.reviewerUserId !== input.reviewerUserId)
           throw new Error("That message was already submitted with different content.");
+        if (!input.planReview && input.outbox) advanceDeliveryEpoch(draft, input.outbox.epoch);
         if (input.outbox) existing.outbox = { ...input.outbox, ...existing.outbox, deliveryId: input.outbox.deliveryId,
           acknowledged: false, reported: undefined };
         return { entry: existing, duplicate: true };
       }
+      if (input.planReview) {
+        const waiting = currentParkedPlan(draft, input.planReview.id);
+        if (waiting.userId !== input.reviewerUserId || input.outbox?.epoch !== (draft.deliveryEpoch ?? "0"))
+          throw new WorkspaceError("session-expired", "This plan is no longer waiting for your review.");
+        if (draft.inbox.some(entry => entry.planReview?.id === waiting.id && (entry.state === "queued" || entry.state === "running")))
+          throw new WorkspaceError("session-expired", "A decision for this plan is already awaiting confirmation.");
+      } else if (input.outbox) advanceDeliveryEpoch(draft, input.outbox.epoch);
       const entry: InboxEntry = { ...input, state: "queued" };
       draft.continuation = (draft.continuation ?? 0) + 1;
       // A new explicit Send resumes Stop's pause and takes precedence over
@@ -1047,6 +1072,7 @@ export class SessionStore {
       if (draft.inbox.some((entry) => entry.state === "running")) return undefined;
       const entry = claimableHead(draft);
       if (!entry || canClaim && !canClaim(entry)) return undefined;
+      if (!entry.planReview) dismissParkedPlan(draft);
       if (!entry.outbox) { entry.state = "running"; recordUser(draft, entry); }
       return entry;
     });
@@ -1056,7 +1082,7 @@ export class SessionStore {
     await this.update(chatId, (draft) => {
       const entry = draft.inbox.find((entry) => entry.requestId === requestId);
       if (!entry || (entry.state !== "running" && !(entry.outbox && entry.state === "queued"))) return;
-      if (entry.outbox) recordUser(draft, entry);
+      if (entry.outbox && !entry.planReview) recordUser(draft, entry);
       entry.state = entry.cancelRequested || response?.stopReason === "cancelled" ? "cancelled" : error ? "failed" : "completed";
       entry.response = entry.state === "cancelled" ? { ...response, stopReason: "cancelled" } : response;
       entry.error = error;
@@ -1079,11 +1105,11 @@ export class SessionStore {
       .flatMap(value => value.inbox.filter(entry => entry.outbox).map(entry => ({ chatId: value.chatId, entry }))));
   }
 
-  async receiveOutbox(item: CloudV2PromptDelivery, admit?: () => void): Promise<InboxEntry> {
+  async receiveOutbox(item: CloudV2PromptDelivery, admit?: () => void, reviewerUserId?: string): Promise<InboxEntry> {
     const { payload, receipt, deliveryId } = item;
     const { entry } = await this.enqueue(payload.chatId, { requestId: `outbox:${payload.userMessageId}`,
       userMessageId: payload.userMessageId, prompt: payload.prompt, bubble: payload.bubble, startedAt: payload.startedAt,
-      ...(payload.planReview ? { planReview: payload.planReview } : {}),
+      ...(payload.planReview ? { planReview: payload.planReview, reviewerUserId } : {}),
       outbox: { deliveryId, epoch: receipt.epoch, sequence: receipt.sequence, model: payload.model, effort: payload.effort, mode: payload.mode, permissionMode: payload.permissionMode, acknowledged: false } }, admit);
     return entry;
   }
@@ -1110,7 +1136,7 @@ export class SessionStore {
           BigInt(entry.outbox.epoch) < BigInt(draft.deliveryEpoch ?? "0")) return undefined;
       entry.outbox.dispatchId ??= randomUUID();
       entry.state = "running";
-      if (!steering) recordUser(draft, entry);
+      if (!steering && !entry.planReview) recordUser(draft, entry);
       return entry;
     });
   }
@@ -1143,10 +1169,7 @@ export class SessionStore {
   async stopOutbox(chatId: string, epoch: string): Promise<void> {
     if (!this.metadata(chatId)?.chat) return;
     await this.update(chatId, draft => {
-      if (BigInt(epoch) > BigInt(draft.deliveryEpoch ?? "0")) {
-        draft.deliveryEpoch = epoch;
-      dismissParkedPlan(draft);
-      }
+      advanceDeliveryEpoch(draft, epoch);
       for (const entry of draft.inbox) if (entry.outbox && BigInt(entry.outbox.epoch) < BigInt(epoch)) {
         if (entry.state === "queued") entry.state = "cancelled";
         if (entry.state === "running" || entry.state === "cancelled") entry.cancelRequested = true;

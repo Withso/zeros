@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import * as wire from "../../../platform/bridge/cloud-runtime-wire";
 import { readParkedCloudPlan } from "../cloud-plan-review";
+import { externalUrlsForQuestionResponse } from "../question-external-actions";
+import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 
 // Run the production callbacks with transport/telemetry replaced. In particular,
 // do not manufacture a reply shape that the composer never actually sends.
@@ -18,9 +20,11 @@ function visit(node: ts.Node) {
 visit(source);
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const chatId = cloudScopedId(target, "chat"), executionId = cloudScopedId(target, "native-execution");
-function harness(cloud = true) {
+function harness(cloud = true, receipts = true) {
   const request = { sessionId: cloud ? cloudScopedId(target, "conversation:chat") : "local-session", executionId: cloud ? executionId : undefined,
-    nativeRequestId: "native-question", blocking: true, expiresAt: Date.now() + 90_000, questions: [], options: [{ optionId: "approve-plan", kind: "allow_once" }] };
+    nativeRequestId: "native-question", blocking: true, expiresAt: Date.now() + 90_000,
+    questions: [{ id: "connect", options: [{ id: "sign-in", externalAction: { kind: "open-url", url: "https://example.test/sign-in" } }] }],
+    options: [{ optionId: "approve-plan", kind: "allow_once" }] };
   const slot = { cwd: cloud ? cloudWorkspaceKey(target) : "/local/organization/repo", agentId: "claude", sessionId: request.sessionId,
     status: "streaming", messages: [], pendingPermission: { permissionId: "permission", request }, pendingPermissions: [], pendingQuestions: [{ questionId: "question", request }] };
   const send = vi.fn(), cancel = vi.fn(async () => {}), prompt = vi.fn(async () => {});
@@ -28,15 +32,18 @@ function harness(cloud = true) {
     type: "WORKSPACE_RESPONSE", op: reply.type, result: { accepted: true },
   }));
   const error = vi.fn();
+  const shellOpenUrl = vi.fn(async () => {});
   const trackAgentQuestionAnswered = vi.fn();
   const store = { sessions: { [chatId]: slot }, patchSession: (_id: string, patch: object) => Object.assign(slot, patch), settlePendingPermission: vi.fn(), stampQuestionAnswer: vi.fn() };
-  const context: Record<string, unknown> = { ...wire, isCloudWorkspace, bridge: { send, request: requestAnswer }, getStore: () => store,
+  const context: Record<string, unknown> = { ...wire, isCloudWorkspace, CLOUD_ANSWER_RECEIPTS_FEATURE,
+    bridge: { send, request: requestAnswer, supportsEngineCapability: (feature: string, cwd: string) =>
+      receipts && feature === CLOUD_ANSWER_RECEIPTS_FEATURE && cwd === cloudWorkspaceKey(target) }, getStore: () => store,
     cloudCatalogGeneration: () => 1, cloudAnswersRef: { current: new Set() }, readParkedCloudPlan,
     Date, setTimeout, clearTimeout, ANSWER_ACK_TIMEOUT_MS: 10_000, answerAcksRef: { current: new Map() }, retriedAnswersRef: { current: new Set() },
-    promptActivityRef: { current: new Map() }, trackAgentPermissionDecided: vi.fn(), trackAgentQuestionAnswered, externalUrlsForQuestionResponse: () => [],
+    promptActivityRef: { current: new Map() }, trackAgentPermissionDecided: vi.fn(), trackAgentQuestionAnswered, externalUrlsForQuestionResponse, shellOpenUrl,
     toast: { error, warning: vi.fn() }, cancel, sendPromptRef: { current: prompt }, questionFallbackPrompt: () => "answer", buildQuestionStamp: () => ({}) };
   for (const [name, callback] of Object.entries(callbacks)) vm.runInNewContext(ts.transpileModule(`globalThis.${name} = ${callback}`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText, context);
-  return { store, slot, send, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered,
+  return { store, slot, send, requestAnswer, error, cancel, prompt, trackAgentQuestionAnswered, shellOpenUrl,
     permission: context.respondToPermission as (id: string, answer: unknown, onAccepted?: () => void) => void,
     question: context.respondToQuestion as (id: string, answer: unknown) => void };
 }
@@ -58,6 +65,27 @@ describe("production cloud decision replies", () => {
   it("keeps Local replies unchanged", () => {
     const f = harness(false), response = { outcome: { outcome: "cancelled" } }; f.permission(chatId, response);
     expect(f.send).toHaveBeenCalledWith({ type: "AGENT_PERMISSION_RESPONSE", permissionId: "permission", response });
+  });
+  const signIn = { outcome: { outcome: "answered", answers: [{ questionId: "connect", selectedOptionIds: ["sign-in"] }] } };
+  it("sends and settles against an older Cloud worker without waiting for a receipt", () => {
+    const f = harness(true, false), exitPlanMode = vi.fn();
+    f.permission(chatId, { outcome: { outcome: "selected", optionId: "approve-plan" } }, exitPlanMode);
+    f.question(chatId, signIn);
+    expect(f.requestAnswer).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenNthCalledWith(1, expect.objectContaining({ type: "AGENT_PERMISSION_RESPONSE", chatId, executionId }));
+    expect(f.send).toHaveBeenNthCalledWith(2, expect.objectContaining({ type: "AGENT_QUESTION_RESPONSE", chatId, executionId }));
+    expect(exitPlanMode).toHaveBeenCalledOnce();
+    expect(f.store.settlePendingPermission).toHaveBeenCalledWith(chatId, "permission");
+    expect(f.slot.pendingQuestions).toEqual([]);
+    expect(f.trackAgentQuestionAnswered).toHaveBeenCalledOnce();
+    expect(f.shellOpenUrl).toHaveBeenCalledExactlyOnceWith("https://example.test/sign-in");
+  });
+  it("opens a Cloud question's selected sign-in page before awaiting the new worker's receipt", async () => {
+    const f = harness();
+    f.question(chatId, signIn);
+    expect(f.shellOpenUrl).toHaveBeenCalledExactlyOnceWith("https://example.test/sign-in");
+    expect(f.trackAgentQuestionAnswered).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(f.trackAgentQuestionAnswered).toHaveBeenCalledOnce());
   });
   it("leaves a Cloud question pending after a timeout and retries the same answer on user action", async () => {
     vi.useFakeTimers();

@@ -152,7 +152,14 @@ it.each(["uncertain", "queued"] as const)("protects a %s plan decision from a co
   }
 });
 
-it.each(["visible", "different-review", "background", "different-account"])("reports a new plan delivery failure once for the exact visible review (%s)", async scenario => {
+it.each([
+  ["visible", "failed", "Couldn’t deliver the plan decision"],
+  ["different-review", "failed", undefined],
+  ["background", "failed", undefined],
+  ["different-account", "failed", undefined],
+  ["visible", "interrupted", "Plan decision interrupted"],
+  ["visible", "cancelled", "Plan decision cancelled"],
+] as const)("reports an ended plan decision once (%s, %s)", async (scenario, terminal, notice) => {
   const reviewId = "33333333-3333-4333-8333-333333333333";
   f.workspace.chats[0].agentId = "claude";
   useSessionsStore.getState().patchSession(chatId, { agentId: "claude", messages: [{
@@ -169,15 +176,16 @@ it.each(["visible", "different-review", "background", "different-account"])("rep
     f.api = { ...f.api, list: vi.fn(async () => ({ epoch: "0", items: [], nextAfter: null })) };
     for (const listener of f.listeners) listener();
   }
-  page.items[0].state = "failed";
+  page.items[0].state = terminal;
   runtime.refresh(chatId);
   await vi.advanceTimersByTimeAsync(1_001);
   runtime.observe({ type: "ENGINE_READY", instanceId: "replacement-worker" } as any);
   runtime.refresh(chatId);
   await vi.advanceTimersByTimeAsync(1_001);
-  expect(f.toastError).toHaveBeenCalledTimes(scenario === "visible" ? 1 : 0);
-  if (scenario === "visible") {
-    expect(useSessionsStore.getState().sessions[chatId]?.cloudOutbox?.states.decision).toBe("failed");
+  expect(f.toastError).toHaveBeenCalledTimes(notice ? 1 : 0);
+  if (notice) {
+    expect(f.toastError).toHaveBeenCalledWith(notice, expect.any(Object));
+    expect(useSessionsStore.getState().sessions[chatId]?.cloudOutbox?.states.decision).toBe(terminal);
     expect(useSessionsStore.getState().sessions[chatId]?.messages[0]).toMatchObject({ status: "pending" });
   }
 });

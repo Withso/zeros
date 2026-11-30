@@ -58,6 +58,7 @@ import { TranscriptHydrationRetries } from "./transcript-hydration-retries";
 import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { cloudReplyOwnership } from "../../platform/bridge/cloud-runtime-wire";
+import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { readParkedCloudPlan } from "./cloud-plan-review";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
 import { hasCloudWorkspaceAccountAccess, useCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
@@ -4476,6 +4477,7 @@ export function AgentSessionsProvider({
   }, [bridge, getStore, cloudPrompts]);
 
   const cloudAnswersRef = useRef(new Set<string>());
+  const cloudPlanAnswersRef = useRef(new Map<string, "approve" | "reject">());
   const resolveCloudPlanReview = useCallback<SessionsActions["resolveCloudPlanReview"]>((chatId, id, decision) => {
     const generation = cloudCatalogGeneration();
     const current = () => {
@@ -4484,19 +4486,26 @@ export function AgentSessionsProvider({
         slot.transcriptState === "resident" && readParkedCloudPlan(slot.cwd, slot.messages)?.id === id;
     };
     const key = JSON.stringify([generation, chatId, id]);
-    if (!current() || cloudAnswersRef.current.has(key)) return;
-    cloudAnswersRef.current.add(key);
+    if (!current()) return;
+    const pending = cloudPlanAnswersRef.current.get(key);
+    if (pending) {
+      if (pending !== decision) toast.error("Another answer for this plan is awaiting confirmation.", { id: `cloud-answer-${key}` });
+      return;
+    }
+    cloudPlanAnswersRef.current.set(key, decision);
     const text = decision === "approve" ? "Approved the plan" : "Rejected the plan";
     let accepted = false;
     void cloudPrompts.send(chatId, { text }, { planReview: { id, decision }, accepted: () => { accepted = true; } })
-      .catch(() => {})
-      .finally(() => {
-        cloudAnswersRef.current.delete(key);
-        if (!accepted && current()) toast.error("Couldn't send your answer", {
-          description: "The workspace couldn't confirm your answer. Try again.",
+      .then(() => {
+        if (!accepted) throw new Error("The workspace couldn't confirm your answer. Try again.");
+      })
+      .catch((error: unknown) => {
+        if (current()) toast.error("Couldn't send your answer", {
+          description: error instanceof Error ? error.message : "The workspace couldn't confirm your answer. Try again.",
           id: `cloud-answer-${key}`,
         });
-      });
+      })
+      .finally(() => { cloudPlanAnswersRef.current.delete(key); });
   }, [cloudPrompts, getStore]);
 
   const answerCloudInteraction = useCallback((
@@ -4505,7 +4514,7 @@ export function AgentSessionsProvider({
     reply: Parameters<NonNullable<typeof bridge>["request"]>[0] & { chatId?: string; executionId?: string },
     answerId: string,
     isPending: (slot: AgentSessionState) => boolean,
-    accepted: () => void,
+    accepted: (legacy: boolean) => void,
   ) => {
     const generation = cloudCatalogGeneration();
     const key = JSON.stringify([generation, chatId, reply.executionId, answerId]);
@@ -4517,12 +4526,17 @@ export function AgentSessionsProvider({
     };
     cloudAnswersRef.current.add(key);
     void (async () => {
+      const needsReceipt = bridge?.supportsEngineCapability(CLOUD_ANSWER_RECEIPTS_FEATURE, slot.cwd ?? undefined) === true;
       try {
         if (!bridge || !reply.chatId || !reply.executionId) throw new Error("Cloud answer route is unavailable");
-        const receipt = await bridge.request(reply, ANSWER_ACK_TIMEOUT_MS);
-        if (receipt.type !== "WORKSPACE_RESPONSE" || receipt.op !== reply.type ||
-            (receipt.result as { accepted?: boolean } | null)?.accepted !== true)
-          throw new Error("Cloud answer was not accepted");
+        if (needsReceipt) {
+          const receipt = await bridge.request(reply, ANSWER_ACK_TIMEOUT_MS);
+          if (receipt.type !== "WORKSPACE_RESPONSE" || receipt.op !== reply.type ||
+              (receipt.result as { accepted?: boolean } | null)?.accepted !== true)
+            throw new Error("Cloud answer was not accepted");
+        } else {
+          bridge.send(reply);
+        }
       } catch {
         const latest = current();
         if (!latest || !(isPending(latest) || readParkedCloudPlan(latest.cwd, latest.messages)?.id === answerId)) return;
@@ -4534,7 +4548,7 @@ export function AgentSessionsProvider({
       } finally {
         cloudAnswersRef.current.delete(key);
       }
-      if (current()) accepted();
+      if (current()) accepted(!needsReceipt);
     })();
   }, [bridge, getStore]);
 
@@ -4585,7 +4599,8 @@ export function AgentSessionsProvider({
     (chatId, response, options) => {
       const current = getStore().sessions[chatId];
       const head = current?.pendingQuestions?.[0];
-      if (!head) return;
+      if (!head || !bridge) return;
+      const cloud = isCloudWorkspace(current.cwd);
       const queueOptionalAnswer = () => {
         if (head.request.blocking || response.outcome.outcome !== "answered") return;
         // Async asks have no native RPC resolver. Persist the reply through
@@ -4598,29 +4613,7 @@ export function AgentSessionsProvider({
           drain: () => drainNextQueued(chatId),
         });
       };
-      if (isCloudWorkspace(current.cwd)) {
-        answerCloudInteraction(chatId, current, {
-          type: "AGENT_QUESTION_RESPONSE",
-          ...cloudReplyOwnership(current.cwd, chatId, head.request),
-          questionId: head.questionId,
-          nativeRequestId: head.request.nativeRequestId,
-          response,
-        }, head.questionId, slot => slot.pendingQuestions.some(item => item.questionId === head.questionId), () => {
-          queueOptionalAnswer();
-          trackAgentQuestionAnswered({
-            chatId,
-            agentId: current.agentId ?? "unknown",
-            outcome: response.outcome.outcome,
-            source: head.request.source,
-            questionCount: head.request.questions.length,
-            blocking: head.request.blocking,
-          });
-          promptActivityRef.current.get(chatId)?.();
-        });
-        return;
-      }
-      if (!bridge) return;
-      queueOptionalAnswer();
+      if (!cloud) queueOptionalAnswer();
       // URL/OAuth elicitation is a trusted UI action. Perform it from the
       // renderer that received the user's explicit choice, never from the
       // contained provider or a headless/cloud engine. shellOpenUrl validates
@@ -4637,6 +4630,7 @@ export function AgentSessionsProvider({
       }
       const reply = {
         type: "AGENT_QUESTION_RESPONSE",
+        ...cloudReplyOwnership(current.cwd, chatId, head.request),
         questionId: head.questionId,
         response,
         // Vendor-id fallback: lets the adapter settle the ask even when its
@@ -4644,30 +4638,33 @@ export function AgentSessionsProvider({
         // while this client deduped and kept the original).
         nativeRequestId: head.request.nativeRequestId,
       } as const;
-      bridge.send(reply);
-      trackAgentQuestionAnswered({
-        chatId,
-        agentId: current.agentId ?? "unknown",
-        outcome: response.outcome.outcome,
-        source: head.request.source,
-        questionCount: head.request.questions.length,
-        blocking: head.request.blocking,
-      });
-      promptActivityRef.current.get(chatId)?.();
-      // Stamp the outcome (answered, declined or skipped) onto the transcript tool
-      // message so its read-only card shows it after the composer card is gone.
-      const toolCallId = head.request.toolCallId;
-      if (toolCallId) {
-        getStore().stampQuestionAnswer(
+      const accepted = (settleHere: boolean) => {
+        if (cloud) queueOptionalAnswer();
+        trackAgentQuestionAnswered({
           chatId,
-          toolCallId,
-          buildQuestionStamp(head.request, response.outcome),
-        );
+          agentId: current.agentId ?? "unknown",
+          outcome: response.outcome.outcome,
+          source: head.request.source,
+          questionCount: head.request.questions.length,
+          blocking: head.request.blocking,
+        });
+        promptActivityRef.current.get(chatId)?.();
+        if (!settleHere) return;
+        // Preserve the answer in the read-only transcript and dequeue only this question.
+        const toolCallId = head.request.toolCallId;
+        if (toolCallId) getStore().stampQuestionAnswer(chatId, toolCallId, buildQuestionStamp(head.request, response.outcome));
+        const latest = getStore().sessions[chatId];
+        if (latest) getStore().patchSession(chatId, {
+          pendingQuestions: latest.pendingQuestions.filter(q => q.questionId !== head.questionId),
+        });
+      };
+      if (cloud) {
+        answerCloudInteraction(chatId, current, reply, head.questionId,
+          slot => slot.pendingQuestions.some(item => item.questionId === head.questionId), accepted);
+        return;
       }
-      // Dequeue the head only — the next queued question (if any) surfaces.
-      getStore().patchSession(chatId, {
-        pendingQuestions: current.pendingQuestions.slice(1),
-      });
+      bridge.send(reply);
+      accepted(true);
 
       // Recover a lost answer invisibly. The engine echoes AGENT_QUESTION_SETTLED
       // after resolving the parked promise, so no echo means the answer never

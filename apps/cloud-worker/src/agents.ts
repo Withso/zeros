@@ -31,7 +31,7 @@ import { ClosedFailure, classOf, errorCode, failingAs, failureLine, tagged } fro
 type TurnFailureClass = "begin_failed" | "lease_refused" | "driver_failed" | "prompt_failed";
 
 export type DriverFactories = Partial<Record<CloudV2Agent, () => Driver>>;
-export interface AppClient { id: string; send(frame: BridgeMessage): Promise<void> }
+export interface AppClient { id: string; userId?: string; send(frame: BridgeMessage): Promise<void> }
 interface Waiter { client: AppClient; requestId: string; receivedAt: number }
 interface Runtime {
   id: string; chatId: string; agentId: CloudV2Agent; model?: string; effort?: string; fast?: boolean;
@@ -298,18 +298,20 @@ export class Agents {
 
   private async admitOutbox(item: CloudV2PromptDelivery, signal?: AbortSignal): Promise<InboxEntry> {
     const { payload } = item;
+    const reviewer = this.acting ? item.senderUserId : undefined;
     if (payload.planReview) {
       if (this.config.agentInteractions !== 1 || payload.agentId !== "claude" || payload.mode !== "prompt" ||
           payload.permissionMode !== undefined || payload.model !== undefined || payload.effort !== undefined ||
           payload.prompt.length !== 1 || payload.prompt[0]?.type !== "text")
         throw new WorkspaceError("invalid-params", "Invalid Cloud plan review action.");
+      if (this.acting && !reviewer) throw new WorkspaceError("session-expired", "This plan is no longer waiting for your review.");
       const prior = this.store.receipt(payload.chatId, `outbox:${payload.userMessageId}`);
       if (prior) {
         if (prior.planReview?.id !== payload.planReview.id || prior.planReview.decision !== payload.planReview.decision)
           throw new WorkspaceError("invalid-params", "This plan review delivery has different content.");
-        return this.store.receiveOutbox(item, () => this.assertAdmission(signal));
+        return this.store.receiveOutbox(item, () => this.assertAdmission(signal), reviewer);
       }
-      this.store.parkedPlanText(payload.chatId, payload.planReview.id);
+      this.store.parkedPlanText(payload.chatId, payload.planReview.id, reviewer);
     }
     // Waking preserves the execution the app holds, as well as its native
     // conversation. Re-adopt only the current persisted execution (M069).
@@ -322,7 +324,7 @@ export class Agents {
     const route = this.chats.get(payload.chatId)!;
     route.admitting++;
     const ownsAdmission = () => { this.assertAdmission(signal); this.assertCurrent(route); };
-    try { await route.cancelling; ownsAdmission(); return await this.store.receiveOutbox(item, ownsAdmission); }
+    try { await route.cancelling; ownsAdmission(); return await this.store.receiveOutbox(item, ownsAdmission, reviewer); }
     finally { route.admitting--; }
   }
 
@@ -461,8 +463,11 @@ export class Agents {
           const route = message.executionId ? this.routes.get(message.executionId) : undefined;
           if (!route || route.closed || !message.chatId || route.chatId !== message.chatId || this.chats.get(message.chatId) !== route || !route.interactions)
             throw new WorkspaceError("session-expired", "This request belongs to an expired execution.");
-          if (message.type === "AGENT_QUESTION_RESPONSE") await route.interactions.reply("question", message.questionId, message.response, message.nativeRequestId);
-          else await route.interactions.reply("permission", message.permissionId, message.response);
+          const userId = this.acting ? client.userId : undefined;
+          if (this.acting && (!userId || userId !== route.context?.lease.userId || route.context.ended || !this.contexts?.live(route.context.id)))
+            throw new WorkspaceError("session-expired", "This request is no longer waiting for your answer.");
+          if (message.type === "AGENT_QUESTION_RESPONSE") await route.interactions.reply("question", message.questionId, message.response, message.nativeRequestId, userId);
+          else await route.interactions.reply("permission", message.permissionId, message.response, undefined, userId);
           await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: message.id,
             op: message.type, result: { accepted: true } }));
           return;
@@ -481,6 +486,8 @@ export class Agents {
           const runningMode = route.activePermissionMode;
           if (route.activePermissionMode !== mode) route.activePermissionMode = undefined;
           const revision = route.modeRevision = (route.modeRevision ?? 0) + 1;
+          const dismissed = await this.store.dismissParkedPlan(route.chatId);
+          if (dismissed) await this.update(route, dismissed);
           // Awaited so a refused setMode reaches the AGENT_ERROR reply below. A
           // refusal changed nothing: the running turn keeps its mode for steering.
           return await this.withModeChange(route, async () => {
@@ -806,6 +813,7 @@ export class Agents {
       route.tools = new Map();
       route.interactions = this.config.agentInteractions === 1 ? new AgentInteractions(this.store, {
         chatId: route.chatId, executionId: route.id, agentId: route.agentId,
+        userId: route.context?.lease.userId,
         current: () => !route.closed && this.chats.get(route.chatId) === route && route.driver === driver,
         enqueue: work => {
           const task = route.events.then(work);
@@ -1138,6 +1146,7 @@ export class Agents {
         // The finished turn's person leaves with its driver before anyone else's turn starts.
         if (route.context) await this.retireContext(route);
         const stopping = route.stopping;
+        const modeRevision = route.modeRevision;
         let entry = await this.store.claim(route.chatId, canClaim);
         if (!entry) break;
         route.turnTiming = agentTiming(route.agentId, route.chatId, "turn", this.onTiming, route.waiters.get(entry.requestId)?.[0]?.receivedAt);
@@ -1155,7 +1164,7 @@ export class Agents {
         try {
           const review = entry.planReview;
           const requestId = entry.requestId;
-          if (review) this.store.parkedPlanText(route.chatId, review.id);
+          if (review) this.store.parkedPlanText(route.chatId, review.id, entry.reviewerUserId);
           const content = entry.outbox && !review ? await preparePromptFiles(this.scope, entry.prompt) : entry.prompt;
           if (!review && entry.outbox && (route.model !== entry.outbox.model || route.effort !== entry.outbox.effort)) {
             route.model = entry.outbox.model; route.effort = entry.outbox.effort; route.login = undefined;
@@ -1183,7 +1192,7 @@ export class Agents {
                 // The lease first, so the running turn names its person.
                 stage = "lease_refused";
                 await this.leaseTurn(route, entry, assigned);
-                await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
+                if (!review) await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
                 await this.turnState(route, entry, "running");
               }
             }
@@ -1204,7 +1213,7 @@ export class Agents {
                 entry = prepared; route.active = entry;
                 if (!await this.outboxDispatch?.(entry)) response = { stopReason: "cancelled" };
                 if (!response && !route.closed && stopping === route.stopping) {
-                  await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
+                  if (!review) await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
                   await this.turnState(route, entry, "running");
                 }
               }
@@ -1229,6 +1238,7 @@ export class Agents {
               // Stop can arrive while the pre-turn snapshot is being captured.
               if (route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
               else {
+                const admittedEntry = entry;
                 const mode = review ? (review.decision === "approve" ? "bypass" : "plan") : entry.outbox?.permissionMode;
                 const admission = await this.withModeChange(route, async () => {
                   if (!route.closed && stopping === route.stopping && mode !== undefined) {
@@ -1248,34 +1258,41 @@ export class Agents {
                       this.assertCurrent(route);
                       await this.saveMode(route, cloudPermissionMode(route.agentId, effective) ?? mode);
                     } else {
-                      const plan = this.store.parkedPlanText(route.chatId, review.id);
-                      const current = () => !route.closed && stopping === route.stopping &&
-                        this.chats.get(route.chatId) === route && route.active?.requestId === requestId &&
-                        (!acting || !!route.context && !route.context.ended && !!this.contexts?.live(route.context.id));
                       const driver = route.driver!;
-                      const priorMode = cloudModeId(route.agentId, route.permissionMode ?? "plan");
+                      const context = route.context;
+                      const current = () => this.config.agentInteractions === 1 && !route.closed && route.driver === driver && stopping === route.stopping &&
+                        this.chats.get(route.chatId) === route && route.active?.requestId === requestId &&
+                        route.modeRevision === modeRevision && admittedEntry.outbox?.epoch === this.store.deliveryEpoch(route.chatId) &&
+                        this.acting === acting && (!acting || !!context && route.context === context &&
+                          !context.ended && !!this.contexts?.live(context.id));
+                      const reviewer = context?.lease.userId;
+                      if (!current()) throw new WorkspaceError("session-expired", "This plan review is no longer current.");
+                      const plan = this.store.parkedPlanText(route.chatId, review.id, reviewer);
+                      const priorMode = route.permissionMode ?? "plan";
+                      const priorModeId = cloudModeId(route.agentId, priorMode);
                       this.provisionalPlanModes.add(route);
                       let settled: SessionNotification;
-                      let changingMode = false;
                       try {
-                        settled = await this.store.settleParkedPlan(route.chatId, route.id, requestId, mode, current, () => {
-                          changingMode = true;
-                          return driver.setMode!(effective);
-                        });
+                        await driver.setMode!(effective);
+                        settled = await this.store.settleParkedPlan(route.chatId, route.id, requestId, mode, current, reviewer);
+                        if (!current()) {
+                          if (!route.closed && this.chats.get(route.chatId) === route) await this.saveMode(route, priorMode);
+                          throw new WorkspaceError("session-expired", "This plan review is no longer current.");
+                        }
                       } catch (error) {
-                        if (changingMode && priorMode !== effective && route.driver === driver && !route.closed)
-                          await driver.setMode!(priorMode).catch(() => {});
+                        if (priorModeId !== effective && route.driver === driver && !route.closed)
+                          await driver.setMode!(priorModeId).catch(() => { route.login = undefined; });
                         throw error;
                       } finally { this.provisionalPlanModes.delete(route); }
                       route.permissionMode = mode;
-                      await this.update(route, { sessionId: route.id, update: { sessionUpdate: "current_mode_update", currentModeId: effective } });
-                      await this.update(route, settled);
-                      if (!current()) return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                       route.nativeRunning = true; route.activePermissionMode = mode;
                       const prompt = [{ type: "text" as const, text: review.decision === "approve"
                         ? `The user approved this plan. Implement it:\n\n${plan}`
                         : "The user rejected the previous plan. Stay in Plan mode and ask what should change." }];
-                      const completion = route.driver!.prompt(this.withEnvNotice(route, prompt)); void completion.catch(() => {});
+                      const completion = driver.prompt(this.withEnvNotice(route, prompt)); void completion.catch(() => {});
+                      await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(admittedEntry) } });
+                      await this.update(route, { sessionId: route.id, update: { sessionUpdate: "current_mode_update", currentModeId: effective } });
+                      await this.update(route, settled);
                       return { completion };
                     }
                   }

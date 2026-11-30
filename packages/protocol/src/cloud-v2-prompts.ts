@@ -37,6 +37,7 @@ const attachment = z.object({ name: z.string().max(1024), mimeType: z.string().m
   diskPath: z.string().max(2048).optional(), attachmentId: z.string().max(256).optional() }).strict();
 const attachmentGroup = z.object({ id: z.string().min(1).max(160), name: z.string().min(1).max(512) }).strict().optional();
 export const CLOUD_PLAN_REVIEW_FEATURE = "plan-review-v1";
+export const CLOUD_ANSWER_RECEIPTS_FEATURE = "answer-receipts-v1";
 export const CloudV2PromptSchema = z.object({
   chatId: CloudV2PromptIdSchema, userMessageId: CloudV2PromptIdSchema,
   agentId: z.enum(["codex", "claude", "cursor"]), model: z.string().max(256).optional(), effort: z.string().max(64).optional(),

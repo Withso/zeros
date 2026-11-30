@@ -4,7 +4,6 @@ import { z } from "zod";
 import { CloudRecoveryHintSchema } from "./recovery-quiesce-contract.js";
 
 export const CLOUD_V2_MAX_PROMPT_BYTES = 8 * 1024 * 1024;
-export const CLOUD_PLAN_REVIEW_FEATURE = "plan-review-v1";
 export const CLOUD_V2_PROMPT_POLL_MS = 25_000;
 export const CLOUD_V2_PROMPT_PUSH_POLL_MS = 60_000;
 export const CloudV2PromptIdSchema = z.string().min(1).max(256).regex(/^(?!cloud:)[^\u0000-\u001f]+$/);

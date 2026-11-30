@@ -18,6 +18,7 @@ interface Pending {
 }
 interface Owner {
   chatId: string; executionId: string; agentId: CloudV2Agent;
+  userId?: string;
   current(): boolean;
   enqueue(work: () => Promise<void>): Promise<void>;
   publish(frame: BridgeMessage): Promise<void>;
@@ -29,7 +30,7 @@ interface Owner {
 /** Native resolvers belong to this execution, never to an attached app socket. */
 export class AgentInteractions {
   private readonly pending = new Map<string, Pending>();
-  private readonly settled = new Map<string, { frame: BridgeMessage; answer?: string; nativeRequestId?: string }>();
+  private readonly settled = new Map<string, { frame: BridgeMessage; answer?: string; nativeRequestId?: string; userId?: string }>();
   constructor(private readonly store: SessionStore, private readonly owner: Owner) {}
 
   get blocking(): boolean { return [...this.pending.values()].some(({ value }) => value.kind === "permission" || value.request.blocking); }
@@ -49,6 +50,7 @@ export class AgentInteractions {
 
   private add(value: SavedInteraction, signal?: AbortSignal): Promise<InteractionResponse> {
     if (!this.owner.current() || signal?.aborted) return Promise.resolve(cancelledInteraction(value));
+    if (this.owner.userId) value.userId = this.owner.userId;
     const duplicate = [...this.pending.values()].find(pending => pending.value.kind === value.kind &&
       pending.value.request.nativeRequestId === value.request.nativeRequestId);
     if (duplicate) return duplicate.response;
@@ -93,16 +95,17 @@ export class AgentInteractions {
     }
   }
 
-  async reply(kind: SavedInteraction["kind"], id: string, response: InteractionResponse, nativeRequestId?: string): Promise<void> {
+  async reply(kind: SavedInteraction["kind"], id: string, response: InteractionResponse, nativeRequestId?: string, userId?: string): Promise<void> {
     const key = `${kind}:${id}`;
     const pending = this.pending.get(id);
     const matchesRequest = (native: string | undefined) => nativeRequestId === undefined || nativeRequestId === native;
-    if (pending?.value.kind === kind && matchesRequest(pending.value.request.nativeRequestId)) {
+    const matchesUser = (owner: string | undefined) => owner === userId;
+    if (pending?.value.kind === kind && matchesRequest(pending.value.request.nativeRequestId) && matchesUser(pending.value.userId)) {
       if (!validResponse(pending.value, response)) throw new WorkspaceError("invalid-params", "This answer is not one of the requested choices.");
       await this.finish(pending, response, undefined, false, true);
     }
     const receipt = this.settled.get(key);
-    if (!receipt || !matchesRequest(receipt.nativeRequestId) || receipt.answer !== answerDigest(response))
+    if (!receipt || !matchesRequest(receipt.nativeRequestId) || !matchesUser(receipt.userId) || receipt.answer !== answerDigest(response))
       throw new WorkspaceError("session-expired", "This request is no longer waiting for that answer.");
     if (!pending) await this.owner.publish(receipt.frame);
   }
@@ -154,7 +157,7 @@ export class AgentInteractions {
         chatId: this.owner.chatId, questionId: value.id, outcome: publicQuestionResponse(value.request, response as QuestionResponse).outcome })
         : createMessage({ type: "AGENT_PERMISSION_SETTLED", source: "engine", agentId: this.owner.agentId, chatId: this.owner.chatId,
             permissionId: value.id, sessionId: this.owner.executionId, executionId: this.owner.executionId });
-      this.settled.set(`${value.kind}:${value.id}`, { frame, nativeRequestId: value.request.nativeRequestId,
+      this.settled.set(`${value.kind}:${value.id}`, { frame, userId: value.userId, nativeRequestId: value.request.nativeRequestId,
         ...(reason ? {} : { answer: answerDigest(response) }) });
       if (this.settled.size > 256) this.settled.delete(this.settled.keys().next().value!);
       await this.owner.update(notification);

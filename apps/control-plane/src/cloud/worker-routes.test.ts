@@ -613,7 +613,26 @@ it.each([false, true])("keeps review actions away from unsupported workers (%s)"
   if (supported) expect(f.outcome).not.toHaveBeenCalled();
   else expect(f.outcome).toHaveBeenCalledWith(expect.anything(), expect.anything(),
     { userMessageId: payload.userMessageId, deliveryId: prompt.deliveryId, state: "failed" });
-  expect(CloudV2PromptSchema.omit({ planReview: true }).safeParse(payload).success).toBe(false);
+});
+
+it("delivers ordinary prompts to a current worker when the control plane has no plan-review configuration", async () => {
+  const f = fixture(true);
+  const features = { "x-zeros-worker-features": "prompt-outbox-v1,agent-interactions-v1,plan-review-v1,answer-receipts-v1" };
+  const hello = await f.request("hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }, features);
+  expect(hello.status).toBe(200);
+  const { config } = await hello.json();
+  expect(config).not.toHaveProperty("agentInteractions");
+  const payload = { chatId: "chat", userMessageId: "message", agentId: "claude" as const,
+    startedAt: 1, prompt: [{ type: "text" as const, text: "Continue with the current task" }] };
+  const delivery = { payload, deliveryId: randomUUID(), receipt: {
+    workspaceId: config.workspace.id, chatId: payload.chatId, userMessageId: payload.userMessageId,
+    epoch: "0", sequence: "1", acceptedAt: new Date(1).toISOString(), workspaceState: "running" as const,
+  } };
+  f.pull.mockResolvedValueOnce({ prompts: [delivery], stops: [] });
+  const response = await f.request("prompts/pull", { waitMs: 0 }, features);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ prompts: [delivery], stops: [] });
+  expect(f.outcome).not.toHaveBeenCalled();
 });
 
 it("negotiates history replacement only with supporting workers on both config carriers", async () => {

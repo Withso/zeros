@@ -112,6 +112,7 @@ import { GoalCard } from "./goal-card";
 import { QuestionCard } from "./question-card";
 import { readPlan, isPlanReviewRequest } from "./renderers/plan-body";
 import { readParkedCloudPlan } from "./cloud-plan-review";
+import { CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import { WorkspaceDirectoryPicker } from "./workspace-directory-picker";
 import { useProjects } from "../../state/use-projects";
 import { turnGet } from "../../platform/turns";
@@ -3194,10 +3195,17 @@ function AgentChatBody({
     if (!p) return null;
     return isPlanReviewRequest(p.request) ? p : null;
   }, [session.pendingPermission]);
-  const parkedPlanReview = useMemo(() => {
+  const restoredPlanReview = useMemo(() => {
     const parked = readParkedCloudPlan(session.cwd, session.messages);
     return planReview && parked?.id !== planReview.permissionId ? null : parked;
   }, [planReview, session.cwd, session.messages]);
+  const [dismissedPlanReview, setDismissedPlanReview] = useState<string | null>(null);
+  const olderPlanWorker = restoredPlanReview && historyFolder && session.cwd === historyFolder && historyConnection === "connected" &&
+    capabilitiesBridge?.supportsEngineCapability(CLOUD_PLAN_REVIEW_FEATURE, historyFolder) !== true;
+  useEffect(() => {
+    if (olderPlanWorker && restoredPlanReview) setDismissedPlanReview(restoredPlanReview.id);
+  }, [olderPlanWorker, restoredPlanReview]);
+  const parkedPlanReview = olderPlanWorker || restoredPlanReview?.id === dismissedPlanReview ? null : restoredPlanReview;
 
   // Approve the plan → allow the gate, then leave Plan mode (else the Plan pill
   // stays stuck on and the next turn re-plans instead of executing).
@@ -3714,6 +3722,7 @@ function AgentChatBody({
       const releaseSubmittedComposer = () => {
         if (composerReleased) return;
         composerReleased = true;
+        if (parkedPlanReview) setDismissedPlanReview(parkedPlanReview.id);
         extras?.onDurable?.();
         extras?.onCommitted?.();
         const unchanged = override === undefined && snapshot && isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
@@ -3723,11 +3732,8 @@ function AgentChatBody({
         if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!unchanged }))
           dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       };
-      await session.sendPrompt(queued.text, queued.displayText, queued.attachments, queued.bubbleAttachments, queued.segments, undefined, queued.cloudQueue, wakeIntent,
+      await session.sendPrompt(queued.text, queued.displayText, queued.attachments, queued.bubbleAttachments, queued.segments, releaseSubmittedComposer, queued.cloudQueue, wakeIntent,
         extras?.followUpBehavior ?? getFollowUpBehavior(), releaseSubmittedComposer);
-      // Legacy cloud senders release on return; durable sends release at their
-      // private commit and must not clear a newer draft when HTTPS settles.
-      releaseSubmittedComposer();
       pendingSendScrollCountRef.current += 1;
       return true;
     }

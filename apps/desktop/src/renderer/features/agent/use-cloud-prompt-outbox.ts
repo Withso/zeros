@@ -120,15 +120,20 @@ export class CloudPromptRuntime {
       if (channel && this.coordinator.owns(channel) && activeOwner &&
           promptOwnerKey(activeOwner) === promptOwnerKey(record.owner) && slot.transcriptState === "resident") {
         const parked = readParkedCloudPlan(slot.cwd, slot.messages);
-        const failed = parked && record.entries.find(entry => {
+        const ended = record.entries.find(entry => {
           const previous = slot.cloudOutbox?.states[entry.payload.userMessageId];
-          return previous !== undefined && !promptTerminal(previous) &&
-            entry.state === "failed" && entry.payload.planReview?.id === parked.id;
+          return entry.payload.planReview && previous !== undefined && !promptTerminal(previous) &&
+            (entry.state === "failed" && entry.payload.planReview.id === parked?.id ||
+              entry.state === "interrupted" || entry.state === "cancelled");
         });
-        if (failed) toast.error("Couldn’t deliver the plan decision", {
-          id: `cloud-plan-delivery-${failed.payload.userMessageId}`,
-          description: "The plan is still available. Try again from the review.",
-        });
+        if (ended) {
+          const title = ended.state === "cancelled" ? "Plan decision cancelled"
+            : ended.state === "interrupted" ? "Plan decision interrupted" : "Couldn’t deliver the plan decision";
+          toast.error(title, {
+            id: `cloud-plan-delivery-${ended.payload.userMessageId}`,
+            description: parked?.id === ended.payload.planReview?.id ? "The plan is still available. Try again from the review." : undefined,
+          });
+        }
       }
       this.historyChanged(chatId);
     }

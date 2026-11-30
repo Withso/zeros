@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
-import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
+import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, type CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import type { Agents } from "../agents";
+import { CLOUD_INPUT_TIMEOUT_MS } from "../drivers/shared/native-input";
 import { SessionStore } from "../sessions/session-store";
 import { CloudWorker } from "../worker";
 import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, WORKSPACE_ID, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
@@ -16,19 +17,20 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function start(directory: string) {
+async function start(directory: string, interactions = true) {
   const relay = new FakeRelay(), driver = new FakeDriver();
   const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: { claude: () => driver } });
   cleanups.push(() => worker.dispose());
   worker.start();
-  await relay.receive({ ...config, agentInteractions: 1, agents: { claude: { oauthToken: "offline-review-placeholder" } } });
+  await relay.receive({ ...config, ...(interactions ? { agentInteractions: 1 as const } : {}),
+    agents: { claude: { oauthToken: "offline-review-placeholder" } } });
   await relay.receive({ t: "open", clientId: CLIENT_A });
   const { agents, store } = worker as unknown as { agents: Agents; store: SessionStore };
   agents.setOutboxDispatch(async () => true);
   return { worker, relay, driver, agents, store };
 }
 
-async function fixture(plan = false) {
+async function fixture(plan = false, captureTimeout?: (fire: () => void) => void) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-answer-delivery-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const { worker, relay, driver, agents, store } = await start(directory);
@@ -46,10 +48,17 @@ async function fixture(plan = false) {
   await relay.request(CLIENT_A, browserFrame("AGENT_PROMPT", { agentId: "claude", chatId: "chat", sessionId: executionId,
     executionId, userMessageId: "initial", prompt: [{ type: "text", text: "Draft a plan" }] }));
   await expect.poll(() => driver.prompts.length).toBe(1);
+  const timer = globalThis.setTimeout;
+  const timeout = captureTimeout && vi.spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
+    if (delay && delay > CLOUD_INPUT_TIMEOUT_MS - 100 && delay <= CLOUD_INPUT_TIMEOUT_MS)
+      captureTimeout(() => callback(...args));
+    return timer(callback, delay, ...args);
+  });
   const native = driver.opened!.onPermission!({ sessionId: executionId, nativeRequestId: "native",
     toolCall: plan ? { toolCallId: "gate", title: "ExitPlanMode", kind: "switch_mode", rawInput: { plan: "Add a login test" } }
       : { toolCallId: "gate", title: "Run command", kind: "execute" },
     options: [{ optionId: "allow", name: "Approve", kind: "allow_once" }, { optionId: "reject", name: "Reject", kind: "reject_once" }] });
+  timeout?.mockRestore();
   await expect.poll(() => relay.bridge("AGENT_PERMISSION_REQUEST").length).toBe(1);
   const request = relay.bridge("AGENT_PERMISSION_REQUEST")[0].frame as Extract<BridgeMessage, { type: "AGENT_PERMISSION_REQUEST" }>;
   const permissionId = request.permissionId;
@@ -105,6 +114,23 @@ it("preserves an undecided plan across workspace sleep and worker restart", asyn
   }));
 });
 
+it("advertises answer receipts and runs ordinary prompts with an older control-plane configuration", async () => {
+  const f = await fixture(true);
+  await f.worker.dispose();
+  const w = await start(f.directory, false);
+  const [ready] = w.relay.bridge("ENGINE_READY");
+  expect(ready.frame).toMatchObject({ capabilities: expect.arrayContaining([CLOUD_ANSWER_RECEIPTS_FEATURE]) });
+  expect(ready.frame).not.toMatchObject({ capabilities: expect.arrayContaining([CLOUD_PLAN_REVIEW_FEATURE]) });
+  await expect(w.agents.receiveOutbox(reviewDelivery(f.permissionId))).rejects.toThrow("Invalid Cloud plan review action");
+  const { payload: { planReview: _review, ...payload }, ...delivery } = reviewDelivery(f.permissionId, "regular-chat");
+  const entry = await w.agents.receiveOutbox({ ...delivery, payload: { ...payload, prompt: [{ type: "text", text: "Follow-up" }] } });
+  await w.store.acknowledgeOutbox(payload.chatId, entry.requestId, "inboxed");
+  w.agents.resumeOutbox(payload.chatId);
+  await expect.poll(() => w.driver.prompts).toEqual([[{ type: "text", text: "Follow-up" }]]);
+  w.driver.complete();
+  await expect.poll(() => w.store.receipt(payload.chatId, entry.requestId)?.state).toBe("completed");
+});
+
 it.each(["approve", "reject"] as const)("applies a parked %s only to the exact review after restart", async decision => {
   const f = await fixture(true);
   await f.worker.dispose();
@@ -143,4 +169,80 @@ it("fences a parked review on explicit Stop and retains the durable dismissal ac
   expect(await f.readPlanRow()).toMatchObject({ status: "failed", rawOutput: { zerosInputDismissal: "dismissed when the turn stopped" } });
   await expect(w.agents.receiveOutbox(reviewDelivery(f.permissionId))).rejects.toThrow("no longer waiting");
   expect(w.driver.opened).toBeUndefined();
+});
+
+it("refuses a parked review after a follow-up is claimed", async () => {
+  const f = await fixture(true);
+  await f.worker.dispose();
+  const w = await start(f.directory);
+  const { payload: { planReview: _review, ...payload }, ...delivery } = reviewDelivery(f.permissionId);
+  const entry = await w.agents.receiveOutbox({ ...delivery, payload });
+  await w.store.acknowledgeOutbox("chat", entry.requestId, "inboxed");
+  w.agents.resumeOutbox("chat");
+  await expect.poll(() => w.driver.prompts.length).toBe(1);
+  expect(await f.readPlanRow()).toMatchObject({ status: "failed" });
+  await expect(w.agents.receiveOutbox(reviewDelivery(f.permissionId))).rejects.toThrow("no longer waiting");
+  w.driver.complete();
+});
+
+it("dismisses the parked review on a mode change and never revives it on return to Plan", async () => {
+  const f = await fixture(true);
+  await f.worker.dispose();
+  const w = await start(f.directory);
+  const opening = browserFrame("AGENT_LOAD_SESSION", { agentId: "claude", chatId: "chat", sessionId: f.executionId,
+    executionId: f.executionId, cwd: config.workspace.checkoutPath });
+  await w.relay.request(CLIENT_A, opening);
+  for (const modeId of ["bypass", "plan"] as const) {
+    const change = browserFrame("AGENT_SET_MODE", { chatId: "chat", agentId: "claude", executionId: f.executionId, sessionId: f.executionId, modeId });
+    await w.relay.request(CLIENT_A, change);
+    expect(w.relay.response(change.id)).toMatchObject({ type: "AGENT_MODE_CHANGED", modeId });
+    await expect(w.agents.receiveOutbox(reviewDelivery(f.permissionId))).rejects.toThrow("no longer waiting");
+  }
+  expect(await f.readPlanRow()).toMatchObject({ status: "failed" });
+});
+
+it("parks a resumable plan when the native input times out", async () => {
+  let fire!: () => void;
+  const f = await fixture(true, timeout => { fire = timeout; });
+  fire();
+  expect(await f.native).toMatchObject({ outcome: { outcome: "cancelled" } });
+  expect(await f.readPlanRow()).toMatchObject({ status: "pending", rawOutput: { zerosPlanReview: f.permissionId } });
+  await expect.poll(() => f.store.latestReceipt("chat")?.state).toBe("cancelled");
+  expect(f.store.hasParkedPlan("chat")).toBe(true);
+});
+
+it.each(["epoch", "mode"] as const)("refuses a competing device and rechecks the %s after the driver's mode change", async invalidation => {
+  const f = await fixture(true);
+  await f.worker.dispose();
+  const w = await start(f.directory);
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  vi.spyOn(w.driver, "setMode").mockImplementation(async mode => {
+    w.driver.modes.push(mode);
+    if (mode === "bypass") await held;
+  });
+  const action = reviewDelivery(f.permissionId);
+  const entry = await w.agents.receiveOutbox(action);
+  await w.store.acknowledgeOutbox("chat", entry.requestId, "inboxed");
+  w.agents.resumeOutbox("chat");
+  let modeChange: Promise<unknown> | undefined;
+  try {
+    await expect.poll(() => w.driver.modes).toEqual(["bypass"]);
+    await expect(w.agents.receiveOutbox(reviewDelivery(f.permissionId, "chat", "reject"))).rejects.toThrow("awaiting confirmation");
+    if (invalidation === "epoch") {
+      const { payload: { planReview: _review, ...payload }, ...delivery } = reviewDelivery(f.permissionId);
+      await w.agents.receiveOutbox({ ...delivery, payload, receipt: { ...delivery.receipt, epoch: "1" } });
+    } else {
+      const executionId = w.store.snapshot("chat")!.executionId!;
+      modeChange = w.relay.request(CLIENT_A, browserFrame("AGENT_SET_MODE", {
+        chatId: "chat", agentId: "claude", executionId, sessionId: executionId, modeId: "plan",
+      }));
+    }
+    await expect.poll(f.readPlanRow).toMatchObject({ status: "failed" });
+  } finally { release(); }
+  await modeChange;
+  await expect.poll(() => w.store.receipt("chat", entry.requestId)?.state).toBe("failed");
+  expect(w.driver.prompts).toEqual([]);
+  expect(w.driver.modes.slice(0, 2)).toEqual(["bypass", "plan"]);
+  expect(w.store.snapshot("chat")?.messages.some(message => message.id === action.payload.userMessageId)).toBe(false);
 });
