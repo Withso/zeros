@@ -5,6 +5,7 @@ import {
   readTerminalHistoryCells,
   stripTerminalControls,
   terminalHistoryKey,
+  type TerminalHistoryEntry,
   type TerminalHistoryKey,
   type TerminalHistoryOutput,
   type TerminalHistorySnapshot,
@@ -14,7 +15,6 @@ import { isElectron, nativeInvoke, onNativeBeforeQuit } from "../../platform/run
 const LEGACY_PREFIX = "zeros:local-terminal-output:";
 const SAVE_INTERVAL_MS = 10_000;
 const RESTORE_LINE = "── Restored from your last session ──";
-type Entry = { key: TerminalHistoryKey; output: TerminalHistoryOutput };
 type RowRange = { start?: IMarker; end?: IMarker };
 const quitFlushes = new Set<() => Promise<void>>();
 
@@ -23,7 +23,7 @@ async function readOutput(key: TerminalHistoryKey): Promise<TerminalHistoryOutpu
     .catch(() => undefined);
 }
 
-async function save(entries: Entry[]): Promise<boolean> {
+async function save(entries: TerminalHistoryEntry[]): Promise<boolean> {
   if (entries.length === 0) return true;
   return nativeInvoke("terminal_history", { action: "save", entries }).then(() => true, () => false);
 }
@@ -51,12 +51,12 @@ export function initializeLocalTerminalOutput(sessions: () => TerminalHistoryKey
     const mirrors = await nativeInvoke<TerminalHistorySnapshot[]>("terminal_history", {
       action: "snapshot", keys,
     }).catch(() => []);
-    const entries = await Promise.all(mirrors.map(async ({ folder, id, pid, text }) => {
+    const entries = await Promise.all(mirrors.map(async ({ folder, id, pid, text, observedAt }) => {
       const key = { folder, id };
       const saved = await readOutput(key);
       const sameShell = saved && (saved.pid === pid || saved.pid === 0);
       const prefix = !saved ? "" : sameShell ? saved.text.slice(0, saved.prefixLength) : saved.text;
-      return { key, output: joinTerminalHistory(prefix, text, sameShell ? saved.hasInput : false, pid) };
+      return { key, output: joinTerminalHistory(prefix, text, sameShell ? saved.hasInput : false, pid), observedAt };
     }));
     const tracked = new Set(sessions().map(terminalHistoryKey));
     for (let index = 0; index < entries.length; index += 50) {
@@ -93,21 +93,22 @@ export function startLocalTerminalOutput(
   let quitPrepared = false;
   let readyForCapture = false;
   let attaching: Promise<void> | undefined;
+  let observedAt: number | undefined;
   let currentStart: IMarker | undefined;
   let divider: RowRange | undefined;
   let status: RowRange[] = [];
 
   const drain = () => new Promise<void>((resolve) => term.write("", resolve));
   function capture() {
-    if (pid === undefined || !readyForCapture || !isTracked()) return;
+    if (pid === undefined || observedAt === undefined || !readyForCapture || !isTracked()) return;
     const { prefix, current } = captureOutput(term, currentStart, divider, status);
     return joinTerminalHistory(prefix, current, hasInput, pid);
   }
-  async function remember(output?: TerminalHistoryOutput) {
+  async function remember(output?: TerminalHistoryOutput, timestamp = observedAt) {
     if (!output || (lastSaved?.text === output.text && lastSaved.pid === output.pid &&
         lastSaved.prefixLength === output.prefixLength && lastSaved.hasInput === output.hasInput)) return;
     lastSaved = output;
-    if (!await save([{ key, output }]) && lastSaved === output) lastSaved = undefined;
+    if (!await save([{ key, output, observedAt: timestamp }]) && lastSaved === output) lastSaved = undefined;
   }
   function flush() {
     window.clearTimeout(timer);
@@ -123,7 +124,7 @@ export function startLocalTerminalOutput(
   };
   quitFlushes.add(prepareQuit);
   const parsed = term.onWriteParsed(() => {
-    if (quitPrepared || pid === undefined || !isVisible()) return;
+    if (quitPrepared || pid === undefined || observedAt === undefined || !isVisible()) return;
     timer ??= window.setTimeout(() => {
       timer = undefined;
       if (!quitPrepared && isVisible()) void flush();
@@ -145,6 +146,8 @@ export function startLocalTerminalOutput(
     if (disposed) return;
     if (!captured) lastSaved = saved;
     const sameShell = saved && (saved.pid === info.pid || saved.pid === 0);
+    const previousObservation = observedAt;
+    observedAt = undefined;
     const history = !saved ? "" : !info.reattached ? saved.text.replace(/\n+$/u, "")
       : sameShell ? saved.text.slice(0, saved.prefixLength) : "";
     pid = info.pid;
@@ -178,7 +181,7 @@ export function startLocalTerminalOutput(
       const initial = info.reattached && sameShell
         ? { ...saved, pid }
         : joinTerminalHistory(history, "", hasInput, pid);
-      void remember(initial);
+      void remember(initial, previousObservation);
     }
     term.write("", () => {
       if (!keepScrollback) currentStart = divider?.end;
@@ -187,6 +190,9 @@ export function startLocalTerminalOutput(
   }
 
   return {
+    noteOutput() {
+      observedAt = Date.now();
+    },
     noteInput() {
       hasInput = true;
     },

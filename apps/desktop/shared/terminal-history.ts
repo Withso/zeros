@@ -18,6 +18,13 @@ export interface TerminalHistoryOutput {
 export interface TerminalHistorySnapshot extends TerminalHistoryKey {
   pid: number;
   text: string;
+  observedAt: number;
+}
+
+export interface TerminalHistoryEntry {
+  key: TerminalHistoryKey;
+  output: TerminalHistoryOutput;
+  observedAt?: number;
 }
 
 export function terminalHistoryKey({ folder, id }: TerminalHistoryKey): string {

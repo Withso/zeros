@@ -627,7 +627,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       } finally {
         const held = createOutputRef.current;
         createOutputRef.current = null;
-        if (held && xtermRef.current === term) for (const data of held) term.write(data);
+        if (held?.length && xtermRef.current === term) {
+          localOutput?.noteOutput();
+          for (const data of held) term.write(data);
+        }
       }
       if (xtermRef.current !== term) return;
       if (!info) {
@@ -787,6 +790,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // attachment starts, continue buffering output through later hides.
       if (!spawnStartedRef.current) return;
       if (createOutputRef.current) { createOutputRef.current.push(data); return; }
+      localOutputRef.current?.noteOutput();
       xtermRef.current?.write(data);
     });
   }, [sessionId]);

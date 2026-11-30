@@ -126,6 +126,7 @@ interface Session {
   cancelPathRecovery?: () => void;
   stopped?: boolean;
   lastInputAt?: number;
+  lastOutputAt: number;
   proc: PtyHandle;
   cwd: string;
   cols: number;
@@ -330,11 +331,12 @@ export class PtyService {
     };
     const proc = this.spawnFn(request);
     const mirror = this.mirrorFactory?.(cols, rows);
-    const session: Session = { proc, cwd, cols, rows, mirror };
+    const session: Session = { proc, cwd, cols, rows, mirror, lastOutputAt: Date.now() };
     this.sessions.set(opts.sessionId, session);
     let finished = false;
     const publishData = (data: string) => {
       if (!data || this.sessions.get(opts.sessionId) !== session) return;
+      session.lastOutputAt = Date.now();
       session.mirror?.write(data);
       this.onDataCb?.(opts.sessionId, data);
     };
@@ -404,12 +406,14 @@ export class PtyService {
     return session.mirror.snapshot();
   }
 
-  async historyText(sessionId: string): Promise<{ pid: number; folder: string; text: string } | null> {
+  async historyText(sessionId: string): Promise<{
+    pid: number; folder: string; text: string; observedAt: number;
+  } | null> {
     const session = this.sessions.get(sessionId);
     if (!session?.mirror?.historyText) return null;
     const text = await session.mirror.historyText();
     if (this.sessions.get(sessionId) !== session) return null;
-    return { pid: session.proc.pid, folder: session.cwd, text };
+    return { pid: session.proc.pid, folder: session.cwd, text, observedAt: session.lastOutputAt };
   }
 
   write(sessionId: string, data: string): void {

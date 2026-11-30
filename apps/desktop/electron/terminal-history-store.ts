@@ -3,6 +3,7 @@ import {
   isTerminalHistoryKey,
   isTerminalHistoryOutput,
   terminalHistoryKey,
+  type TerminalHistoryEntry,
   type TerminalHistoryKey,
   type TerminalHistoryOutput,
 } from "../shared/terminal-history";
@@ -202,12 +203,15 @@ export class TerminalHistoryStore {
     this.saveAll([{ key, output }]);
   }
 
-  saveAll(entries: { key: TerminalHistoryKey; output: TerminalHistoryOutput }[]): void {
+  saveAll(entries: TerminalHistoryEntry[]): void {
     if (this.locked) this.load();
     if (this.locked) throw new Error("Terminal history encryption is unavailable.");
     const now = this.now();
-    let changed = this.removeWhere(({ updatedAt }) => updatedAt <= now - RETENTION_MS);
-    for (const { key, output } of entries) {
+    const cutoff = now - RETENTION_MS;
+    let changed = this.removeWhere(({ updatedAt }) => updatedAt <= cutoff);
+    for (const { key, output, observedAt } of entries) {
+      const updatedAt = Math.min(observedAt ?? now, now);
+      if (updatedAt <= cutoff) continue;
       const identity = terminalHistoryKey(key);
       const existing = this.records.get(identity);
       if (!output.text) {
@@ -218,8 +222,9 @@ export class TerminalHistoryStore {
           existing.prefixLength === output.prefixLength && existing.hasInput === output.hasInput) continue;
       changed = true;
       this.records.set(identity, {
-        ...key, ...output, accessedAt: now,
-        updatedAt: existing?.text === output.text ? existing.updatedAt : now,
+        folder: key.folder, id: key.id,
+        text: output.text, pid: output.pid, prefixLength: output.prefixLength, hasInput: output.hasInput,
+        accessedAt: now, updatedAt: existing?.text === output.text ? existing.updatedAt : updatedAt,
       });
     }
     if (changed || this.needsRewrite) this.commit();

@@ -3,8 +3,8 @@ import { join } from "node:path";
 import {
   isTerminalHistoryKey,
   isTerminalHistoryOutput,
+  type TerminalHistoryEntry,
   type TerminalHistoryKey,
-  type TerminalHistoryOutput,
 } from "../../../shared/terminal-history";
 import { TerminalHistoryStore } from "../../terminal-history-store";
 import { snapshotLocalTerminals } from "../../terminal-history-snapshot";
@@ -29,9 +29,10 @@ function validKeys(value: unknown): value is TerminalHistoryKey[] {
   return Array.isArray(value) && value.length <= 20_000 && value.every(isTerminalHistoryKey);
 }
 
-function validEntries(value: unknown): value is { key: TerminalHistoryKey; output: TerminalHistoryOutput }[] {
+function validEntries(value: unknown): value is TerminalHistoryEntry[] {
   return Array.isArray(value) && value.length <= 50 && value.every((record) =>
-    isTerminalHistoryKey(record?.key) && isTerminalHistoryOutput(record?.output),
+    isTerminalHistoryKey(record?.key) && isTerminalHistoryOutput(record?.output) &&
+    (record.observedAt === undefined || (Number.isSafeInteger(record.observedAt) && record.observedAt >= 0)),
   );
 }
 

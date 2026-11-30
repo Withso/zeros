@@ -27,10 +27,11 @@ export async function snapshotLocalTerminals(keys: TerminalHistoryKey[]): Promis
         if (!res.ok) return;
         const value: unknown = await res.json();
         if (!isTerminalHistoryKey(value) || value.id !== id) return;
-        const { pid, text } = value as TerminalHistorySnapshot;
+        const { pid, text, observedAt } = value as TerminalHistorySnapshot;
         if (!Number.isSafeInteger(pid) || pid < 0 || typeof text !== "string" || text.length > TERMINAL_HISTORY_CHARS) return;
+        if (!Number.isSafeInteger(observedAt) || observedAt < 0) return;
         if (folder !== value.folder && await realpath(folder) !== value.folder) return;
-        return { folder, id, pid, text };
+        return { folder, id, pid, text, observedAt };
       } catch {
         // A closing or replaced engine can lose an individual snapshot.
       }

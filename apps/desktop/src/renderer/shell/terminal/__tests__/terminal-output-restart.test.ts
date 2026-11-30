@@ -4,7 +4,7 @@ import { createElement as h } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TerminalHistoryKey, TerminalHistoryOutput } from "../../../../../shared/terminal-history";
+import type { TerminalHistoryKey, TerminalHistoryOutput, TerminalHistorySnapshot } from "../../../../../shared/terminal-history";
 import { TerminalSessionView } from "../terminal-session-view";
 import { clearTerminalFolders, startTerminalHistory, useTerminalStore } from "../terminal-store";
 
@@ -78,7 +78,7 @@ const other = "/terminal-fixture/organization-local";
 const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const quitPreparers = new Set<() => Promise<void>>();
 const records = new Map<string, TerminalHistoryOutput>();
-const mirrors = new Map<string, TerminalHistoryKey & { pid: number; text: string }>();
+const mirrors = new Map<string, TerminalHistorySnapshot>();
 const recordKey = (folder: string, id: string) => JSON.stringify([folder, id]);
 type InputTerminal = Terminal & { sendKey(value: string): void };
 let root: Root | undefined;
@@ -343,7 +343,7 @@ describe("Local terminal output at app restart", () => {
     unmount();
     expect(records.get(recordKey(local, id))?.text).toContain("last mounted output");
     mirrors.set(recordKey(local, id), {
-      folder: local, id, pid: 1, text: "last mounted output\nlatest background output",
+      folder: local, id, pid: 1, text: "last mounted output\nlatest background output", observedAt: Date.now(),
     });
     await prepareToQuit();
     expect(records.get(recordKey(local, id))?.text).toContain("latest background output");

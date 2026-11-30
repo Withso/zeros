@@ -92,6 +92,21 @@ describe("native Local terminal history file", () => {
     expect(reopened.read(closed)).toBeUndefined();
   });
 
+  it("does not make an expired observation fresh when a live mirror saves it on quit", async () => {
+    const store = await openStore();
+    const key = { folder, id: "idle" };
+    const output = { text: "idle mirror output", prefixLength: 0, pid: 1, hasInput: false };
+    const snapshot = { key, output, observedAt: time };
+    store.saveAll([snapshot]);
+    expect(store.read(key)?.text).toBe(output.text);
+    time += week;
+    expect(store.read(key)).toBeUndefined();
+    store.saveAll([snapshot]);
+    expect(store.read(key)).toBeUndefined();
+    store.saveAll([{ ...snapshot, observedAt: time, output: { ...output, text: "new output" } }]);
+    expect(store.read(key)?.text).toBe("new output");
+  });
+
   it("evicts least recently read or changed history at both limits", async () => {
     const store = await openStore();
     const hot = { folder, id: "0" };
