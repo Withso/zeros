@@ -1021,6 +1021,22 @@ describe("github", () => {
       expect(got.headSha).toBe("a".repeat(40));
     });
 
+    it("reports the base repository's allowed merge method and the connected user's permission", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      mock.getPr(pr.number)!.draft = false;
+      mock.setRepoGetResponse(() => ({ data: {
+        allow_squash_merge: false,
+        allow_merge_commit: false,
+        allow_rebase_merge: true,
+        permissions: { push: false, admin: false, pull: true },
+      } }));
+      await expect(getPr({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+        allowedMergeMethods: ["rebase"],
+        canMerge: false,
+      });
+      expect(mock.calls).toContainEqual({ method: "repos.get", args: { owner: "Acme", repo: "example" } });
+    });
+
     it("carries the pull request's totals, reviewers, assignees and labels", async () => {
       const pr = await createPr({ workspaceId, title: "rail", body: "" });
       Object.assign(mock.getPr(pr.number)!, {

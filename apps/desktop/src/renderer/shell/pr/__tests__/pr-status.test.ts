@@ -165,6 +165,52 @@ describe("derivePrIslandState — draft", () => {
 });
 
 describe("derivePrIslandState — open PR readiness (needs GitHub metadata)", () => {
+  it.each(["clean", "unstable"])("keeps Merge available for a confirmed optional failure when GitHub is %s", (mergeableState) => {
+    const state = derivePrIslandState(base({
+      pr: readyPr(mergeableState),
+      checks: { pending: 0, failed: 1, total: 2, checks: [
+        { name: "build", status: "completed", conclusion: "success", required: true },
+        { name: "lint", status: "completed", conclusion: "failure", required: false },
+      ] },
+    }));
+    expect(state).toMatchObject({
+      kind: "ready-to-merge",
+      label: "Ready to merge",
+      note: "1 optional check failed",
+      actions: [{ kind: "merge" }],
+    });
+  });
+
+  it("keeps Merge available on unstable PRs whose optional check was cancelled", () => {
+    const state = derivePrIslandState(base({
+      pr: readyPr("unstable"),
+      checks: { pending: 0, failed: 1, total: 1, checks: [
+        { name: "preview", status: "completed", conclusion: "cancelled", required: false },
+      ] },
+    }));
+    expect(state).toMatchObject({ kind: "ready-to-merge", note: "1 optional check cancelled" });
+  });
+
+  it.each(["clean", "unstable"])("does not offer Merge for a known required failure when GitHub is %s", (mergeableState) => {
+    const state = derivePrIslandState(base({
+      pr: readyPr(mergeableState),
+      checks: { pending: 0, failed: 1, total: 1, checks: [
+        { name: "build", status: "completed", conclusion: "failure", required: true },
+      ] },
+    }));
+    expect(state).toMatchObject({ kind: "unable-to-merge", actions: [{ kind: "show-checks" }] });
+  });
+
+  it("keeps the Ready to merge row and supplies the disabled reason when GitHub denies write access", () => {
+    const state = derivePrIslandState(base({
+      pr: { ...readyPr("clean"), canMerge: false, url: "https://github.com/example/repo/pull/42" },
+    }));
+    expect(state).toMatchObject({
+      kind: "ready-to-merge",
+      actions: [{ kind: "merge", disabledReason: "You don't have permission to merge in example/repo" }],
+    });
+  });
+
   it("no live pr yet → calm 'PR open' placeholder, no buttons", () => {
     const s = derivePrIslandState(base({ pr: null }));
     expect(s.kind).toBe("pr-open");
@@ -221,11 +267,10 @@ describe("derivePrIslandState — open PR readiness (needs GitHub metadata)", ()
     ).toBe("Require branch to be up to date ( 1 commit behind )");
   });
 
-  it("mergeableState unstable → Unable to merge → Show checks", () => {
+  it("keeps Merge available when unstable and GitHub confirms mergeability without a check rollup", () => {
     const s = derivePrIslandState(base({ pr: readyPr("unstable") }));
-    expect(s.kind).toBe("unable-to-merge");
-    expect(s.tone).toBe("danger");
-    expect(s.actions[0].kind).toBe("show-checks");
+    expect(s.kind).toBe("ready-to-merge");
+    expect(s.actions[0].kind).toBe("merge");
   });
 
   it("clean but failed checks → 'N/M checks failed' (not Ready)", () => {
@@ -239,18 +284,20 @@ describe("derivePrIslandState — open PR readiness (needs GitHub metadata)", ()
     expect(s.label).toBe("1/3 checks failed");
   });
 
-  it("unstable with no check rollup keeps the generic Unable-to-merge label", () => {
-    const s = derivePrIslandState(base({ pr: readyPr("unstable") }));
+  it("unstable with unconfirmed mergeability keeps the generic Unable-to-merge label", () => {
+    const s = derivePrIslandState(base({
+      pr: { ...readyPr("unstable"), isMergeable: null },
+    }));
     expect(s.label).toBe("Unable to merge");
   });
 
-  it("a failed check wins over concurrently-pending checks (does NOT hide the failure)", () => {
-    // Regression: checks run concurrently — one failed while others still run.
-    // Must surface Unable-to-merge + Show-checks, not a calm "pending".
+  it("a required failure wins over concurrently-pending checks", () => {
     const s = derivePrIslandState(
       base({
         pr: readyPr("unstable"),
-        checks: { pending: 1, failed: 1, total: 3 },
+        checks: { pending: 1, failed: 1, total: 3, checks: [
+          { name: "build", status: "completed", conclusion: "failure", required: true },
+        ] },
       }),
     );
     expect(s.kind).toBe("unable-to-merge");
@@ -302,16 +349,21 @@ describe("isActionGatedWhileAgentWorking — actions parked mid-turn", () => {
     expect(isActionGatedWhileAgentWorking(merge)).toBe(true);
   });
 
-  it("direct git actions (push / pull / ready / continue) are gated too", () => {
+  it("direct branch actions (push / pull / continue) are gated too", () => {
     const push = stateFor({ status: { ...cleanStatus, ahead: 2 } }).actions[0];
     expect(isActionGatedWhileAgentWorking(push)).toBe(true);
     const pull = stateFor({ status: { ...cleanStatus, behind: 2 } }).actions[0];
     expect(isActionGatedWhileAgentWorking(pull)).toBe(true);
-    const ready = stateFor({ prState: "draft" }).actions[0];
-    expect(isActionGatedWhileAgentWorking(ready)).toBe(true);
     const cont = stateFor({ prState: "merged" }).actions[0];
     expect(cont.behavior).toBe("continue");
     expect(isActionGatedWhileAgentWorking(cont)).toBe(true);
+  });
+
+  it("keeps Ready for review available during an agent turn, including one started by the island", () => {
+    const ready = stateFor({ prState: "draft" }).actions[0];
+    expect(isActionGatedWhileAgentWorking(ready)).toBe(false);
+    expect(isActionDisabledByIslandClaim("prompt", ready)).toBe(false);
+    expect(isActionDisabledByIslandClaim("push", ready)).toBe(true);
   });
 
   it("archive and show-checks stay available", () => {
@@ -320,7 +372,7 @@ describe("isActionGatedWhileAgentWorking — actions parked mid-turn", () => {
     expect(isActionGatedWhileAgentWorking(archive)).toBe(false);
 
     const showChecks = stateFor({
-      pr: readyPr("unstable"),
+      pr: { ...readyPr("unstable"), isMergeable: false },
     }).actions[0];
     expect(showChecks.behavior).toBe("show-checks");
     expect(isActionGatedWhileAgentWorking(showChecks)).toBe(false);
@@ -395,7 +447,7 @@ describe("PR island action single-flight claim", () => {
 
   it("keeps navigation and archive available during a long-lived prompt claim", () => {
     const archive = derivePrIslandState(base({ prState: "closed" })).actions[0];
-    const showChecks = derivePrIslandState(base({ pr: readyPr("unstable") }))
+    const showChecks = derivePrIslandState(base({ pr: { ...readyPr("unstable"), isMergeable: false } }))
       .actions[0];
     const merge = derivePrIslandState(
       base({
@@ -411,7 +463,7 @@ describe("PR island action single-flight claim", () => {
 
   it("keeps Show checks navigable but blocks Archive during a direct mutation", () => {
     const archive = derivePrIslandState(base({ prState: "closed" })).actions[0];
-    const showChecks = derivePrIslandState(base({ pr: readyPr("unstable") }))
+    const showChecks = derivePrIslandState(base({ pr: { ...readyPr("unstable"), isMergeable: false } }))
       .actions[0];
 
     expect(isActionDisabledByIslandClaim("push", showChecks)).toBe(false);

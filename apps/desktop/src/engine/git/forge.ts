@@ -42,6 +42,8 @@ export interface ChangeRequest {
   mergedAt: number | null;
   resultGitObject: GitObjectId | null;
   behindBy?: number | null;
+  canMerge?: PR["canMerge"];
+  allowedMergeMethods?: PR["allowedMergeMethods"];
 }
 
 interface ChangeRequestTarget {
@@ -157,6 +159,8 @@ export function changeRequestToLegacyPr(request: ChangeRequest): PR {
     updatedAt: request.updatedAt,
     mergedAt: request.mergedAt,
     mergeCommitSha: request.resultGitObject?.hex ?? null,
+    ...(request.canMerge !== undefined ? { canMerge: request.canMerge } : {}),
+    ...(request.allowedMergeMethods !== undefined ? { allowedMergeMethods: request.allowedMergeMethods } : {}),
     ...(Object.prototype.hasOwnProperty.call(request, "behindBy")
       ? { behindBy: request.behindBy }
       : {}),

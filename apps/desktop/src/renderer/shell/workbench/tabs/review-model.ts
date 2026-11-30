@@ -106,7 +106,7 @@ export type CheckOutcome = "passed" | "failed" | "pending";
 /** One check's terminal bucket. Mirrors the engine's counting rules
  *  (success/neutral/skipped pass; failure/cancelled/timed_out/error fail;
  *  everything still running is pending). */
-export function checkOutcome(c: PrCheck): CheckOutcome {
+export function checkOutcome(c: Pick<PrCheck, "conclusion" | "status">): CheckOutcome {
   if (
     c.conclusion === "success" ||
     c.conclusion === "neutral" ||
@@ -117,6 +117,9 @@ export function checkOutcome(c: PrCheck): CheckOutcome {
     c.conclusion === "failure" ||
     c.conclusion === "cancelled" ||
     c.conclusion === "timed_out" ||
+    c.conclusion === "startup_failure" ||
+    c.conclusion === "action_required" ||
+    c.conclusion === "stale" ||
     c.conclusion === "error" ||
     c.status === "failure"
   )
@@ -421,8 +424,15 @@ export function derivePrStatusView(args: {
     return { title: "Closed", detail: "Closed without merging", tone: "closed", action: null, blockers: [], done: null };
   }
   const buckets = bucketChecks(checks?.checks ?? []);
+  const mergeable = pr.mergeableState.toLowerCase();
+  const allowsOptionalFailures = pr.isMergeable === true &&
+    ["clean", "has_hooks", "unstable"].includes(mergeable);
+  const blockingChecks = allowsOptionalFailures
+    ? buckets.failed.filter((check) =>
+        check.required === true || (mergeable !== "unstable" && check.required !== false))
+    : buckets.failed;
   const reviews = latestReviewsByAuthor(timeline ?? []);
-  const blockers: PrStatusBlocker[] = buckets.failed.map((c) => ({
+  const blockers: PrStatusBlocker[] = blockingChecks.map((c) => ({
     id: `check:${c.name}`,
     kind: "check",
     title: `${c.name} failed`,
@@ -437,7 +447,6 @@ export function derivePrStatusView(args: {
       chatText: buildReviewCommentContext({ prNumber: pr.number, author: r.author, state: r.state, body: r.body }),
     });
   }
-  const mergeable = pr.mergeableState.toLowerCase();
   if (mergeable === "dirty") blockers.push({ id: "conflicts", kind: "conflicts", title: `Conflicts with ${pr.baseBranch}` });
   if (mergeable === "behind") blockers.push({ id: "behind", kind: "behind", title: `Behind ${pr.baseBranch}` });
   if (mergeable === "blocked" && blockers.length === 0) {
@@ -459,7 +468,7 @@ export function derivePrStatusView(args: {
   }
   if (blockers.length > 0) {
     const reasons = [
-      buckets.failed.length > 0 ? plural(buckets.failed.length, "failing check") : null,
+      blockingChecks.length > 0 ? plural(blockingChecks.length, "failing check") : null,
       changesRequested.length > 0 ? "requested changes" : null,
       mergeable === "dirty" ? `conflicts with ${pr.baseBranch}` : null,
       mergeable === "behind" ? `an out-of-date branch` : null,
@@ -467,12 +476,17 @@ export function derivePrStatusView(args: {
     ].filter((part): part is string => part !== null);
     return { title: "Merge blocked", detail: joinPhrases(reasons), tone: "danger", action: "merge", blockers, done };
   }
-  if (pending > 0) {
+  const requiredPending = buckets.pending.some((check) => check.required === true) ||
+    (checks?.expected?.length ?? 0) > 0;
+  const gitHubAllowsMerge = mergeable === "unstable" && pr.isMergeable === true ||
+    (mergeable === "clean" || mergeable === "has_hooks") && pr.isMergeable !== false &&
+    (pending === 0 || buckets.failed.length > 0 && allowsOptionalFailures);
+  if (gitHubAllowsMerge && !requiredPending) {
+    return { title: "Ready to merge", detail: null, tone: "success", action: "merge", blockers, done };
+  }
+  if (pending > 0 || requiredPending) {
     const total = checks?.checks.length ?? pending;
     return { title: "Checks running", detail: `${pending} of ${total} checks running`, tone: "neutral", action: "merge", blockers, done };
-  }
-  if ((mergeable === "clean" || mergeable === "has_hooks") && pr.isMergeable !== false) {
-    return { title: "Ready to merge", detail: null, tone: "success", action: "merge", blockers, done };
   }
   return { title: "Checking mergeability…", detail: null, tone: "neutral", action: "merge", blockers, done };
 }

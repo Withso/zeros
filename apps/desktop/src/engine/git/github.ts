@@ -2060,6 +2060,27 @@ export async function getPr(
     ["pulls.get", owner, repo, opts.prNumber],
   );
   const parsed = octoPrToPr(pr.data);
+  if (parsed.state === "ready") {
+    const settings = await withAuthRetry(
+      (oct) => oct.repos.get({ owner, repo }),
+      ["repos.get", owner, repo],
+    ).then((response) => response.data, () => null);
+    if (settings) {
+      const push = settings.permissions?.push;
+      const admin = settings.permissions?.admin;
+      if (push === true || admin === true) parsed.canMerge = true;
+      else if (push === false) parsed.canMerge = false;
+      const methods = {
+        squash: settings.allow_squash_merge,
+        merge: settings.allow_merge_commit,
+        rebase: settings.allow_rebase_merge,
+      } as const;
+      const available = (Object.keys(methods) as Array<keyof typeof methods>)
+        .filter((method) => methods[method] === true);
+      if (available.length > 0 || Object.values(methods).every((allowed) => allowed === false))
+        parsed.allowedMergeMethods = available;
+    }
+  }
   // "behind" = the repo requires branches to be current before merging and the
   // base has moved on. Fetch the real commit count from GitHub's compare (the
   // local remote-tracking ref can be fetch-stale) — only in this state, so the
@@ -2067,7 +2088,7 @@ export async function getPr(
   // fork PRs correct. Best-effort: the label renders count-less on failure.
   // The count is TTL-cached per PR head SHA — the island polls getPr every
   // minute and a behind-state PR is exactly the one left open longest, so
-  // without the cache every poll would double its API traffic.
+  // without the cache every poll of a behind PR would repeat the compare.
   if (parsed.mergeableState === "behind") {
     parsed.behindBy = await getBehindBy(
       owner,

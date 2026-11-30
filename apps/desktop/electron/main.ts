@@ -869,7 +869,7 @@ function createMainWindow(): BrowserWindow {
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https: zeros-media:",
       "font-src 'self' data:",
-      "media-src 'self' blob: data: zeros-media:",
+      "media-src 'self' blob: data: zeros-media: https://github.com/user-attachments/assets/ https://user-images.githubusercontent.com https://private-user-images.githubusercontent.com https://github-production-user-asset-6210df.s3.amazonaws.com",
       "connect-src 'self' https: wss: ws://127.0.0.1:* ws://localhost:*",
       "worker-src 'self' blob:",
       "frame-src 'self' https: http: data: blob: about: zeros-design:",

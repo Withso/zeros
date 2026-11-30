@@ -10,6 +10,7 @@ import { refreshDetectedOpenApps } from "./open-apps";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
+import { cloudGithubPrScope } from "./cloud-github-pr-scope";
 import type { DesignCanvasItemInput } from "./bridge/design-bridge";
 import type {
   WorkingDirectoriesWire,
@@ -364,6 +365,9 @@ export interface PR {
   headRepository?: string | null;
   mergeableState: string;
   isMergeable: boolean | null;
+  canMerge?: boolean;
+  /** Omitted when the server or GitHub could not report repository settings. */
+  allowedMergeMethods?: Array<"squash" | "merge" | "rebase">;
   /** Only populated for a behind PR; null or omission means unknown. */
   behindBy?: number | null;
   createdAt: number;
@@ -2019,6 +2023,26 @@ export async function ghPrMerge(args: {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prMerge", args);
   if (cloud) return cloud as Promise<{ sha: string }>;
   return bridgeGhPrMerge(requireBridge("merge the pull request"), args);
+}
+
+export async function ghPrMergeDefault(
+  args: { workspaceId: string; prNumber: number },
+  displayedPr?: Pick<PR, "canMerge" | "allowedMergeMethods">,
+): Promise<{ sha: string }> {
+  const scope = cloudGithubPrScope(args.workspaceId);
+  // The workbench already holds the PR the user reviewed. A new cloud read
+  // here could replace the revision against which the pending write is fenced.
+  const pr = displayedPr ?? await ghPrGet(args);
+  if (cloudGithubPrScope(args.workspaceId) !== scope)
+    throw new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
+  if (pr.canMerge === false)
+    throw new Error("Your GitHub connection needs write access to merge this pull request.");
+  if (!pr.allowedMergeMethods)
+    throw new Error("Could not verify which merge methods this repository allows. Refresh and try again.");
+  const method = pr.allowedMergeMethods[0];
+  if (!method)
+    throw new Error("This repository has no merge method enabled.");
+  return ghPrMerge({ ...args, method });
 }
 
 export interface PrCheck {

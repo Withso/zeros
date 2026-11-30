@@ -197,7 +197,12 @@ export class CloudGithubApi {
   }
 
   async get(target: CloudGithubPrTarget, number: number) {
-    return projection((await this.readPull(target, number)).pull);
+    const { repo, pull } = await this.readPull(target, number);
+    return {
+      ...projection(pull),
+      canMerge: repo.canPush,
+      ...(repo.allowedMergeMethods === undefined ? {} : { allowedMergeMethods: repo.allowedMergeMethods }),
+    };
   }
 
   async list(

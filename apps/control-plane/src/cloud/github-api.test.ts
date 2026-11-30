@@ -64,6 +64,24 @@ function fixture(
 }
 
 describe("cloud GitHub API", () => {
+  it("reports the allowed merge method and selected identity's permission on the bound repository", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json({
+        ...repository,
+        allow_squash_merge: false,
+        allow_merge_commit: true,
+        allow_rebase_merge: false,
+        permissions: { pull: true, push: false },
+      });
+      expect(path).toBe("/repositories/42/pulls/7");
+      return Response.json({ ...pull, draft: false });
+    });
+    await expect(api.get(target, 7)).resolves.toMatchObject({
+      allowedMergeMethods: ["merge"],
+      canMerge: false,
+    });
+  });
+
   it("finds the open PR after a full page of newer closed PRs on a reused branch", async () => {
     const { api, fetch } = fixture((path) => {
       if (path === "/repositories/42") return Response.json(repository);

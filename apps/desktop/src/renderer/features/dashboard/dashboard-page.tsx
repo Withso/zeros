@@ -128,7 +128,7 @@ import {
 import { formatCompactAge } from "../agent/format-age";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
-  ghPrMerge,
+  ghPrMergeDefault,
   ghPrSync,
   workspaceDeleteSnapshot,
   type Workspace,
@@ -1089,10 +1089,9 @@ function DashboardCard({
     if (w.prNumber == null) return;
     setBusy("merge");
     try {
-      await ghPrMerge({
+      await ghPrMergeDefault({
         workspaceId: pullRequestTarget(w),
         prNumber: w.prNumber,
-        method: "squash",
       });
       notifyWorkspacesChanged(w.repoSlug);
       toast.success(`Merged "${row.title}"`);

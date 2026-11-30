@@ -111,7 +111,7 @@ function sanitizeProse(html: string): string {
 /** Render markdown text to sanitised HTML. Returns a string suitable
  *  for `dangerouslySetInnerHTML`. The empty / undefined text shortcut
  *  avoids paying the parse cost on placeholder renders. */
-export function renderMarkdown(text: string): string {
+export function renderMarkdown(text: string, options?: { githubVideos?: boolean }): string {
   if (!text) return "";
   // Truncate pathologically long inputs before they hit marked. We
   // measure character length rather than UTF-8 bytes since the
@@ -127,7 +127,28 @@ export function renderMarkdown(text: string): string {
   // configured. We don't use any, but `async: false` makes the typing
   // explicit and avoids accidental misuse.
   const raw = marked.parse(input, { async: false }) as string;
-  return wrapTablesInScroller(sanitizeProse(raw));
+  const safe = sanitizeProse(raw);
+  return wrapTablesInScroller(options?.githubVideos ? embedGithubVideos(safe) : safe);
+}
+
+function embedGithubVideos(html: string): string {
+  const content = document.createElement("template");
+  content.innerHTML = html;
+  for (const link of content.content.querySelectorAll("a[href]")) {
+    if (link.closest("pre, code")) continue;
+    const src = link.getAttribute("href");
+    if (!src || !/^https:\/\/github\.com\/user-attachments\/assets\/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(src))
+      continue;
+    // Only a validated link in already-sanitized prose can become a player.
+    const video = document.createElement("video");
+    video.src = src;
+    video.controls = true;
+    video.preload = "none";
+    video.className = "max-w-full";
+    video.setAttribute("aria-label", "GitHub video attachment");
+    link.replaceWith(video);
+  }
+  return content.innerHTML;
 }
 
 /** Wrap each `<table>` in a `<div class="zeros-md-table-wrap">` so wide

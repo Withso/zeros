@@ -225,6 +225,8 @@ export interface PR {
    *  pulls.get(mergeable_state). */
   mergeableState: string;
   isMergeable: boolean | null;
+  canMerge?: boolean;
+  allowedMergeMethods?: Array<"squash" | "merge" | "rebase">;
   createdAt: number;
   updatedAt: number;
   mergedAt: number | null;
