@@ -24,6 +24,7 @@ export type CloudWorkspaceRetention = z.infer<typeof CloudWorkspaceRetentionSche
 
 export const WorkspaceDisplayTitleSchema = z.string().min(1)
   .refine(title => Array.from(title).length <= WORKSPACE_NAME_LIMIT)
+  .meta({ maxLength: WORKSPACE_NAME_LIMIT })
   .nullable().optional();
 
 const GithubStateSchema = z.object({
@@ -58,7 +59,7 @@ export const CloudWorkspaceDocumentSchema = z.object({
   name: z.string().min(1).max(120),
   /** Permanent number within the organization (`w-<n>`). */
   number: z.number().int().positive().max(2_147_483_647).nullable().optional(),
-  /** The first title one of its chats received; null is "Untitled". */
+  /** The workspace display title; null is "Untitled". */
   title: WorkspaceDisplayTitleSchema,
   createdBy: z.string().uuid(),
   // A team-owned workspace can have no Creator.
