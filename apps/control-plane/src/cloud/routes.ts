@@ -27,6 +27,7 @@ import { readCloudV2History } from "./history.js";
 import { CLOUD_V2_BRIDGE_PROTOCOL } from "./relay.js";
 import { createCloudV2PromptRoutes } from "./prompt-routes.js";
 import { CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "./prompt-contract.js";
+import { ApiRenameSchema, apiInput } from "./api/contract.js";
 import { type CloudSourceTarget, type CloudSourceContinuation, type CloudSourceProof } from "./source-authority.js";
 import { CloudGithubPrService } from "./github-pr-service.js";
 import type { CloudGithubConnections } from "./github-connections.js";
@@ -85,7 +86,7 @@ export type CloudV2RouteDeps = {
   workspaceSync?: CloudWorkspaceSync;
   workspaceGithubReadTokens?: CloudWorkspaceGithubReadTokens;
   localDevices?: CloudLocalDeviceRoutes;
-  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markActive"> & Partial<Pick<CloudV2Store, "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
+  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markActive" | "rename"> & Partial<Pick<CloudV2Store, "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
   computers: Pick<CloudV2Computers, "requireMember" | "requireAdmin" | "overview" | "enqueue" | "buildConfigured" | "buildSourceTargets" | "saveRecipe" | "discardRecipe" | "reactivate" | "log" | "logRepositories" | "ensureBase" | "baseState">
@@ -277,6 +278,16 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
         await deps.teamSharing?.requireOwnershipAfterHiddenRead(c.get("user"), { id: id.data });
       throw error;
     }
+  });
+
+  app.post("/v1/cloud-v2/workspaces/:id/rename", json, async c => {
+    c.header("Cache-Control", "no-store");
+    const id = uuid.safeParse(c.req.param("id"));
+    if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
+    const { name } = apiInput(ApiRenameSchema, await c.req.json().catch(() => null));
+    const workspace = await deps.store.rename(id.data, c.get("user").id, name);
+    await personActivity(id.data);
+    return c.json({ workspace: await document(workspace) });
   });
 
   /** A one-use, one-minute ticket. Passive reconnects keep stopped VMs stopped;

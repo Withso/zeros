@@ -198,9 +198,9 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
           <CloudWorkspaceDetailsCard workspace={workspace} title={title} creatorName={creatorName} runnerName={runnerName} followers={followers}
             ownership={sharing?.ownership ? { creatorName: workspace.ownerUserId ? nameOf(workspace.ownerUserId) : null,
               ...(sharing.ownership.canReassign ? { onReassign: () => openReassignDialog(target) } : {}) } : null}
-            onRename={sharing && workspace.capabilities.canManage ? name => renameSharedCloudWorkspace(target, name) : undefined}
+            onRename={!readOnly && workspace.capabilities.canManage ? name => renameSharedCloudWorkspace(target, name) : undefined}
             branch={checkout?.branch ?? workspace.github?.branch ?? undefined} checkedOutBranch={checkedOutBranch}
-            onRenameBranch={checkout && checkedOutBranch && !checkedOut.error
+            onRenameBranch={!readOnly && !reader && checkout && checkedOutBranch && !checkedOut.error
               ? name => renameCheckedOutBranch(folder, checkout.id, checkedOutBranch, name) : undefined}
             statusLabel={cloudStatusLabel(workspace.status, availability)}
             resources={running ? resources : null} changing={changing} onChange={change} />

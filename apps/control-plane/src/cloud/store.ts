@@ -1,4 +1,5 @@
 import { cloudV2BoatSnapshotName } from "./resource-names.js";
+import { WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
 import { executionIntentAuthority, type ExecutionAdmission, type ExecutionIntentAuthority } from "./execution/authority.js";
 import { assertNoExecutionTransition, cancelExecutionActivation, clearStoppedExecutionTransition, confirmExecutionStop, failExecutionActivation, needsExecutionStopConfirmation } from "./execution/activation-state.js";
 import { bindExecutionActivationBoot } from "./execution/activation.js";
@@ -595,15 +596,14 @@ async function ownedRow(tx: Tx, id: string, userId: string, lock = false): Promi
 
 /** Titles a chat carries before it is named; they never name a workspace. */
 const UNNAMED_CHAT_TITLES = new Set(["", "Untitled", "New chat"]);
-const MAX_WORKSPACE_TITLE_CHARS = 200;
 
 /** The title a workspace takes from a chat row: its name, unless it is still
  * unnamed, a terminal tab or archived. Mirrors the Local engine's rule. */
 export function workspaceTitleFromChat(chat: unknown): string | null {
   const row = chat as { title?: unknown; kind?: unknown; archived?: unknown } | null;
   if (!row || typeof row.title !== "string" || row.kind === "terminal" || row.archived === true) return null;
-  const title = row.title.replace(/\s+/g, " ").trim();
-  return UNNAMED_CHAT_TITLES.has(title) ? null : Array.from(title).slice(0, MAX_WORKSPACE_TITLE_CHARS).join("");
+  const title = row.title.normalize("NFC").replace(/\s+/g, " ").trim();
+  return UNNAMED_CHAT_TITLES.has(title) ? null : Array.from(title).slice(0, WORKSPACE_NAME_LIMIT).join("");
 }
 
 /** The earliest-created named chat in one mirror write. */

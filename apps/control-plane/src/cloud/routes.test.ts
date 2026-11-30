@@ -4,6 +4,7 @@ import { HttpError } from "../authz.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import type { CloudV2Workspace } from "./store.js";
 import { setCloudV2RetentionDocuments } from "./store.js";
+import { ApiRenameSchema } from "./api/contract.js";
 
 const org = "11111111-1111-4111-8111-111111111111";
 const member = "22222222-2222-4222-8222-222222222222";
@@ -45,6 +46,39 @@ function fixture(repositories: { repository: string; defaultBranch: string | nul
   });
   return { app, create, requireMember, requireAdmin, overview, remoteHead, installedRepositories, authorizeRepository, authorizeSourceTargets, authorizeBuildRepository, sourceRepositoryId, authorizeSource, readCreateReceipt, createWorkspaceOnce, get, activeComputer, buildId, createWorkspace, log, logRepositories };
 }
+
+describe("cloud workspace rename", () => {
+  const id = "55555555-5555-4555-8555-555555555555";
+
+  it("normalizes the API title and counts Unicode code points", () => {
+    expect(ApiRenameSchema.parse({ name: "  Cafe\u0301  " })).toEqual({ name: "Café" });
+    expect(ApiRenameSchema.safeParse({ name: "😀".repeat(200) }).success).toBe(true);
+    expect(ApiRenameSchema.safeParse({ name: "😀".repeat(201) }).success).toBe(false);
+    expect(ApiRenameSchema.parse({ name: "കേ".repeat(100) })).toEqual({ name: "കേ".repeat(100) });
+    expect(ApiRenameSchema.parse({ name: "അവന്\u200D" })).toEqual({ name: "അവന്\u200D" });
+    expect(ApiRenameSchema.parse({ name: "উদ্\u200Cযাপন" })).toEqual({ name: "উদ্\u200Cযাপন" });
+  });
+
+  it.each(["a\nb", "a\u200Bb", "\u200D", "\u3164\u115F\u1160\uFFA0\u2800", " "])("rejects invisible or empty API input %#", name => {
+    expect(ApiRenameSchema.safeParse({ name }).success).toBe(false);
+  });
+
+  it("renames a Personal cloud workspace through the creator-scoped store", async () => {
+    const rename = vi.fn(async (_workspaceId: string, _userId: string, title: string) => ({ id, organizationId: org, title }));
+    const { app } = fixture(undefined, { store: { rename } } as unknown as Partial<CloudV2RouteDeps>);
+    const post = (name: string) => app.request(`/v1/cloud-v2/workspaces/${id}/rename`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name }),
+    });
+    expect((await post("a\nb")).status).toBe(400);
+    expect(rename).not.toHaveBeenCalled();
+    const saved = await post("  Cafe\u0301  ");
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ workspace: { id, title: "Café" } });
+    expect(rename).toHaveBeenCalledExactlyOnceWith(id, member, "Café");
+    rename.mockRejectedValueOnce(new HttpError(404, "not_found", "Cloud workspace not found"));
+    expect((await post("Another title")).status).toBe(404);
+  });
+});
 
 describe("cloud v2 creation", () => {
   it("advertises no chat edit route when its store is absent", async () => {

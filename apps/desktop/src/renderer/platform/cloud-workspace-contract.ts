@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
 import { CloudGithubUnavailableReasonSchema } from "@zeros/protocol/cloud-github-connection";
 import { CloudV2AgentCostSchema, CloudV2SetupStatusSchema } from "@zeros/protocol/cloud-v2-relay";
 import { CloudWorkspaceSharingSchema } from "./team-sharing-schema";
@@ -20,6 +21,10 @@ export const CloudWorkspaceRetentionSchema = z.object({
 export type CloudWorkspaceRetention = z.infer<typeof CloudWorkspaceRetentionSchema>;
 
 // Pure response schemas shared by desktop and the Alpha Linux harness.
+
+export const WorkspaceDisplayTitleSchema = z.string().min(1)
+  .refine(title => Array.from(title).length <= WORKSPACE_NAME_LIMIT)
+  .nullable().optional();
 
 const GithubStateSchema = z.object({
   repositoryId: z.string().regex(/^[1-9][0-9]*$/),
@@ -54,7 +59,7 @@ export const CloudWorkspaceDocumentSchema = z.object({
   /** Permanent number within the organization (`w-<n>`). */
   number: z.number().int().positive().max(2_147_483_647).nullable().optional(),
   /** The first title one of its chats received; null is "Untitled". */
-  title: z.string().min(1).max(200).nullable().optional(),
+  title: WorkspaceDisplayTitleSchema,
   createdBy: z.string().uuid(),
   // A team-owned workspace can have no Creator.
   ownerUserId: z.string().uuid().nullable().optional(),
@@ -132,4 +137,3 @@ export const CloudWorkspaceDocumentSchema = z.object({
 export type CloudWorkspaceDocument = z.infer<
   typeof CloudWorkspaceDocumentSchema
 >;
-

@@ -312,7 +312,7 @@ import { withDesignWorkspaceMutation } from "../design/document-write-lock";
 import { initializeWorkspaceDesign } from "../git/design-mode";
 import { withWorkspaceGitMutation } from "../git/mutation-lock";
 import { reconcileGithubRepository } from "../git/github-repository";
-import { hasUnsupportedWorkspaceNameCharacters, UNSUPPORTED_WORKSPACE_NAME, WORKSPACE_NAME_LIMIT } from "../../../shared/workspace-display-name";
+import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { unfenceDesignDirectory } from "../design/workspace-lock";
 
 import { forgetDesignScreenshots } from "../design/screenshots";
@@ -4277,21 +4277,18 @@ export class WorkspaceService {
           throw new GitError({ code: "REMOTE_RESTRICTED", message: "Rename this Local workspace on its Mac." });
         }
         const workspaceId = reqStr(params, "workspaceId");
-        const raw = reqStr(params, "title");
-        const title = raw.trim();
-        if (hasUnsupportedWorkspaceNameCharacters(raw)) {
-          throw new GitError({ code: "VALIDATION_FAILED", message: UNSUPPORTED_WORKSPACE_NAME });
-        }
-        if (!title || title.length > WORKSPACE_NAME_LIMIT) {
-          throw new GitError({ code: "VALIDATION_FAILED", message: "A workspace name is 1 to 120 characters." });
-        }
+        const parsed = parseWorkspaceDisplayName(reqStr(params, "title"));
+        if ("error" in parsed) throw new GitError({ code: "VALIDATION_FAILED", message: parsed.error });
+        const { title } = parsed;
         const workspace = getWorkspaceById(workspaceId);
         if (!workspace || workspace.archivedAt != null || workspace.placement === "cloud") {
           throw new GitError({ code: "WORKSPACE_NOT_FOUND", message: "The Local workspace is unavailable." });
         }
-        updateWorkspace(workspaceId, { title });
-        refreshWorktreeSeed(workspaceId);
-        return { ok: true };
+        if (workspace.title !== title) {
+          updateWorkspace(workspaceId, { title });
+          refreshWorktreeSeed(workspaceId);
+        }
+        return { ok: true, title };
       }
       case "workspace.lifecycleStatus":
         return getWorkspaceLifecycleStatus(reqStr(params, "workspaceId"));

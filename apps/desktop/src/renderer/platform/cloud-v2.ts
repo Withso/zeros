@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CloudGithubUnavailableReasonSchema } from "@zeros/protocol/cloud-github-connection";
+import { parseWorkspaceDisplayName } from "@zeros/protocol/workspace-display-name";
 import { CloudV2AgentCostSchema, CloudV2SetupStatusSchema, RepositorySetupPathSchema, WORKSPACE_REPOSITORIES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 
 /** Declared on connect: the control plane refuses a workspace of several repositories to a desktop without it. */
@@ -14,7 +15,7 @@ import { nativeCloudChatCache } from "./cloud-chat-cache";
 import { readNativeCloudHistory } from "./cloud-chat-cache-history";
 import type { CloudCacheKnown } from "../../../shared/cloud-chat-cache";
 import { NativeCloudCacheError } from "./cloud-chat-cache-client";
-import { CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
+import { CloudLostWorkSchema, CloudUnrestoredSubmodulesSchema, CloudWorkspaceRetentionSchema, WorkspaceDisplayTitleSchema, type CloudWorkspaceDocument, type CloudWorkspaceRetention } from "./cloud-workspace-contract";
 import type { CloudWorkspaceTarget } from "./bridge/cloud-workspace-key";
 
 const uuid = z.string().uuid();
@@ -36,7 +37,7 @@ export const CloudV2WorkspaceSchema = z.object({
   /** Permanent within the organization; older control planes omit it. */
   number: z.number().int().positive().max(2_147_483_647).nullable().optional(),
   /** The first title one of its chats received; null is "Untitled". */
-  title: z.string().min(1).max(200).nullable().optional(),
+  title: WorkspaceDisplayTitleSchema,
   repository: z.string().regex(/^[^/]+\/[^/]+$/),
   branch: z.string().min(1).max(255),
   baseBranch: z.string().min(1).max(255),
@@ -315,10 +316,10 @@ export async function changeCloudV2Workspace(target: CloudWorkspaceTarget, actio
 }
 
 export async function renameCloudV2Workspace(target: CloudWorkspaceTarget, name: string): Promise<CloudV2Workspace> {
-  const trimmed = name.trim();
-  if (trimmed.length < 1 || trimmed.length > 120) throw new Error("A workspace name is 1 to 120 characters.");
+  const parsed = parseWorkspaceDisplayName(name);
+  if ("error" in parsed) throw new Error(parsed.error);
   const { workspace } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}/rename`, one,
-    { body: { name: trimmed }, idempotencyKey: key() }, { teamSharing: true });
+    { body: { name: parsed.title }, idempotencyKey: key() }, { teamSharing: true });
   if (workspace.id !== target.workspaceId || workspace.organizationId !== target.organizationId)
     throw new Error("Cloud workspace response changed identity");
   return workspace;

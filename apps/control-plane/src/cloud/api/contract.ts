@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { parseWorkspaceDisplayName, WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
 import { HttpError } from "../../authz.js";
 import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "../prompt-contract.js";
 import { CloudWorkspaceRepositoryCreateSchema } from "../workspace-create.js";
@@ -19,7 +20,12 @@ export const ApiMessageListSchema = ApiPageSchema.extend({ after: CloudV2PromptI
 const selection = { agent: z.enum(["codex", "claude", "cursor"]), model: z.string().min(1).max(256).optional(),
   effort: z.string().min(1).max(64).optional() };
 const message = z.string().min(1).max(CLOUD_V2_MAX_PROMPT_BYTES);
-const name = z.string().trim().min(1).max(120);
+const name = z.string().meta({ minLength: 1, maxLength: WORKSPACE_NAME_LIMIT }).transform((value, ctx) => {
+  const parsed = parseWorkspaceDisplayName(value);
+  if ("title" in parsed) return parsed.title;
+  ctx.addIssue({ code: "custom", message: parsed.error });
+  return z.NEVER;
+});
 const sessionName = CloudV2SessionNameSchema.transform(value => value.trim());
 const environmentLimits = { entries: 50, valueBytes: 8 * 1024, totalBytes: 64 * 1024 };
 // Validate the raw map: Zod records discard __proto__ before key validation.
