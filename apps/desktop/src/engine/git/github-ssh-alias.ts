@@ -65,7 +65,7 @@ async function includedConfigs(pattern: string, sshDir: string, budget: { steps:
   const absolute = pattern.startsWith("~/")
     ? path.resolve(path.dirname(sshDir), pattern.slice(2))
     : path.resolve(sshDir, pattern);
-  if (!/[*?\[]/.test(absolute)) return [absolute];
+  if (!/[*?[]/.test(absolute)) return [absolute];
   const matches = await glob(absolute, {
     absolute: true, onlyFiles: false, expandDirectories: false,
     braceExpansion: false, extglob: false, globstar: false,
