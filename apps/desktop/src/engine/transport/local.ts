@@ -25,6 +25,7 @@ import {
   safeParseClientBridgeMessage,
 } from "@zeros/protocol/schemas";
 import { ENGINE_PORT_SPAN } from "../runtime";
+import { TERMINAL_HISTORY_SNAPSHOT_PATH } from "../../../shared/terminal-history";
 import type { EngineMessage } from "../types";
 import type { Transport, TransportClient } from "./types";
 
@@ -464,10 +465,12 @@ export class LocalTransport implements Transport {
       return;
     }
 
-    if (url.pathname.startsWith("/design/")) {
+    const terminalHistory = url.pathname === TERMINAL_HISTORY_SNAPSHOT_PATH;
+    if (terminalHistory || url.pathname.startsWith("/design/")) {
       if (
         req.method !== "GET" ||
         !this.handleHttp ||
+        (terminalHistory && (!this.token || req.headers.origin !== undefined)) ||
         !this.isHeaderTokenValid(req.headers["x-zeros-engine-token"])
       ) {
         res.writeHead(403, { "Content-Type": "application/json" });

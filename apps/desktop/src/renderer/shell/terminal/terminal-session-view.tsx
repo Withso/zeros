@@ -279,7 +279,19 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         useTerminalStore.getState().sessions.some((session) =>
           session.id === sessionId && session.folder === cwd,
         ),
+        () => visibleRef.current,
       );
+    }
+    let userInput = false;
+    const noteInput = () => {
+      userInput = true;
+      if (!exitedRef.current) localOutputRef.current?.noteInput();
+      queueMicrotask(() => { userInput = false; });
+    };
+    const input = localOutputRef.current ? term.onKey(noteInput) : undefined;
+    if (input) {
+      host.addEventListener("paste", noteInput, true);
+      host.addEventListener("input", noteInput, true);
     }
 
     // Cmd/Ctrl shortcuts: bracketed-paste-safe Ctrl/Cmd+V and copy-
@@ -372,7 +384,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         // Run-action terminals don't key-restart — respawning here would give
         // a plain shell under the run id; their Rerun button re-runs the
         // command through the engine instead.
-        if (!restartOnKeyRef.current || restartBlockedRef.current) return;
+        if (!restartOnKeyRef.current || restartBlockedRef.current || (input && !userInput)) return;
         exitedRef.current = false;
         void restart(term);
         return;
@@ -490,6 +502,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       stopSpawnObserver();
       host.removeEventListener("wheel", onWheelCapture, { capture: true });
       onTerminalReady?.(null);
+      input?.dispose();
+      host.removeEventListener("paste", noteInput, true);
+      host.removeEventListener("input", noteInput, true);
       localOutputRef.current?.dispose();
       localOutputRef.current = undefined;
       term.dispose();
@@ -567,10 +582,12 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
           markExited(sessionId);
           createdRef.current = false;
           exitedRef.current = true;
-          if (reconnect && !attachOnly && restartOnKeyRef.current)
-            term.writeln(
-              "\r\n\x1b[2m[terminal session ended — press any key to restart]\x1b[0m",
-            );
+          if (reconnect && !attachOnly && restartOnKeyRef.current) {
+            const message = "\x1b[2m[terminal session ended — press any key to restart]\x1b[0m";
+            term.write("\r\n");
+            if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+            else term.writeln(message);
+          }
           return;
         }
       }
@@ -584,12 +601,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // prompt. Hold output until this client's own create settles, so a peer's
       // reattach or a failed create never prints the line or loses it.
       const localOutput = localOutputRef.current;
-      const firstLocalAttach = localOutput && !localOutput.attached;
-      if (firstLocalAttach || (resuming && cloudCommandsRan.has(sessionId))) {
+      if (localOutput || (resuming && cloudCommandsRan.has(sessionId))) {
         createOutputRef.current = [];
       }
       let info: Awaited<ReturnType<typeof ptyCreate>>;
-      let localReplay = "";
       try {
         info = await ptyCreate({
           sessionId,
@@ -604,10 +619,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
             !initialCommand?.trim() && !agentId ? { restore: true } : {}),
         });
         if (info && xtermRef.current === term) {
-          if (firstLocalAttach) localReplay = localOutput.attach(info);
+          await localOutput?.attach(info);
           if (!info.reattached) {
             announceResume();
-            if (localReplay) term.write(localReplay);
           }
         }
       } finally {
@@ -643,10 +657,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // history), taken at our measured size, so it reproduces the pre-refresh screen
       // including a live TUI's last frame. The reset and replay are queued together
       // to keep their order with live writes.
-      if (info.reattached && typeof info.replay === "string") {
+      if (!localOutput && info.reattached && typeof info.replay === "string") {
         // Queue the reset with the snapshot, after any already queued live bytes.
         // Reconnect replaces the old grid instead of appending duplicate history.
-        term.write(`\x1bc${localReplay}${info.replay}`);
+        term.write(`\x1bc${info.replay}`);
       }
       if (resuming) {
         markAlive(sessionId);
@@ -753,7 +767,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     const mayFocus = captureDeferredFocus(hostRef.current);
     agentLaunchedRef.current = false;
     markAlive(sessionId);
-    term.writeln("\x1b[2m[restarting…]\x1b[0m");
+    const message = "\x1b[2m[restarting…]\x1b[0m";
+    if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+    else term.writeln(message);
     await spawn(term);
     try {
       if (visibleRef.current && xtermRef.current === term && mayFocus()) term.focus();
@@ -820,9 +836,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         const hint = restartOnKeyRef.current
           ? " — press any key to restart"
           : "";
-        term.writeln(
-          `\r\n\x1b[2m[process exited${code !== null ? ` with code ${code}` : ""}]${hint}\x1b[0m`,
-        );
+        const message = `\x1b[2m[process exited${code !== null ? ` with code ${code}` : ""}]${hint}\x1b[0m`;
+        term.write("\r\n");
+        if (localOutputRef.current) localOutputRef.current.writeStatus(message);
+        else term.writeln(message);
       }
     });
   }, [sessionId, markExited, cwd]);

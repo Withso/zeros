@@ -161,6 +161,7 @@ import {
   dbChangedKinds,
 } from "./workspace/change-events";
 import { PtyService } from "./pty/service";
+import { readTerminalHistoryResponse } from "./pty/history-http";
 import {
   createNodePtyShell,
   createTerminalMirror,
@@ -1676,6 +1677,8 @@ export class ZerosEngine {
       token: this.localToken,
       allowedOrigins,
       handleHttp: async ({ url }) => {
+        const terminalHistory = await readTerminalHistoryResponse(url, this.pty, this.terminals);
+        if (terminalHistory) return terminalHistory;
         const parsed = parseDesignProtocolResourcePath(
           url.pathname,
           this.localToken,

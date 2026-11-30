@@ -111,6 +111,7 @@ export interface PtyMirror {
   write(data: string): void;
   resize(cols: number, rows: number): void;
   snapshot(maxBytes?: number): Promise<PtyMirrorSnapshot>;
+  historyText?(): Promise<string>;
   dispose(): void;
 }
 export type PtyMirrorFactory = (cols: number, rows: number) => PtyMirror;
@@ -401,6 +402,14 @@ export class PtyService {
     const session = this.sessions.get(sessionId);
     if (!session?.mirror) return null;
     return session.mirror.snapshot();
+  }
+
+  async historyText(sessionId: string): Promise<{ pid: number; folder: string; text: string } | null> {
+    const session = this.sessions.get(sessionId);
+    if (!session?.mirror?.historyText) return null;
+    const text = await session.mirror.historyText();
+    if (this.sessions.get(sessionId) !== session) return null;
+    return { pid: session.proc.pid, folder: session.cwd, text };
   }
 
   write(sessionId: string, data: string): void {

@@ -67,6 +67,7 @@ import {
 } from "./process-metrics";
 import { agentAttachmentWrite } from "./agent-attachments";
 import { registerAttachmentSourceIpc } from "../attachment-source";
+import { terminalHistory } from "./terminal-history";
 import { designExportPng } from "./design-export";
 import { designCaptureAcquire, designCaptureRelease } from "../../design-capture-admission";
 import {
@@ -134,6 +135,7 @@ export function registerAllCommands(): void {
   setCommand("full_disk_access_status", fullDiskAccessStatus);
   setCommand("full_disk_access_open_settings", fullDiskAccessOpenSettings);
   setCommand("local_storage_measure", localStorageMeasure);
+  setCommand("terminal_history", terminalHistory);
   setCommand("local_storage_cancel", localStorageCancel);
   setCommand("local_storage_clear_cache", localStorageClearCache);
   setCommand("local_storage_reveal", localStorageReveal);

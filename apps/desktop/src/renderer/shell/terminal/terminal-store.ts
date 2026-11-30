@@ -8,7 +8,12 @@
 import { create } from "zustand";
 import { clearTerminalTabIndicators } from "./terminal-tab-indicators";
 import { runPreviewCache } from "./run-preview-cache";
-import { clearLocalTerminalOutput, removeLocalTerminalOutput } from "./local-terminal-output";
+import { isTerminalHistoryKey } from "../../../../shared/terminal-history";
+import {
+  initializeLocalTerminalOutput,
+  removeLocalTerminalOutput,
+  retainLocalTerminalOutputs,
+} from "./local-terminal-output";
 
 import { isRunSessionId } from "../../platform/workspace-run-identity";
 
@@ -672,12 +677,15 @@ export function clearTerminalFolders(
       ? folderIsOwnedByProject(folder, projectId, projects, removedRoots)
       : removedRoots.some((root) => folderIsWithinRoot(folder, root));
   clearTerminalTabIndicators(folderWasRemoved);
-  clearLocalTerminalOutput(folderWasRemoved);
   runPreviewCache.clearFolders(folderWasRemoved);
   const current = useTerminalStore.getState();
   const removedSessions = current.sessions.filter((session) =>
     folderWasRemoved(session.folder),
   );
+  const retained = current.sessions.filter((session) =>
+    terminalSupportsLocalHistory(session) && !folderWasRemoved(session.folder),
+  );
+  retainLocalTerminalOutputs(retained.map(({ folder, id }) => ({ folder, id })));
   for (const session of removedSessions) {
     if (!session.alive) continue;
     void ptyKill({ sessionId: session.id }).catch(() => {
@@ -708,6 +716,19 @@ export function clearTerminalFolders(
     };
   });
 }
+
+export function terminalSupportsLocalHistory(session: TerminalSession): boolean {
+  return isTerminalHistoryKey(session) && !session.agentId && !session.initialCommand &&
+    !isRunSessionId(session.id) && !isSetupSessionId(session.id);
+}
+
+export function startTerminalHistory() {
+  return initializeLocalTerminalOutput(() => useTerminalStore.getState().sessions
+    .filter(terminalSupportsLocalHistory)
+    .map(({ folder, id }) => ({ folder, id })));
+}
+
+startTerminalHistory();
 
 /** Select sessions scoped to a given folder, ordered by createdAt. */
 export function selectSessionsForFolder(

@@ -4,11 +4,14 @@ import { createElement as h } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { TerminalHistoryKey, TerminalHistoryOutput } from "../../../../../shared/terminal-history";
 import { TerminalSessionView } from "../terminal-session-view";
-import { clearTerminalFolders, useTerminalStore } from "../terminal-store";
+import { clearTerminalFolders, startTerminalHistory, useTerminalStore } from "../terminal-store";
 
 const transport = vi.hoisted(() => ({
   create: vi.fn(),
+  exit: undefined as ((event: { sessionId: string; exitCode: number; signal: null }) => void) | undefined,
+  replies: vi.fn(),
   data: undefined as ((event: { sessionId: string; data: string }) => void) | undefined,
 }));
 
@@ -16,10 +19,19 @@ vi.mock("@xterm/xterm", async () => {
   const { Terminal: Headless } = await import("@xterm/headless");
   return {
     Terminal: class extends Headless {
+      private readonly keys = new Set<() => void>();
       open() {}
       attachCustomKeyEventHandler() {}
       refresh() {}
       focus() {}
+      onKey(listener: () => void) {
+        this.keys.add(listener);
+        return { dispose: () => this.keys.delete(listener) };
+      }
+      sendKey(value: string) {
+        for (const callback of this.keys) callback();
+        this.input(value);
+      }
     },
   };
 });
@@ -39,8 +51,11 @@ vi.mock("../../../platform/pty", () => ({
   ptyCreate: transport.create,
   ptyKill: async () => {},
   ptyResize: async () => {},
-  ptyWrite: async () => {},
-  onPtyExit: async () => () => {},
+  ptyWrite: transport.replies,
+  onPtyExit: async (listener: typeof transport.exit) => {
+    transport.exit = listener;
+    return () => {};
+  },
   onPtyData: async (listener: typeof transport.data) => {
     transport.data = listener;
     return () => {};
@@ -62,7 +77,12 @@ const local = "/terminal-fixture/local";
 const other = "/terminal-fixture/organization-local";
 const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const quitPreparers = new Set<() => Promise<void>>();
+const records = new Map<string, TerminalHistoryOutput>();
+const mirrors = new Map<string, TerminalHistoryKey & { pid: number; text: string }>();
+const recordKey = (folder: string, id: string) => JSON.stringify([folder, id]);
+type InputTerminal = Terminal & { sendKey(value: string): void };
 let root: Root | undefined;
+let stopHistory: () => void;
 
 function createSession(folder: string) {
   return useTerminalStore.getState().createSession(folder).id;
@@ -81,6 +101,7 @@ async function mount(
   folder: string,
   id: string,
   shell?: { pid: number; replay?: string; prompt?: string },
+  observeReady?: (value: InputTerminal) => void,
 ) {
   unmount();
   const createCount = transport.create.mock.calls.length + 1;
@@ -99,11 +120,14 @@ async function mount(
       cwd: folder,
       visible: true,
       persistLocalOutput: true,
-      onTerminalReady: (value) => { term = value as unknown as Terminal; },
+      onTerminalReady: (value) => {
+        term = value as unknown as Terminal;
+        if (term) observeReady?.(term as InputTerminal);
+      },
     })),
   );
   await vi.waitFor(() => expect(transport.create).toHaveBeenCalledTimes(createCount));
-  return term!;
+  return term! as InputTerminal;
 }
 
 async function rendered(term: Terminal) {
@@ -115,21 +139,50 @@ async function rendered(term: Terminal) {
 }
 
 async function quit() {
-  await Promise.all([...quitPreparers].map((prepare) => prepare()));
+  await prepareToQuit();
   unmount();
+}
+
+async function prepareToQuit() {
+  await Promise.all([...quitPreparers].map((prepare) => prepare()));
 }
 
 beforeEach(() => {
   localStorage.clear();
+  records.clear();
+  mirrors.clear();
   transport.create.mockReset();
+  transport.replies.mockReset().mockResolvedValue(undefined);
   window.__ZEROS_NATIVE__ = {
-    invoke: vi.fn(),
+    invoke: vi.fn(async (_command, args) => {
+      const argsWithKeys = args as { key: TerminalHistoryKey; keys: TerminalHistoryKey[] };
+      if (args?.action === "read") return records.get(recordKey(argsWithKeys.key.folder, argsWithKeys.key.id));
+      if (args?.action === "snapshot") return argsWithKeys.keys.flatMap(({ folder, id }) => {
+        const mirror = mirrors.get(recordKey(folder, id));
+        return mirror ? [mirror] : [];
+      });
+      if (args?.action === "remove") {
+        for (const { folder, id } of argsWithKeys.keys) records.delete(recordKey(folder, id));
+      }
+      if (args?.action === "retain") {
+        const keys = new Set(argsWithKeys.keys.map(({ folder, id }) => recordKey(folder, id)));
+        for (const key of records.keys()) {
+          if (!keys.has(key)) records.delete(key);
+        }
+      }
+      if (args?.action === "save") {
+        for (const { key, output } of args.entries as { key: TerminalHistoryKey; output: TerminalHistoryOutput }[]) {
+          records.set(recordKey(key.folder, key.id), output);
+        }
+      }
+    }) as NonNullable<Window["__ZEROS_NATIVE__"]>["invoke"],
     on: () => () => {},
     beforeQuit: (prepare) => {
       quitPreparers.add(prepare);
       return () => { quitPreparers.delete(prepare); };
     },
   };
+  stopHistory = startTerminalHistory();
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(500);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -137,6 +190,7 @@ beforeEach(() => {
 
 afterEach(() => {
   unmount();
+  stopHistory();
   document.body.replaceChildren();
   delete window.__ZEROS_NATIVE__;
   useTerminalStore.setState({ sessions: [], activeTerminalTabByFolder: {} });
@@ -150,6 +204,9 @@ describe("Local terminal output at app restart", () => {
     await mount(local, id);
     write(id, Array.from({ length: 300 }, (_, index) => `line ${index}\r\n`).join(""));
     write(id, "\x1b[31mtest passed\x1b[0m\r\n");
+    await prepareToQuit();
+    expect(records.get(recordKey(local, id))?.text).toContain("test passed");
+    expect(Object.values(localStorage).join()).not.toContain("test passed");
     await quit();
 
     const reopened = await mount(local, id);
@@ -176,10 +233,14 @@ describe("Local terminal output at app restart", () => {
     await quit();
     expect(await rendered(await mount(local, first))).toContain("local A output");
     expect(await rendered(await mount(other, second))).not.toContain("local A output");
+    records.set(recordKey(local, "unlinked"), { text: "fixture", pid: 1, prefixLength: 0, hasInput: false });
     clearTerminalFolders([local]);
+    expect(records.has(recordKey(local, first))).toBe(false);
+    expect(records.has(recordKey(local, "unlinked"))).toBe(false);
     expect(await rendered(await mount(other, second))).toContain("organization-local B output");
     useTerminalStore.getState().forceCloseSession(second);
     await quit();
+    expect(records.has(recordKey(other, second))).toBe(false);
     expect(Object.values(localStorage).join()).not.toMatch(/local A output|organization-local B output/);
   });
 
@@ -220,7 +281,7 @@ describe("Local terminal output at app restart", () => {
     write(id, output);
     await quit();
     const term = await mount(local, id);
-    term.input("printf example\r");
+    term.sendKey("printf example\r");
     write(id, output);
     if (reattach) {
       await rendered(term);
@@ -229,6 +290,92 @@ describe("Local terminal output at app restart", () => {
     await quit();
     const visible = await rendered(await mount(local, id));
     expect(visible.match(/^same result$/gm)).toHaveLength(2);
+  });
+
+  it("updates the history boundary and PID after exit, key restart and live reload", async () => {
+    const id = createSession(local);
+    const term = await mount(local, id, { pid: 7 });
+    write(id, "\r\nold shell output\r\n");
+    transport.exit?.({ sessionId: id, exitCode: 0, signal: null });
+    transport.create.mockImplementationOnce(async () => {
+      write(id, "new prompt $ ");
+      return { sessionId: id, pid: 8, cwd: local, cols: 80, rows: 24 };
+    });
+    term.sendKey("x");
+    await vi.waitFor(() => expect(transport.create).toHaveBeenCalledTimes(2));
+    write(id, "\r\nnew shell output\r\n");
+    await rendered(term);
+    const record = records.get(recordKey(local, id));
+    expect(record?.pid).toBe(8);
+    expect(record?.text.slice(0, record.prefixLength)).toContain("old shell output");
+    expect(record?.text).not.toMatch(/process exited|restarting/);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+    const { SerializeAddon } = await import("@xterm/addon-serialize");
+    const mirror = new Terminal({ cols: 80, rows: 24, allowProposedApi: true });
+    const addon = new SerializeAddon();
+    mirror.loadAddon(addon);
+    await new Promise<void>((resolve) => mirror.write("new prompt $ \r\nnew shell output\r\n", resolve));
+    const replay = addon.serialize();
+    mirror.dispose();
+    const visible = await rendered(await mount(local, id, { pid: 8, replay }));
+    expect(visible).toContain(`old shell output\n${restoreLine}\nnew prompt $`);
+    expect(visible.match(/new shell output/g)).toHaveLength(1);
+  });
+
+  it("deletes history when the engine registry reports a remote close", async () => {
+    const id = createSession(local);
+    await mount(local, id);
+    write(id, "\r\nremote close fixture\r\n");
+    await prepareToQuit();
+    useTerminalStore.getState().syncEngineTerminals(local, [{ sessionId: id, createdAt: 1 }], [id]);
+    useTerminalStore.getState().syncEngineTerminals(local, [], []);
+    expect(records.has(recordKey(local, id))).toBe(false);
+    await prepareToQuit();
+    expect(records.has(recordKey(local, id))).toBe(false);
+  });
+
+  it("collects the engine's latest output after the Local terminal view is evicted", async () => {
+    const id = createSession(local);
+    const term = await mount(local, id, { pid: 1 });
+    write(id, "\r\nlast mounted output\r\n");
+    await rendered(term);
+    unmount();
+    expect(records.get(recordKey(local, id))?.text).toContain("last mounted output");
+    mirrors.set(recordKey(local, id), {
+      folder: local, id, pid: 1, text: "last mounted output\nlatest background output",
+    });
+    await prepareToQuit();
+    expect(records.get(recordKey(local, id))?.text).toContain("latest background output");
+    mirrors.clear();
+    const reopened = await rendered(await mount(local, id, { pid: 2 }));
+    expect(reopened).toContain(`latest background output\n${restoreLine}\nfresh prompt $`);
+  });
+
+  it.each([false, true])("never replays control sequences (tampered=%s)", async (tampered) => {
+    const id = createSession(local);
+    const controls = "\x1b]0;title\x07\x1b]2;title\x1b\\\x1b]52;c;ZmFrZQ==\x07" +
+      "\x1b[c\x1b[6n\x9b6n\x9d2;title\x07";
+    if (tampered) {
+      records.set(recordKey(local, id), { text: `marker\n${controls}`, prefixLength: 0, pid: 1, hasInput: false });
+    } else {
+      await mount(local, id);
+      write(id, `\r\nmarker\r\n${controls}`);
+      await quit();
+      const record = records.get(recordKey(local, id));
+      expect(record?.text.replaceAll("\n", "")).not.toMatch(/\p{Cc}/u);
+      expect(record?.hasInput).toBe(false);
+    }
+    transport.replies.mockClear();
+    const title = vi.fn();
+    const clipboard = vi.fn(() => true);
+    const reopened = await mount(local, id, undefined, (term) => {
+      term.onTitleChange(title);
+      term.parser.registerOscHandler(52, clipboard);
+    });
+    expect(await rendered(reopened)).toContain("marker");
+    expect(transport.replies).not.toHaveBeenCalled();
+    expect(title).not.toHaveBeenCalled();
+    expect(clipboard).not.toHaveBeenCalled();
   });
 
   it("does not add another copy of an unchanged idle prompt on a second restart", async () => {
@@ -246,6 +393,17 @@ describe("Local terminal output at app restart", () => {
       restoreLine,
       "fresh prompt $",
     ]);
+  });
+
+  it("preserves a divider-shaped row printed by the shell", async () => {
+    const id = createSession(local);
+    await mount(local, id);
+    write(id, `\r\n${restoreLine}\r\nuser output\r\n`);
+    await quit();
+    const term = await mount(local, id);
+    expect((await rendered(term)).match(/Restored from your last session/g)).toHaveLength(2);
+    await prepareToQuit();
+    expect(records.get(recordKey(local, id))?.text.match(/Restored from your last session/g)).toHaveLength(1);
   });
 
   it.each([

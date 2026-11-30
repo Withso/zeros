@@ -1,200 +1,200 @@
-import type { Terminal } from "@xterm/xterm";
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { isElectron, onNativeBeforeQuit } from "../../platform/runtime";
+import type { IMarker, Terminal } from "@xterm/xterm";
+import {
+  isTerminalHistoryKey,
+  joinTerminalHistory,
+  readTerminalHistoryCells,
+  stripTerminalControls,
+  terminalHistoryKey,
+  type TerminalHistoryKey,
+  type TerminalHistoryOutput,
+  type TerminalHistorySnapshot,
+} from "../../../../shared/terminal-history";
+import { isElectron, nativeInvoke, onNativeBeforeQuit } from "../../platform/runtime";
 
-const PREFIX = "zeros:local-terminal-output:";
-const MAX_ROWS = 200;
-const MAX_CHARS = 24 * 1024;
-const SAVE_INTERVAL_MS = 500;
+const LEGACY_PREFIX = "zeros:local-terminal-output:";
+const SAVE_INTERVAL_MS = 10_000;
 const RESTORE_LINE = "── Restored from your last session ──";
+type Entry = { key: TerminalHistoryKey; output: TerminalHistoryOutput };
+type RowRange = { start?: IMarker; end?: IMarker };
+const quitFlushes = new Set<() => Promise<void>>();
 
-interface SavedOutput {
-  text: string;
-  pid: number;
-  restored?: string;
-  hasInput?: true;
+async function readOutput(key: TerminalHistoryKey): Promise<TerminalHistoryOutput | undefined> {
+  return nativeInvoke<TerminalHistoryOutput>("terminal_history", { action: "read", key })
+    .catch(() => undefined);
 }
 
-function keyFor(folder: string, sessionId: string): string {
-  return PREFIX + JSON.stringify([folder, sessionId]);
+async function save(entries: Entry[]): Promise<boolean> {
+  if (entries.length === 0) return true;
+  return nativeInvoke("terminal_history", { action: "save", entries }).then(() => true, () => false);
 }
 
-function isLocalOutput(folder: string): boolean {
-  return isElectron() && folder.startsWith("/") && !isCloudWorkspace(folder);
-}
-
-function readOutput(key: string): SavedOutput | undefined {
+function purgeLegacyOutput() {
   try {
-    const value = JSON.parse(window.localStorage.getItem(key) ?? "null") as Partial<SavedOutput> | null;
-    if (
-      typeof value?.pid === "number" &&
-      typeof value.text === "string" &&
-      value.text.length <= MAX_CHARS
-    ) {
-      return {
-        pid: value.pid,
-        text: value.text,
-        ...(typeof value.restored === "string" && value.restored.length <= MAX_CHARS
-          ? { restored: value.restored }
-          : {}),
-        ...(value.hasInput === true ? { hasInput: true } : {}),
-      };
+    const storage = window.localStorage;
+    for (let index = storage.length - 1; index >= 0; index--) {
+      try {
+        const key = storage.key(index);
+        if (key?.startsWith(LEGACY_PREFIX)) storage.removeItem(key);
+      } catch { /* Continue with other keys. */ }
     }
-  } catch {
-    // An unavailable or invalid snapshot must never block shell startup.
-  }
+  } catch { /* Profile storage unavailable. */ }
 }
 
-function plainText(line: string): string {
-  return line.replace(/\p{Cc}/gu, "");
-}
-
-function captureOutput(term: Terminal, allowIdleDeduplication: boolean) {
-  const buffer = term.buffer.normal;
-  let last = buffer.length - 1;
-  while (last >= 0 && !buffer.getLine(last)?.translateToString(true)) last--;
-  const lines: string[] = [];
-  let logicalLine = "";
-  for (let index = Math.max(0, last - MAX_ROWS + 1); index <= last; index++) {
-    const wrapped = index < last && buffer.getLine(index + 1)?.isWrapped;
-    logicalLine += buffer.getLine(index)?.translateToString(!wrapped) ?? "";
-    if (wrapped) continue;
-    lines.push(plainText(logicalLine));
-    logicalLine = "";
-  }
-  const restoreIndex = lines.lastIndexOf(RESTORE_LINE);
-  // Shell prompts can span several logical lines. Match the entire idle
-  // screen after the divider against the end of the restored history.
-  if (allowIdleDeduplication && restoreIndex > 0 && last === buffer.baseY + buffer.cursorY) {
-    const current = lines.slice(restoreIndex + 1);
-    const offset = restoreIndex - current.length;
-    if (offset >= 0 && current.every((line, index) => line === lines[offset + index])) {
-      lines.length = restoreIndex + 1;
+export function initializeLocalTerminalOutput(sessions: () => TerminalHistoryKey[]) {
+  if (!isElectron()) return () => {};
+  purgeLegacyOutput();
+  retainLocalTerminalOutputs(sessions());
+  return onNativeBeforeQuit(async () => {
+    await Promise.all([...quitFlushes].map((flush) => flush()));
+    const keys = sessions();
+    if (keys.length === 0) return;
+    const mirrors = await nativeInvoke<TerminalHistorySnapshot[]>("terminal_history", {
+      action: "snapshot", keys,
+    }).catch(() => []);
+    const entries = await Promise.all(mirrors.map(async ({ folder, id, pid, text }) => {
+      const key = { folder, id };
+      const saved = await readOutput(key);
+      const sameShell = saved && (saved.pid === pid || saved.pid === 0);
+      const prefix = !saved ? "" : sameShell ? saved.text.slice(0, saved.prefixLength) : saved.text;
+      return { key, output: joinTerminalHistory(prefix, text, sameShell ? saved.hasInput : false, pid) };
+    }));
+    const tracked = new Set(sessions().map(terminalHistoryKey));
+    for (let index = 0; index < entries.length; index += 50) {
+      await save(entries.slice(index, index + 50).filter(({ key }) => tracked.has(terminalHistoryKey(key))));
     }
-  }
-  const text = lines
-    .filter((line) => line !== RESTORE_LINE)
-    .join("\n")
-    .slice(-MAX_CHARS)
-    .replace(/^[\uDC00-\uDFFF]/u, "");
-  return { text, hasRestoreLine: restoreIndex !== -1 };
+  });
 }
 
-function formatRestore(text: string): string {
-  if (!text) return "";
-  // A saved grid is text. Only these app-owned SGR sequences reach the parser.
-  const rows = text.split("\n").map(plainText).join("\r\n");
-  return `\x1b[2m${rows}\r\n${RESTORE_LINE}\x1b[0m\r\n`;
+function captureOutput(term: Terminal, divider: RowRange | undefined, status: RowRange[]) {
+  const boundary = divider?.end?.line ?? -1;
+  const dividerStart = divider?.start?.line ?? -1;
+  return readTerminalHistoryCells(term.buffer.normal, (index) => {
+    if ((index >= dividerStart && index < boundary) ||
+        status.some(({ start, end }) => start && end && index >= start.line && index < end.line)) return;
+    return index < boundary ? "prefix" : "current";
+  });
 }
 
 export function startLocalTerminalOutput(
   term: Terminal,
   folder: string,
-  sessionId: string,
+  id: string,
   isTracked: () => boolean,
+  isVisible: () => boolean,
 ) {
-  if (!isLocalOutput(folder)) return;
-  const key = keyFor(folder, sessionId);
+  const key = { folder, id };
+  if (!isElectron() || !isTerminalHistoryKey(key)) return;
   let pid: number | undefined;
-  let restored = "";
-  let lastSaved: string | undefined;
+  let lastSaved: TerminalHistoryOutput | undefined;
   let timer: number | undefined;
   let hasInput = false;
+  let disposed = false;
+  let quitPrepared = false;
+  let readyForCapture = false;
+  let attaching: Promise<void> | undefined;
+  let divider: RowRange | undefined;
+  let status: RowRange[] = [];
 
+  const drain = () => new Promise<void>((resolve) => term.write("", resolve));
+  function capture() {
+    if (pid === undefined || !readyForCapture || !isTracked()) return;
+    const { prefix, current } = captureOutput(term, divider, status);
+    return joinTerminalHistory(prefix, current, hasInput, pid);
+  }
+  async function remember(output?: TerminalHistoryOutput) {
+    if (!output || (lastSaved?.text === output.text && lastSaved.pid === output.pid &&
+        lastSaved.prefixLength === output.prefixLength && lastSaved.hasInput === output.hasInput)) return;
+    lastSaved = output;
+    if (!await save([{ key, output }]) && lastSaved === output) lastSaved = undefined;
+  }
   function flush() {
     window.clearTimeout(timer);
     timer = undefined;
-    if (pid === undefined || !isTracked()) return;
-    const snapshot = captureOutput(term, !hasInput);
-    // If clear or scrollback eviction removed the divider, a later attach
-    // must not resurrect the older history.
-    if (!snapshot.hasRestoreLine) restored = "";
-    const record = snapshot.text
-      ? JSON.stringify({
-        text: snapshot.text,
-        pid,
-        ...(restored ? { restored } : {}),
-        ...(hasInput ? { hasInput: true } : {}),
-      })
-      : "";
-    if (lastSaved === record) return;
-    try {
-      if (record) window.localStorage.setItem(key, record);
-      else window.localStorage.removeItem(key);
-      lastSaved = record;
-    } catch {
-      // Profile storage can be full or unavailable while the terminal stays live.
-    }
+    return remember(capture());
+  }
+  const prepareQuit = async () => {
+    quitPrepared = true;
+    await attaching;
+    if (pid === undefined) return;
+    await drain();
+    if (!disposed) await flush();
+  };
+  quitFlushes.add(prepareQuit);
+  const parsed = term.onWriteParsed(() => {
+    if (quitPrepared || pid === undefined || !isVisible()) return;
+    timer ??= window.setTimeout(() => {
+      timer = undefined;
+      if (!quitPrepared && isVisible()) void flush();
+    }, SAVE_INTERVAL_MS);
+  });
+  function writeAppRow(text: string): RowRange {
+    const range: RowRange = {};
+    term.write("", () => { range.start = term.registerMarker(0); });
+    term.write(`${text}\r\n`, () => { range.end = term.registerMarker(0); });
+    return range;
   }
 
-  const input = term.onData(() => {
-    hasInput = true;
-  });
-  const parsed = term.onWriteParsed(() => {
-    if (pid !== undefined) timer ??= window.setTimeout(flush, SAVE_INTERVAL_MS);
-  });
-  const stopQuitPreparation = onNativeBeforeQuit(async () => {
-    if (pid === undefined || !isTracked()) return;
-    // xterm writes are queued. Drain bytes already received before saving at quit.
-    await new Promise<void>((resolve) => term.write("", resolve));
-    flush();
-  });
+  async function attach(info: { pid: number; reattached?: boolean; replay?: string }) {
+    if (pid !== undefined) await drain();
+    if (disposed) return;
+    const captured = capture();
+    const saved = captured ?? await readOutput(key);
+    if (disposed) return;
+    if (!captured) lastSaved = saved;
+    const sameShell = saved && (saved.pid === info.pid || saved.pid === 0);
+    const history = !saved ? "" : !info.reattached ? saved.text.replace(/\n+$/u, "")
+      : sameShell ? saved.text.slice(0, saved.prefixLength) : "";
+    pid = info.pid;
+    hasInput = info.reattached === true && (sameShell ? saved.hasInput : false);
+    readyForCapture = false;
+    term.reset();
+    divider = undefined;
+    status = [];
+    if (history) {
+      const rows = stripTerminalControls(history).replaceAll("\n", "\r\n");
+      term.write(`\x1b[2m${rows}\r\n`);
+      divider = writeAppRow(`${RESTORE_LINE}\x1b[0m`);
+    }
+    if (info.reattached && info.replay) term.write(info.replay);
+    if (isTracked()) {
+      // Record the new generation before unmount can race the queued screen writes.
+      const initial = info.reattached && sameShell
+        ? { ...saved, pid }
+        : joinTerminalHistory(history, "", hasInput, pid);
+      void remember(initial);
+    }
+    term.write("", () => { readyForCapture = true; });
+  }
 
   return {
-    get attached() {
-      return pid !== undefined;
+    noteInput() {
+      hasInput = true;
     },
-    attach(info: { pid: number; reattached?: boolean }) {
-      const saved = readOutput(key);
-      pid = info.pid;
-      if (info.reattached) {
-        // The live mirror supplies this shell's output. Keep only the history
-        // that preceded it, so a remount never duplicates live scrollback.
-        // A freshly launched native PTY reports 0 until the host assigns its PID.
-        if (saved && (saved.pid === pid || saved.pid === 0)) {
-          restored = saved.restored ?? "";
-          // The new view has not seen input already sent to this live shell.
-          hasInput ||= saved.hasInput === true;
-        } else {
-          restored = "";
-        }
-      } else {
-        restored = saved?.text ?? "";
-      }
-      return formatRestore(restored);
+    writeStatus(text: string) {
+      status = status.filter(({ end }) => !end?.isDisposed);
+      status.push(writeAppRow(text));
+    },
+    attach(info: Parameters<typeof attach>[0]) {
+      attaching = attach(info);
+      return attaching;
     },
     dispose() {
-      stopQuitPreparation();
-      input.dispose();
+      disposed = true;
+      quitFlushes.delete(prepareQuit);
       parsed.dispose();
-      flush();
-      pid = undefined;
+      if (quitPrepared) window.clearTimeout(timer);
+      else void flush();
     },
   };
 }
 
-export function removeLocalTerminalOutput(folder: string, sessionId: string): void {
-  if (!isLocalOutput(folder)) return;
-  try {
-    window.localStorage.removeItem(keyFor(folder, sessionId));
-  } catch {
-    // The profile storage may be unavailable.
-  }
+export function retainLocalTerminalOutputs(keys: TerminalHistoryKey[]): void {
+  if (!isElectron()) return;
+  void nativeInvoke("terminal_history", { action: "retain", keys }).catch(() => {});
 }
 
-export function clearLocalTerminalOutput(folderWasRemoved: (folder: string) => boolean): void {
-  if (!isElectron()) return;
-  try {
-    const storage = window.localStorage;
-    for (let index = storage.length - 1; index >= 0; index--) {
-      const key = storage.key(index);
-      if (!key?.startsWith(PREFIX)) continue;
-      const identity: unknown = JSON.parse(key.slice(PREFIX.length));
-      if (Array.isArray(identity) && typeof identity[0] === "string" && folderWasRemoved(identity[0])) {
-        storage.removeItem(key);
-      }
-    }
-  } catch {
-    // The profile storage may be unavailable.
-  }
+export function removeLocalTerminalOutput(folder: string, id: string): void {
+  const key = { folder, id };
+  if (!isElectron() || !isTerminalHistoryKey(key)) return;
+  void nativeInvoke("terminal_history", { action: "remove", keys: [key] }).catch(() => {});
 }

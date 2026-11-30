@@ -3,6 +3,7 @@
 import { Terminal } from "@xterm/headless";
 import type { ITerminalAddon } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
+import { joinTerminalHistory, readTerminalHistoryCells } from "../../../shared/terminal-history";
 
 // Bound the engine's per-session history independently of live client scrollback.
 const MIRROR_SCROLLBACK_LINES = 2000;
@@ -54,6 +55,12 @@ export class TerminalMirror {
     return new Promise<void>((resolve) => {
       this.term.write("", resolve);
     });
+  }
+
+  async historyText(): Promise<string> {
+    await this.flush();
+    const { current } = readTerminalHistoryCells(this.term.buffer.normal);
+    return joinTerminalHistory("", current, true, 0).text;
   }
 
   resize(cols: number, rows: number): void {

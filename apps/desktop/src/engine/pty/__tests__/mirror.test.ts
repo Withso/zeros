@@ -4,6 +4,19 @@ import { TerminalMirror } from "../mirror";
 // Exercise the real xterm serialization path, which the PTY service tests replace with a fake.
 
 describe("TerminalMirror", () => {
+  it("drains late PTY bytes into bounded plain text without a renderer", async () => {
+    const mirror = new TerminalMirror(80, 24);
+    for (let index = 0; index < 240; index++) mirror.write(`row ${index}\r\n`);
+    mirror.write("\x1b]2;unpersisted title\x07\x1b]52;c;ZmFrZQ==\x07");
+    mirror.write("\x1b[c\x1b[6n\x9b6n\x9d2;unpersisted title\x07\x1b[31mlate output\x1b[0m");
+    const history = await mirror.historyText();
+    expect(history.split("\n")).toHaveLength(200);
+    expect(history).toContain("late output");
+    expect(history).not.toContain("row 0\n");
+    expect(history).not.toContain("unpersisted title");
+    expect(history).not.toMatch(/[^\S \n]/);
+    mirror.dispose();
+  });
   it("serializes the resolved screen so a reattach repaints prior output", async () => {
     const m = new TerminalMirror(80, 24);
     m.write("first line\r\n");

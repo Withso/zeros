@@ -1,0 +1,94 @@
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+let directory: string;
+const folder = "/fixtures/local";
+const week = 7 * 24 * 60 * 60 * 1000;
+let time: number;
+function xor(bytes: Buffer): Buffer {
+  return Buffer.from(bytes.map((byte) => byte ^ 0x5a));
+}
+
+const codec = {
+  isEncryptionAvailable: () => true,
+  encryptString: (value: string) => xor(Buffer.from(value)),
+  decryptString: (value: Buffer) => xor(value).toString(),
+};
+
+async function openStore(encrypt = true) {
+  const { TerminalHistoryStore } = await import("../terminal-history-store");
+  return new TerminalHistoryStore(join(directory, "terminal-history"), {
+    ...codec, isEncryptionAvailable: () => encrypt,
+  }, () => time);
+}
+
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "zeros-terminal-history-"));
+  time = 1;
+});
+
+afterEach(() => rmSync(directory, { recursive: true, force: true }));
+
+describe("native Local terminal history file", () => {
+  it.each([true, false])("uses a private file (encryption available: %s)", async (encrypt) => {
+    const store = await openStore(encrypt);
+    const key = { folder, id: "one" };
+    store.save(key, { text: "private fixture output", prefixLength: 0, pid: 1, hasInput: false });
+    const file = join(directory, "terminal-history");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(file).includes("private fixture output")).toBe(!encrypt);
+    expect((await openStore(encrypt)).read(key)?.text).toBe("private fixture output");
+  });
+
+  it("prunes expired and unhydrated identities without extending unchanged content", async () => {
+    const store = await openStore();
+    const expired = { folder, id: "expired" };
+    const retained = { folder, id: "retained" };
+    const orphan = { folder: "/fixtures/other", id: "retained" };
+    const output = { text: "captured text", prefixLength: 0, pid: 1, hasInput: false };
+    store.save(expired, output);
+    time += week - 1;
+    store.save(expired, output);
+    store.save(retained, output);
+    store.save(orphan, output);
+    time += 1;
+    const reopened = await openStore();
+    reopened.retain([expired, retained]);
+    expect(reopened.read(expired)).toBeUndefined();
+    expect(reopened.read(orphan)).toBeUndefined();
+    expect(reopened.read(retained)?.text).toBe(output.text);
+  });
+
+  it("evicts least recently read or changed history at both limits", async () => {
+    const store = await openStore();
+    const hot = { folder, id: "0" };
+    const output = { text: "a", prefixLength: 0, pid: 1, hasInput: false };
+    for (let index = 0; index < 50; index++) {
+      time++;
+      store.save({ folder, id: String(index) }, output);
+    }
+    time++;
+    expect(store.read(hot)?.text).toBe("a");
+    time++;
+    store.save({ folder, id: "50" }, output);
+    expect(store.read({ folder, id: "1" })).toBeUndefined();
+    expect(store.read(hot)?.text).toBe("a");
+
+    // JSON expands control codes, so exercise the actual bytes written to disk.
+    const full = { ...output, text: "\u0000".repeat(24 * 1024) };
+    const file = join(directory, "terminal-history");
+    const paddedCodec = { ...codec, encryptString: (value: string) =>
+      Buffer.concat([codec.encryptString(value), Buffer.alloc(value.length * 4)]) };
+    const { TerminalHistoryStore } = await import("../terminal-history-store");
+    const limited = new TerminalHistoryStore(file, paddedCodec, () => ++time);
+    const size = vi.spyOn(paddedCodec, "encryptString");
+    for (let index = 0; index < 50; index++) {
+      limited.save({ folder, id: String(index) }, full);
+    }
+    expect(size).toHaveBeenCalled();
+    expect(statSync(file).size).toBeLessThanOrEqual(8 * 1024 * 1024);
+    expect(limited.read({ folder, id: "0" })).toBeUndefined();
+  });
+});

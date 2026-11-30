@@ -76,6 +76,7 @@ import {
   useTerminalStore,
   isRunSessionId,
   isSetupSessionId,
+  terminalSupportsLocalHistory,
   type TerminalSession,
 } from "../../terminal/terminal-store";
 import {
@@ -886,10 +887,7 @@ export function TerminalPanel({
                   visible={isActive}
                   agentId={s.agentId}
                   initialCommand={s.initialCommand ?? null}
-                  persistLocalOutput={
-                    !s.agentId && !s.initialCommand &&
-                    !isRunSessionId(s.id) && !isSetupSessionId(s.id)
-                  }
+                  persistLocalOutput={terminalSupportsLocalHistory(s)}
                   resumePending={s.resumePending}
                   // A run terminal's restart affordance is its Rerun button —
                   // a key-restart would spawn a plain shell under the run id.
