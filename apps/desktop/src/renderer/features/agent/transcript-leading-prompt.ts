@@ -25,13 +25,26 @@ export function isUserPromptRow(
     (message?.kind === "unknown" && message.userTurn != null);
 }
 
+function steeredTurnId(message: LeadingPrompt): string | undefined {
+  return message.kind === "text" ? message.steeredTurnId : message.userTurn.steeredTurnId;
+}
+
+function continuesTurn(message: AgentMessage | undefined, opening: LeadingPrompt): boolean {
+  return !!message && message.id !== opening.id &&
+    (!isUserPromptRow(message) || steeredTurnId(message) === opening.id);
+}
+
+function openingForWindow(first: AgentMessage | undefined, opening: LeadingPrompt | null | undefined): LeadingPrompt | null {
+  return opening && continuesTurn(first, opening) ? opening : null;
+}
+
 /** The message list the turn grouper should see. A still-valid leading prompt
  * is prepended only while the window starts inside its turn. */
 export function presentLeadingPrompt(
   messages: AgentMessage[],
   leading: LeadingPrompt | null | undefined,
 ): AgentMessage[] {
-  if (!leading || messages.length === 0 || isUserPromptRow(messages[0])) {
+  if (!leading || !continuesTurn(messages[0], leading)) {
     return messages;
   }
   if (messages.some((message) => message.id === leading.id)) return messages;
@@ -48,7 +61,7 @@ function leadingPromptAfterTrim(
   for (let index = dropped.length - 1; index >= 0; index -= 1) {
     const message = dropped[index];
     if (!isUserPromptRow(message)) continue;
-    const owner = message.kind === "text" ? message.steeredTurnId : message.userTurn.steeredTurnId;
+    const owner = steeredTurnId(message);
     if (!owner) return message;
     for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
       const candidate = dropped[earlier];
@@ -69,13 +82,12 @@ export function capMessagesKeepingLeadingPrompt(
   if (messages.length <= max) {
     return {
       messages,
-      leadingPrompt: isUserPromptRow(messages[0]) ? null : (previous ?? null),
+      leadingPrompt: openingForWindow(messages[0], previous),
     };
   }
   const kept = messages.slice(-max);
-  const leadingPrompt = isUserPromptRow(kept[0])
-    ? null
-    : leadingPromptAfterTrim(messages.slice(0, messages.length - max), previous ?? null);
+  const leadingPrompt = openingForWindow(kept[0],
+    leadingPromptAfterTrim(messages.slice(0, messages.length - max), previous ?? null));
   return { messages: kept, leadingPrompt };
 }
 
@@ -84,8 +96,8 @@ export function capMessagesKeepingLeadingPrompt(
  * - `proposed` is an explicit value from a window read; `undefined` (or the
  *   unchanged previous value) means "derive it".
  * - Same front: unchanged. Front trimmed: follow the dropped rows. Older rows
- *   prepended: unchanged unless the page reached a prompt (then the opening is
- *   in-line, or the new top turn's own prompt is unknown). Wholesale
+ *   prepended: retain the opening while the page stays inside its turn,
+ *   including any steers it owns. Wholesale
  *   replacement without a proposal: unknown. */
 export function settleLeadingPrompt(
   previousMessages: readonly AgentMessage[],
@@ -94,23 +106,23 @@ export function settleLeadingPrompt(
   proposed: LeadingPrompt | null | undefined,
 ): LeadingPrompt | null {
   const first = nextMessages[0];
-  if (!first || isUserPromptRow(first)) return null;
+  if (!first) return null;
   const prior = previous ?? null;
   if (proposed !== undefined && proposed !== prior) {
     return isUserPromptRow(proposed) &&
       !nextMessages.some((message) => message.id === proposed.id)
-      ? proposed
+      ? openingForWindow(first, proposed)
       : null;
   }
-  if (previousMessages[0]?.id === first.id) return prior;
+  if (previousMessages[0]?.id === first.id) return openingForWindow(first, prior);
   const trimmed = previousMessages.findIndex((message) => message.id === first.id);
   if (trimmed > 0) {
-    return leadingPromptAfterTrim(previousMessages.slice(0, trimmed), prior);
+    return openingForWindow(first, leadingPromptAfterTrim(previousMessages.slice(0, trimmed), prior));
   }
   const oldFirst = previousMessages[0];
   const prepended = oldFirst ? nextMessages.findIndex((message) => message.id === oldFirst.id) : -1;
-  if (prepended > 0) {
-    return nextMessages.slice(0, prepended).some(isUserPromptRow) ? null : prior;
+  if (prepended > 0 && prior) {
+    return nextMessages.slice(0, prepended).every(message => continuesTurn(message, prior)) ? prior : null;
   }
   return null;
 }

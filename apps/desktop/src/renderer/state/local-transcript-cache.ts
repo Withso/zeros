@@ -42,6 +42,7 @@ import { CloudV2HistoryStateSchema, type CloudV2HistoryState } from "@zeros/prot
 import {
   capMessagesKeepingLeadingPrompt,
   isUserPromptRow,
+  settleLeadingPrompt,
   type LeadingPrompt,
 } from "../features/agent/transcript-leading-prompt";
 
@@ -211,14 +212,9 @@ function encodeTranscriptWindow(
   // The byte cut may land later than the row cut: re-derive the opening.
   let leadingPrompt = leading;
   if (kept.length < capped.messages.length) {
-    const dropped = capped.messages.slice(0, capped.messages.length - kept.length);
-    leadingPrompt = isUserPromptRow(kept[0])
-      ? null
-      : capMessagesKeepingLeadingPrompt(
-          [...dropped, ...kept],
-          kept.length,
-          capped.leadingPrompt,
-        ).leadingPrompt;
+    leadingPrompt = kept.length
+      ? capMessagesKeepingLeadingPrompt(capped.messages, kept.length, capped.leadingPrompt).leadingPrompt
+      : null;
     if (leadingPrompt) leadingPrompt = stored(leadingPrompt);
   }
   const serialize = () => {
@@ -238,8 +234,7 @@ function encodeTranscriptWindow(
     // character units. Local retains its original estimate and record format.
     while (namespace === "cloud" && json.length > budget && kept.length > 1) {
       const removed = kept.shift()!;
-      if (isUserPromptRow(removed)) leadingPrompt = removed;
-      if (isUserPromptRow(kept[0])) leadingPrompt = null;
+      leadingPrompt = settleLeadingPrompt([removed, kept[0]], leadingPrompt, kept, undefined);
       json = serialize();
     }
   } catch {
