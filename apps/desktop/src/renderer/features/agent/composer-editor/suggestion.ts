@@ -370,6 +370,8 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
       Suggestion<MentionItem, MentionItem>({
         editor: this.editor,
         char: "@",
+        allowSpaces: true,
+        allowedPrefixes: [" ", "\t", "\n", "(", "[", "{", '"', "'", "“", "‘"],
         pluginKey: mentionKey,
         items: ({ query }) => o.getMentionItems(query),
         command: ({ editor, range, props }) =>

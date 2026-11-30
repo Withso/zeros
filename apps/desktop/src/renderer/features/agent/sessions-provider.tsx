@@ -5,7 +5,7 @@ import { backfillLocalPromptTranscript, LocalPromptRecoveryError, requestLocalPr
 // in sessions-store.ts, whose selectors keep one chat's stream from
 // re-rendering another's components.
 
-import { SendQueue } from "./send-queue";
+import { queuedMessagesInSendOrder, SendQueue } from "./send-queue";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
@@ -5199,6 +5199,19 @@ export function AgentSessionsProvider({
     [drainNextQueued, evictUnretainedTranscripts],
   );
 
+  const prioritizeQueued = useCallback((chatId: string, messageId: string) => {
+    const queue = sendQueueRef.current;
+    queue.prioritize(chatId, messageId);
+    const slot = getStore().sessions[chatId];
+    if (!slot) return;
+    const messages = queuedMessagesInSendOrder(slot.messages, queue.get(chatId) ?? []);
+    if (messages !== slot.messages) getStore().patchSession(chatId, {
+      messages,
+      ...(isCloudWorkspace(slot.cwd) ? { transcriptState: slot.transcriptState,
+        transcriptPresentation: slot.transcriptPresentation, transcriptDirty: slot.transcriptDirty } : {}),
+    });
+  }, [getStore]);
+
   const steerQueued = useCallback<SessionsActions["steerQueued"]>(
     async (chatId, messageId, explicit) => {
       if (!bridge) return false;
@@ -5268,14 +5281,13 @@ export function AgentSessionsProvider({
         hasLocalSend: sendingChatsRef.current.has(chatId),
       });
       if (slot.status !== "streaming")
-        sendQueueRef.current.prioritize(chatId, messageId);
+        prioritizeQueued(chatId, messageId);
       if (
         !entry.steerRequest &&
         (sendNowAction === "flush" ||
           (sendQueueRef.current.isPaused(chatId) &&
             slot.status !== "streaming"))
       ) {
-        sendQueueRef.current.prioritize(chatId, messageId);
         resumeQueue(chatId);
         if (
           !sendingChatsRef.current.has(chatId) &&
@@ -5410,7 +5422,7 @@ export function AgentSessionsProvider({
           // Native steering was declined: honor Send now at the next turn
           // boundary. A Stop during delivery retains the original FIFO order.
           if (!cancelledSince(cancelGenerationsRef.current, chatId, generation)) {
-            sendQueueRef.current.prioritize(chatId, messageId);
+            prioritizeQueued(chatId, messageId);
           }
           return true;
         }
@@ -5478,6 +5490,7 @@ export function AgentSessionsProvider({
       refreshQueuedAttachments,
       flushQueuedPrompt,
       prepareForSend,
+      prioritizeQueued,
     ],
   );
 

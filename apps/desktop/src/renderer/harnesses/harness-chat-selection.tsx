@@ -122,7 +122,7 @@ function Chat({ cwd }: { cwd: string }) {
       <ChatSelectionPopup
         root={scroller}
         active
-        onAddSelection={(text) => stageChatText(composer.insertTextAttachment, "selection", text, text)}
+        onAddSelection={(markdown, label) => stageChatText(composer.insertTextAttachment, "selection", markdown, label)}
         onAddReply={(quote, reply) => stageChatText(composer.insertTextAttachment, "reply", formatReply(quote, reply), reply)}
         onSendReply={(quote, reply) => {
           const message = replyMessage(quote, reply);

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SendQueue } from "../send-queue";
+import { queuedMessagesInSendOrder, SendQueue } from "../send-queue";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
@@ -12,6 +12,7 @@ import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presen
 import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
 import { restoreDeferredLocalPrompt, takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import type { LocalQueueJournal } from "../local-queue-journal";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
 // Loaded lazily so this suite still runs (and fails on its assertions) on a
 // tree without the journal, which is how its zstack replay proves the bug.
 const journalModule = await import("../local-queue-journal").catch(() => undefined);
@@ -37,6 +38,7 @@ const names = new Set([
   "pauseQueue",
   "resumeQueue",
   "markQueuedDelivery",
+  "prioritizeQueued",
   "cancel",
   "steerQueued",
   "drainNextQueued",
@@ -160,6 +162,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     useCallback: (fn: unknown) => fn,
     getStore: () => store,
     sendQueueRef: { current: queue },
+    queuedMessagesInSendOrder,
     queueHeldRef: { current: new Set() },
     cancelGenerationsRef: { current: new Map() },
     cloudSendPreparationRef: { current: new CloudSendPreparation() },
@@ -868,13 +871,16 @@ describe.each(["claude", "codex", "cursor"])(
     });
 
     it("sends selected C next when the native provider returns it as a follow-up", async () => {
-    const h = setup(agentId);
-    const pending = h.actions.steerQueued("chat", "C");
-    h.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "queued" });
-    await pending;
-    await h.finish(); await h.finish(); await h.finish();
-    expect(h.sent.map((args) => args[1])).toEqual(["C", "B", "D"]);
-  });
+      const h = setup(agentId);
+      const pending = h.actions.steerQueued("chat", "C");
+      h.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "queued" });
+      await pending;
+      const messages: AgentMessage[] = h.store.sessions.chat.messages;
+      expect(messages.filter(message => message.kind === "text" && message.queued).map(message => message.id))
+        .toEqual(["C", "B", "D"]);
+      await h.finish(); await h.finish(); await h.finish();
+      expect(h.sent.map((args) => args[1])).toEqual(["C", "B", "D"]);
+    });
 
   it("can send a preserved message when Stop cancelled session admission", async () => {
       const h = setup(agentId, "idle");

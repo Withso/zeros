@@ -75,9 +75,8 @@ export type AttachmentSegment = Extract<
   MessageContentSegment,
   { type: "attachment" }
 >;
-export type GroupedMessageSegment =
-  | Exclude<MessageContentSegment, { type: "attachment" }>
-  | AttachmentSegment
+export type GroupedMessageSegment<T extends MessageContentSegment = MessageContentSegment> =
+  | T
   | {
       type: "attachment-group";
       id: string;
@@ -88,10 +87,10 @@ export type GroupedMessageSegment =
 /** Only adjacent segments form a group. A repeated id elsewhere in a message
  * cannot pull files across prose or another atom. Older clients render all
  * these same attachment segments individually. */
-export function groupMessageSegments(
-  segments: readonly MessageContentSegment[],
-): GroupedMessageSegment[] {
-  const result: GroupedMessageSegment[] = [];
+export function groupMessageSegments<T extends MessageContentSegment>(
+  segments: readonly T[],
+): GroupedMessageSegment<T>[] {
+  const result: GroupedMessageSegment<T>[] = [];
   for (const segment of segments) {
     if (segment.type !== "attachment" || !validAttachmentGroup(segment.group)) {
       result.push(segment);

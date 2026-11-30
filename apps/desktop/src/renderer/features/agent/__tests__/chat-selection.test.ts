@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { describe, expect, it } from "vitest";
 import {
   chatAttachmentName,
@@ -9,6 +11,7 @@ import {
   POPUP_EDGE,
   POPUP_GAP,
   previewText,
+  readChatSelection,
   replyMessage,
   replySendBlocker,
 } from "../chat-selection";
@@ -17,6 +20,24 @@ const bounds = { top: 100, bottom: 700, left: 200, right: 1000 };
 const rect = (top: number, bottom: number, left = 300, right = 700) => ({ top, bottom, left, right });
 
 describe("selection text", () => {
+  it("captures Markdown from the exact selected part of a formatted transcript", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<p>Outside <a href="https://example.test/help">help</a></p><ul><li>First</li><li>Second</li></ul><table><thead><tr><th>Name</th><th>Status</th></tr></thead><tbody><tr><td>Ada</td><td>Ready</td></tr></tbody></table><pre><code>one();\n  two();</code></pre><p>Outside</p>';
+    document.body.append(root);
+    const selection = document.getSelection()!;
+    try {
+      const range = document.createRange();
+      range.setStart(root.querySelector("a")!.firstChild!, 0);
+      range.setEnd(root.querySelector("code")!.firstChild!, 15);
+      selection.addRange(range);
+      expect(readChatSelection(root)).toMatchObject({
+        markdown: "[help](https://example.test/help)\n\n- First\n- Second\n\n| Name | Status |\n| --- | --- |\n| Ada | Ready |\n\n```\none();\n  two();\n```",
+      });
+    } finally {
+      selection.removeAllRanges();
+      root.remove();
+    }
+  });
   it("reads as the user sees it", () => {
     expect(normalizeSelectionText("\n\nTwo things  \r\n\n\n\n- one​\n- two \n\n")).toBe("Two things\n\n- one\n- two");
   });

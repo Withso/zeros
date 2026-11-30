@@ -1,6 +1,8 @@
 // Reading, formatting and placing a text selection made in the chat
 // transcript, for the selection popup's Add to chat and Reply actions.
 
+import { chatSelectionMarkdown } from "./chat-selection-markdown";
+
 /** Source-key prefixes of the text attachments these actions stage. The pill
  * picks its icon from them, and each staged selection has its own key so a
  * second one adds a pill instead of replacing the first. */
@@ -19,6 +21,7 @@ const PREVIEW_CHARACTERS = 400;
 export interface ChatSelection {
   /** The selected text as the user sees it, normalized. */
   text: string;
+  markdown?: string;
   /** A live copy, so the anchor follows the text while the page scrolls or the
    *  native selection moves into the reply field. */
   range: Range;
@@ -95,7 +98,12 @@ export function readChatSelection(root: HTMLElement): ChatSelection | null {
   if (insideEditable(range.startContainer) || insideEditable(range.endContainer)) return null;
   const text = normalizeSelectionText(selection.toString());
   if (!text) return null;
-  return { text, range: range.cloneRange() };
+  const captured = range.cloneRange();
+  return {
+    text,
+    get markdown() { return chatSelectionMarkdown(captured) || text; },
+    range: captured,
+  };
 }
 
 /** True while the range still covers text: a re-render that removes the

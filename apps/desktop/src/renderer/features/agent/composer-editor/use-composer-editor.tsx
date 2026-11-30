@@ -16,6 +16,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
+import { createImeEnterGuard } from "@/renderer/shared/lib/use-ime-enter-guard";
 import { EditorContent, useEditor } from "@tiptap/react";
 import type { Editor, Range } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
@@ -724,6 +725,8 @@ export function useComposerEditor(
     (files: FileList | File[] | null | undefined) => Promise<void>
   >(async () => {});
   const insertPastedTextRef = useRef<(text: string) => void>(() => {});
+  const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
+  const ime = imeRef.current ??= createImeEnterGuard();
 
   const editor = useEditor({
     immediatelyRender: false,
@@ -734,6 +737,10 @@ export function useComposerEditor(
     editorProps: {
       attributes: { class: EDITOR_CLASS, "aria-label": "Message" },
       handleDOMEvents: {
+        compositionstart: () => { ime.onCompositionStart(); return false; },
+        compositionend: () => { ime.onCompositionEnd(); return false; },
+        keydown: (_view, event) => ime.shouldIgnoreKeyDown(event),
+        keyup: (_view, event) => { ime.onKeyUp(event); return false; },
         copy: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
         cut: (view, event) => copyComposerSelection(view, event, optsRef.current.cwd, id => attachmentMapRef.current.get(id)),
       },
@@ -743,7 +750,7 @@ export function useComposerEditor(
         if (!payload) {
           const links = localLinksRef.current;
           const text = event.clipboardData?.getData("text/plain");
-          const slice = links.enabled && text ? localLinkPasteSlice(text, view.state.schema, links.scheme) : null;
+          const slice = text ? localLinkPasteSlice(text, view.state.schema, links.enabled ? links.scheme : undefined, true) : null;
           if (!slice) return false;
           event.preventDefault();
           view.dispatch(view.state.tr.replaceSelection(slice).setMeta("uiEvent", "paste").scrollIntoView());

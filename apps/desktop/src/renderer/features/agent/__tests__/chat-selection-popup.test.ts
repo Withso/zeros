@@ -180,14 +180,14 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
     } finally { await page.close(); }
   });
 
-  it("adds the text across blocks, inline code and lists as the user sees it", async () => {
+  it("adds Markdown across blocks, inline code and lists", async () => {
     const page = await open();
     try {
       await select(page, "#li1", "#p2");
       await page.getByRole("button", { name: /Add to chat/ }).click();
       const [[kind, text]] = await calls(page) as [["add", string]];
       expect(kind).toBe("add");
-      expect(text).toBe("No push, no PR: commits stay local on iamarunrk/bootstrap-v153 until you say otherwise.\nMain component inspector: it gets two tabs.\nThe demo repository is left untouched.");
+      expect(text).toBe("- **No push, no PR:** commits stay local on `iamarunrk/bootstrap-v153` until you say otherwise.\n- Main component inspector: it gets two tabs.\n\nThe demo repository is left untouched.");
       await expect.poll(() => actions(page).isVisible()).toBe(false);
     } finally { await page.close(); }
   });
@@ -227,7 +227,7 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
       await select(page, "#code", "#thinking");
       await expect.poll(() => actions(page).isVisible()).toBe(true);
       await page.keyboard.press("ControlOrMeta+l");
-      expect(await calls(page)).toEqual([["add", "const a = 1;\n  return a;\nThinking about the options first"]]);
+      expect(await calls(page)).toEqual([["add", "```\nconst a = 1;\n  return a;\n```\n\nThinking about the options first"]]);
     } finally { await page.close(); }
   });
 
