@@ -487,7 +487,7 @@ describe("workspace runtime routing", () => {
       expect(readHistory).toHaveBeenCalledOnce();
       expect(changed).toHaveBeenCalledExactlyOnceWith({
         type: "DB_CHANGED", kinds: ["chats", "messages"],
-        workspaceId: cloudWorkspaceKey(a), workspaceIds: [cloudWorkspaceKey(a)], cloudWorkspace: cloudWorkspaceKey(a),
+        workspaceId: cloudWorkspaceKey(a), workspaceIds: [cloudWorkspaceKey(a)], cloudWorkspace: cloudWorkspaceKey(a), chatChangeSource: "read",
       });
       const request = { type: "WORKSPACE_REQUEST" as const, op: "chats.list", params: { workspaceId: cloudWorkspaceKey(a) } };
       const first = await client.request(request);

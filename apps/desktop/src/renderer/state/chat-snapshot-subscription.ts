@@ -62,7 +62,7 @@ export function subscribeChatSnapshots(options: {
     }
   };
   const offChanged = options.bridge.on("DB_CHANGED", (raw) => {
-    const { kinds, cloudWorkspace, workspaceId, workspaceIds, snapshotPublication, chatDeltaAt } = raw as unknown as Record<string, unknown>;
+    const { kinds, cloudWorkspace, workspaceId, workspaceIds, snapshotPublication, chatChangeAt, chatChangeSource } = raw as unknown as Record<string, unknown>;
     if (!Array.isArray(kinds) || !kinds.includes("chats")) return;
     if (snapshotPublication === true) { void reconcile("retained"); return; }
     const ids = [cloudWorkspace, workspaceId, ...(Array.isArray(workspaceIds) ? workspaceIds : [])];
@@ -70,7 +70,9 @@ export function subscribeChatSnapshots(options: {
     // A malformed cloud owner must not turn into a Local/global refresh.
     if (cloudWorkspace !== undefined && !owners.length) return;
     if (!owners.length) options.onLocalReadinessChange();
-    metrics.change(owners.length ? owners : [LOCAL_CHAT_OWNER], typeof chatDeltaAt === "number" ? chatDeltaAt : undefined);
+    // A published read is not a new change: its notification already opened one, and opening another would wait for a later read.
+    if (chatChangeSource === "read") metrics.reread();
+    else metrics.change(owners.length ? owners : [LOCAL_CHAT_OWNER], typeof chatChangeAt === "number" ? chatChangeAt : undefined, chatChangeSource === "delta");
     void reconcile(owners.length ? owners : "local");
   });
   const offStatus = options.bridge.onStatusChange((status) => {

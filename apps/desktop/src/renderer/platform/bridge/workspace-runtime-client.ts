@@ -87,6 +87,14 @@ function cloudHistoryReadError(response: BridgeMessage, invalidResponseMessage: 
 interface ChatDelta { after: number; chats: WireRecord[]; chatDeletions: unknown[] }
 const MAX_CHAT_DELTAS = 256;
 
+/** Where a cloud DB_CHANGED came from, for sync diagnostics: a worker
+ * notification (`at` when it arrived), one whose rows were applied at once
+ * (`at` when applied), or this client publishing a read it finished. */
+type ChatChangeSource = "notify" | "delta" | "read";
+function chatChange(source: ChatChangeSource, at?: number): { chatChangeSource: ChatChangeSource; chatChangeAt?: number } {
+  return at === undefined ? { chatChangeSource: source } : { chatChangeSource: source, chatChangeAt: at };
+}
+
 /** A chats.list snapshot with change-notification rows applied over it, in arrival order. */
 function overlayChatDeltas(snapshot: WireRecord, deltas: readonly ChatDelta[]): WireRecord {
   if (!deltas.length) return snapshot;
@@ -183,6 +191,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private readonly confirmedRoots = new Map<string, string>();
   private readonly historyWarmups = new Map<string, Promise<WireRecord>>();
   private readonly historySources = new WeakMap<object, "worker" | "control-plane">();
+  /** When the newest read confirming a history list started, by list object, for sync diagnostics. */
+  private readonly historyReadAt = new WeakMap<object, number>();
 
   /** Provenance belongs to this renderer's router, never a response field. */
   historySource(snapshot: object): "worker" | "control-plane" | undefined {
@@ -354,9 +364,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     } as unknown as BridgeMessage;
     const confirmed = this.confirmedCloudChats();
     const snapshots = [...confirmed.values()];
-    const cloudReadAt = Object.fromEntries([...this.peers.values()].flatMap(entry => {
-      const key = cloudWorkspaceKey(entry.scope);
-      return confirmed.get(key) === entry.snapshot && entry.snapshotReadAt !== undefined ? [[key, entry.snapshotReadAt]] : [];
+    const cloudReadAt = Object.fromEntries([...confirmed].flatMap(([key, data]) => {
+      const entry = this.peers.get(key);
+      const readAt = entry?.snapshot === data ? entry.snapshotReadAt : this.historyReadAt.get(data);
+      return readAt === undefined ? [] : [[key, readAt]];
     }));
     return {
       type: "WORKSPACE_RESPONSE", op: wire.op, result: {
@@ -493,7 +504,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   refreshHistoryWorkspace(target: CloudWorkspaceTarget): void {
     if (!this.routing.readHistory) return;
     this.invalidateHistory(target);
-    this.changed(cloudWorkspaceKey(target), ["chats", "messages"]);
+    this.changed(cloudWorkspaceKey(target), ["chats", "messages"], chatChange("notify", performance.now()));
   }
 
   private rememberHistoryIntent(target: CloudWorkspaceTarget): void {
@@ -601,6 +612,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (kept) return kept;
     let snapshot: WireRecord;
     try { snapshot = await this.history.load(cacheKey, async () => {
+      const readAt = performance.now();
       assertAccess();
       let result: WireRecord;
       if (peer) {
@@ -623,7 +635,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       this.historySources.set(result, peer ? "worker" : "control-plane");
       if (op === "chats.list") {
         const previous = this.history.peekSnapshot(this.historyKey(target, op, params)).data;
-        if (previous && JSON.stringify(previous) === JSON.stringify(result)) return previous;
+        const kept = previous && JSON.stringify(previous) === JSON.stringify(result) ? previous : result;
+        this.historyReadAt.set(kept, Math.max(readAt, this.historyReadAt.get(kept) ?? readAt));
+        return kept;
       }
       return result;
     }, { maxAgeMs: Math.max(reuseMs, (this.historyIntents.get(cacheKey) ?? -1) >= performance.now() ? 15_000 : 1000) }); }
@@ -793,11 +807,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           return;
         let wire = message as unknown as WireRecord;
         if (type === "DB_CHANGED") {
+          // Taken before any read below starts, so that read can show this change.
+          const notifiedAt = performance.now();
           this.invalidateHistory(entry.scope);
           const { chats, chatDeletions, ...rest } = wire;
           const appliedAt = this.applyChatDelta(entry, chats, chatDeletions);
           // Native rows stay inside this client; listeners re-read the scoped snapshot.
-          wire = appliedAt === null ? rest : { ...rest, chatDeltaAt: appliedAt };
+          wire = { ...rest, ...chatChange(appliedAt === null ? "notify" : "delta", appliedAt ?? notifiedAt) };
           // The delta paints at once; the full read still repairs anything it does not cover.
           if (this.routing.readHistory && Array.isArray(wire.kinds) && wire.kinds.includes("chats"))
             void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
@@ -1000,13 +1016,16 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return flight;
   }
 
-  private changed(key: string, kinds = ["chats", "messages", "workspaces", "git", "files"]): void {
+  /** Publishes this client's own copy changing. By default that is a finished
+   * read: any change it shows was already reported by its own notification. */
+  private changed(key: string, kinds = ["chats", "messages", "workspaces", "git", "files"], change = chatChange("read")): void {
     this.emit("DB_CHANGED", {
       type: "DB_CHANGED",
       kinds,
       workspaceId: key,
       workspaceIds: [key],
       cloudWorkspace: key,
+      ...change,
     });
   }
 
