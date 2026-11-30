@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isRunSessionId } from "@zeros/protocol/run-actions";
+import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard";
 import { mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { createMessage, type BridgeMessage, type PtyCreateMessage, type PtySpawnFailure, type PtyTerminalInfo } from "@zeros/protocol/messages";
@@ -101,7 +102,7 @@ export function terminalName(workspaceId: string, repositories: readonly string[
 
 /** Runs once before the first prompt, after the image's ~/.bashrc, so it wins
  * over the "[branch]:path" prompt but never over one the user sets later. */
-const namePrompt = (name: string): string => `PS1='\\[\\e[32m\\]${name}\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; unset PROMPT_COMMAND`;
+const namePrompt = (name: string): string => `PS1='\\[\\e[32m\\]${name}\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; PROMPT_COMMAND="${TERMINAL_PROMPT_MARK_COMMAND}"; ${TERMINAL_PROMPT_MARK_COMMAND}`;
 
 const dim = (value: number | undefined, fallback: number): number => typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(500, Math.max(2, Math.floor(value))) : fallback;
 const nativeSpawn = async ({ shell, args, cwd, cols, rows, env }: TerminalSpawnOptions): Promise<TerminalProcess> => {

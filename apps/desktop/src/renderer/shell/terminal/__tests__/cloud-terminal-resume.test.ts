@@ -70,8 +70,13 @@ describe("cloud terminal resume", () => {
     expect(h.term.writeln).not.toHaveBeenCalledWith(RESUMED_LINE);
   });
   it("never respawns a missing cloud Run PTY as a shell", async () => {
-    const h = harness(); h.attachOnly = true; await h.actions.spawn(h.term, true);
+    const h = harness(); h.attachOnly = true;
+    const replay = "\x1b[>1uagent output";
+    h.replayOnMiss = vi.fn(async () => replay);
+    await h.actions.spawn(h.term, true);
     expect(h.ptyCreate).not.toHaveBeenCalled(); expect(h.markExited).toHaveBeenCalledWith("shell");
+    expect(h.term.write).toHaveBeenCalledWith(replay);
+    expect(h.keyboardRef.current.resetAfterOutput).toHaveBeenCalledAfter(h.term.write);
   });
   it("waits for compute readiness without a read, shell or error, then resumes after a shell-exit event", async () => {
     const h = harness(); const doc = { status: "waking", capabilities: { canWrite: true }, deletedAt: null, error: null };

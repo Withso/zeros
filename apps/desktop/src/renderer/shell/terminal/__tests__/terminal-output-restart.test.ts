@@ -272,6 +272,55 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
       mirror.dispose();
     }
   });
+
+  it("clears both keyboard stacks when the prompt returns, including on reattach", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    const mirror = new TerminalMirror(80, 24);
+    try {
+      const negotiation = "\x1b[>1u\x1b[>1u\x1b[?1049h\x1b[>1u";
+      const prompt = "\x1b]133;A\x07shell prompt $ ";
+      write(id, negotiation);
+      mirror.write(negotiation);
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      write(id, prompt);
+      mirror.write(prompt);
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      write(id, "\x1b[?1049l\x1b[<u");
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      const replay = (await mirror.snapshot()).data;
+      const reattached = await mount(folder, id, { pid: 1, replay, prompt: "" });
+      await rendered(reattached);
+      reattached.pressEnter({ shiftKey: true });
+      expect(transport.replies.mock.calls.map(([message]) => message.data)).toEqual(
+        ["\x1b[13;2u", "\r", "\r", "\r"],
+      );
+    } finally {
+      mirror.dispose();
+    }
+  });
+
+  it("clears queued keyboard negotiation on PTY exit before restarting the shell", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    write(id, "\x1b[>1u");
+    await rendered(term);
+    term.pressEnter({ shiftKey: true });
+    write(id, "\x1b[>1u");
+    transport.exit?.({ sessionId: id, exitCode: 9, signal: null });
+    expect(await rendered(term)).toContain("process exited with code 9");
+    transport.create.mockImplementationOnce(async () => {
+      write(id, "new shell prompt $ ");
+      return { sessionId: id, pid: 2, cwd: folder, cols: 80, rows: 24 };
+    });
+    term.sendKey("x");
+    await vi.waitFor(async () => expect(await rendered(term)).toContain("new shell prompt"));
+    term.pressEnter({ shiftKey: true });
+    expect(transport.replies.mock.calls.map(([message]) => message.data)).toEqual(["\x1b[13;2u", "\r"]);
+  });
 });
 
 beforeEach(() => {

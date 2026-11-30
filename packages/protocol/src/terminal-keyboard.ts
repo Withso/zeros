@@ -6,12 +6,15 @@ interface KeyboardTerminal {
       handler: (params: (number | number[])[]) => boolean,
     ): { dispose(): void };
     registerEscHandler(id: { final: string }, handler: () => boolean): { dispose(): void };
+    registerOscHandler(id: number, handler: (data: string) => boolean): { dispose(): void };
   };
   write(data: string, callback: () => void): void;
 }
 
 const DISAMBIGUATE = 1;
 const MAX_STACK_DEPTH = 32;
+
+export const TERMINAL_PROMPT_MARK_COMMAND = "printf '\\033]133;A\\007'";
 
 function serializeScreen({ flags, stack }: { flags: number; stack: number[] }): string {
   if (!flags && !stack.length) return "";
@@ -64,6 +67,10 @@ export function registerTerminalKeyboard(term: KeyboardTerminal, reply?: (data: 
     }),
     term.parser.registerEscHandler({ final: "c" }, () => {
       reset();
+      return false;
+    }),
+    term.parser.registerOscHandler(133, (data) => {
+      if (data === "A" || data.startsWith("A;")) reset();
       return false;
     }),
   ];

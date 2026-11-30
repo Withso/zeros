@@ -620,6 +620,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
             /* buffer unavailable — fall through to the exited state */
           }
           if (xtermRef.current !== term) return;
+          keyboardRef.current?.resetAfterOutput();
           markExited(sessionId);
           createdRef.current = false;
           exitedRef.current = true;

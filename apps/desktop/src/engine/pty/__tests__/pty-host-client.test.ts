@@ -8,6 +8,8 @@ import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Terminal } from "@xterm/headless";
+import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import {
   spawnPtyViaHost,
   disposePtyHost,
@@ -17,6 +19,8 @@ import {
 import type { PtyHandle } from "../service";
 import type { PtyExitReason } from "@zeros/protocol/messages";
 import { HostExecutionBoundary } from "../../agents/containment/host-boundary";
+import { createNodePtyShell } from "../node-pty-spawn";
+import { buildPtyEnv } from "../shell-setup";
 
 vi.mock("node:fs", async original => {
   const actual = await original<typeof import("node:fs")>();
@@ -27,6 +31,10 @@ const SHELL =
   process.env.SHELL && process.env.SHELL.length > 0
     ? process.env.SHELL
     : "/bin/sh";
+
+const FISH_SHELL = (process.env.PATH ?? "").split(path.delimiter)
+  .map((dir) => path.join(dir, "fish"))
+  .find((shell) => path.isAbsolute(shell) && existsSync(shell));
 
 /** Use the checkout's host script even if ZEROS_PTY_HOST_SCRIPT points at a packaged copy. */
 const SOURCE_HOST_SCRIPT = fileURLToPath(
@@ -228,6 +236,46 @@ describe.runIf(process.platform === "linux")("original shared PTY host birth", (
 });
 
 describe("pty-host-client — out-of-process node-pty", () => {
+  it.each(["/bin/bash", "/bin/zsh", ...(FISH_SHELL ? [FISH_SHELL] : [])].filter(existsSync))(
+    "marks the return to %s after a foreground program is killed",
+    async (shell) => {
+      const home = await mkdtemp(path.join(tmpdir(), "zeros-pty-prompt-"));
+      vi.stubEnv("SHELL", shell);
+      vi.stubEnv("ZEROS_DATA_DIR", home);
+      try {
+        const env = buildPtyEnv({ scrub: true, cwd: home });
+        env.HOME = home;
+        if (shell.endsWith("bash")) env.PROMPT_COMMAND = "printf user-hook";
+        const handle = createNodePtyShell({ cwd: home, cols: 80, rows: 24, env });
+        const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 });
+        const keyboard = registerTerminalKeyboard(term, (data) => handle.write(data));
+        term.onData((data) => handle.write(data));
+        let output = "";
+        handle.onData((data) => {
+          output += data;
+          term.write(data);
+        });
+        try {
+          const marker = "\x1b]133;A\x07";
+          await vi.waitFor(() => expect(output).toContain(marker), { timeout: 4000 });
+          if (shell.endsWith("bash")) expect(output).toContain("user-hook");
+          handle.write("sh -c 'printf \"\\033[>1u\"; kill -KILL \"$$\"'\r");
+          await vi.waitFor(() => {
+            const afterNegotiation = output.split("\x1b[>1u")[1];
+            expect(afterNegotiation).toContain(marker);
+          }, { timeout: 4000 });
+        } finally {
+          handle.kill();
+          keyboard.dispose();
+          term.dispose();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        await rm(home, { recursive: true, force: true });
+      }
+    }, 10_000,
+  );
+
   it("streams shell output and round-trips keystrokes", async () => {
     const { handle, data } = makeHandle();
     // The PTY may echo the command marker as well as print it.
