@@ -5,6 +5,18 @@ import { WorkspaceError, type WorkspaceScope } from "./scope";
 
 export const descriptorPath = (handle: FileHandle): string => `/proc/self/fd/${handle.fd}`;
 
+const filePublications = new Set<string>();
+
+/** Coordinate worker-owned renames of the same env file. The held directory's
+ * identity also matches when a Files request reaches it through an alias. */
+export async function tryFilePublication(parent: FileHandle, name: string): Promise<(() => void) | undefined> {
+  const { dev, ino } = await parent.stat({ bigint: true });
+  const key = `${dev}:${ino}:${name}`;
+  if (filePublications.has(key)) return;
+  filePublications.add(key);
+  return () => { filePublications.delete(key); };
+}
+
 /** The worker is Linux-only. Held descriptors close the stat/read and
  * parent/rename gaps without a new native filesystem dependency. Symlinks are
  * allowed only when their resolved target remains in this checkout. */

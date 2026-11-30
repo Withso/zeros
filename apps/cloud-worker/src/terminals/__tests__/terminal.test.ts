@@ -140,6 +140,29 @@ it("gives a terminal the workspace identity and API variables read at spawn, bes
   expect(launches[1].env).toMatchObject({ ZEROS_API_URL: "https://api.example.test/api/v0", ZEROS_API_TOKEN: fx, ZEROS_API_KEY: "zk_user_own" });
 });
 
+it("takes the current application environment only when starting a new shell", async () => {
+  const { scope, root } = await repositoryFixture();
+  const launches: TerminalSpawnOptions[] = [], children: FakeProcess[] = [];
+  let current = { APP_VALUE: "synthetic-before" };
+  const service = new Terminals(scope, { currentApplicationEnvironment: () => current,
+    spawn: async options => {
+      launches.push(options);
+      const child = new FakeProcess(); children.push(child); return child;
+    },
+  });
+  services.push(service);
+  const a = client("a");
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "before", cwd: root }));
+  current = { APP_VALUE: "synthetic-after" };
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "before", cwd: root }));
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "after", cwd: root }));
+  expect(launches.map(launch => launch.env.APP_VALUE === "synthetic-after")).toEqual([false, true]);
+  expect(children[0]?.killed).toBe(false);
+  await service.handle(a.client, frame("PTY_KILL", { sessionId: "before" }));
+  await service.handle(a.client, frame("PTY_CREATE", { sessionId: "before", cwd: root }));
+  expect(launches[2]?.env.APP_VALUE === "synthetic-after").toBe(true);
+});
+
 it.skipIf(process.platform !== "linux")("the real PTY receives explicit app values without ambient worker or provider credentials", async () => {
   const { scope, root } = await repositoryFixture();
   const service = new Terminals(scope, { environment: { PATH: process.env.PATH, HOME: root, CLOUD_V2_WORKER_TOKEN: "synthetic-worker", ANTHROPIC_API_KEY: "synthetic-other" },

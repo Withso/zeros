@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { CloudV2ControlFrameSchema } from "./contract.js";
 import { CloudV2PromptDeliverySchema, CloudV2PromptReceiptSchema, CloudV2PromptSchema } from "./prompt-contract.js";
-import { CloudEnvironmentMaterialSchema, isCloudReservedEnvironmentName } from "./environment-contract.js";
+import { CloudEnvironmentMaterialSchema, EnvironmentReloadReplySchema, EnvironmentReloadRequestSchema, isCloudReservedEnvironmentName } from "./environment-contract.js";
 import { isCloudV2Token, newCloudV2Token } from "./tokens.js";
 
 describe("cloud workspace API boundaries", () => {
@@ -28,6 +28,43 @@ describe("cloud workspace API boundaries", () => {
       expect(CloudEnvironmentMaterialSchema.safeParse({ ...material, variables: { [name]: "synthetic" } }).success).toBe(false);
     }
     expect(isCloudReservedEnvironmentName("ZEROS_WORKER_TOKEN")).toBe(true);
+  });
+
+  it("mirrors worker environment reload requests and replies", async () => {
+    const root = new URL(process.env.CLOUD_API_TEST_PROTOCOL_ROOT ?? "../../../../packages/protocol/src/", import.meta.url);
+    const worker = await import(new URL("cloud-workspace-environment.ts", root).href);
+    const updateId = randomUUID();
+    const update = { repository: "fixture/repo", updateId, environment: {
+      versionId: updateId, repositoryId: "42", variables: { APP_VALUE: "synthetic" }, files: [{ path: ".env.local", content: "VALUE=synthetic" }],
+    } };
+    for (const [server, client, samples] of [
+      [EnvironmentReloadRequestSchema, worker.EnvironmentReloadRequestSchema, [
+        [{ known: [], waitMs: 0 }, true],
+        [{ known: Array(10).fill(updateId), waitMs: 60_000 }, true],
+        [{ known: Array(11).fill(updateId), waitMs: 0 }, false],
+        [{ known: ["invalid"], waitMs: 0 }, false],
+        [{ known: [], waitMs: 60_001 }, false],
+        [{ known: [], waitMs: -1 }, false],
+        [{ known: [], waitMs: 1.5 }, false],
+      ]],
+      [EnvironmentReloadReplySchema, worker.EnvironmentReloadReplySchema, [
+        [{ updates: [] }, true],
+        [{ updates: [update] }, true],
+        [{ updates: [{ repository: update.repository, updateId }] }, true],
+        [{ updates: Array(10).fill(update) }, true],
+        [{ updates: Array(11).fill(update) }, false],
+        [{ updates: [{ ...update, updateId: "invalid" }] }, false],
+        [{ updates: [{ ...update, environment: { ...update.environment, files: [{ path: "unsafe", content: "synthetic" }] } }] }, false],
+      ]],
+    ] as const) {
+      for (const [value, valid] of samples) {
+        const actual = server.safeParse(value);
+        const mirror = client.safeParse(value);
+        expect(actual.success).toBe(valid);
+        expect(mirror.success).toBe(valid);
+        if (actual.success && mirror.success) expect(actual.data).toEqual(mirror.data);
+      }
+    }
   });
 
   it("validates the optional API configuration without changing legacy config acceptance", () => {

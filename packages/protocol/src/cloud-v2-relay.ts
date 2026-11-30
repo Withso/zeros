@@ -263,6 +263,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
   z.object({
     t: z.literal("config"),
     environment: CloudWorkspaceEnvironmentSchema.optional(),
+    environmentReload: z.literal(1).optional(),
     promptOutbox: z.literal(1).optional(),
     messageAuthority: z.literal(1).optional(),
     runtimeUpdate: z.literal(1).optional(),
