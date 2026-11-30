@@ -1,10 +1,12 @@
 import { toast } from "../../shared/ui/primitives/elements";
 import { registerAttachmentSourceOwner } from "../../features/agent/attachment-source-retention";
+import { getLiveChatDraft } from "../../features/agent/composer-live-drafts";
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { ControlPlaneError } from "../../features/team/control-plane";
 import { getActiveCloudOrganizationIdSnapshot, getOrganizationStoreGeneration } from "../../features/team/team-store";
 import { cloudWorkspaceKey, type CloudWorkspaceTarget } from "../../platform/bridge/cloud-workspace-key";
 import { cloudCatalogGeneration, cloudWorkspaceDocument, manageCloudWorkspace, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
+import { composerDraftHasPayload } from "../../state/composer-draft-payload";
 import { createComposerDrafts } from "../../state/create-composer-drafts";
 import { clearWorkspaceSettling } from "../../state/pending-workspaces";
 import { selectActiveFolder, useWorkspaceStore } from "../../state/workspace-store";
@@ -50,10 +52,11 @@ export function restoredCloudCreateConfiguration(key: string | null) {
 createComposerDrafts.subscribe(key => restoredConfigurations.delete(key));
 
 export function watchCloudCreateOutcome({
-  target, repository, payload, projectId,
+  target, repository, chatId, payload, projectId,
 }: {
   target: CloudWorkspaceTarget;
   repository: string;
+  chatId?: string;
   payload?: DispatcherCreatePayload;
   projectId?: string | null;
 }) {
@@ -74,18 +77,27 @@ export function watchCloudCreateOutcome({
     off();
     try {
       if (!currentAccount() || !document || !["failed", "error"].includes(document.status)) return;
+      // The catalog may skip the ready row. A restartable workspace still owns its chat.
+      if (document.capabilities?.canStart || document.capabilities?.recoverable) return;
       const state = useWorkspaceStore.getState();
       const activeOwner = getActiveCloudOrganizationIdSnapshot() === target.organizationId;
       const showingFailedWorkspace = activeOwner && state.activePage === "workspace" && selectActiveFolder(state) === folder;
-      if (submitted && snapshot && payload && !createComposerDrafts.get(submitted.key)) {
+      const chatDraft = chatId ? getLiveChatDraft(chatId) ?? state.chatComposerDrafts[chatId] : undefined;
+      const draft = chatDraft && composerDraftHasPayload(chatDraft) ? { ...snapshot, ...chatDraft } : snapshot;
+      if (submitted && draft && payload) {
+        const existing = createComposerDrafts.get(submitted.key);
+        if (existing && existing.revision !== submitted.revision) {
+          if (activeOwner) showCloudCreateFailure(repository, {
+            message: "Another Create draft is open for this project. The failed workspace still has your previous prompt.",
+          });
+          return;
+        }
         try {
-          const restored = createComposerDrafts.set(submitted.key, snapshot);
-          if (restored) {
-            const { selection, effort, fast, permissionMode, lastModeId } = payload;
-            restoredConfigurations.set(submitted.key, { revision: restored.revision, generation,
-              configuration: { selection, effort, fast, permissionMode, lastModeId } });
-          }
-          createComposerDrafts.flush();
+          const restored = createComposerDrafts.set(submitted.key, draft);
+          if (!restored || !createComposerDrafts.flush()) throw new Error("Create draft was not saved");
+          const { selection, effort, fast, permissionMode, lastModeId } = payload;
+          restoredConfigurations.set(submitted.key, { revision: restored.revision, generation,
+            configuration: { selection, effort, fast, permissionMode, lastModeId } });
         } catch {
           // The chat draft still owns the prompt if the Create store cannot take it back.
           if (activeOwner) showCloudCreateFailure(repository, { message: "Couldn't restore the Create draft on this device. Your prompt is still in the chat." });

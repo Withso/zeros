@@ -392,12 +392,14 @@ function ActiveDispatcherPage({
         return;
       }
       const repoRoot = createdProject?.repoRoot ?? folder;
-      watchCloudCreateOutcome({ target, repository, payload, projectId: initialProjectId });
       if (payload) {
-        createDispatcherChat({ dispatch, repoRoot, folder, payload, validationPending: true });
+        const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload, validationPending: true });
+        watchCloudCreateOutcome({ target, repository, chatId, payload, projectId: initialProjectId });
         consumeDraft(payload);
+      } else {
+        watchCloudCreateOutcome({ target, repository, projectId: initialProjectId });
+        spawnPreparedDefaultChat({ folder, repoRoot, dispatch });
       }
-      else spawnPreparedDefaultChat({ folder, repoRoot, dispatch });
     } catch (error) {
       if (creationGeneration !== getOrganizationStoreGeneration() || !cloud.isCurrentComputerSource(cloud.sourceOwner)) return;
       const changed = cloud.recoverComputerError(error, cloud.sourceOwner);
