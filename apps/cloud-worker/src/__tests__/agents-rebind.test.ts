@@ -268,7 +268,7 @@ it("refuses a late Send when the renderer has saved the new agent but has not op
   await f.op("chats.upsert", { chat: { ...(await f.chat()), agentId: "claude", model: "claude-haiku-5-5", effort: "low" } });
   expect(await f.request("AGENT_PROMPT", { agentId: "cursor", sessionId: old.sessionId, chatId: "chat", prompt: [{ type: "text", text: "late" }] }))
     .toMatchObject({ type: "AGENT_ERROR", code: "session-expired" });
-  expect(await f.op("messages.window", { chatId: "chat" })).toEqual({ messages: [] });
+  expect(await f.op("messages.window", { chatId: "chat" })).toEqual({ messages: [], messageFeed: { epoch: expect.any(String), sequence: expect.any(Number) } });
   session(await f.open("claude"));
   expect(f.drivers[0].driver.prompts).toHaveLength(0);
   expect(f.drivers[1].driver.opened).toMatchObject({ model: "claude-haiku-5-5", effort: "low" });

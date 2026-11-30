@@ -9,8 +9,9 @@ import { applyUpdate, decodeStoredAgentMessage, isUserTurnMessage, readQuestionS
 import type { ContentBlock, PromptResponse, SessionNotification } from "@zeros/protocol/agent-events";
 import type { AgentPromptBubble, BridgeAgentFailure, SteerOutcome } from "@zeros/protocol/messages";
 import { CloudV2MessageRowSchema, type CloudV2MessageRow, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
+import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import { providerBindingForResume } from "@zeros/protocol/identities";
-import { coerceChat, messageWindow, upsertRows, type ChatRow, type MessageWindow } from "./chat-history";
+import { coerceChat, messageWindow, messageWindowRange, upsertRows, type ChatRow, type MessageWindow } from "./chat-history";
 import { WorkspaceError } from "../workspace/scope";
 import { CloudV2PromptCounterSchema, CloudV2PromptStateSchema, type CloudV2ChatEdit, type CloudV2PromptDelivery, type CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import type { TurnInfo } from "@zeros/protocol/turns";
@@ -121,6 +122,25 @@ export interface SessionChange {
 export interface ChatFeed { epoch: string; sequence: number }
 /** Chat changes remembered for `chatChangesSince`; an older number reads the whole list. */
 const CHAT_CHANGE_LOG = 512;
+/** Changed row IDs remembered across every chat for `messageChangesSince`; the oldest go first, and a number
+ * before an evicted change reads the whole window. One change touching more rows than CHAT_MESSAGE_CHANGE_ROWS
+ * is not remembered at all. */
+const MESSAGE_CHANGE_IDS = 8192;
+const CHAT_MESSAGE_CHANGE_ROWS = 1024;
+/** `stamp` is its latest position in the eviction order; a re-edited (coalesced) change moves to the newest. */
+interface MessageChange { chatId: string; sequence: number; ids: string[]; live: boolean; stamp: number }
+/** Room left in a bridge frame for the envelopes around a delta reply (carrier, response, negotiated history state). */
+const MESSAGE_CHANGES_FRAME_RESERVE = 64 * 1024;
+interface MessageChangeLog {
+  /** The newest number that changed this chat's rows. */
+  last: number;
+  /** Rows were removed (a cut, reset or deletion) at this number: an older one can only read the whole window. */
+  removedAt: number;
+  /** The newest number no longer remembered for this chat: an older one may have missed rows. */
+  trimmedAt: number;
+  /** Changed row IDs per number, oldest first. Repeated edits of the same rows (streaming) share one entry. */
+  entries: MessageChange[];
+}
 
 const established = (data: SessionData | undefined): boolean => !!data && !!(
   data.nativeSessionId || data.chat?.providerBinding || data.chat?.sessionId ||
@@ -288,6 +308,14 @@ export class SessionStore {
   private chatSequence = 0;
   /** Changed chat ID per number, oldest first, for the last CHAT_CHANGE_LOG numbers. */
   private readonly chatChanges: string[] = [];
+  /** Transcript change numbers share `chatEpoch` and one counter across chats. */
+  private messageSequence = 0;
+  private readonly messageLogs = new Map<string, MessageChangeLog>();
+  /** Remembered changes in eviction order, oldest first; an item is current only while its stamp matches. */
+  private messageChangeOrder: Array<{ change: MessageChange; stamp: number }> = [];
+  private messageChangeIds = 0;
+  private messageChangeEntries = 0;
+  private messageOrderStamp = 0;
 
   private constructor(private readonly directory: string, readonly workspaceKey: string) {}
 
@@ -532,6 +560,97 @@ export class SessionStore {
   }
 
   chatFeed(): ChatFeed { return { epoch: this.chatEpoch, sequence: this.chatSequence }; }
+
+  /** The number of the newest change to this chat's rows: a window read now holds every change up to it. */
+  messageFeed(chatId: string): ChatFeed { return { epoch: this.chatEpoch, sequence: this.messageLogs.get(chatId)?.last ?? 0 }; }
+
+  /** What the latest window of `limit` rows (as `messages.window` reads it now) looks like to a reader whose window
+   * holds every change up to `after`: unchanged, or the window's row IDs in order with only the rows inside it
+   * changed since, and its turn opening's ID (its body only if that changed). `reset` when rows were removed since,
+   * the chat is gone, the number is from another epoch or a change after it is no longer remembered, or the encoded
+   * reply would not fit a bridge frame less MESSAGE_CHANGES_FRAME_RESERVE. */
+  messageChangesSince(chatId: string, epoch: string, after: number, limit?: number):
+    { messageFeed: ChatFeed; reset: true } | { messageFeed: ChatFeed; unchanged: true } |
+    { messageFeed: ChatFeed; ids: string[]; messages: CloudV2MessageRow[]; turnOpeningId?: string; turnOpening?: CloudV2MessageRow } {
+    const messageFeed = this.messageFeed(chatId), log = this.messageLogs.get(chatId), session = this.sessions.get(chatId);
+    if (!session?.chat || epoch !== this.chatEpoch || after > messageFeed.sequence || log && (after < log.removedAt || after < log.trimmedAt))
+      return { messageFeed, reset: true };
+    if (after === messageFeed.sequence) return { messageFeed, unchanged: true };
+    const changed = new Set(log?.entries.filter(entry => entry.sequence > after).flatMap(entry => entry.ids));
+    const range = messageWindowRange(session.rows, limit, undefined), inside = session.rows.slice(range.start, range.end);
+    const messages = inside.filter(row => changed.has(row.msgId));
+    const opening = range.opening !== undefined ? session.rows[range.opening] : undefined;
+    const sendOpening = !!opening && changed.has(opening.msgId);
+    const reply = { messageFeed, ids: inside.map(row => row.msgId), messages,
+      ...(opening ? { turnOpeningId: opening.msgId, ...(sendOpening ? { turnOpening: opening } : {}) } : {}) };
+    // The encoded reply as the relay will carry it (UTF-8, JSON escaping included): sent whenever it fits a frame, even
+    // if a full window would not; only a delta that cannot fit answers reset.
+    if (Buffer.byteLength(JSON.stringify(reply)) > MAX_BRIDGE_FRAME_BYTES - MESSAGE_CHANGES_FRAME_RESERVE) return { messageFeed, reset: true };
+    return structuredClone(reply);
+  }
+
+  private recordMessageChange(chatId: string, ids: string[], removed: boolean): void {
+    const sequence = ++this.messageSequence;
+    const log = this.messageLogs.get(chatId) ?? { last: 0, removedAt: 0, trimmedAt: 0, entries: [] };
+    log.last = sequence;
+    if (removed) { log.removedAt = sequence; this.forgetMessageChanges(log.entries.splice(0)); }
+    this.messageLogs.set(chatId, log);
+    const tail = log.entries.at(-1);
+    if (tail && tail.ids.length === ids.length && tail.ids.every((id, index) => id === ids[index])) {
+      tail.sequence = sequence;
+      this.orderMessageChange(tail);
+      return;
+    }
+    if (!ids.length) return;
+    if (ids.length > CHAT_MESSAGE_CHANGE_ROWS) { log.trimmedAt = sequence; return; }
+    const change: MessageChange = { chatId, sequence, ids, live: true, stamp: 0 };
+    log.entries.push(change);
+    this.messageChangeIds += ids.length;
+    this.messageChangeEntries++;
+    this.orderMessageChange(change);
+    while (this.messageChangeIds > MESSAGE_CHANGE_IDS) {
+      const oldest = this.messageChangeOrder.shift()!;
+      if (!oldest.change.live || oldest.stamp !== oldest.change.stamp) continue;
+      const owner = this.messageLogs.get(oldest.change.chatId);
+      if (owner) {
+        owner.entries = owner.entries.filter(entry => entry !== oldest.change);
+        owner.trimmedAt = Math.max(owner.trimmedAt, oldest.change.sequence);
+      }
+      this.forgetMessageChanges([oldest.change]);
+    }
+  }
+
+  /** Moves a change to the newest end of the eviction order. */
+  private orderMessageChange(change: MessageChange): void {
+    change.stamp = ++this.messageOrderStamp;
+    this.messageChangeOrder.push({ change, stamp: change.stamp });
+    this.compactMessageOrder();
+  }
+
+  /** A deleted chat keeps no change log; its number reads as reset. */
+  private dropMessageLog(chatId: string): void {
+    const log = this.messageLogs.get(chatId);
+    if (!log) return;
+    this.forgetMessageChanges(log.entries.splice(0));
+    this.messageLogs.delete(chatId);
+  }
+
+  private forgetMessageChanges(entries: MessageChange[]): void {
+    for (const entry of entries) {
+      if (!entry.live) continue;
+      entry.live = false;
+      this.messageChangeIds -= entry.ids.length;
+      this.messageChangeEntries--;
+      entry.ids = [];
+    }
+    this.compactMessageOrder();
+  }
+
+  /** Drops superseded and forgotten positions once they outnumber the live ones. */
+  private compactMessageOrder(): void {
+    if (this.messageChangeOrder.length <= 1024 + 2 * this.messageChangeEntries) return;
+    this.messageChangeOrder = this.messageChangeOrder.filter(item => item.change.live && item.stamp === item.change.stamp);
+  }
 
   /** The current row (or deletion) of each chat changed after `after`, or
    * `reset` when that number is from another epoch or no longer remembered. */
@@ -781,6 +900,7 @@ export class SessionStore {
       upsertRows(rows, changed);
       const continuation = (current.continuation ?? 0) + (changed.some(row => !current.rows.some(existing => existing.msgId === row.msgId)) ? 1 : 0);
       this.sessions.set(chatId, { ...current, continuation, messages: folded, rows });
+      this.recordMessageChange(chatId, changed.map(row => row.msgId), false);
       this.dirty.add(chatId);
       if (!this.timers.has(chatId)) {
         // Crash window: 500 ms of streamed transcript plus in-flight disk I/O.
@@ -993,6 +1113,10 @@ export class SessionStore {
       const replace = (draft.historyRevision ?? 0) !== (previous?.historyRevision ?? 0);
       const changed = replace ? draft.rows : draft.rows.filter((row) => JSON.stringify(oldRows.get(row.msgId)) !== JSON.stringify(row));
       const chatChanged = JSON.stringify(previous?.chat) !== JSON.stringify(draft.chat);
+      const kept = new Set(draft.rows.map(row => row.msgId));
+      const removed = replace || !!previous?.rows.some(row => !kept.has(row.msgId));
+      if (previous?.chat && !draft.chat) this.dropMessageLog(chatId);
+      else if (removed || changed.length) this.recordMessageChange(chatId, changed.map(row => row.msgId), removed);
       // Numbered in the same synchronous step that publishes the row, so a list read sees exactly the numbered changes.
       if (chatChanged) {
         this.chatSequence++;
