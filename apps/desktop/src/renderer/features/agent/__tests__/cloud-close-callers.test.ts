@@ -74,7 +74,7 @@ function harness(local = false, title = "Untitled", kind = "chat") {
     chatId: chat.id, chatThread: chat, session: {}, agentSessions: { closeSession, hydrateChat, getCloseActivity, cancel, getSendGeneration: () => 1 },
     useSessionsStore: { getState: () => ({ sessions: { [chat.id]: slot } }) },
     useWorkspaceStore: { getState: () => state }, dispatch, updateChatSettings: update,
-    newChatBornDefaults: () => ({ permissionMode: "auto" }),
+    newChatBornDefaults: () => ({ permissionMode: "auto", lastModeId: "acceptEdits" }),
     resolveModelConfiguration: () => ({ effort: "high", fast: false }),
     slashCommandKind: () => "inline", newChatId: () => "chat-new",
     isCloudWorkspace, canSwitchPristineChat, isHarnessChange, getLiveChatDraft: () => null, publishReplacementChat,
@@ -105,6 +105,9 @@ describe("cloud session close callers", () => {
     Object.assign(h.state.pendingAutoSend, { [h.chat.id]: 123 });
     h.switch();
     expect(h.state.chats).toMatchObject([{ id: h.chat.id, agentId: "claude" }]);
+    expect(h.update).toHaveBeenCalledWith(expect.objectContaining({
+      lastModeId: "acceptEdits", prePlanModeId: undefined,
+    }));
     expect(h.state.pendingAutoSend).toEqual({ [h.chat.id]: 123 });
     expect(h.dispatch).not.toHaveBeenCalled();
   });
@@ -250,6 +253,9 @@ describe("cloud session close callers", () => {
       chatId: h.chat.id, agentId: "claude", handoff: expect.stringContaining(h.snapshot.text), auto: true,
     });
     expect(h.closeSession).toHaveBeenCalledExactlyOnceWith(h.chat.id, { reason: "idle-tab" });
+    expect(h.update).toHaveBeenCalledWith(expect.objectContaining({
+      lastModeId: "acceptEdits", prePlanModeId: undefined,
+    }));
     expect(h.cancel).not.toHaveBeenCalled();
     expect(h.state.pendingAutoSend).toEqual({});
     expect(h.dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "CONSUME_AUTO_SEND", chatId: h.chat.id }]);
