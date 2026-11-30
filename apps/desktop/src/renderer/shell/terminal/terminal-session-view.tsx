@@ -24,6 +24,7 @@ import {
 } from "../../platform/pty";
 import { resolveTokenValue } from "../../shared/theme/resolve-tokens";
 import { terminalExitPolicy } from "./terminal-exit-policy";
+import { startLocalTerminalOutput } from "./local-terminal-output";
 import { WheelLineAccumulator } from "./wheel-scroll";
 import { useAppearance } from "../../shared/theme/provider";
 import { useThemeId } from "../../shared/theme/use-theme-variant";
@@ -135,6 +136,7 @@ interface TerminalSessionViewProps {
    *  (so callers can share one stable callback); returns null = nothing to
    *  replay. Ignored unless `attachOnly`. */
   replayOnMiss?: (sessionId: string) => Promise<string | null>;
+  persistLocalOutput?: boolean;
   /** CSS token name for the terminal's background surface, fed to the xterm
    *  theme so the grid matches whatever it sits on. Defaults to `--bg1`,
    *  which both conversation pane agent terminals and the workbench panel use today; kept
@@ -158,6 +160,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   restartOnKey = true,
   attachOnly = false,
   replayOnMiss,
+  persistLocalOutput,
   surfaceToken = "--bg1",
 }: TerminalSessionViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -174,8 +177,9 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const fitRef = useRef<FitAddon | null>(null);
   const trySpawnRef = useRef<((allowFallback?: boolean) => void) | null>(null);
   const spawnStartedRef = useRef(false);
-  /** Output held while a resumed shell's announcement waits on its create. */
-  const resumeHoldRef = useRef<string[] | null>(null);
+  /** Keep an early prompt behind any history the create result will restore. */
+  const createOutputRef = useRef<string[] | null>(null);
+  const localOutputRef = useRef<ReturnType<typeof startLocalTerminalOutput>>(undefined);
   const resizeSchedulerRef = useRef<ReturnType<
     typeof createTerminalResizeScheduler
   > | null>(null);
@@ -270,6 +274,13 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       term.textarea?.setAttribute("aria-label", "Sign-in terminal");
     xtermRef.current = term;
     fitRef.current = fit;
+    if (persistLocalOutput) {
+      localOutputRef.current = startLocalTerminalOutput(term, cwd, sessionId, () =>
+        useTerminalStore.getState().sessions.some((session) =>
+          session.id === sessionId && session.folder === cwd,
+        ),
+      );
+    }
 
     // Cmd/Ctrl shortcuts: bracketed-paste-safe Ctrl/Cmd+V and copy-
     // when-selection on Ctrl/Cmd+C. Returning `false` from the
@@ -479,6 +490,8 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       stopSpawnObserver();
       host.removeEventListener("wheel", onWheelCapture, { capture: true });
       onTerminalReady?.(null);
+      localOutputRef.current?.dispose();
+      localOutputRef.current = undefined;
       term.dispose();
       xtermRef.current = null;
       fitRef.current = null;
@@ -570,8 +583,13 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // A resumed shell that ran commands announces itself before its new
       // prompt. Hold output until this client's own create settles, so a peer's
       // reattach or a failed create never prints the line or loses it.
-      if (resuming && cloudCommandsRan.has(sessionId)) resumeHoldRef.current = [];
+      const localOutput = localOutputRef.current;
+      const firstLocalAttach = localOutput && !localOutput.attached;
+      if (firstLocalAttach || (resuming && cloudCommandsRan.has(sessionId))) {
+        createOutputRef.current = [];
+      }
       let info: Awaited<ReturnType<typeof ptyCreate>>;
+      let localReplay = "";
       try {
         info = await ptyCreate({
           sessionId,
@@ -585,10 +603,16 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
           ...(isCloudWorkspace(cwd) && !attachOnly && !ephemeral && !loginProvider &&
             !initialCommand?.trim() && !agentId ? { restore: true } : {}),
         });
-        if (info && !info.reattached && xtermRef.current === term) announceResume();
+        if (info && xtermRef.current === term) {
+          if (firstLocalAttach) localReplay = localOutput.attach(info);
+          if (!info.reattached) {
+            announceResume();
+            if (localReplay) term.write(localReplay);
+          }
+        }
       } finally {
-        const held = resumeHoldRef.current;
-        resumeHoldRef.current = null;
+        const held = createOutputRef.current;
+        createOutputRef.current = null;
         if (held && xtermRef.current === term) for (const data of held) term.write(data);
       }
       if (xtermRef.current !== term) return;
@@ -622,7 +646,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       if (info.reattached && typeof info.replay === "string") {
         // Queue the reset with the snapshot, after any already queued live bytes.
         // Reconnect replaces the old grid instead of appending duplicate history.
-        term.write(`\x1bc${info.replay}`);
+        term.write(`\x1bc${localReplay}${info.replay}`);
       }
       if (resuming) {
         markAlive(sessionId);
@@ -746,7 +770,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // replay. Appending live bytes now would duplicate that history. Once
       // attachment starts, continue buffering output through later hides.
       if (!spawnStartedRef.current) return;
-      if (resumeHoldRef.current) { resumeHoldRef.current.push(data); return; }
+      if (createOutputRef.current) { createOutputRef.current.push(data); return; }
       xtermRef.current?.write(data);
     });
   }, [sessionId]);

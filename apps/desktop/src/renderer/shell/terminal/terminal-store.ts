@@ -8,6 +8,7 @@
 import { create } from "zustand";
 import { clearTerminalTabIndicators } from "./terminal-tab-indicators";
 import { runPreviewCache } from "./run-preview-cache";
+import { clearLocalTerminalOutput, removeLocalTerminalOutput } from "./local-terminal-output";
 
 import { isRunSessionId } from "../../platform/workspace-run-identity";
 
@@ -356,6 +357,7 @@ function closeSessionImpl(
     (s) => s.folder === target.folder,
   );
   if (!force && siblingsBefore.length <= 1) return;
+  removeLocalTerminalOutput(target.folder, id);
   if (target.alive) {
     void ptyKill({ sessionId: id }).catch(() => {
       /* main-side dead already — fine */
@@ -534,6 +536,7 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
           } else kept.push(sess);
         } else if (sess.engineSeen) {
           // Was registered, now GONE → CLOSED on another device. Drop it.
+          removeLocalTerminalOutput(sess.folder, sess.id);
           changed = true;
         } else {
           // Local + not yet registered (its ptyCreate is in flight) → keep.
@@ -669,6 +672,7 @@ export function clearTerminalFolders(
       ? folderIsOwnedByProject(folder, projectId, projects, removedRoots)
       : removedRoots.some((root) => folderIsWithinRoot(folder, root));
   clearTerminalTabIndicators(folderWasRemoved);
+  clearLocalTerminalOutput(folderWasRemoved);
   runPreviewCache.clearFolders(folderWasRemoved);
   const current = useTerminalStore.getState();
   const removedSessions = current.sessions.filter((session) =>
