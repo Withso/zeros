@@ -1069,6 +1069,18 @@ describe("github", () => {
       expect(result).toMatchObject({ total: 2, passed: 1, failed: 1, pending: 0 });
     });
 
+    it("counts all failing check conclusions in the Local summary", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      mock.octokit.checks.listForRef.mockResolvedValueOnce({ data: { check_runs:
+        ["action_required", "startup_failure", "stale"].map((conclusion) => ({
+          name: conclusion, status: "completed", conclusion,
+        })),
+      } });
+      await expect(getPrChecks({ workspaceId, prNumber: pr.number })).resolves.toMatchObject({
+        total: 3, passed: 0, failed: 3, pending: 0,
+      });
+    });
+
     it("carries the pull request's totals, reviewers, assignees and labels", async () => {
       const pr = await createPr({ workspaceId, title: "rail", body: "" });
       Object.assign(mock.getPr(pr.number)!, {

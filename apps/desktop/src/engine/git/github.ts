@@ -2346,6 +2346,9 @@ export async function getPrChecks(opts: {
     c.conclusion === "failure" ||
     c.conclusion === "cancelled" ||
     c.conclusion === "timed_out" ||
+    c.conclusion === "action_required" ||
+    c.conclusion === "startup_failure" ||
+    c.conclusion === "stale" ||
     c.conclusion === "error";
   return {
     checks,
