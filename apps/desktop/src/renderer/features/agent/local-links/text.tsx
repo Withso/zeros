@@ -14,9 +14,10 @@ import { localLinkSpans } from "./model";
 import { LocalLinkPill } from "./pill";
 import { canOpenPathLocally } from "@/renderer/platform/app";
 import { chatMarkdownPathTarget } from "../chat-markdown-path";
-import { WorkspaceMarkdownImage, workspaceMarkdownImageReference } from "../renderers/workspace-markdown-image";
+import { WorkspaceMarkdownImage } from "../renderers/workspace-markdown-image";
 import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { useBridgeStatus } from "@/renderer/platform/bridge/use-bridge";
+import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
 
 function webLinkSpans(text: string) {
   const spans: { start: number; end: number; href: string }[] = [];
@@ -40,9 +41,11 @@ function webLinkSpans(text: string) {
 export const LocalLinkText = memo(function LocalLinkText({
   text,
   webLinks = false,
+  onOpenPreview,
 }: {
   text: string;
   webLinks?: boolean;
+  onOpenPreview?: (url: string) => boolean;
 }) {
   const { enabled, scheme } = useLocalLinks();
   const spans = useMemo(() => {
@@ -64,7 +67,11 @@ export const LocalLinkText = memo(function LocalLinkText({
           {text.slice(i ? spans[i - 1].end : 0, span.start)}
           {"link" in span ? <LocalLinkPill href={span.href} /> : (
             <a className="zeros-message-link" href={span.href} target="_blank" rel="noopener noreferrer"
-              onClick={(event) => event.stopPropagation()}>
+              data-local-preview={isLoopbackUrl(span.href) ? "" : undefined}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (isLoopbackUrl(span.href) && onOpenPreview?.(span.href)) event.preventDefault();
+              }}>
               {text.slice(span.start, span.end)}
             </a>
           )}
@@ -149,7 +156,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
   const cloudConnected = useBridgeStatus(cloud ? workspaceCwd : null) === "connected";
   const content = useMemo(() => {
     const hasLocalLinks = enabled && html.includes(`${scheme}://`);
-    const hasWorkspaceImages = workspaceCwd !== undefined && html.includes("<img");
+    const hasWorkspaceImages = html.includes("data-workspace-image=");
     const gateFileLinks = workspaceCwd !== undefined && !canOpenPathLocally(workspaceCwd) &&
       (html.includes('data-file-path="/') || html.includes('data-file-path="~/'));
     if (!hasLocalLinks && !hasWorkspaceImages && !gateFileLinks) return null;
@@ -197,18 +204,17 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
         delete props.title;
         delete props.className;
       }
-      if (node.tagName === "img" && hasWorkspaceImages && attrs.src &&
-          !/^(?:https?:\/\/|\/\/|data:image\/|blob:)/i.test(attrs.src)) {
-        const reference = workspaceMarkdownImageReference(attrs.src);
-        delete props.src;
-        if (workspaceCwd && reference && workspaceActive)
+      const reference = attrs["data-workspace-image"];
+      if (node.tagName === "img" && reference) {
+        delete props["data-workspace-image"];
+        if (workspaceCwd && workspaceActive)
           return <WorkspaceMarkdownImage {...props} key={key} cwd={workspaceCwd} reference={reference} />;
-        if (!workspaceActive) return null;
+        return null;
       }
       if (VOID.has(node.tagName)) return createElement(node.tagName, { ...props, key });
       // Sanitized HTML controls and foreign anchors must not gain a nested button.
       if (
-        (VERBATIM.has(node.tagName) && !(hasWorkspaceImages && node.tagName === "a")) ||
+        (VERBATIM.has(node.tagName) && !hasWorkspaceImages) ||
         node.namespaceURI !== "http://www.w3.org/1999/xhtml"
       )
         return createElement(node.tagName, {
@@ -216,7 +222,7 @@ export const LocalLinkHtml = memo(function LocalLinkHtml({
           dangerouslySetInnerHTML: { __html: serialize(node) },
         });
       return createElement(node.tagName, { ...props, key },
-        node.childNodes.map((child, index) => render(child, index, verbatim || node.tagName === "a")));
+        node.childNodes.map((child, index) => render(child, index, verbatim || VERBATIM.has(node.tagName))));
     };
     return parseFragment(html).childNodes.map((node, index) => render(node, index));
   }, [enabled, scheme, html, workspaceCwd, workspaceActive, cloud, cloudConnected]);

@@ -268,7 +268,6 @@
    alpha mask, painted with the link color via background-color so it re-themes
    with the token). The glyph is an atomic inline (inline-block), so the
    hover underline never runs under it. */
-[data-Zeros-root] .zeros-message-link,
 [data-Zeros-root] .zeros-agent-md a {
   display: inline-block;
   max-width: 100%;
@@ -281,6 +280,11 @@
   font-size: var(--agent-md-text);
   word-break: normal;
   overflow-wrap: normal;
+  text-decoration: none;
+}
+[data-Zeros-root] .zeros-message-link {
+  color: var(--accent-text);
+  overflow-wrap: anywhere;
   text-decoration: none;
 }
 [data-Zeros-root] .zeros-agent-md a:hover,

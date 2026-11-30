@@ -25,7 +25,7 @@ describe("Files tab markdown preview", () => {
     expect(root).toContain("zeros-agent-md");
     // The size and element styles come from `.zeros-agent-md`, not the column.
     expect(root.filter((name) => /^(text-(?!fg)|leading-|\[&)/.test(name))).toEqual(["leading-relaxed"]);
-    expect(html).toContain('<div class="zeros-md-prose"><h1 data-markdown-heading="title">Title</h1>');
+    expect(html).toContain('<div class="zeros-md-prose"><h1 data-markdown-heading="title" tabindex="-1">Title</h1>');
     expect(html).toContain("zeros-md-codeblock");
     expect(html).toContain("const value = 1;");
     expect(html).not.toContain("<pre><code");
@@ -54,7 +54,7 @@ describe("Files tab markdown preview", () => {
 
   it("assigns document-wide fragments to formatted and repeated headings across code fences", () => {
     const html = render("[Jump](#%63af%C3%A9--setup-1)\n\n# Café & `Setup`\n\n```sh\necho ok\n```\n\n## Café & Setup");
-    expect(html).toContain('<h1 data-markdown-heading="café--setup">');
-    expect(html).toContain('<h2 data-markdown-heading="café--setup-1">');
+    expect(html).toContain('<h1 data-markdown-heading="café--setup" tabindex="-1">');
+    expect(html).toContain('<h2 data-markdown-heading="café--setup-1" tabindex="-1">');
   });
 });

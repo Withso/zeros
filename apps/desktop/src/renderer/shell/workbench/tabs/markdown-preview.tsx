@@ -28,6 +28,7 @@ function addHeadingFragments(html: string, used: Map<string, number>): string {
       used.set(base, index);
       used.set(slug, slug === base ? index : 0);
       node.attrs.push({ name: "data-markdown-heading", value: slug });
+      node.attrs.push({ name: "tabindex", value: "-1" });
     } else {
       node.childNodes.forEach(visit);
     }
@@ -80,8 +81,9 @@ export const MarkdownPreview = memo(function MarkdownPreview({
     event.preventDefault();
     let fragment: string;
     try { fragment = decodeURIComponent(href.slice(1)); } catch { return; }
-    const heading = Array.from(event.currentTarget.querySelectorAll("[data-markdown-heading]"))
+    const heading = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-markdown-heading]"))
       .find(element => element.getAttribute("data-markdown-heading") === fragment);
+    heading?.focus({ preventScroll: true });
     heading?.scrollIntoView({ block: "start" });
   };
   return (

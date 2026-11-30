@@ -15,12 +15,16 @@ export async function runGeneratedImagesSmoke({ page, check, captureDirectory })
       const markdown = fixture.locator("[data-markdown-image-fixture]");
       await expect(markdown.getByRole("link", { name: "https://example.test/reference" }))
         .toHaveAttribute("href", "https://example.test/reference");
+      const longLink = markdown.getByRole("link", { name: `https://example.test/${"x".repeat(200)}` });
+      await expect(longLink).toHaveCSS("display", "inline");
+      await expect(longLink).toHaveCSS("overflow-wrap", "anywhere");
+      expect(await longLink.evaluate((link) => link.getClientRects().length)).toBeGreaterThan(1);
       for (const name of ["Relative workspace image", "Absolute workspace image"]) {
         const image = markdown.getByAltText(name);
         await image.scrollIntoViewIfNeeded();
         await expect.poll(() => image.evaluate((el) => el.naturalWidth)).toBe(320);
       }
-      await expect(markdown.getByAltText("Foreign image")).not.toHaveAttribute("src");
+      await expect(markdown.locator('img[alt="Foreign image"][src]')).toHaveCount(0);
       for (const path of ["~/outside.md", "/outside.md"]) {
         await expect(markdown.getByText(path, { exact: true })).toBeVisible();
         await expect(markdown.getByRole("link", { name: path, exact: true })).toHaveCount(0);
@@ -73,7 +77,8 @@ export async function runGeneratedImagesSmoke({ page, check, captureDirectory })
   await expect(heading).not.toBeInViewport();
   await page.keyboard.press("Enter");
   await expect(heading).toBeInViewport();
-  check("Files Markdown heading links scroll their own preview with the keyboard", true);
+  await expect(heading).toBeFocused();
+  check("Files Markdown heading links scroll and focus the heading with the keyboard", true);
   const broken = page.locator('[data-generated-image-case="broken"]');
   await broken.getByRole("button", { name: /^Generate / }).click();
   await expect(broken.getByText("Image saved by Codex", { exact: true })).toBeVisible();

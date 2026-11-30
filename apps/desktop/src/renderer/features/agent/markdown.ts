@@ -24,6 +24,8 @@ import DOMPurify from "dompurify";
 import { fileRefPath } from "./markdown-file-path";
 import { isLoopbackUrl } from "@/renderer/shell/workbench/tabs/localhost-url";
 import { parseLocalLink } from "@zeros/protocol/local-orchestration";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
+import { fileMediaType } from "@zeros/protocol/file-media";
 
 // Re-exported so callers can keep importing it from the markdown barrel; the
 // detection itself lives in markdown-file-path.ts (pure → unit-testable).
@@ -46,17 +48,30 @@ marked.use({
 // Keep validated Local links outside the DOM until attribute sanitization is
 // complete. Raw data attributes must never impersonate renderer-owned links.
 const sanitizedLocalLinks = new WeakMap<Node, string>();
+const sanitizedWorkspaceImages = new WeakMap<Node, string>();
+const chatFileOptions = { allowHome: true };
 DOMPurify.addHook("uponSanitizeElement", (node, _data, config) => {
   if (config.ALLOW_DATA_ATTR !== false || node.nodeName !== "INPUT") return;
   const input = node as HTMLInputElement;
   // GFM task lists are passive checkboxes. Prose cannot add active controls.
   if (input.type !== "checkbox" || !input.disabled) input.remove();
 });
-DOMPurify.addHook("uponSanitizeAttribute", (node, data) => {
+DOMPurify.addHook("uponSanitizeAttribute", (node, data, config) => {
+  if (config.ALLOW_DATA_ATTR !== false) return;
   if (node.nodeName === "A" && data.attrName === "href" && parseLocalLink(data.attrValue))
     sanitizedLocalLinks.set(node, data.attrValue);
+  if (node.nodeName === "IMG" && data.attrName === "src") {
+    const source = data.attrValue;
+    if (normalizeExternalHttpUrl(source) || /^data:image\//i.test(source)) return;
+    data.keepAttr = false;
+    const reference = fileRefPath(source, true);
+    if (reference && fileMediaType(reference)?.kind === "image") {
+      sanitizedWorkspaceImages.set(node, reference);
+    }
+  }
 });
-DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+DOMPurify.addHook("afterSanitizeAttributes", (node, _data, config) => {
+  if (config.ALLOW_DATA_ATTR !== false) return;
   if (node.nodeName === "A") {
     const a = node as HTMLAnchorElement;
     a.setAttribute("target", "_blank");
@@ -65,6 +80,11 @@ DOMPurify.addHook("afterSanitizeAttributes", (node) => {
     if (localLink) a.setAttribute("data-local-link", localLink);
     sanitizedLocalLinks.delete(node);
     if (isLoopbackUrl(a.getAttribute("href") ?? "")) a.setAttribute("data-local-preview", "");
+  }
+  if (node.nodeName === "IMG") {
+    const reference = sanitizedWorkspaceImages.get(node);
+    if (reference) node.setAttribute("data-workspace-image", reference);
+    sanitizedWorkspaceImages.delete(node);
   }
 });
 
@@ -364,10 +384,10 @@ function linkifyFilePaths(html: string, fileLink?: FileLink): string {
     if (tag === "a") {
       const href = /\shref="([^"]*)"/.exec(match[0])?.[1];
       const target = href === undefined ? null : decodeLinkText(href);
-      const file = target === null ? null : fileLink ? fileLink(target) : fileRefPath(target, true);
+      const file = target === null ? null : fileLink ? fileLink(target) : fileRefPath(target, true, chatFileOptions);
       if (file) replacement = fileChip(file, inner);
     } else if (!fileLink && tag === "code" && match[0] === "<code>" && !inner.includes("<")) {
-      const file = fileRefPath(decodeLinkText(inner));
+      const file = fileRefPath(decodeLinkText(inner), false, chatFileOptions);
       if (file) replacement = fileChip(file, inner);
     }
     chunks.push(html.slice(offset, match.index), replacement ?? html.slice(match.index, next));

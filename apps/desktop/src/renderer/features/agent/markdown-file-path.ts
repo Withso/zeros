@@ -25,7 +25,7 @@ export const FILE_PATH_RE =
  *  non-file strings are rejected here. Shared by the linkifier and the chat
  *  click handler so a `[name](path)` link and an inline `` `path` `` chip
  *  resolve identically. The caller routes absolute and home-relative paths. */
-export function fileRefPath(raw: string, explicit = false): string | null {
+export function fileRefPath(raw: string, explicit = false, { allowHome = false } = {}): string | null {
   let s = raw.trim();
   if (!s || s.length > 4096) return null;
   if (/^file:/i.test(s)) {
@@ -37,6 +37,7 @@ export function fileRefPath(raw: string, explicit = false): string | null {
   if (/[\x00-\x1f\x7f<>"\\?#]/.test(s) || s.startsWith("//")) return null;
   s = s.replace(/:\d+(?::\d+)?$/, "").replace(/^\.\//, "");
   if (s.includes(":") || s.split("/").some(seg => seg === "..")) return null;
+  if (s.startsWith("~/") && !allowHome) return null;
   const path = s.startsWith("~/") ? s.slice(2) : s;
   // Explicit links/resources may name extensionless deliverables. Inline code
   // stays conservative so identifiers and package names retain their styling.

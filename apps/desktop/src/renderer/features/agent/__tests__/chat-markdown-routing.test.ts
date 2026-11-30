@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import { act, createElement as h, type SyntheticEvent } from "react";
+import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LocalLinkHtml, LocalLinkText } from "../local-links/text";
+import { renderMarkdown, renderMarkdownSegments } from "../markdown";
+import { handleMarkdownActivate } from "../renderers/text-message";
+import type { RendererContext } from "../renderers/types";
+
+const controls = vi.hoisted(() => ({
+  getLocalHomeDirectory: vi.fn(async () => "/Users/fixture"),
+  revealInFinder: vi.fn(async () => {}),
+}));
+vi.mock("@/renderer/platform/app", async (original) => ({
+  ...await original<typeof import("@/renderer/platform/app")>(),
+  canOpenPathLocally: (cwd: string) => cwd?.startsWith("/") === true,
+  ...controls,
+}));
+
+const local = "/Users/fixture/project";
+const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+
+afterEach(() => {
+  vi.clearAllMocks();
+  document.body.replaceChildren();
+});
+
+describe("sanitized chat prose", () => {
+  it.each([local, cloud])("scopes image sources and anchors in %s", (cwd) => {
+    const html = renderMarkdown(`<details open><summary><img src="./nested.png" alt="nested" onerror="bad()"></summary>
+<img src="file://${local}/sample.png" alt="local-file">
+<img src="zeros-media://file/token" alt="stream">
+<img src="%2e%2e/no.png" alt="parent">
+<img src="~/Desktop/no.png" alt="home">
+<img src="/outside/sample.png" alt="outside">
+<img data-workspace-image="fake.png" alt="forged">
+<a href="https://example.test" target="_self" rel="opener" onclick="bad()">Link</a>
+</details>`);
+    expect(html).toContain('data-workspace-image="nested.png"');
+    expect(html).not.toContain("fake.png");
+    const output = renderToStaticMarkup(h(LocalLinkHtml, { html, workspaceCwd: cwd }));
+    expect(output).toContain('<summary><img alt="nested" decoding="async"/></summary>');
+    expect(output.includes('alt="local-file"')).toBe(cwd === local);
+    expect(output).not.toMatch(/\s(?:on\w+|src)=|zeros-media:|file:\/|data-workspace-image|alt="outside"/);
+    expect(output).toContain('<a href="https://example.test" target="_blank" rel="noopener noreferrer">Link</a>');
+    expect(renderToStaticMarkup(h(LocalLinkHtml, { html, workspaceCwd: cwd, workspaceActive: false })))
+      .not.toContain('alt="nested"');
+  });
+
+  it("accepts ~/ Markdown chips only for chat and removes the Cloud activation target", () => {
+    const html = renderMarkdownSegments("[Home](~/Desktop/out.png)")
+      .map(segment => segment.type === "html" ? segment.html : "").join("");
+    expect(renderToStaticMarkup(h(LocalLinkHtml, { html, workspaceCwd: local })))
+      .toContain('data-file-path="~/Desktop/out.png"');
+    expect(renderToStaticMarkup(h(LocalLinkHtml, { html, workspaceCwd: cloud })))
+      .not.toContain("data-file-path");
+  });
+});
+
+function activate(path: string, cwd: string, active = true) {
+  const target = document.createElement("a");
+  target.setAttribute("href", path);
+  document.body.append(target);
+  const preventDefault = vi.fn();
+  const openFile = vi.fn();
+  const openPreviewUrl = vi.fn((url: string) => url.includes("localhost"));
+  const event = { target, preventDefault } as unknown as SyntheticEvent;
+  const ctx = { attachmentCwd: cwd, attachmentImagesActive: active, openFile, openPreviewUrl } as unknown as RendererContext;
+  return handleMarkdownActivate(event, ctx).then(() => ({ preventDefault, openFile, openPreviewUrl }));
+}
+
+describe("Markdown link activation", () => {
+  it("opens workspace paths and expands Local home before classifying the path", async () => {
+    expect((await activate("docs/readme.md", local)).openFile).toHaveBeenCalledWith("docs/readme.md");
+    expect((await activate("~/project/docs/readme.md", local)).openFile).toHaveBeenCalledWith("docs/readme.md");
+    await activate("~/Desktop/out.png", local);
+    expect(controls.revealInFinder).toHaveBeenCalledExactlyOnceWith("/Users/fixture/Desktop/out.png");
+  });
+
+  it("keeps Cloud host paths and inactive Local surfaces inert", async () => {
+    for (const [cwd, path, active] of [[cloud, "/outside/file.png", true], [cloud, "~/Desktop/out.png", true],
+      [local, "docs/readme.md", false], [local, "~/Desktop/out.png", false]] as const) {
+      const result = await activate(path, cwd, active);
+      expect(result.preventDefault).toHaveBeenCalledOnce();
+      expect(result.openFile).not.toHaveBeenCalled();
+    }
+    expect(controls.revealInFinder).not.toHaveBeenCalled();
+    expect(controls.getLocalHomeDirectory).not.toHaveBeenCalled();
+    expect((await activate("http://localhost:3000/demo", local, false)).openPreviewUrl).not.toHaveBeenCalled();
+  });
+
+  it("uses the same localhost preview handler for sent and reply links", async () => {
+    const url = "http://localhost:3000/demo";
+    expect((await activate(url, local)).preventDefault).toHaveBeenCalledOnce();
+    const onOpenPreview = vi.fn(() => true);
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    try {
+      await act(() => root.render(h(LocalLinkText, { text: url, webLinks: true, onOpenPreview })));
+      const link = container.querySelector("a")!;
+      expect(link.hasAttribute("data-local-preview")).toBe(true);
+      const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+      link.dispatchEvent(click);
+      expect(click.defaultPrevented).toBe(true);
+      expect(onOpenPreview).toHaveBeenCalledExactlyOnceWith(url);
+    } finally {
+      await act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+});

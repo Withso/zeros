@@ -30,7 +30,8 @@ describe("chat markdown file targets", () => {
 // absolute paths, drive letters and `..` traversal must never resolve.
 describe("fileRefPath", () => {
   it("recognizes home-relative paths without admitting another user's home or traversal", () => {
-    expect(fileRefPath("~/notes/login.md")).toBe("~/notes/login.md");
+    expect(fileRefPath("~/notes/login.md")).toBeNull();
+    expect(fileRefPath("~/notes/login.md", false, { allowHome: true })).toBe("~/notes/login.md");
     expect(fileRefPath("~someone/notes/login.md")).toBeNull();
     expect(fileRefPath("~/notes/../login.md")).toBeNull();
   });

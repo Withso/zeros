@@ -38,14 +38,24 @@ it("opens an explicitly requested directory in system Finder", async () => {
 });
 
 it("expands home paths when revealing a file or folder", async () => {
-  const folder = mkdtempSync(path.join(os.homedir(), "zeros-finder-test-"));
+  const folder = mkdtempSync(path.join(os.tmpdir(), "zeros-finder-test-"));
+  const home = vi.spyOn(os, "homedir").mockReturnValue(path.dirname(folder));
   try {
     await revealInFinder({ path: `~/${path.basename(folder)}` }, {} as never);
     expect(shell.showItemInFolder).toHaveBeenLastCalledWith(folder);
   } finally {
+    home.mockRestore();
     rmSync(folder, { recursive: true });
   }
 });
+
+it.each(["/Volumes/test/a.png", "//net/share/a.png", "/tmp/../net/a.png", "~/../notes.md"])(
+  "rejects network and traversal paths before Finder reveal (%s)", async (path) => {
+    shell.showItemInFolder.mockClear();
+    await expect(revealInFinder({ path }, {} as never)).rejects.toThrow(/Finder/);
+    expect(shell.showItemInFolder).not.toHaveBeenCalled();
+  },
+);
 
 it("refuses package directories and relative paths on the open path", async () => {
   const folder = path.dirname(fileURLToPath(import.meta.url));

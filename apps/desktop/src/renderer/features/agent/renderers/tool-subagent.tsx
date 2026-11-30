@@ -191,6 +191,8 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
                     id={promptId}
                     className="zeros-agent-md py-2"
                     html={promptHtml}
+                    workspaceCwd={ctx.attachmentCwd}
+                    workspaceActive={ctx.attachmentImagesActive}
                   />
                 )}
               </div>
@@ -220,12 +222,16 @@ export const SubagentCard: Renderer<AgentToolMessage> = memo(
                   <LocalLinkHtml
                     className="zeros-agent-md px-3 py-2"
                     html={resultHtml}
+                    workspaceCwd={ctx.attachmentCwd}
+                    workspaceActive={ctx.attachmentImagesActive}
                   />
                 </ToolDetailSurface>
               ) : (
                 <LocalLinkHtml
                   className="zeros-agent-md"
                   html={resultHtml}
+                  workspaceCwd={ctx.attachmentCwd}
+                  workspaceActive={ctx.attachmentImagesActive}
                 />
               ))}
             {!running &&

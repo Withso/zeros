@@ -41,12 +41,20 @@ function runFinderHelper(executable: string, args: string[]): Promise<string> {
 /** Reveal an item, or explicitly open a regular workspace folder in Finder. */
 export const revealInFinder: CommandHandler = async (args) => {
   const rawPath = typeof args.path === "string" ? args.path : "";
+  if (rawPath.split("/").includes(".."))
+    throw new Error("Finder cannot use a path containing parent traversal.");
   const p = args.open !== true && rawPath.startsWith("~/")
     ? path.join(os.homedir(), rawPath.slice(2))
     : rawPath;
   if (!p) throw new Error("reveal_in_finder: missing path");
   if (args.open !== true) {
+    if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute path.");
+    const networkPath = /^\/(?:net|Volumes)(?:\/|$)/i;
+    if (networkPath.test(path.normalize(p)))
+      throw new Error("Finder cannot reveal a network path.");
     if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
+    if (networkPath.test(realpathSync(p)))
+      throw new Error("Finder cannot reveal a network path.");
     shell.showItemInFolder(p);
     return;
   }

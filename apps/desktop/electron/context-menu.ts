@@ -19,14 +19,15 @@
 // browser behaviour exactly when it's wanted and keeps it invisible otherwise.
 // ──────────────────────────────────────────────────────────
 
-import { dialog, Menu, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents } from "electron";
+import { Menu, type BrowserWindow, type DownloadItem, type MenuItemConstructorOptions, type WebContents } from "electron";
 import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import { FILE_MEDIA_SCHEME, fileMediaType } from "@zeros/protocol/file-media";
 import { editHistoryItem } from "./edit-history";
 import { downloadWindowFileMedia } from "./file-media-protocol";
 
 function inlineImageFilename(source: string): string | null {
-  const encoded = /^data:image\/[a-z0-9.+-]+;zeros-filename=([^;,]{1,1024});base64,/i.exec(source)?.[1];
+  if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(source)) return null;
+  const encoded = /#zeros-filename=([^#]{1,1024})$/.exec(source)?.[1];
   if (!encoded) return null;
   try {
     const filename = decodeURIComponent(encoded);
@@ -39,7 +40,7 @@ function inlineImageFilename(source: string): string | null {
 }
 
 export function setupContextMenu(win: BrowserWindow): void {
-  let cancelFilenameSuggestion: (() => void) | undefined;
+  let cancelDownloadListener: (() => void) | undefined;
   win.webContents.on("context-menu", (_event, params) => {
     const items: MenuItemConstructorOptions[] = [];
 
@@ -58,12 +59,13 @@ export function setupContextMenu(win: BrowserWindow): void {
       items.push({ role: "copy" });
     }
 
-    if (params.mediaType === "image" && params.hasImageContents) {
+    if (params.frame && params.frame === win.webContents.mainFrame && params.mediaType === "image" && params.hasImageContents) {
       if (items.length > 0) items.push({ type: "separator" });
       items.push({
         label: "Copy image",
         click: () => {
-          if (!win.isDestroyed()) win.webContents.copyImageAt(params.x, params.y);
+          if (!win.isDestroyed() && params.frame === win.webContents.mainFrame)
+            win.webContents.copyImageAt(params.x, params.y);
         },
       });
       const source = params.srcURL;
@@ -72,37 +74,43 @@ export function setupContextMenu(win: BrowserWindow): void {
         items.push({
           label: "Save image…",
           click: () => {
-            if (win.isDestroyed()) return;
+            if (win.isDestroyed() || params.frame !== win.webContents.mainFrame) return;
+            const failed = () => {
+              if (!win.isDestroyed() && params.frame === win.webContents.mainFrame)
+                win.webContents.send("zeros:event", { name: "image-save-failed" });
+            };
             if (!workspaceMedia) {
               const contents = win.webContents;
               const filename = inlineImageFilename(source);
-              if (filename) {
-                cancelFilenameSuggestion?.();
-                const session = contents.session;
-                const applyFilename = (_event: Electron.Event, item: DownloadItem, sender: WebContents) => {
-                  if (sender !== contents || item.getURL() !== source) return;
-                  cancel();
-                  item.setSaveDialogOptions({ defaultPath: filename });
-                };
-                const cancel = () => {
-                  session.off("will-download", applyFilename);
-                  clearTimeout(timer);
-                  cancelFilenameSuggestion = undefined;
-                };
-                const timer = setTimeout(cancel, 10_000);
-                timer.unref();
-                cancelFilenameSuggestion = cancel;
-                session.on("will-download", applyFilename);
+              const downloadSource = filename ? source.split("#", 1)[0] : source;
+              cancelDownloadListener?.();
+              const session = contents.session;
+              const onDownload = (_event: Electron.Event, item: DownloadItem, sender: WebContents) => {
+                if (sender !== contents || item.getURL() !== downloadSource) return;
+                cancel();
+                if (filename) item.setSaveDialogOptions({ defaultPath: filename });
+                item.once("done", (_event, state) => {
+                  if (state === "interrupted") failed();
+                });
+              };
+              const cancel = () => {
+                session.off("will-download", onDownload);
+                clearTimeout(timer);
+                cancelDownloadListener = undefined;
+              };
+              const timer = setTimeout(cancel, 10_000);
+              timer.unref();
+              cancelDownloadListener = cancel;
+              session.on("will-download", onDownload);
+              try {
+                contents.downloadURL(downloadSource);
+              } catch {
+                cancel();
+                failed();
               }
-              contents.downloadURL(source);
               return;
             }
-            void downloadWindowFileMedia(win, source, params.altText || "image").catch(() => {
-              if (!win.isDestroyed()) void dialog.showMessageBox(win, {
-                type: "error",
-                message: "Couldn’t save image",
-              });
-            });
+            void downloadWindowFileMedia(win, source, params.altText || "image").catch(failed);
           },
         });
       }

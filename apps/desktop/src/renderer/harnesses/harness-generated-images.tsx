@@ -104,8 +104,8 @@ function Fixture() {
         <section data-markdown-image-fixture="">
           <TextMessage ctx={ctx} message={{
             id: "sent-link", kind: "text", role: "user", createdAt: 1,
-            text: "See https://example.test/reference.",
-            segments: [{ type: "text", text: "See https://example.test/reference." }],
+            text: `See https://example.test/reference and https://example.test/${"x".repeat(200)}.`,
+            segments: [{ type: "text", text: `See https://example.test/reference and https://example.test/${"x".repeat(200)}.` }],
           }} />
           <TextMessage ctx={ctx} message={{
             id: "markdown-images", kind: "text", role: "agent", createdAt: 2,

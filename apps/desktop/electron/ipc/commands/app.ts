@@ -9,7 +9,6 @@
 // the renderer the authoritative values from the main process,
 // where IS_DEV (apps/desktop/electron/runtime-mode.ts) is the source of truth.
 //
-// Metadata only — no user data of any kind crosses this boundary.
 // ──────────────────────────────────────────────────────────
 
 import fs from "node:fs";
@@ -31,9 +30,11 @@ export interface AppInfo {
   version: string;
   platform: NodeJS.Platform;
   arch: string;
+  homeDirectory?: string;
 }
 
-export const appInfo: CommandHandler = async (): Promise<AppInfo> => {
+export const appInfo: CommandHandler = async (args, event): Promise<AppInfo> => {
+  const includeHome = args.includeHome === true && event.senderFrame === event.sender.mainFrame;
   return {
     runtimeMode: IS_DEV ? "dev" : "prod",
     localDevelopment: IS_LOCAL_DEVELOPMENT,
@@ -41,6 +42,7 @@ export const appInfo: CommandHandler = async (): Promise<AppInfo> => {
     version: app.getVersion(),
     platform: process.platform,
     arch: process.arch,
+    ...(includeHome ? { homeDirectory: app.getPath("home") } : {}),
   };
 };
 
