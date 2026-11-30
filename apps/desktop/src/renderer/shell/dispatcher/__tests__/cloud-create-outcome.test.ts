@@ -48,7 +48,16 @@ vi.mock("../create-placement", () => ({ rememberCreatePlacement: vi.fn() }));
 
 const original = { text: "Original prompt", attachments: [] };
 const originalRecord = { revision: 1, draft: original };
-const payload = { draft: { key: "exact-create-key", revision: 1 }, additionalDirectories: [] } as DispatcherCreatePayload;
+const payload: DispatcherCreatePayload = {
+  draft: { key: "exact-create-key", revision: 1 },
+  selection: { agentId: "claude", agentName: "Claude Code", model: "claude-haiku-4-5" },
+  effort: "low",
+  fast: false,
+  permissionMode: "auto",
+  lastModeId: null,
+  additionalDirectories: [],
+  serialized: null,
+};
 
 beforeEach(() => {
   vi.resetAllMocks();
