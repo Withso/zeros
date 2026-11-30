@@ -258,7 +258,8 @@ it("bounds and paces whole-list retries when every reply predates a dropped chan
     expect(lists()).toBe(1);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(lists()).toBeGreaterThan(1);
-    expect(lists()).toBeLessThanOrEqual(10);
+    // One budget per gap across paced successors (CHAT_REPAIR_ROUNDS), not per catch-up.
+    expect(lists()).toBeLessThanOrEqual(16);
     const settled = lists();
     await vi.advanceTimersByTimeAsync(60_000);
     expect(lists()).toBe(settled);
@@ -292,4 +293,51 @@ it("cancels a pending whole-list retry when its connection closes", async () => 
     expect(settled).toBe(true);
     expect(peer.chatCatchUp).toBeUndefined();
   } finally { vi.useRealTimers(); }
+});
+
+it("keeps repairing a gap left after a whole-list read until the missing change appears, with no further notice", async () => {
+  const { worker, titles } = await open();
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+  let release!: () => void;
+  request.mockImplementation(async (message: Record<string, unknown>) => {
+    const reply = await numbered(message);
+    if (message.op === "chats.list") await new Promise<void>(resolve => { release = resolve; });
+    return reply;
+  });
+  // A new worker run forces a whole-list read; its reply is computed now and delivered later.
+  worker.restart();
+  worker.deliver(worker.change("x", "X1"));
+  await vi.waitFor(() => expect(worker.ops).toContain("chats.list"));
+  request.mockImplementation(numbered);
+  worker.change("b", "B1"); // missed
+  worker.deliver(worker.change("c", "C1")); // arrives before the list reply
+  release();
+  // Quiet from here: no more changes, notices or reconnects.
+  await vi.waitFor(async () => expect(await titles()).toEqual({ a: "A1", b: "B1", c: "C1", x: "X1" }), { timeout: 3000 });
+});
+
+it("retries a failed gap repair while the connection stays up", async () => {
+  const { worker, titles } = await open();
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+  request.mockImplementationOnce(async () => { throw new Error("Request timed out"); });
+  worker.change("b", "B1"); // missed
+  worker.deliver(worker.change("c", "C1"));
+  await vi.waitFor(async () => expect(await titles()).toEqual({ a: "A1", b: "B1", c: "C1" }), { timeout: 3000 });
+  expect(request.getMockImplementation()).toBe(numbered);
+});
+
+it("catches up when a sync point says the worker is past this copy", async () => {
+  const { worker, titles } = await open();
+  worker.change("b", "B1"); // made while the worker's carrier was down; its notice never arrived
+  const ahead = worker.change("b", "B2");
+  // The re-opened connection's sync point carries only the worker's number.
+  worker.deliver({ type: "DB_CHANGED", kinds: ["chats", "messages"], chatFeed: ahead.chatFeed });
+  await vi.waitFor(async () => expect(await titles()).toEqual({ a: "A1", b: "B2" }));
+  expect(worker.ops).toEqual(["chats.changes"]);
+  // A sync point the copy already covers needs nothing.
+  worker.deliver({ type: "DB_CHANGED", kinds: ["chats", "messages"], chatFeed: ahead.chatFeed });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(worker.ops).toEqual(["chats.changes"]);
 });

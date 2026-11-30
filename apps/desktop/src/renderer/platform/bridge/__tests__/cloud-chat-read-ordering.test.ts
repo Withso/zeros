@@ -252,3 +252,21 @@ it("counts a teammate-view event for a mirror-only workspace without timing it",
   expect(windows.find(entry => entry.mirrorChanges > 0)).toMatchObject({ mirrorChanges: 1, changes: 0, expiredChanges: 0, changeToApplyMsMax: 0 });
   off();
 });
+
+it("shows a refreshed mirror rather than a retired worker's older copy", async () => {
+  vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+  const fixture = peerWithHeldReads();
+  let identity = "first-generation";
+  const readHistory = vi.fn(async () => ({ chats: [{ id: "chat", folder: scope.root, title: "Mirror after", updatedAt: 2 }], chatDeletions: [] }));
+  const client = new WorkspaceRuntimeClient({ open: async () => fixture.peer, workspaces: () => [], readHistory,
+    historyRoot: () => scope.root, identity: () => identity });
+  clients.push(client);
+  await client.warmWorkspace(scope);
+  expect(titles(await client.chatSnapshot("retained"))).toEqual(["Opened"]);
+  // The placement changes while access remains: the worker connection retires and the mirror is read again.
+  identity = "second-generation";
+  client.pruneCloudConnections();
+  await client.warmHistoryWorkspace(scope);
+  expect(readHistory).toHaveBeenCalled();
+  expect(titles(await client.chatSnapshot("retained"))).toEqual(["Mirror after"]);
+});

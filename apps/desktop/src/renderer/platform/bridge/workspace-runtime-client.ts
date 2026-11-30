@@ -89,6 +89,10 @@ const MAX_CHAT_DELTAS = 256;
 /** Pause before re-reading a chat list whose reply could not be trusted. It grows each round so repeated
  * untrusted replies back off instead of reading the whole list back to back. */
 const CHAT_LIST_RETRY_MS = 250;
+/** Catch-up rounds one open chat gap may spend, across paced successors, until the copy is whole again or the
+ * peer reconnects. Successors back off to CHAT_REPAIR_MAX_MS. */
+const CHAT_REPAIR_ROUNDS = 16;
+const CHAT_REPAIR_MAX_MS = 5_000;
 /** A worker's chat change number (SessionStore.chatFeed): `sequence` within one worker run, `epoch`. */
 interface ChatFeed { epoch: string; sequence: number }
 function chatFeed(value: unknown): ChatFeed | undefined {
@@ -145,9 +149,16 @@ interface PeerEntry extends CloudPeer {
   chatFeedAhead?: ChatDelta[];
   /** The newest numbered change dropped from `chatFeedAhead` past its bound: a reply before it cannot re-apply it. */
   chatFeedDropped?: ChatFeed;
+  /** A number the worker announced without its rows (a sync point); the copy must reach it. */
+  chatFeedTarget?: ChatFeed;
   chatCatchUp?: Promise<void>;
   /** Ends a catch-up's retry pause early, when the peer retires. */
   cancelChatRetry?: () => void;
+  /** A paced successor for a catch-up that ended with the gap still open. */
+  chatRepairTimer?: ReturnType<typeof setTimeout>;
+  chatRepairAttempts?: number;
+  /** Rounds spent on the current gap; see CHAT_REPAIR_ROUNDS. */
+  chatRepairRounds?: number;
   /** The wake that opened this peer. Its worker is the one that wake started. */
   wakeOwner?: WakeOwner;
 }
@@ -243,8 +254,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   private confirmedCloudChats(): Map<string, WireRecord> {
+    // A live worker's copy wins; a retired one only until a confirmed mirror read replaces it.
     const confirmed = new Map([...this.peers.values()]
-      .filter(entry => entry.hasChatSnapshot && (!this.routing.canAccess || this.routing.canAccess(entry.scope)))
+      .filter(entry => entry.hasChatSnapshot && (!this.routing.canAccess || this.routing.canAccess(entry.scope)) &&
+        !(entry.retired && this.confirmedMirrorList(cloudWorkspaceKey(entry.scope))))
       .map(entry => [cloudWorkspaceKey(entry.scope), entry.snapshot]));
     // The control plane's mirror covers only workspaces without a live worker.
     if (this.routing.readHistory) for (const [key, target] of this.historyWorkspaces) {
@@ -253,6 +266,13 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       if (data) confirmed.set(key, data);
     }
     return confirmed;
+  }
+
+  private confirmedMirrorList(key: string): WireRecord | undefined {
+    const target = this.routing.readHistory ? this.historyWorkspaces.get(key) : undefined;
+    if (!target) return undefined;
+    const listKey = this.historyKey(target, "chats.list", {});
+    return this.unconfirmedLists.has(listKey) ? undefined : this.history.peekSnapshot(listKey).data;
   }
 
   /** Revalidate Local without making another backend wait for its transport.
@@ -832,12 +852,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           const { chats, chatDeletions, chatFeed: rawFeed, ...rest } = wire;
           const feed = chatFeed(rawFeed);
           const appliedAt = this.applyChatDelta(entry, chats, chatDeletions, feed);
+          // A number with no rows is a sync point: anything up to it this copy lacks is a gap to repair.
+          if (feed && appliedAt === null && entry.hasChatSnapshot) entry.chatFeedTarget = feed;
           // Native rows stay inside this client; listeners re-read the scoped snapshot.
           wire = { ...rest, ...chatChange(appliedAt === null ? "notify" : "delta", appliedAt ?? notifiedAt) };
           // The delta paints at once. A numbered change in order needs nothing more; a gap asks for what
           // was missed. An unnumbered change (an older worker) still reads the whole list to repair the rest.
           if (this.routing.readHistory && Array.isArray(wire.kinds) && wire.kinds.includes("chats")) {
-            if (feed && entry.hasChatSnapshot) { if (!this.chatFeedCurrent(entry)) this.catchUpChats(entry); }
+            if (feed && entry.hasChatSnapshot) { if (!this.chatFeedCurrent(entry) || this.chatRepairNeeded(entry)) this.catchUpChats(entry); }
             else void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
           }
         }
@@ -915,6 +937,25 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return !!entry.chatFeed && !entry.chatFeedAhead?.length;
   }
 
+  /** Numbered changes are waiting past a gap, or a dropped one is not yet covered by a trusted reply. */
+  private chatRepairNeeded(entry: PeerEntry): boolean {
+    const target = entry.chatFeedTarget;
+    if (target && entry.chatFeed?.epoch === target.epoch && entry.chatFeed.sequence >= target.sequence) entry.chatFeedTarget = undefined;
+    return !!entry.chatFeedAhead?.length || !!entry.chatFeedDropped || !!entry.chatFeedTarget;
+  }
+
+  /** A catch-up that failed or ran out of rounds with the gap open gets a paced successor, so a quiet,
+   * still-connected Mac converges without another change or a reconnect. */
+  private scheduleChatRepair(entry: PeerEntry): void {
+    if (entry.retired || entry.chatRepairTimer || entry.chatCatchUp || !this.chatRepairNeeded(entry)) return;
+    if ((entry.chatRepairRounds ?? 0) >= CHAT_REPAIR_ROUNDS) return;
+    const attempt = entry.chatRepairAttempts = (entry.chatRepairAttempts ?? 0) + 1;
+    entry.chatRepairTimer = setTimeout(() => {
+      entry.chatRepairTimer = undefined;
+      if (!entry.retired && entry.client.status === "connected") void this.catchUpChats(entry).catch(() => {});
+    }, Math.min(CHAT_LIST_RETRY_MS * 2 ** (attempt - 1), CHAT_REPAIR_MAX_MS));
+  }
+
   private chatReplyTrusted(entry: PeerEntry, feed: ChatFeed): boolean {
     const dropped = entry.chatFeedDropped;
     return !dropped || dropped.epoch !== feed.epoch || feed.sequence >= dropped.sequence;
@@ -935,7 +976,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       // Changes can keep arriving past a new gap while one catch-up runs; each round must move the number
       // forward, and a stalled or long one ends in whole-list reads, complete as of a reply it can trust.
       let retryingFull = false;
-      for (let round = 0; round < 10; round++) {
+      for (let round = 0; ; round++) {
+        if ((entry.chatRepairRounds ?? 0) >= CHAT_REPAIR_ROUNDS) return;
+        entry.chatRepairRounds = (entry.chatRepairRounds ?? 0) + 1;
         // A whole-list read that could not be trusted is retried, never back to back.
         if (retryingFull) {
           await new Promise<void>(resolve => {
@@ -974,10 +1017,17 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           }
         }
         if (!reconnect && entry.snapshot !== before) this.changed(key);
-        if (this.chatFeedCurrent(entry) || full && !entry.chatFeedDropped) return;
-        retryingFull = full;
+        // Done once nothing numbered waits past a gap; a whole-list read can still leave one when changes
+        // arrived after its snapshot but before its reply, so that continues incrementally.
+        if (!this.chatRepairNeeded(entry)) return;
+        retryingFull = full && !!entry.chatFeedDropped;
       }
-    })().finally(() => { if (entry.chatCatchUp === flight) entry.chatCatchUp = undefined; });
+    })().finally(() => {
+      if (entry.chatCatchUp !== flight) return;
+      entry.chatCatchUp = undefined;
+      if (this.chatRepairNeeded(entry)) this.scheduleChatRepair(entry);
+      else entry.chatRepairAttempts = entry.chatRepairRounds = 0;
+    });
     entry.chatCatchUp = flight;
     void flight.catch(() => {});
     return flight;
@@ -1107,6 +1157,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           if (entry.retired || status !== "connected" || epoch !== this.accountEpoch) return;
           // Numbered changes resume from the last one this copy holds; otherwise read the whole list.
           // A catch-up from before the drop may still be failing, so wait it out rather than share it.
+          // A fresh connection gets a fresh repair budget.
+          entry.chatRepairRounds = entry.chatRepairAttempts = 0;
           void (entry.chatFeed
             ? (entry.chatCatchUp ?? Promise.resolve()).catch(() => {}).then(() => this.catchUpChats(entry, true))
             : this.readChats(entry))
@@ -1440,6 +1492,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (entry.retired) return;
     entry.retired = true;
     entry.cancelChatRetry?.();
+    clearTimeout(entry.chatRepairTimer);
+    entry.chatRepairTimer = undefined;
     entry.stopStatus();
     for (const off of entry.unsubscribers.values()) off();
     entry.unsubscribers.clear();

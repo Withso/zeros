@@ -152,6 +152,8 @@ export class CloudWorker {
   private readonly workspaceMcp = new WorkspaceToolsMcp(async () => this.runtimeGate.admit());
   private reviews?: WorkerCodeReview;
   private chats?: ChatService;
+  /** Clients connected when the carrier dropped; their next open is a re-open. */
+  private readonly reopening = new Set<string>();
   private history?: HistoryMirror;
   private promptInbox?: PromptInbox;
   private workspace?: WorkspaceService;
@@ -358,6 +360,8 @@ export class CloudWorker {
       runtimeUpdate: () => { this.runtimeUpdater?.hint(); void this.runtimeUpdater?.tick(); },
       close: () => {
         this.online = false; this.appliedSections = undefined; this.disconnects++;
+        for (const id of this.clients.keys()) this.reopening.add(id);
+        while (this.reopening.size > 256) this.reopening.delete(this.reopening.values().next().value!);
         for (const client of this.clients.values()) this.terminals?.detach(client);
         for (const client of this.clients.values()) if (client.contextId) this.contexts?.release(client.contextId);
         this.clients.clear(); this.history?.disconnect(); this.tokens.disconnect(); this.githubCredentials.disconnect();
@@ -507,6 +511,10 @@ export class CloudWorker {
       await this.configuring;
       if (!this.scope || !this.online || this.disposed || this.stopping || this.clients.get(client.id) !== client) return;
       await client.send(this.readyFrame());
+      // The relay re-opens a desktop after redialling this worker; that desktop's own socket never closed, so it
+      // has no reconnect of its own to catch up on. Tell it where chats are; its transcripts re-read too.
+      if (this.reopening.delete(client.id) && this.store)
+        await client.send(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["chats", "messages"], ...{ chatFeed: this.store.chatFeed() } }));
       return;
     }
     if (message.t !== "frame") return;
