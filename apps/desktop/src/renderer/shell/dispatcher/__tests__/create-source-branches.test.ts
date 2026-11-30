@@ -15,6 +15,7 @@ import { CreateFromSource } from "../create-from-source";
 
 const repoRoot = "/fixture/repo";
 const originUrl = "https://github.com/example/repo";
+const githubCatalogKey = JSON.stringify([repoRoot, originUrl]);
 const names = [
   "main",
   ...Array.from({ length: 4_000 }, (_, index) => `topic-${index}`),
@@ -46,26 +47,29 @@ vi.mock("../../../platform/bridge/use-bridge", () => ({
   useBridgeStatus: () => "connected",
 }));
 vi.mock("../../../state/use-recovering-read", () => ({
-  useRecoveringRead: (cache: unknown, key: string | null) => ({
-    ...reads,
-    data:
-      cache === createLocalBranchesCache || cache === computerBranchesCache
-        ? branches
-        : cache === createBranchCatalogCache
-          ? {
-              effectiveBase: "main",
-              effectiveRemote: "origin",
-              listedRemote: key?.includes("github.com") ? "origin" : null,
-              remotes: key?.includes("github.com")
-                ? [{ name: "origin", url: originUrl, isGitHub: true }]
-                : [],
-              branchSource: key?.includes("github.com") ? "remote" : "local",
-              branches,
-            }
-          : cache === openPrsCache
-            ? [listedPr]
-            : undefined,
-  }),
+  useRecoveringRead: (cache: unknown, key: string | null) => {
+    const isGitHubCatalog = key === githubCatalogKey;
+    return {
+      ...reads,
+      data:
+        cache === createLocalBranchesCache || cache === computerBranchesCache
+          ? branches
+          : cache === createBranchCatalogCache
+            ? {
+                effectiveBase: "main",
+                effectiveRemote: "origin",
+                listedRemote: isGitHubCatalog ? "origin" : null,
+                remotes: isGitHubCatalog
+                  ? [{ name: "origin", url: originUrl, isGitHub: true }]
+                  : [],
+                branchSource: isGitHubCatalog ? "remote" : "local",
+                branches,
+              }
+            : cache === openPrsCache
+              ? [listedPr]
+              : undefined,
+    };
+  },
 }));
 vi.mock("../../../shared/ui/primitives/popover", () => ({
   Popover: ({ children }: { children: React.ReactNode }) => children,
