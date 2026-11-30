@@ -47,7 +47,7 @@ function plainText(line: string): string {
   return line.replace(/\p{Cc}/gu, "");
 }
 
-function captureOutput(term: Terminal) {
+function captureOutput(term: Terminal, allowIdleDeduplication: boolean) {
   const buffer = term.buffer.normal;
   let last = buffer.length - 1;
   while (last >= 0 && !buffer.getLine(last)?.translateToString(true)) last--;
@@ -61,14 +61,14 @@ function captureOutput(term: Terminal) {
     logicalLine = "";
   }
   const restoreIndex = lines.lastIndexOf(RESTORE_LINE);
-  // A shell reopened and quit at the same untouched prompt contributes no new row.
-  if (
-    restoreIndex > 0 &&
-    restoreIndex === lines.length - 2 &&
-    last === buffer.baseY + buffer.cursorY &&
-    lines[restoreIndex - 1] === lines[restoreIndex + 1]
-  ) {
-    lines.pop();
+  // Shell prompts can span several logical lines. Match the entire idle
+  // screen after the divider against the end of the restored history.
+  if (allowIdleDeduplication && restoreIndex > 0 && last === buffer.baseY + buffer.cursorY) {
+    const current = lines.slice(restoreIndex + 1);
+    const offset = restoreIndex - current.length;
+    if (offset >= 0 && current.every((line, index) => line === lines[offset + index])) {
+      lines.length = restoreIndex + 1;
+    }
   }
   const text = lines
     .filter((line) => line !== RESTORE_LINE)
@@ -97,12 +97,13 @@ export function startLocalTerminalOutput(
   let restored = "";
   let lastSaved: string | undefined;
   let timer: number | undefined;
+  let hasInput = false;
 
   function flush() {
     window.clearTimeout(timer);
     timer = undefined;
     if (pid === undefined || !isTracked()) return;
-    const snapshot = captureOutput(term);
+    const snapshot = captureOutput(term, !hasInput);
     // If clear or scrollback eviction removed the divider, a later attach
     // must not resurrect the older history.
     if (!snapshot.hasRestoreLine) restored = "";
@@ -119,6 +120,9 @@ export function startLocalTerminalOutput(
     }
   }
 
+  const input = term.onData(() => {
+    hasInput = true;
+  });
   const parsed = term.onWriteParsed(() => {
     if (pid !== undefined) timer ??= window.setTimeout(flush, SAVE_INTERVAL_MS);
   });
@@ -148,6 +152,7 @@ export function startLocalTerminalOutput(
     },
     dispose() {
       stopQuitPreparation();
+      input.dispose();
       parsed.dispose();
       flush();
       pid = undefined;

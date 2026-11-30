@@ -200,6 +200,33 @@ describe("Local terminal output at app restart", () => {
     expect(visible.match(/current shell output/g)).toHaveLength(1);
   });
 
+  it("does not add another copy of a multiline prompt after an idle restart", async () => {
+    const id = createSession(local);
+    const prompt = "workspace main\r\nfresh prompt $ ";
+    await mount(local, id, { pid: 1, prompt });
+    write(id, `printf example\r\nuseful output\r\n${prompt}`);
+    await quit();
+    await mount(local, id, { pid: 2, prompt });
+    await quit();
+    const visible = await rendered(await mount(local, id, { pid: 3, prompt }));
+    expect(visible.match(/^workspace main$/gm)).toHaveLength(3);
+    expect(visible).toContain("useful output");
+  });
+
+  it("preserves real command output when it matches a previous session", async () => {
+    const id = createSession(local);
+    const output = "printf example\r\nsame result\r\nfresh prompt $ ";
+    await mount(local, id);
+    write(id, output);
+    await quit();
+    const term = await mount(local, id);
+    term.input("printf example\r");
+    write(id, output);
+    await quit();
+    const visible = await rendered(await mount(local, id));
+    expect(visible.match(/^same result$/gm)).toHaveLength(2);
+  });
+
   it("does not add another copy of an unchanged idle prompt on a second restart", async () => {
     const id = createSession(local);
     await mount(local, id);
