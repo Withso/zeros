@@ -8,15 +8,10 @@
 //   open_in_terminal        — launch Terminal.app at a directory
 //   open_install_terminal   — run a whitelisted shell command in Terminal
 //
-// Electron provides `shell.openExternal` and `shell.showItemInFolder`
-// built-in, so the first two collapse to one-liners. Terminal.app
-// integration uses osascript so
-// the user sees output in a real terminal window and any shell env
-// (nvm, pyenv, asdf) applies.
 // ──────────────────────────────────────────────────────────
 
 import { shell } from "electron";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -40,9 +35,13 @@ export const revealInFinder: CommandHandler = async (args) => {
   if (!p) throw new Error("reveal_in_finder: missing path");
   if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
   if (statSync(p).isDirectory()) {
-    const error = await shell.openPath(p);
-    if (error) throw new Error(error);
-    return;
+    // Force Finder as the handler so Launch Services cannot run a bundle
+    // passed as a directory, or use a user-configured default application.
+    return new Promise<void>((resolve, reject) => {
+      execFile("/usr/bin/open", ["-a", "/System/Library/CoreServices/Finder.app", "--", path.resolve(p)], {
+        env: withoutLocalDevelopment(process.env),
+      }, error => error ? reject(error) : resolve());
+    });
   }
   shell.showItemInFolder(p);
 };
