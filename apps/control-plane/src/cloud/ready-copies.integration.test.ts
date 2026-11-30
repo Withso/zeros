@@ -11,6 +11,7 @@ import { CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks, readyCopyBaselineCommand, readyCopyLayout, READY_COPY_HISTORY_LIMIT, READY_COPY_REFRESH_STARTS, READY_COPY_RETRY_LIMIT,
   type ReadyCopyWorkspace } from "./ready-copies.js";
 import { CloudV2ReadyCopySecrets } from "./ready-copy-secrets.js";
+import { readyCopyRestoreSource } from "./retention-restore-source.js";
 import { readyCopyHistory } from "./ready-copy-status.js";
 import { CloudEnvironments } from "./environment-store.js";
 import { CloudV2Store } from "./store.js";
@@ -23,7 +24,6 @@ import { insertWorkspaceSubmodules, lifecycleSubmoduleToken, resolveWorkspaceSub
 import { submoduleGitDirName } from "./submodules.js";
 import { CloudGithubPrStore } from "./github-pr-store.js";
 import { hashCloudV2Token } from "./tokens.js";
-import { readyCopyRestoreSource } from "./retention-restore-source.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const DAY = 24 * 60 * 60_000;
