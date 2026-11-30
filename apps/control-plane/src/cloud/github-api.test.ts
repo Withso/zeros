@@ -416,6 +416,24 @@ describe("cloud GitHub API", () => {
     const result = await api.checks(target, 7);
     expect(result).not.toHaveProperty("expected");
   });
+
+  it("counts a required deployment status that GitHub has already reported", async () => {
+    const { api } = fixture((path) => {
+      if (path === "/repositories/42") return Response.json(repository);
+      if (path.includes("/check-runs")) return Response.json({ total_count: 0, check_runs: [] });
+      if (path.includes("/statuses")) return Response.json([
+        { context: "Preview deployment", state: "success", target_url: null, description: null },
+      ]);
+      if (path.includes("/rules/branches/")) return Response.json([]);
+      if (path.includes("/branches/"))
+        return Response.json({ protection: { required_status_checks: { contexts: ["Preview deployment"] } } });
+      return Response.json(pull);
+    });
+    const result = await api.checks(target, 7);
+    expect(result.expected).toEqual([]);
+    expect(result.deployments).toMatchObject([{ environment: "Preview deployment", state: "success" }]);
+    expect(result.checks).toMatchObject([{ name: "Preview deployment", required: true, conclusion: "success" }]);
+  });
   it("re-runs the failed Actions runs of the head it was asked about", async () => {
     const posted: string[] = [];
     const { api } = fixture((path, init) => {

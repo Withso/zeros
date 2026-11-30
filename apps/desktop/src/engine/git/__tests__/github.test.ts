@@ -15,6 +15,7 @@ import {
   detectGhCli,
   getAuthStatus,
   getPr,
+  getPrChecks,
   getRepositoryOwnerAvatar,
   getWorkspace,
   getWorkspaceRepoAccess,
@@ -127,6 +128,11 @@ function makeOctokitMock() {
   const behindBy = new Map<string, number>();
 
   const fake = {
+    checks: {
+      listForRef: vi.fn(async (): Promise<{ data: { check_runs: Array<{ name: string; status: string; conclusion: string }> } }> => ({
+        data: { check_runs: [] },
+      })),
+    },
     users: {
       async getAuthenticated() {
         calls.push({ method: "users.getAuthenticated", args: {} });
@@ -222,6 +228,8 @@ function makeOctokitMock() {
       },
     },
     repos: {
+      getBranch: vi.fn(async (): Promise<{ data: { protection?: { required_status_checks: { contexts: string[] } } } }> => ({ data: {} })),
+      listCommitStatusesForRef: vi.fn(async (): Promise<{ data: Array<{ context: string; state: string }> }> => ({ data: [] })),
       async listBranches(args: { owner: string; repo: string; per_page: number; page: number }) {
         calls.push({ method: "repos.listBranches", args });
         return { data: [{ name: "main" }, { name: "feature/topic" }] };
@@ -1039,6 +1047,26 @@ describe("github", () => {
         canMerge: false,
       });
       expect(mock.calls).toContainEqual({ method: "repos.get", args: { owner: "Acme", repo: "example" } });
+    });
+
+    it("counts required deployment statuses while retaining the deployment cards", async () => {
+      const pr = await createPr({ workspaceId, title: "t", body: "b" });
+      mock.octokit.repos.getBranch.mockResolvedValueOnce({
+        data: { protection: { required_status_checks: { contexts: ["Preview deployment", "Required deployment"] } } },
+      });
+      mock.octokit.repos.listCommitStatusesForRef.mockResolvedValueOnce({ data: [
+        { context: "Preview deployment", state: "success" },
+        { context: "Required deployment", state: "failure" },
+        { context: "Optional deployment", state: "success" },
+      ] });
+      const result = await getPrChecks({ workspaceId, prNumber: pr.number });
+      expect(result.deployments).toHaveLength(3);
+      expect(result.expected).toEqual([]);
+      expect(result.checks).toMatchObject([
+        { name: "Preview deployment", required: true, conclusion: "success" },
+        { name: "Required deployment", required: true, conclusion: "failure" },
+      ]);
+      expect(result).toMatchObject({ total: 2, passed: 1, failed: 1, pending: 0 });
     });
 
     it("carries the pull request's totals, reviewers, assignees and labels", async () => {

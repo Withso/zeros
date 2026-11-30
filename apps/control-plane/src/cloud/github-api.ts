@@ -801,17 +801,19 @@ export class CloudGithubApi {
         url: string | null;
       }[] = [],
       seen = new Set<string>();
+    const required = await requiredNames;
     for (const row of statuses) {
       if (seen.has(row.context)) continue;
       seen.add(row.context);
-      if (/deploy|pages|vercel|netlify|cloudflare|preview/i.test(row.context))
+      const isDeployment = /deploy|pages|vercel|netlify|cloudflare|preview/i.test(row.context);
+      if (isDeployment)
         deployments.push({
           environment: row.context,
           state: row.state,
           description: row.description,
           url: row.target_url,
         });
-      else
+      if (!isDeployment || required?.has(row.context))
         checks.push({
           name: row.context,
           status: row.state === "pending" ? "in_progress" : "completed",
@@ -821,7 +823,6 @@ export class CloudGithubApi {
           completedAt: null,
         });
     }
-    const required = await requiredNames;
     let expected: { name: string }[] | undefined;
     if (required) {
       for (const row of checks) row.required = required.has(row.name);

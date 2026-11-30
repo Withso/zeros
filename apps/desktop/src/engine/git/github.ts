@@ -2280,7 +2280,7 @@ export async function getPrChecks(opts: {
   const sha = (pr.data as { head: { sha: string } }).head.sha;
   const base = (pr.data as { base?: { ref?: string } }).base?.ref;
   const requiredNames = base ? requiredCheckNames(owner, repo, base).catch(() => null) : Promise.resolve(null);
-  const [runs, statuses] = await Promise.all([
+  const [runs, statuses, required] = await Promise.all([
     withAuthRetry((oct) =>
       oct.checks.listForRef({ owner, repo, ref: sha, per_page: 100 }),
       ["checks.listForRef", owner, repo, sha, 100],
@@ -2294,6 +2294,7 @@ export async function getPrChecks(opts: {
       }),
       ["repos.listCommitStatusesForRef", owner, repo, sha, 100],
     ),
+    requiredNames,
   ]);
   const checks: PrCheck[] = runs.data.check_runs.map((c) => ({
     name: c.name,
@@ -2311,14 +2312,16 @@ export async function getPrChecks(opts: {
   for (const s of statuses.data) {
     if (seen.has(s.context)) continue;
     seen.add(s.context);
-    if (/deploy|pages|vercel|netlify|cloudflare|preview/i.test(s.context)) {
+    const isDeployment = /deploy|pages|vercel|netlify|cloudflare|preview/i.test(s.context);
+    if (isDeployment) {
       deployments.push({
         environment: s.context,
         state: s.state,
         description: s.description ?? null,
         url: s.target_url ?? null,
       });
-    } else {
+    }
+    if (!isDeployment || required?.has(s.context)) {
       checks.push({
         name: s.context,
         status: s.state === "pending" ? "in_progress" : "completed",
@@ -2329,7 +2332,6 @@ export async function getPrChecks(opts: {
       });
     }
   }
-  const required = await requiredNames;
   let expected: Array<{ name: string }> | undefined;
   if (required) {
     for (const check of checks) check.required = required.has(check.name);
