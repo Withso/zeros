@@ -20,6 +20,9 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
   const connections = { organization: [], personal: [], solo: false };
   const readyCopy = { status: { state: "ready", updatedAt: null, nextUpdateAt: null }, history: [], canBuild: true };
   const requests = [];
+  let releaseFirstDelete;
+  let rejectedDelete;
+  const firstDeletePending = new Promise(resolve => { releaseFirstDelete = resolve; });
   const recipeWrites = [];
   let recipeRevision = 1;
   let recipe = { repositories: [{ repository: "example/cloud-settings", setup: "pnpm install" }, { repository: "example/cloud-only" }] };
@@ -54,9 +57,12 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     if (request.method() === "DELETE" && path.startsWith("/cloud-projects/")) {
       const id = path.split("/").at(-1);
       requests.push(id);
-      if (requests.length === 1) return route.fulfill({ status: 403, json: {
-        error: { code: "forbidden", message: "You don't have permission to delete this project." },
-      } });
+      if (requests.length === 1) {
+        rejectedDelete = firstDeletePending.then(() => route.fulfill({ status: 403, json: {
+          error: { code: "forbidden", message: "You don't have permission to delete this project." },
+        } }));
+        return rejectedDelete;
+      }
       projects.projects = projects.projects.filter(row => row.id !== id);
       if (id === standalone.id) recipeRevision++;
       return route.fulfill({ json: { ok: true } });
@@ -98,6 +104,11 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
 
     await button(cloudPage).click();
     await button(confirm).click();
+    const deleting = confirm.getByRole("button", { name: /Deleting/ });
+    await expect(deleting).toHaveAttribute("aria-busy", "true");
+    await expect(deleting.locator('[data-zeros-loader="stream"]')).toBeVisible();
+    await expect(cancel).toBeDisabled();
+    releaseFirstDelete();
     await expect(confirm.getByRole("alert")).toContainText("You don't have permission");
     await button(confirm).click();
     await expect(page.getByRole("tab", { name: standalone.name, exact: true })).toHaveCount(0);
@@ -124,6 +135,8 @@ export async function runCloudProjectSettingsSmoke({ page, check }) {
     expect(requests).toEqual([standalone.id, standalone.id, joined.id]);
     check("Cloud project Settings explains setup, gates deletion by canEdit, confirms and retries deletion, and preserves a matched Mac folder", true);
   } finally {
+    releaseFirstDelete();
+    await rejectedDelete;
     await page.unroute(endpoint, handle);
   }
 }

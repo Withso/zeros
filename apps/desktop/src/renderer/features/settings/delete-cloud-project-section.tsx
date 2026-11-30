@@ -59,7 +59,7 @@ export function DeleteCloudProjectSection({ organizationId, project, active, dis
             <DialogClose asChild>
               <Button variant="ghost" disabled={busy}>Cancel</Button>
             </DialogClose>
-            <Button variant="destructive" disabled={busy || disabled} onClick={() => void remove()}>
+            <Button variant="destructive" loading={busy} disabled={disabled} onClick={() => void remove()}>
               {busy ? "Deleting…" : "Delete project"}
             </Button>
           </DialogFooter>
