@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { localDevelopmentOwner } from "../development-environment.js";
 import { githubRepositoryAccess } from "./github-repository-access.js";
 import { otherRepositories, lifecycleCheckouts, workerRepositories, workspaceTokenSource, type WorkerRepositoryConfig } from "./workspace-repositories.js";
 import { repositorySetupReports } from "./workspace-repository-setup.js";
@@ -136,7 +137,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   if (!v2) return null;
   // Retention's document fields and Keep routes exist only where retention runs (CLOUD_V2_RETENTION_ENABLED).
   setCloudV2RetentionDocuments(v2.retention === true);
-  const localOwner = config.development && !("generation" in config.development) ? config.development.owner : undefined;
+  const localOwner = localDevelopmentOwner(config.development);
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const store = new CloudV2Store(pool, keys);

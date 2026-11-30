@@ -7,7 +7,21 @@ export type LocalDevelopmentIdentity = { owner: string; runId: string };
 export type HostedDevelopmentIdentity = LocalDevelopmentIdentity & {
   generation: string; sourceSha256: string; workerInputsSha256: string;
 };
-export type DevelopmentIdentity = LocalDevelopmentIdentity | HostedDevelopmentIdentity;
+/** One Zeros Dev preview: an Alpha-shaped backend that Zeros Internal deploys
+ * into a Railway environment, either a reusable slot (`zd-1`, `zd-2`, …) or one
+ * created for it (`zd-<id>`). A later lease of a slot is a different preview,
+ * so requests carry the lease the router read from the path. */
+export type PreviewDevelopmentIdentity = { kind: "preview"; id: string; slot: string; lease: string; commit: string };
+export type DevelopmentIdentity = LocalDevelopmentIdentity | HostedDevelopmentIdentity | PreviewDevelopmentIdentity;
+
+export const PREVIEW_API_ORIGIN = "https://dev-api.zeros.build";
+export const PREVIEW_APP_ORIGIN = "https://dev-app.zeros.build";
+export const PREVIEW_LEASE_HEADER = "x-zeros-preview-lease";
+
+/** Owner of a Local Dev stack; hosted and preview stacks have none. */
+export function localDevelopmentOwner(identity: DevelopmentIdentity | undefined): string | undefined {
+  return identity && "runId" in identity && !("generation" in identity) ? identity.owner : undefined;
+}
 
 /** The URL and environment contract are necessary but not sufficient. The
  * database itself must confirm the generation before any API/background work
@@ -22,7 +36,36 @@ export async function assertHostedDatabaseOwnership(pool: Pick<pg.Pool, "query">
 }
 
 export function developmentIdentity(env: NodeJS.ProcessEnv): DevelopmentIdentity | undefined {
+  if (env.ZEROS_DEV_ENVIRONMENT === "preview") return previewDevelopmentIdentity(env);
   return env.ZEROS_DEV_ENVIRONMENT === "hosted" ? hostedDevelopmentIdentity(env) : localDevelopmentIdentity(env);
+}
+
+/** The exact preview contract Zeros Internal deploys. Anything else, including
+ * a migration credential or an Ops origin in the API service, refuses to boot. */
+export function previewDevelopmentIdentity(env: NodeJS.ProcessEnv): PreviewDevelopmentIdentity {
+  const slot = env.RAILWAY_ENVIRONMENT_NAME ?? "", id = env.ZEROS_PREVIEW_ID ?? "";
+  const lease = env.ZEROS_PREVIEW_LEASE ?? "", commit = env.ZEROS_PREVIEW_COMMIT ?? "";
+  const fail = (): never => { throw new Error("Invalid Zeros Dev preview environment; expected the exact preview contract"); };
+  if (env.ZEROS_DEV_ENVIRONMENT !== "preview" || !env.RAILWAY_PROJECT_ID || !/^[a-z0-9]{8}$/.test(id) ||
+      !(/^zd-[1-9][0-9]?$/.test(slot) || slot === `zd-${id}`) || !/^[0-9a-f]{12}$/.test(lease) || !/^[0-9a-f]{40}$/.test(commit) ||
+      env.HOST !== "0.0.0.0" || env.DATABASE_MIGRATIONS_ON_BOOT !== "false" ||
+      env.DATABASE_MIGRATION_URL || env.DATABASE_MIGRATION_ROLE || env.OPS_ORIGIN || env.ZEROS_SELF_HOSTED === "true" ||
+      env.AUTH_PROVIDER !== "workos" || env.AUTH_AUDIENCE !== PREVIEW_API_ORIGIN ||
+      env.APP_ORIGIN !== PREVIEW_APP_ORIGIN || env.INVITE_LINK_BASE !== `${PREVIEW_APP_ORIGIN}/invite`) return fail();
+  const url = parseDatabaseTarget(env.DATABASE_URL ?? "");
+  if (!url.hostname.endsWith(".pg.psdb.cloud") || url.port !== "5432" || url.pathname !== "/postgres" || !url.password ||
+      url.searchParams.get("sslmode") !== "verify-full" || url.searchParams.size !== 1 || url.hash ||
+      (env.DATABASE_LISTEN_URL && env.DATABASE_LISTEN_URL !== env.DATABASE_URL)) return fail();
+  return { kind: "preview", id, slot, lease, commit };
+}
+
+/** Requests reach a preview only through the router, which states the lease it
+ *  read from `/p/<slot>/<lease>/`. A client of an earlier lease of the slot,
+ *  or a request to the Railway domain directly, is refused. Liveness stays open
+ *  for Railway's healthcheck and Zeros Internal's readiness poll. */
+export function previewLeaseAccepted(identity: DevelopmentIdentity | undefined, path: string, lease: string | null | undefined): boolean {
+  if (!identity || !("kind" in identity) || identity.kind !== "preview") return true;
+  return path === "/healthz" || lease === identity.lease;
 }
 
 export function hostedDevelopmentIdentity(env: NodeJS.ProcessEnv, build = DEVELOPMENT_BUILD): HostedDevelopmentIdentity {

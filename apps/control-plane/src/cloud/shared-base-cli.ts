@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { CloudV2SharedBaseOverride } from "../config.js";
+import { localDevelopmentOwner } from "../development-environment.js";
 import type { CloudV2Compute } from "./boat.js";
 import { buildSharedBase, sharedBaseState, type CloudV2SharedBases, type SharedBaseBuildResult, type SharedBaseRuntime, type SharedBaseScope } from "./shared-base.js";
 
@@ -53,7 +54,7 @@ async function main(): Promise<void> {
   catch { console.error("code: shared_base_configuration"); process.exitCode = 1; return; }
   const v2 = config.cloudV2;
   if (!v2) { console.error("code: shared_base_cloud_disabled"); process.exitCode = 1; return; }
-  const localOwner = config.development && !("generation" in config.development) ? config.development.owner : undefined;
+  const localOwner = localDevelopmentOwner(config.development);
   const pool = createPool(config.databaseUrl, { workload: "worker", applicationName: "zeros-shared-base", maxConnections: 2 });
   configureCloudPersonal(pool, v2.personalCloud === true);
   try {

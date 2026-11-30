@@ -946,7 +946,7 @@ function validateRailwayEnvironment(
   if (!env.RAILWAY_PROJECT_ID) return;
   // This branch has already passed the stricter workspace/source/database
   // contract. Release names cannot enter it, even when the Dev flag is set.
-  if (env.ZEROS_DEV_ENVIRONMENT === "hosted") {
+  if (env.ZEROS_DEV_ENVIRONMENT === "hosted" || env.ZEROS_DEV_ENVIRONMENT === "preview") {
     developmentIdentity(env);
     return;
   }
@@ -1058,7 +1058,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
   );
   // Same scope as validateRailwayEnvironment's channel assertions.
   const officialRailway = Boolean(env.RAILWAY_PROJECT_ID) &&
-    env.ZEROS_DEV_ENVIRONMENT !== "hosted" && e.ZEROS_SELF_HOSTED !== "true";
+    env.ZEROS_DEV_ENVIRONMENT !== "hosted" && env.ZEROS_DEV_ENVIRONMENT !== "preview" && e.ZEROS_SELF_HOSTED !== "true";
   let github: GithubBackendConfig | null = null;
   if (supplied.length > 0) {
     try {
