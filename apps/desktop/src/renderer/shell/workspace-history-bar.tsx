@@ -152,9 +152,16 @@ export function WorkspaceHistoryBar({
     if (!canDelete || isWorkspaceArchiving(workspace.id)) return;
     setConfirming(false);
     setError(null);
-    const result = await deleteWorkspacePermanently(workspace, useWorkspaceStore.getState().dispatch);
+    const result = await deleteWorkspacePermanently(
+      workspace,
+      useWorkspaceStore.getState().dispatch,
+      { missingOnly: true },
+    );
     if (result === "deleted") toast.success("Workspace deleted");
-    if (result === "failed") setError("Couldn't delete workspace.");
+    if (result === "failed") {
+      if (recoveryKey) workspaceRecoveryCache.invalidate(recoveryKey);
+      setError("Couldn't delete workspace.");
+    }
   };
   const Icon = workspace.archivedAt == null ? FolderX : ArchiveIcon;
   return (

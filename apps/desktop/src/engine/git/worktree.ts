@@ -7,7 +7,7 @@
 
 import { localWorkspaceOrigins } from "../db/local-orchestration";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync } from "node:fs";
 import {
   mkdir,
   readdir,
@@ -4640,6 +4640,14 @@ export function deleteWorkspace(
     worktreePath: string,
   ) => Promise<{ resume(): void; retire(): void }>,
 ): Promise<void> {
+  if (opts.missingOnly) {
+    return withWorkspaceLifecycleFlight(
+      opts.workspaceId,
+      "delete",
+      () => deleteMissingWorkspaceRecord(opts.workspaceId),
+      "delete-missing",
+    );
+  }
   return withWorkspaceLifecycleFlight(opts.workspaceId, "delete", async () => {
     const startedAt = Date.now();
     const reaperStartedAt = Date.now();
@@ -4651,6 +4659,39 @@ export function deleteWorkspace(
         `(reap=${reaperMs}ms, includeBranch=${opts.includeBranch})`,
     );
   });
+}
+
+async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> {
+  const workspace = getWorkspace(workspaceId);
+  const changed = () => new GitError({
+    code: "VALIDATION_FAILED",
+    message: "The workspace is available for use or recovery. Refresh before deleting it.",
+  });
+  if (
+    !hasManagedWorkspaceLocation(workspace) ||
+    isAdoptedWorkspace(workspaceId) ||
+    (await getWorkspaceRecoveryInfo(workspaceId)).action !== "none"
+  ) throw changed();
+  const current = getWorkspace(workspaceId);
+  if (
+    current.path !== workspace.path ||
+    current.repoRoot !== workspace.repoRoot ||
+    current.branch !== workspace.branch ||
+    getWorkspaceLifecycle(workspaceId)
+  ) throw changed();
+  try {
+    lstatSync(current.path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT" && code !== "ENOTDIR") throw error;
+    // An external volume can reconnect even after this check. Retire only
+    // Zeros state here so the checkout and Git branch can't be removed.
+    deleteWorkspaceRow(workspaceId);
+    removeWorkspaceSettingsBackup(workspaceId);
+    removeWorktreeSeed(current.path);
+    return;
+  }
+  throw changed();
 }
 
 /** Explicit snapshot disposal retains the workspace owner, conversations,

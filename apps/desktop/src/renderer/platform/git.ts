@@ -985,6 +985,7 @@ export async function workspaceCreateFromBranchStatus(args: {
 export async function workspaceDelete(args: {
   workspaceId: string;
   includeBranch: boolean;
+  missingOnly?: boolean;
 }): Promise<void> {
   return bridgeWorkspaceDelete(requireBridge("delete the workspace"), args);
 }

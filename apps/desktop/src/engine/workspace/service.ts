@@ -5380,13 +5380,16 @@ export class WorkspaceService {
           archivedAt,
         });
       }
+      case "workspace.deleteMissing":
       case "workspace.delete": {
         const workspaceId = reqStr(params, "workspaceId");
+        const missingOnly = op === "workspace.deleteMissing";
         const workspacePath = getWorkspaceById(workspaceId)?.path;
         await deleteWorkspace(
           {
             workspaceId,
-            includeBranch: optBool(params, "includeBranch") ?? false,
+            includeBranch: !missingOnly && (optBool(params, "includeBranch") ?? false),
+            missingOnly,
           },
           async () => {
             // Same single-flight + ownership rule as archive.

@@ -4538,6 +4538,60 @@ printf ran > '${sentinel}'
     expect(existsSync(path.join(created.path, ".git"))).toBe(true);
   });
 
+  it("keeps a checkout that reappears after a missing-folder delete is offered", async () => {
+    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
+    const workspace = getWorkspace(created.workspaceId);
+    const pendingFile = path.join(workspace.path, "pending.txt");
+    await writeFile(pendingFile, "uncommitted changes\n");
+    const chat: ChatRow = {
+      id: "chat_reconnected_checkout",
+      folder: workspace.path,
+      agentId: null,
+      agentName: null,
+      model: null,
+      effort: "",
+      permissionMode: "default",
+      lastModeId: null,
+      prePlanModeId: null,
+      fast: false,
+      additionalDirectories: [],
+      title: "Keep me",
+      createdAt: 1,
+      updatedAt: 1,
+      sessionId: null,
+      pinned: false,
+      archived: false,
+      sourceChatId: null,
+      kind: "chat",
+    };
+    upsertChat(chat);
+    const offlineRepo = `${repoRoot}-offline`;
+    const offlineCheckout = `${workspace.path}-offline`;
+    await rename(repoRoot, offlineRepo);
+    await rename(workspace.path, offlineCheckout);
+    expect(await getWorkspaceRecoveryInfo(workspace.id)).toMatchObject({ action: "none" });
+    await rename(offlineRepo, repoRoot);
+    await rename(offlineCheckout, workspace.path);
+
+    const deleteMissing = { workspaceId: workspace.id, includeBranch: false, missingOnly: true };
+    const reap = vi.fn();
+    await expect(deleteWorkspace(deleteMissing, reap)).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(reap).not.toHaveBeenCalled();
+    expect(await readFile(pendingFile, "utf8")).toBe("uncommitted changes\n");
+    expect(getWorkspace(workspace.id).path).toBe(workspace.path);
+    expect(getChat(chat.id)).toMatchObject({ folder: workspace.path, title: chat.title });
+    await expect(execFileAsync("git", ["show-ref", "--verify", `refs/heads/${workspace.branch}`], {
+      cwd: repoRoot,
+    })).resolves.toMatchObject({ stdout: expect.any(String) });
+
+    await rename(repoRoot, offlineRepo);
+    await rename(workspace.path, offlineCheckout);
+    await expect(deleteWorkspace(deleteMissing, reap)).resolves.toBeUndefined();
+    expect(() => getWorkspace(workspace.id)).toThrow();
+    expect(getChat(chat.id)).toMatchObject({ folder: workspace.path, title: chat.title });
+    expect(reap).not.toHaveBeenCalled();
+  });
+
   it("commits an adapted chat rebind and workspace publication atomically", async () => {
     const created = await createWorkspace({ repoRoot });
     const workspace = getWorkspace(created.workspaceId);

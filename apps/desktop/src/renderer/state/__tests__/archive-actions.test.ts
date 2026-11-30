@@ -21,6 +21,7 @@ import { selectActiveFolder, useWorkspaceStore } from "../store";
 import { peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
 import { useComposerDraftPresence } from "../composer-draft-presence";
+import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
 import {
   workspaceArchive,
   workspaceDelete,
@@ -337,6 +338,20 @@ describe("confirmed workspace deletion review caches", () => {
     vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
     await archiveWorkspaceWithFeedback(target, dispatch);
     expectReviewCachesRetained(entries);
+  });
+});
+
+describe("missing workspace deletion", () => {
+  it("sends the missing-only intent and retains Viewed state if the checkout returned", async () => {
+    const file = "pending.txt";
+    setFileViewed(target.id, file, true, "hash");
+    vi.mocked(workspaceDelete).mockRejectedValueOnce(new Error("The workspace folder is available again."));
+    await expect(deleteWorkspacePermanently({ ...target, present: false }, dispatch, { missingOnly: true }))
+      .resolves.toBe("failed");
+    expect(workspaceDelete).toHaveBeenLastCalledWith({ workspaceId: target.id, includeBranch: false, missingOnly: true });
+    expect(isFileViewed(target.id, file)).toBe(true);
+    expect(peekWorkspacesFor(target.repoSlug)).toContainEqual(target);
+    setFileViewed(target.id, file, false, "hash");
   });
 });
 

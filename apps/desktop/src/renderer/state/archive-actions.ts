@@ -429,13 +429,14 @@ function watchTimedOutWorkspaceDeletion(
 export async function deleteWorkspacePermanently(
   workspace: Workspace,
   dispatch: Dispatch,
+  options: { missingOnly?: boolean } = {},
 ): Promise<"deleted" | "pending" | "failed"> {
   if (isLocalMainWorkspace(workspace)) return "failed";
   // Keep the row and active surface in place, visibly busy, until the engine
   // confirms deletion. A concrete failure then has nothing to visually restore.
   markWorkspaceArchiving(workspace.id);
   try {
-    await workspaceDelete({ workspaceId: workspace.id, includeBranch: false });
+    await workspaceDelete({ workspaceId: workspace.id, includeBranch: false, ...options });
   } catch (err) {
     // "Already gone" (row deleted concurrently) is the desired end state → fall
     // through and scrub idempotently. Any other concrete engine error keeps the
