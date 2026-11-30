@@ -437,7 +437,11 @@ function GithubCreatePrButton({
       const configured = catalog?.remotes.find(
         (r) => r.name === catalog.effectiveRemote,
       );
-      if (configured) remoteUrl = configured.url;
+      if (configured) {
+        remoteUrl = "githubUrl" in configured && typeof configured.githubUrl === "string"
+          ? configured.githubUrl
+          : configured.url;
+      }
     } catch {
       /* engine unavailable — the stored origin URL is the best we have */
     }

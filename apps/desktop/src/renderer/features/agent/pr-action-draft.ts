@@ -51,21 +51,35 @@ function currentDraft(chatId: string): ComposerDraft | null {
 export function capturePrActionDraft(chatId: string, autoAction: string | undefined) {
   if (!isPrAutoAction(autoAction)) return null;
   const original = currentDraft(chatId);
-  if (hasDesignFrameAttachmentSelection(original?.designFrame)) {
-    throw new Error("Remove the design frame from the draft before using this PR action.");
-  }
   const owner = owners.get(chatId);
   const snapshot = owner ? owner.read() : original && parkedDraftSnapshot(original);
   if (!snapshot || snapshot.isEmpty) return null;
 
   return {
     snapshot: { ...snapshot, attachments: snapshot.attachments.map(attachment => ({ ...attachment })) },
+    isCurrent() {
+      if (!sameDraft(original, currentDraft(chatId))) return false;
+      const mounted = owners.get(chatId);
+      if (!mounted) return true;
+      try {
+        const live = mounted.read();
+        return !!live && !live.isEmpty && JSON.stringify(live.json) === JSON.stringify(snapshot.json);
+      } catch {
+        return false;
+      }
+    },
     consume() {
       if (!sameDraft(original, currentDraft(chatId))) return;
       const mounted = owners.get(chatId);
       if (mounted && !mounted.clear(snapshot)) return;
-      setLiveChatDraft(chatId, null);
-      useWorkspaceStore.getState().dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
+      const designFrame = original?.designFrame;
+      const remaining = hasDesignFrameAttachmentSelection(designFrame)
+        ? { text: "", attachments: [], json: null, designFrame }
+        : null;
+      setLiveChatDraft(chatId, remaining);
+      useWorkspaceStore.getState().dispatch(remaining
+        ? { type: "SET_CHAT_DRAFT", chatId, draft: remaining }
+        : { type: "CLEAR_CHAT_DRAFT", chatId });
     },
   };
 }

@@ -39,6 +39,7 @@ import {
 import { useOpenScriptsSettings } from "../workbench/tabs/setup-tab";
 import { summaryDestinationTab } from "./summary-model";
 import { isWorkspaceReviewAvailable } from "../workbench/tab-capabilities";
+import { useRepositoryRemote } from "../../features/repositories/use-repository-remote";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { SummaryGitStatus } from "./summary-git-status";
 import { supportsSummaryGitStatus } from "./summary-git-status-model";
@@ -64,6 +65,7 @@ export function SummaryContents({
   onNavigate: () => void;
 }) {
   const { workspace, project, repositoryWorkspace } = useActiveWorkspace();
+  const { remoteUrl: reviewRemoteUrl } = useRepositoryRemote(project?.repoRoot, project?.originUrl ?? null, active);
   const { actions, actionsReady, actionsError, startRun, stopRun, runIdFor } =
     useRunControl(folder, folder);
   const { statuses } = useRunStatuses(workspace, folder, actions, active);
@@ -85,7 +87,7 @@ export function SummaryContents({
         warmIgnoredRoots(folder);
       } else if (type === "review" && workspace?.prNumber) {
         const provider = resolveReviewProvider(
-          parseRemote(project?.originUrl ?? "")?.host ?? "github.com",
+          parseRemote(reviewRemoteUrl)?.host ?? "github.com",
         );
         if (provider)
           void prefetchReviewLiveData(
@@ -95,7 +97,7 @@ export function SummaryContents({
           ).catch(() => {});
       }
     },
-    [folder, workspace, project?.originUrl],
+    [folder, workspace, reviewRemoteUrl],
   );
 
   const navigate = (type: WorkbenchTabType) => {
@@ -248,7 +250,7 @@ export function SummaryContents({
         className="border-border1 border-t pt-3"
       >
         {DESTINATIONS.map((type) => {
-          if (type === "review" && !isWorkspaceReviewAvailable(project))
+          if (type === "review" && !isWorkspaceReviewAvailable(project, reviewRemoteUrl))
             return null;
           const { icon: Icon, label } = TAB_TYPE_META[type];
           return (

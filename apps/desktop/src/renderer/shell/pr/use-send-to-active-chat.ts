@@ -21,7 +21,7 @@ import { envForChat } from "../../features/agent/model-catalog";
 import type { AutoActionKind } from "../../features/agent/auto-action";
 import { capturePrActionDraft } from "../../features/agent/pr-action-draft";
 import { cloudQueuedPrompt } from "../../features/agent/cloud-queued-prompt";
-import { encodeAttachments } from "../../features/agent/encode-attachments";
+import { encodeAttachments, type EncodedAttachments } from "../../features/agent/encode-attachments";
 import { toMessageSegments } from "../../features/agent/composer-editor/serialize";
 import { useBridge } from "../../platform/bridge/use-bridge";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
@@ -205,36 +205,43 @@ export function useSendToChat(
         if (wakeIntent) sendArgs[9] = wakeIntent;
         if (draft) {
           const { snapshot, consume } = draft;
-          const forwardedText = snapshot.displayText.trim();
-          const prompt = forwardedText ? `${text}\n\nUser's draft for this action:\n${forwardedText}` : text;
-          sendArgs[1] = prompt;
-          sendArgs[2] = displayText ?? text;
-          if (wakeIntent && snapshot.attachments.length) {
-            const queued = cloudQueuedPrompt({
-              cwd: chat.folder, chatId: chat.id, agentId: chat.agentId,
-              text: prompt, displayText: sendArgs[2], snapshot,
-            });
-            sendArgs[4] = queued.bubbleAttachments;
-            sendArgs[5] = queued.segments;
-            sendArgs[8] = queued.cloudQueue;
-          } else {
-            const encoded = snapshot.attachments.length
-              ? await encodeAttachments(snapshot.attachments, {
-                  cwd: chat.folder, chatId: chat.id, agentId: chat.agentId,
-                  supportsImage: sessions.getSession(chat.id)?.initialize?.agentCapabilities?.promptCapabilities?.image !== false,
-                })
-              : null;
-            if (encoded?.skipped.length) {
-              throw new Error(encoded.skipped.map(file => `${file.name}: ${file.reason}`).join("; "));
+          let encoded: EncodedAttachments | undefined;
+          if (!wakeIntent && snapshot.attachments.length && draft.isCurrent()) {
+            try {
+              encoded = await encodeAttachments(snapshot.attachments, {
+                cwd: chat.folder, chatId: chat.id, agentId: chat.agentId,
+                supportsImage: sessions.getSession(chat.id)?.initialize?.agentCapabilities?.promptCapabilities?.image !== false,
+              });
+            } catch (error) {
+              if (draft.isCurrent()) throw error;
             }
-            sendArgs[3] = encoded?.blocks;
-            sendArgs[4] = encoded?.bubbleAttachments;
-            sendArgs[5] = toMessageSegments(snapshot.segments, snapshot.attachments, encoded?.bubbleAttachmentById);
           }
           if (targetChat().agentId !== chat.agentId) {
             throw new Error("This chat's agent changed. Try the action again.");
           }
-          sendArgs[7] = consume;
+          // The composer can change while Local attachment I/O is in flight too.
+          if (draft.isCurrent()) {
+            if (encoded?.skipped.length) {
+              throw new Error(encoded.skipped.map(file => `${file.name}: ${file.reason}`).join("; "));
+            }
+            const forwardedText = snapshot.displayText.trim();
+            sendArgs[1] = forwardedText ? `${text}\n\nUser's draft for this action:\n${forwardedText}` : text;
+            sendArgs[2] = displayText ?? text;
+            if (wakeIntent && snapshot.attachments.length) {
+              const queued = cloudQueuedPrompt({
+                cwd: chat.folder, chatId: chat.id, agentId: chat.agentId,
+                text: sendArgs[1], displayText: sendArgs[2], snapshot,
+              });
+              sendArgs[4] = queued.bubbleAttachments;
+              sendArgs[5] = queued.segments;
+              sendArgs[8] = queued.cloudQueue;
+            } else {
+              sendArgs[3] = encoded?.blocks;
+              sendArgs[4] = encoded?.bubbleAttachments;
+              sendArgs[5] = toMessageSegments(snapshot.segments, snapshot.attachments, encoded?.bubbleAttachmentById);
+            }
+            sendArgs[7] = consume;
+          }
         }
         await sessions.sendPrompt(...sendArgs);
       })()

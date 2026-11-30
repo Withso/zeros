@@ -1,12 +1,13 @@
 // Real PR controls and session provider; only the engine transport is faked.
-// No ChatView mounts here: a PR click must also work before chat admission.
+// The default fixture leaves chat unmounted to cover PR clicks before admission.
 import React, { useEffect } from "react";
 import { createRoot } from "react-dom/client";
 import "/styles/zeros-tokens.css";
 import "/styles/semantic-tokens.css";
 import "/styles/globals.css";
 import { AgentSessionsProvider } from "../features/agent/sessions-provider";
-import { useAgentSessions } from "../features/agent/sessions-hooks";
+import { AgentChat } from "../features/agent/agent-chat";
+import { useAgentSessions, useChatSession } from "../features/agent/sessions-hooks";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import type { AgentTextMessage } from "../features/agent/use-agent-session";
 import { registerAgentPreferencesFlush } from "../platform/agent-preferences";
@@ -316,6 +317,11 @@ RuntimeClient.prototype.request = async function <
   return response as T;
 };
 
+function ComposerFixture() {
+  const session = useChatSession(chat.id);
+  return <AgentChat chatId={chat.id} session={session} onBack={() => {}} />;
+}
+
 function Harness() {
   const sessions = useAgentSessions();
   const slot = useSessionsStore((s) => s.sessions[chat.id]);
@@ -325,7 +331,7 @@ function Harness() {
     return () => { if (sessionActions === sessions) sessionActions = null; };
   }, [sessions]);
   return (
-    <div className="bg-bg1 text-fg1 min-h-screen p-4">
+    <div className="bg-bg1 text-fg1 flex h-screen flex-col p-4">
       {params.has("summary") ? (
         <div className="w-72">
           <SummaryGitStatus workspace={workspace} originUrl="https://github.com/example/fixture.git" active onNavigate={() => {}} />
@@ -338,7 +344,7 @@ function Harness() {
           originUrl="https://github.com/example/fixture.git"
         />
       )}
-      <div data-transcript="" data-session-status={slot?.status} data-session-error={slot?.error ?? ""}>
+      {params.has("composer") ? <ComposerFixture /> : <div data-transcript="" data-session-status={slot?.status} data-session-error={slot?.error ?? ""}>
         {slot?.messages.map((m) =>
           m.kind === "text" ? (
             <p key={m.id} data-auto-action={m.autoAction}>
@@ -346,7 +352,7 @@ function Harness() {
             </p>
           ) : null,
         )}
-      </div>
+      </div>}
       <Toaster />
     </div>
   );

@@ -3,6 +3,7 @@ import { WorkspaceRuntimeClient } from "../../../platform/bridge/workspace-runti
 import { useSendToActiveChat } from "../use-send-to-active-chat";
 import { getLiveChatDraft, setLiveChatDraft } from "../../../features/agent/composer-live-drafts";
 import { registerPrActionDraftOwner } from "../../../features/agent/pr-action-draft";
+import { textToDoc } from "../../../features/agent/composer-editor/serialize";
 
 const folder =
   "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -106,6 +107,66 @@ describe("PR action connection ownership", () => {
     await vi.waitFor(() => expect(onSettled).toHaveBeenCalledTimes(2));
     expect(getLiveChatDraft("chat")).toBe(edited);
     expect(fixture.dispatch).not.toHaveBeenCalled();
+  });
+
+  describe.each(["/local/personal", "/local/organization", folder])("pending PR send from %s", target => {
+    it.each(["submitted", "cleared", "edited"] as const)("sends only the action when the draft was %s during preparation", async change => {
+      fixture.cloudComputerV2 = target === folder;
+      fixture.chats = [{ id: "chat", folder: target, agentId: "codex", kind: "chat" }];
+      let finishPreparation!: () => void;
+      fixture.prepareForSend.mockReturnValue(new Promise<void>(resolve => { finishPreparation = resolve; }));
+      const draft = { text: "Draft before click", attachments: [] };
+      const edited = { text: "Edited during preparation", attachments: [] };
+      setLiveChatDraft("chat", draft);
+      const onSettled = vi.fn();
+      expect(useSendToActiveChat(target)({ text: "Action text", autoAction: "create-pr", onSettled })).toBe(true);
+      expect(fixture.prepareForSend).toHaveBeenCalledOnce();
+      expect(fixture.sendPrompt).not.toHaveBeenCalled();
+
+      if (change === "submitted") await fixture.sendPrompt("chat", draft.text);
+      const live = change === "edited" ? edited : { text: "", attachments: [] };
+      setLiveChatDraft("chat", live);
+      finishPreparation();
+
+      await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+      expect(fixture.sendPrompt.mock.calls.map(args => args[1])).toEqual(
+        change === "submitted" ? [draft.text, "Action text"] : ["Action text"],
+      );
+      expect(fixture.sendPrompt.mock.lastCall?.[7]).toBeUndefined();
+      expect(getLiveChatDraft("chat")).toBe(live);
+    });
+  });
+
+  it("forwards the draft text and retains only the pinned Design frame after acceptance", async () => {
+    const target = "/local/personal";
+    fixture.chats = [{ id: "chat", folder: target, agentId: "codex", kind: "chat" }];
+    const designFrame = { workspaceId: "ws", directoryId: "design", frame: "home.html", intent: "code" as const };
+    const draft = { text: "Describe the changes", attachments: [], designFrame };
+    const snapshot = { isEmpty: false, json: textToDoc(draft.text), displayText: draft.text, segments: [{ type: "text" as const, text: draft.text }], attachments: [] };
+    const clear = vi.fn(() => true);
+    const unregister = registerPrActionDraftOwner("chat", { read: () => snapshot, clear });
+    setLiveChatDraft("chat", draft);
+    try {
+      fixture.sendPrompt.mockImplementationOnce(async (...args) => {
+        expect(getLiveChatDraft("chat")).toBe(draft);
+        (args[7] as () => void)();
+      });
+      const onSettled = vi.fn();
+      expect(useSendToActiveChat(target)({ text: "Action text", autoAction: "create-pr", onSettled })).toBe(true);
+      await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+      expect(fixture.sendPrompt.mock.lastCall?.slice(1, 7)).toEqual([
+        expect.stringContaining(draft.text), "Action text", undefined, undefined,
+        [{ type: "text", text: draft.text }], "create-pr",
+      ]);
+      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot);
+      expect(getLiveChatDraft("chat")).toMatchObject({ text: "", attachments: [], designFrame });
+      expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        type: "SET_CHAT_DRAFT", chatId: "chat",
+        draft: expect.objectContaining({ text: "", attachments: [], designFrame }),
+      }));
+    } finally {
+      unregister();
+    }
   });
 
   it("clears the mounted editor through its registered owner after acceptance", async () => {

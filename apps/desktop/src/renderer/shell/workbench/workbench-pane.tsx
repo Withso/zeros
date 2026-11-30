@@ -57,6 +57,7 @@ import {
   useStableRetainedViewOrder,
 } from "../use-retained-view-keys";
 import { PrStatusRow } from "../pr/pr-status-row";
+import { useRepositoryRemote } from "../../features/repositories/use-repository-remote";
 import { RepositorySwitcher, repositoryOriginUrl } from "./repository-switcher";
 import { useBrowserFloatEntries } from "../../features/browser/browser-float-store";
 import { activeBrowserDeckKeys, browserViewKey } from "./browser-deck-keys";
@@ -274,9 +275,12 @@ export function WorkbenchPane({
   // auto-focus below.
   const { workspace: activeWorkspace, project: activeProject, repositoryWorkspace } =
     useActiveWorkspace();
+  const { remoteUrl: reviewRemoteUrl } = useRepositoryRemote(
+    activeProject?.repoRoot, activeProject?.originUrl ?? null, surfaceActive && !collapsed,
+  );
   const tabs = useMemo(
-    () => availableWorkspaceTabs(allTabs, activeProject),
-    [allTabs, activeProject],
+    () => availableWorkspaceTabs(allTabs, activeProject, reviewRemoteUrl),
+    [allTabs, activeProject, reviewRemoteUrl],
   );
   const storedActiveId = activeWorkspace
     ? migrateDesignPresentation(workbenchSlice, activeWorkspace.kind === "design" ? "design" : "code").activeId

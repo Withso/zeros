@@ -3073,7 +3073,7 @@ function AgentChatBody({
         if (editingQueuedRef.current ||
             !isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json)) return false;
         clearComposerEditor();
-        composerLiveRef.current = { text: "", attachments: [], json: null, designFrame: undefined };
+        composerLiveRef.current = { text: "", attachments: [], json: null, designFrame: composerLiveRef.current.designFrame };
         return true;
       },
     });

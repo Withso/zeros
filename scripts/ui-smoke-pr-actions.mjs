@@ -206,6 +206,33 @@ export async function runPrActionsSmoke({ page, check }) {
   }
 
   const createButton = () => page.getByRole("button", { name: /Create PR$/ });
+  const composer = () => page.locator('[data-slot="prompt-input"]:visible').locator("..").locator('[contenteditable="true"]');
+  const draft = "Draft for the PR description";
+  await page.goto(`${base}?composer=1&holdAdmission=1`);
+  await composer().fill(draft);
+  await createButton().click();
+  await expect.poll(() => requests("AGENT_NEW_SESSION")).toHaveLength(1);
+  await expect(composer()).toHaveText(draft);
+  await page.evaluate(() => window.prActionsFixture.releaseAdmission());
+  await expect(page.locator("[data-user-bubble]")).toHaveText(["Create a PR", draft]);
+  await expect(composer()).toHaveText("");
+  const [forwarded] = await requests("AGENT_PROMPT");
+  expect(await requests("AGENT_PROMPT")).toHaveLength(1);
+  expect(forwarded.prompt[0].text).toContain(draft);
+  check("Create PR forwards one prompt and shows the draft in its own bubble", true);
+
+  await page.goto(`${base}?composer=1&holdAdmission=1`);
+  await composer().fill(draft);
+  await createButton().click();
+  await expect.poll(() => requests("AGENT_NEW_SESSION")).toHaveLength(1);
+  await composer().fill("");
+  await page.evaluate(() => window.prActionsFixture.releaseAdmission());
+  await expect(page.locator("[data-user-bubble]")).toHaveText(["Create a PR"]);
+  await expect.poll(() => requests("AGENT_PROMPT")).toHaveLength(1);
+  const [plain] = await requests("AGENT_PROMPT");
+  expect(plain.prompt[0].text).not.toContain(draft);
+  check("Clearing the live composer during admission sends only the PR action", true);
+
   await page.goto(`${base}?holdAccess=1`);
   await createButton().click();
   await page.evaluate(() => window.prActionsFixture.selectOtherChat());
