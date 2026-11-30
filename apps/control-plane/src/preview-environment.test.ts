@@ -2,7 +2,8 @@ import type pg from "pg";
 import { describe, expect, it } from "vitest";
 import { createApp } from "./app.js";
 import { loadConfig, type Config } from "./config.js";
-import { developmentIdentity, localDevelopmentOwner, previewDevelopmentIdentity, previewLeaseAccepted } from "./development-environment.js";
+import { createHmac } from "node:crypto";
+import { developmentIdentity, localDevelopmentOwner, previewDevelopmentIdentity, previewLeaseAccepted, sameRouterAnswer } from "./development-environment.js";
 import { workosTestAuth } from "./test-workos-env.js";
 
 const database = new URL("postgresql://aws-eu-central-1-1.pg.psdb.cloud:5432/postgres?sslmode=verify-full");
@@ -14,7 +15,7 @@ const preview = {
   DATABASE_URL: database.toString(),
   DATABASE_MIGRATIONS_ON_BOOT: "false",
   ZEROS_DEV_ENVIRONMENT: "preview", ZEROS_PREVIEW_ID: "ab12cd34", ZEROS_PREVIEW_LEASE: "0123456789ab",
-  ZEROS_PREVIEW_COMMIT: "a".repeat(40),
+  ZEROS_PREVIEW_COMMIT: "a".repeat(40), ZEROS_PREVIEW_ROUTER_PROOF: "b".repeat(64),
   AUTH_PROVIDER: "workos", AUTH_ISSUER: "https://api.workos.com/user_management/client_devweb",
   AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_devweb", AUTH_WEB_CLIENT_ID: "client_devweb",
   AUTH_DESKTOP_CLIENT_ID: "client_devdesktop", AUTH_AUDIENCE: "https://dev-api.zeros.build",
@@ -63,6 +64,35 @@ describe("Zeros Dev preview identity", () => {
     const env: Record<string, string | undefined> = { ...preview, ...change };
     expect(() => developmentIdentity(env)).toThrow(/preview contract|DATABASE_URL/);
     expect(() => loadConfig(env, quiet)).toThrow();
+  });
+});
+
+describe("Zeros Dev router proof", () => {
+  const pool = { query: async () => ({ command: "SELECT", rowCount: 1, rows: [] }) } as unknown as pg.Pool;
+  const emailConfig = { from: null, token: null, apiUrl: "", inviteLinkBase: "" };
+  const proof = createHmac("sha256", "router-secret-fixture").update("zd-2.0123456789ab").digest("hex");
+  const config = { databaseUrl: "postgres://unused", auth: workosTestAuth(), workos: null,
+    inviteLinkBase: "https://dev-app.zeros.build/invite", port: 8080, isProduction: true, deploymentChannel: "development",
+    github: null, feedback: null, cloudWorkspaces: null, development: identity, previewRouterProof: proof } as unknown as Config;
+
+  it("answers a router challenge with HMAC(proof, challenge) and never publishes the proof", async () => {
+    const app = createApp(config, pool, emailConfig as never);
+    const challenge = "0123456789abcdef0123456789abcdef";
+    const body = await (await app.request("/healthz", { headers: { "x-zeros-router-challenge": challenge } })).json();
+    expect(body.routerProof).toBe(createHmac("sha256", Buffer.from(proof, "hex")).update(challenge).digest("hex"));
+    expect(JSON.stringify(body)).not.toContain(proof);
+    for (const bad of [undefined, "0123", "0123456789ABCDEF0123456789ABCDEF"]) {
+      const plain = await (await app.request("/healthz", bad ? { headers: { "x-zeros-router-challenge": bad } } : {})).json();
+      expect(plain).toEqual({ ok: true, development: identity });
+    }
+  });
+
+  it("refuses to boot a preview without a router proof and loads it otherwise", () => {
+    expect(() => previewDevelopmentIdentity({ ...preview, ZEROS_PREVIEW_ROUTER_PROOF: undefined })).toThrow(/preview contract/);
+    expect(() => previewDevelopmentIdentity({ ...preview, ZEROS_PREVIEW_ROUTER_PROOF: "B".repeat(64) })).toThrow(/preview contract/);
+    expect(loadConfig({ ...preview }, quiet).previewRouterProof).toBe("b".repeat(64));
+    expect(sameRouterAnswer("ab", "ab")).toBe(true);
+    expect(sameRouterAnswer("ab", "ac")).toBe(false);
   });
 });
 

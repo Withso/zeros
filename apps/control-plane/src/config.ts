@@ -10,7 +10,7 @@ import { z } from "zod";
 
 import { FEEDBACK_TYPES, type FeedbackType } from "./feedback-types.js";
 import { validateDatabaseConnections } from "./database-config.js";
-import { developmentIdentity, type DevelopmentIdentity } from "./development-environment.js";
+import { developmentIdentity, previewRouterProof, type DevelopmentIdentity } from "./development-environment.js";
 import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { cloudWorkspaceChannelEnabled } from "./cloud/channel-policy.js";
 import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-auth-config.js";
@@ -219,6 +219,8 @@ export type Config = {
   port: number;
   host?: string;
   development?: DevelopmentIdentity;
+  /** A Zeros Dev preview's secret router proof; never published. */
+  previewRouterProof?: string;
   isProduction: boolean;
   deploymentChannel: "development" | "alpha" | "production";
   desktopReleaseLedgerUrl?: string | null;
@@ -1022,6 +1024,7 @@ const RETIRED_RAILWAY_ENVIRONMENTS = new Set(["beta"]);
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: ConfigDiagnostics = console): Config {
   const development = developmentIdentity(env);
+  const routerProof = previewRouterProof(env);
   const parsed = EnvSchema.safeParse(env);
   if (!parsed.success) {
     const missing = parsed.error.issues
@@ -1111,6 +1114,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
     port: e.PORT,
     ...(e.HOST ? { host: e.HOST } : {}),
     ...(development ? { development } : {}),
+    ...(routerProof ? { previewRouterProof: routerProof } : {}),
     isProduction: e.NODE_ENV === "production",
     desktopReleaseLedgerUrl: validateReleaseLedgerUrl(e.DESKTOP_RELEASE_LEDGER_URL),
     deploymentChannel,
