@@ -205,19 +205,22 @@ describe.each(placements)("%s workspace header rename", (placement) => {
     expect(toastError).not.toHaveBeenCalled();
   });
 
-  it.each(["גרסה \u200E12\u200F", "التحديث \u200E\u061C12\u200F", "ᠮᠣᠩᠭᠣᠯ\u180Eᠠ"])
-    ("allows pasting and saving title %s with language marks", async name => {
-      render(placement);
-      const input = edit();
-      const paste = new Event("paste", { bubbles: true, cancelable: true });
-      Object.defineProperty(paste, "clipboardData", { value: { getData: () => name } });
-      act(() => input.dispatchEvent(paste));
-      expect(paste.defaultPrevented).toBe(false);
-      type(input, name);
-      await act(async () => enter(input));
-      expect(onRename).toHaveBeenCalledExactlyOnceWith(name);
-      expect(toastError).not.toHaveBeenCalled();
-    });
+  it.each([
+    "גרסה \u200E12\u200F",
+    "التحديث \u200E\u061C12\u200F",
+    "ᠮᠣᠩᠭᠣᠯ\u180Eᠠ",
+  ])("allows pasting and saving title %s with language marks", async name => {
+    render(placement);
+    const input = edit();
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { getData: () => name } });
+    act(() => input.dispatchEvent(paste));
+    expect(paste.defaultPrevented).toBe(false);
+    type(input, name);
+    await act(async () => enter(input));
+    expect(onRename).toHaveBeenCalledExactlyOnceWith(name);
+    expect(toastError).not.toHaveBeenCalled();
+  });
 
   it("explains why the remembered branch has no rename action when detached", () => {
     render(placement, true);
