@@ -215,14 +215,19 @@ describe("unified Settings rail", () => {
 
   it("notifies the workspace catalog for the organization after a Cloud project is deleted", async () => {
     matchedMacProject("owner", true);
+    let completeDelete!: () => void;
+    const deletion = new Promise<void>(resolve => { completeDelete = resolve; });
+    vi.mocked(removeCloudProject).mockReturnValueOnce(deletion);
     render();
     const deleteButton = (scope: ParentNode) => [...scope.querySelectorAll("button")]
       .find(button => button.textContent === "Delete cloud project")!;
     act(() => deleteButton(container).click());
     expect(notifyCloudWorkspaceRefresh).not.toHaveBeenCalled();
     const dialog = document.querySelector('[role="dialog"]')!;
-    await act(async () => deleteButton(dialog).click());
+    act(() => deleteButton(dialog).click());
     expect(removeCloudProject).toHaveBeenCalledExactlyOnceWith(ORGANIZATION.id, "cloud-zeros");
+    expect(notifyCloudWorkspaceRefresh).not.toHaveBeenCalled();
+    await act(async () => completeDelete());
     expect(notifyCloudWorkspaceRefresh).toHaveBeenCalledExactlyOnceWith(new Set([ORGANIZATION.id]));
   });
 
