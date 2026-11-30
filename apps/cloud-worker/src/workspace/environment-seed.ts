@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { CLOUD_ENVIRONMENT_LIMITS, isCloudEnvironmentPath, type CloudEnvironmentSeedError, type CloudWorkspaceEnvironment } from "@zeros/protocol/cloud-v2-relay";
-import { CheckedFiles, descriptorPath } from "./checked-files";
+import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
 import { NoFollowRefusal, openDirectoryNoFollow } from "../sharing/no-follow";
 import type { CloudV2BootCleanRefusal } from "@zeros/protocol/cloud-v2-relay";
 import { commandRunner } from "./commands";
@@ -327,11 +327,14 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
             kept++;
           };
           if (!intent && digest === entry.sha256) { if (await noEntry(staged)) await discard(staged); continue; }
-          let parent: FileHandle | undefined;
+          let parent: FileHandle | undefined, releaseFile: (() => void) | undefined;
           try {
             parent = await openDirectoryNoFollow(dirname(scope.path(entry.path)));
             if (!parent) { if (content !== undefined) kept++; continue; }
-            const target = `${descriptorPath(parent)}/${basename(entry.path)}`;
+            const name = basename(entry.path);
+            releaseFile = await tryFilePublication(parent, name);
+            if (!releaseFile) { kept++; continue; }
+            const target = `${descriptorPath(parent)}/${name}`;
             const current = await noEntry(target);
             const captured = await noEntry(staged);
             if (intent?.kind === "remove") {
@@ -438,7 +441,7 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
           } catch (error) {
             if (error instanceof NoFollowRefusal || error instanceof EnvironmentSeedError && error.code === "cloud_environment_seed_uncertain") kept++;
             else throw error;
-          } finally { await parent?.close(); }
+          } finally { releaseFile?.(); await parent?.close(); }
         }
       } finally { leave?.(); }
     });

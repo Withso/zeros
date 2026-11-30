@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceEnvironment } from "@zeros/protocol/cloud-v2-relay";
 import { reloadSeededEnvironment, seedEnvironment } from "../environment-seed";
+import { FileService } from "../files";
 import { repositoryFixture } from "./repository-fixture";
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -73,6 +74,40 @@ describe("durable cloud environment seeds", () => {
     const updated = [{ ...managed!, content: "VALUE=synthetic-next\n" }];
     await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: updated }, signal)).resolves.toBe(1);
     await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+  it("keeps an editor draft when a guarded save overlaps publication", async () => {
+    const f = await fixture(); await f.seed();
+    const [file, other] = f.environment.files;
+    const updated = { ...file!, content: "VALUE=synthetic-cloud-update\n" };
+    const draft = "VALUE=synthetic-editor-draft\n";
+    let publishing!: () => void, resume!: () => void;
+    const publishingStarted = new Promise<void>(resolve => { publishing = resolve; });
+    const publishAllowed = new Promise<void>(resolve => { resume = resolve; });
+    const realRename = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).rename;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (String(from).includes("/reload-") && String(to).endsWith(`/${updated.path}`)) {
+        publishing();
+        await publishAllowed;
+      }
+      await realRename(from, to);
+    });
+    const refresh = reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated, other!] }, new AbortController().signal);
+    try {
+      await Promise.race([publishingStarted, refresh]);
+      const editor = new FileService(f.scope);
+      const params = { workspaceId: f.scope.workspace.id, path: updated.path, content: draft };
+      const save = await editor.handle("file.write", { ...params, expectedContent: file!.content });
+      resume();
+      await expect(refresh).resolves.toBe(0);
+      expect(save).toMatchObject({ kind: "error", error: expect.stringContaining("your draft is still available") });
+      expect(await readFile(join(f.root, updated.path), "utf8")).toBe(updated.content);
+      await expect(editor.handle("file.write", { ...params, expectedContent: updated.content })).resolves.toMatchObject({ kind: "success" });
+      expect(await readFile(join(f.root, updated.path), "utf8")).toBe(draft);
+    } finally {
+      resume();
+      await refresh.catch(() => {});
+      vi.mocked(rename).mockImplementation(realRename);
+    }
   });
   it.each([false, true])("recovers a managed rewrite interrupted around publication (published=%s)", async published => {
     const f = await fixture(); await f.seed();
