@@ -1,4 +1,4 @@
-import type { Branch, RepoBranchCatalog, RepoRemote } from "../../platform/git";
+import type { Branch, CreateWorkspaceArgs, RepoBranchCatalog, RepoRemote } from "../../platform/git";
 import type { Project } from "../../state/projects-store";
 
 /** Ephemeral Create intent. Full refs distinguish local and remote namesakes. */
@@ -9,6 +9,7 @@ export interface DispatcherBase {
   source: "local" | "github" | "remote";
   prNumber?: number;
   prUrl?: string;
+  localPullRequest?: CreateWorkspaceArgs["basePullRequest"];
 }
 
 type SourceOwner = Pick<Project, "id" | "repoRoot" | "repoSlug" | "originUrl">;

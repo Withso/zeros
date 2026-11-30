@@ -1360,6 +1360,20 @@ const workspacePlacement = (p: Params): "local" | "cloud" | undefined => {
     message: `'placement' must be "local" or "cloud"`,
   });
 };
+
+function localCreatePullRequest(value: unknown) {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Invalid pull request source" });
+  }
+  const source = value as Params;
+  return {
+    number: reqNum(source, "number"),
+    remote: reqStr(source, "remote"),
+    headSha: optStr(source, "headSha") ?? "",
+    targetBranch: reqStr(source, "targetBranch"),
+  };
+}
 const strArr = (p: Params, k: string): string[] =>
   Array.isArray(p[k])
     ? (p[k] as unknown[]).filter((x): x is string => typeof x === "string")
@@ -2839,6 +2853,7 @@ export class WorkspaceService {
           // and caller-supplied copy/symlink paths remain dropped. Repository
           // lifecycle bytes are safe to honor now: setup/run-on-create execute
           // under the repo-code-task boundary, never with engine authority.
+          // Drop basePullRequest here so a relay client cannot trigger a PR fetch.
           if (!isKnownRepoRoot(repoRoot)) {
             throw new GitError({
               code: "WORKSPACE_NOT_FOUND",
@@ -2864,6 +2879,7 @@ export class WorkspaceService {
           placement: workspacePlacement(params),
           repoSlug: optStr(params, "repoSlug"),
           baseBranch: optStr(params, "baseBranch"),
+          basePullRequest: localCreatePullRequest(params.basePullRequest),
           prompt: optStr(params, "prompt"),
           setupScript: optStr(params, "setupScript"),
           copyPaths: optStrArr(params, "copyPaths"),

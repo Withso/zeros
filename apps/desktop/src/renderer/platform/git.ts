@@ -407,6 +407,7 @@ export type CreateWorkspaceArgs = {
   placement?: "local" | "cloud";
   repoSlug?: string;
   baseBranch?: string;
+  basePullRequest?: { number: number; remote: string; headSha: string; targetBranch: string };
   prompt?: string;
   setupScript?: string;
   copyPaths?: string[];

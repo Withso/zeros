@@ -41,6 +41,7 @@ import {
   closeState,
   commit,
   createWorkspace,
+  diff,
   prepareWorkspaceCreate,
   getWorkspaceLifecycleStatus,
   reconcileInterruptedWorkspaceLifecycles,
@@ -172,6 +173,77 @@ describe("worktree lifecycle (integration)", () => {
       await rm(workdir, { recursive: true, force: true });
     } catch {
       /* best effort */
+    }
+  });
+
+  it("creates from the selected fork PR when the base repository also has main", async () => {
+    const git = (args: string[], cwd = repoRoot) => execFileAsync("git", args, { cwd });
+    const origin = path.join(workdir, "remote");
+    const fork = path.join(workdir, "fork");
+    await git(["clone", "-q", origin, fork]);
+    await writeFile(path.join(fork, "fork-only.txt"), "Fork PR head\n");
+    await git(["add", "fork-only.txt"], fork);
+    await git(["-c", "user.name=test", "-c", "user.email=test@test", "commit", "-qm", "fork change"], fork);
+    const { stdout } = await git(["rev-parse", "refs/heads/main"], fork);
+    const headSha = stdout.trim();
+    await git(["push", "-q", origin, "refs/heads/main:refs/pull/58/head"], fork);
+
+    const result = await createWorkspace({
+      repoRoot,
+      baseBranch: "refs/heads/main",
+      basePullRequest: { number: 58, remote: "origin", headSha, targetBranch: "main" },
+    });
+
+    expect((await git(["rev-parse", "HEAD"], result.path)).stdout.trim()).toBe(headSha);
+    expect(await readFile(path.join(result.path, "fork-only.txt"), "utf8")).toBe("Fork PR head\n");
+    expect(getWorkspace(result.workspaceId)?.baseBranch).toBe("main");
+    const { stdout: prRefs } = await git(["for-each-ref", "refs/zeros/create-pr", "refs/pull"]);
+    expect(prRefs).toBe("");
+  });
+
+  it("fails closed when the selected PR head cannot be fetched", async () => {
+    const headSha = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repoRoot })).stdout.trim();
+    await expect(createWorkspace({
+      repoRoot,
+      baseBranch: "refs/heads/main",
+      basePullRequest: { number: 58, remote: "origin", headSha, targetBranch: "main" },
+    })).rejects.toThrow("Couldn't open pull request #58");
+    expect(listWorkspaces()).toHaveLength(0);
+  });
+
+  it.each([false, true])("opens an untracked PR source with a stale tracking ref: %s", async (staleTrackingRef) => {
+    const git = (args: string[]) => execFileAsync("git", args, { cwd: repoRoot });
+    const targetBranch = "topic/pr-source";
+    const origin = path.join(workdir, "remote");
+    await git(["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main"]);
+    await git(["switch", "-qc", targetBranch]);
+    try {
+      await writeFile(path.join(repoRoot, "pr-only.txt"), "Already in the PR\n");
+      await git(["add", "pr-only.txt"]);
+      await git(["commit", "-qm", "PR change"]);
+      await git(["push", "-q", origin, "HEAD:refs/pull/58/head", `HEAD:refs/heads/${targetBranch}`]);
+    } finally {
+      await git(["switch", "-q", "main"]);
+      await git(["branch", "-D", targetBranch]);
+    }
+    await expect(git(["show-ref", "--verify", `refs/remotes/origin/${targetBranch}`])).rejects.toThrow();
+    if (staleTrackingRef) {
+      await git(["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    }
+    const { stdout } = await git(["ls-remote", origin, `refs/heads/${targetBranch}`]);
+    const headSha = stdout.split("\t")[0];
+
+    const result = await createWorkspace({
+      repoRoot,
+      basePullRequest: { number: 58, remote: "origin", headSha, targetBranch },
+    });
+    expect(await readFile(path.join(result.path, "pr-only.txt"), "utf8")).toBe("Already in the PR\n");
+    expect(getWorkspace(result.workspaceId)?.baseBranch).toBe(targetBranch);
+    if (staleTrackingRef) {
+      await expect(git(["show-ref", "--verify", "refs/remotes/origin/topic"])).resolves.toBeDefined();
+    } else {
+      const changes = await diff({ workspaceId: result.workspaceId, mode: "worktree-vs-base" });
+      expect(changes.hunks).toEqual([]);
     }
   });
 

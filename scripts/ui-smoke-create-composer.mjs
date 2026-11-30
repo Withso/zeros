@@ -262,10 +262,18 @@ export async function runCreateComposerSmoke({ page, check, harnessBase }) {
         () =>
           window.folderWorkspaceRequests
             .filter((r) => r.op === "workspace.create")
-            .at(-1)?.params.baseBranch,
+            .at(-1)?.params,
       ),
     )
-    .toBe("refs/remotes/origin/feature/remote");
+    .toMatchObject({
+      baseBranch: "refs/pull/42/head",
+      basePullRequest: {
+        number: 42,
+        remote: "origin",
+        headSha: "a".repeat(40),
+        targetBranch: "main",
+      },
+    });
   await page.getByRole("button", { name: "Show Create", exact: true }).click();
   await source.click();
   await dialog

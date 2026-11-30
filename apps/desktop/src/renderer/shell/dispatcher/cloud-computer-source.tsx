@@ -270,8 +270,8 @@ export function CloudComputerSourcePicker({
               Pull requests
             </TabsTrigger>
           </TabsList>
-          <div className="min-h-0 overflow-y-auto overscroll-contain">
-            <TabsContent value="branches" className="m-0 max-h-[300px]">
+          <div className="flex min-h-0 flex-col">
+            <TabsContent value="branches" className="m-0 min-h-0 max-h-[300px] flex-col data-[state=active]:flex">
               {branches.data && branches.error && (
                 <p className="text-fg3 px-3 py-2 text-xs" role="status">
                   {branches.error.message}
@@ -283,6 +283,8 @@ export function CloudComputerSourcePicker({
                 onRetry={branches.refresh}
               >
                 <BaseList
+                  key={JSON.stringify([readKey, q])}
+                  virtualizeBranches
                   rows={branchRows.map((row) => ({
                     base: computerBranchBase(row.name),
                     selected:
@@ -300,7 +302,7 @@ export function CloudComputerSourcePicker({
                 />
               </ReadState>
             </TabsContent>
-            <TabsContent value="prs" className="m-0 max-h-[300px]">
+            <TabsContent value="prs" className="m-0 min-h-0 max-h-[300px] overflow-y-auto overscroll-contain">
               {prs.data && prs.error && (
                 <p className="text-fg3 px-3 py-2 text-xs" role="status">
                   {prs.error.message}
