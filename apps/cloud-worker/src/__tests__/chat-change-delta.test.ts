@@ -26,3 +26,40 @@ it("carries the changed chat row in its change notification, exactly as chats.li
   await expect.poll(() => changes().some(change => change.chatDeletions)).toBe(true);
   expect(changes().find(change => change.chatDeletions)).toMatchObject({ kinds: expect.arrayContaining(["chats"]), chatDeletions: ["chat"] });
 });
+
+it("numbers each chat change, and answers what changed after a number with the current rows", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "worker-chat-feed-")), relay = new FakeRelay();
+  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {} });
+  cleanups.push(async () => { await worker.dispose(); await rm(directory, { force: true, recursive: true }); });
+  worker.start(); await relay.receive(config); await relay.receive({ t: "open", clientId: CLIENT_A });
+  type Feed = { epoch: string; sequence: number };
+  const feeds = () => relay.bridge("DB_CHANGED").flatMap(entry => (entry.frame as unknown as { chatFeed?: Feed }).chatFeed ?? []);
+  const op = async (name: string, params: Record<string, unknown>) => {
+    const frame = browserFrame("WORKSPACE_REQUEST", { op: name, params });
+    await relay.request(CLIENT_A, frame);
+    return (relay.response(frame.id) as unknown as { result: Record<string, unknown> & { chatFeed?: Feed; chats?: Array<{ id: string; title?: string }>; chatDeletions?: string[]; reset?: boolean } }).result;
+  };
+  const upsert = (id: string, title: string, updatedAt: number) => op("chats.upsert", { chat: { id, folder: WORKSPACE_KEY, agentId: "codex", title, updatedAt } });
+
+  await upsert("a", "A1", 1);
+  const listed = await op("chats.list", {});
+  const base = listed.chatFeed!;
+  expect(base).toEqual({ epoch: expect.any(String), sequence: expect.any(Number) });
+  await upsert("b", "B1", 2); await upsert("a", "A2", 3); await op("chats.delete", { id: "b" });
+  await expect.poll(() => feeds().length).toBe(base.sequence + 3);
+  // One number per change, in order, all in the same epoch.
+  expect(feeds().map(feed => feed.sequence)).toEqual(Array.from({ length: base.sequence + 3 }, (_, index) => index + 1));
+  expect(new Set(feeds().map(feed => feed.epoch))).toEqual(new Set([base.epoch]));
+
+  const changed = await op("chats.changes", { epoch: base.epoch, after: base.sequence });
+  expect(changed.reset).toBeUndefined();
+  expect(changed.chatFeed).toEqual({ epoch: base.epoch, sequence: base.sequence + 3 });
+  // The current row of each chat changed since, once, and the deletion.
+  expect(changed.chats!.map(chat => [chat.id, chat.title])).toEqual([["a", "A2"]]);
+  expect(changed.chatDeletions).toEqual(["b"]);
+  expect(await op("chats.changes", { epoch: base.epoch, after: base.sequence + 3 })).toMatchObject({ chats: [], chatDeletions: [] });
+
+  // Another worker run, or a number this one never issued, cannot be answered from the log.
+  expect(await op("chats.changes", { epoch: "other", after: base.sequence })).toMatchObject({ reset: true, chatFeed: { epoch: base.epoch } });
+  expect(await op("chats.changes", { epoch: base.epoch, after: base.sequence + 4 })).toMatchObject({ reset: true });
+});

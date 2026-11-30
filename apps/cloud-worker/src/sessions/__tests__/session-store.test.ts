@@ -278,3 +278,17 @@ describe("durable per-chat sessions", () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+it("answers chat changes only for numbers it still remembers, and never numbers message-only changes", async () => {
+  const { store } = await setup();
+  const start = store.chatFeed();
+  const sequences: number[] = [];
+  store.onChange(change => { if (change.chatSequence) sequences.push(change.chatSequence); });
+  await store.importMessages("chat", [{ msgId: "m", kind: "text", createdAt: 1, payload: JSON.stringify({ id: "m", kind: "text", role: "user", text: "hi", createdAt: 1 }) }]);
+  expect(store.chatFeed()).toEqual(start);
+  for (let index = 1; index <= 513; index++) await store.upsert({ id: "chat", folder: workspace, agentId: "codex", title: `T${index}`, createdAt: 42, updatedAt: index });
+  expect(sequences).toEqual(Array.from({ length: 513 }, (_, index) => start.sequence + index + 1));
+  const end = store.chatFeed().sequence;
+  expect(store.chatChangesSince(start.epoch, end - 512)).toMatchObject({ chats: [{ id: "chat", title: "T513" }], chatDeletions: [] });
+  expect(store.chatChangesSince(start.epoch, end - 513)).toMatchObject({ reset: true });
+});
