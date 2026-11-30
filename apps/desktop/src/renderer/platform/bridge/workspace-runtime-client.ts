@@ -86,8 +86,8 @@ function cloudHistoryReadError(response: BridgeMessage, invalidResponseMessage: 
 }
 interface ChatDelta { after: number; chats: WireRecord[]; chatDeletions: unknown[]; feed?: ChatFeed }
 const MAX_CHAT_DELTAS = 256;
-/** Pause before re-reading a chat list whose reply could not be trusted. It grows each round because a
- * reply older than a dropped change means the worker is still flooding changes; back-to-back reads only add to it. */
+/** Pause before re-reading a chat list whose reply could not be trusted. It grows each round so repeated
+ * untrusted replies back off instead of reading the whole list back to back. */
 const CHAT_LIST_RETRY_MS = 250;
 /** A worker's chat change number (SessionStore.chatFeed): `sequence` within one worker run, `epoch`. */
 interface ChatFeed { epoch: string; sequence: number }

@@ -281,11 +281,15 @@ it("cancels a pending whole-list retry when its connection closes", async () => 
     worker.change("b", "B1");
     for (let index = 0; index < 258; index++) worker.deliver(worker.change(`other-${index}`, "Other"));
     await vi.advanceTimersByTimeAsync(10);
-    const waiting = vi.getTimerCount();
-    expect(waiting).toBeGreaterThan(0);
-    // The closed connection's retry pause is cancelled at once, not left to fire later.
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    const peer = (client as unknown as { peers: Map<string, { chatCatchUp?: Promise<void> }> }).peers.values().next().value!;
+    let settled = false;
+    peer.chatCatchUp!.then(() => { settled = true; }, () => { settled = true; });
     client.clearCloudConnections();
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);
+    // Woken, not just unscheduled: the catch-up ends instead of waiting forever with no timer to resume it.
+    expect(settled).toBe(true);
+    expect(peer.chatCatchUp).toBeUndefined();
   } finally { vi.useRealTimers(); }
 });
