@@ -52,12 +52,16 @@ const target = {
 
 it("keeps Viewed marks across account retirement and clears them on a cloud tombstone", () => {
   const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const repositoryKey = `${key}/frontend`;
   acceptCloudWorkspaceDocument(doc(1));
   setFileViewed(key, "file.md", true, "hash");
+  setFileViewed(repositoryKey, "file.md", true, "hash");
   clearCloudWorkspaceCatalog();
   expect(isFileViewed(key, "file.md")).toBe(true);
+  expect(isFileViewed(repositoryKey, "file.md")).toBe(true);
   acceptCloudWorkspaceDocument(doc(2, "deleted"));
   expect(isFileViewed(key, "file.md")).toBe(false);
+  expect(isFileViewed(repositoryKey, "file.md")).toBe(false);
 });
 
 function doc(version: number, status = "ready"): CloudWorkspaceDocument {

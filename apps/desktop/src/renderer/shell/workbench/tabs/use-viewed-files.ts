@@ -17,6 +17,7 @@
 // catches up once you're back in All changes.
 
 import { useSyncExternalStore } from "react";
+import { isCloudWorkspace } from "@/renderer/platform/bridge/cloud-workspace-key";
 
 const STORAGE_KEY = "zeros:viewed-files:v1";
 const MAX_VIEWED_WORKSPACES = 100;
@@ -108,8 +109,15 @@ export function setFileViewed(
 }
 
 export function forgetViewedWorkspaces(keys: Iterable<string>): void {
+  const targets = new Set(keys);
+  const cloudRoots = [...targets].filter(isCloudWorkspace);
+  if (cloudRoots.length) {
+    for (const key of new Set([...viewed.keys(), ...Object.keys(order), ...Object.keys(curHash)])) {
+      if (cloudRoots.some(root => key.startsWith(`${root}/`))) targets.add(key);
+    }
+  }
   let changed = false;
-  for (const key of keys) {
+  for (const key of targets) {
     changed = viewed.delete(key) || changed;
     delete order[key];
     delete curHash[key];
