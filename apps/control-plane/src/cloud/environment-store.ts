@@ -18,7 +18,8 @@ export type CloudEnvironmentAdmission = (organizationId: string, userId: string,
   repositoryId: string; assertCurrent(tx: Tx): Promise<void>; assertReadable(): Promise<void>;
 }>;
 type Scope = { organizationId: string; userId: string; repositoryId: string };
-type Head = { revision: string; version_id: string | null; updated_at: Date; envelope: CloudEnvironmentEnvelope | null };
+type Version = { revision: string; version_id: string | null; envelope: CloudEnvironmentEnvelope | null };
+type Head = Version & { updated_at: Date };
 export const CLOUD_ENVIRONMENT_RELOAD_CHANNEL = "zeros_cloud_environment_reload";
 const empty = (): CloudEnvironmentMaterial => ({ variables: {}, files: [] });
 const notFound = () => new HttpError(404, "cloud_environment_not_found", "Cloud environment is unavailable for this repository.");
@@ -63,7 +64,7 @@ async function environmentHead(tx: Tx, scope: Scope): Promise<Head | undefined> 
     LEFT JOIN cloud_environment_versions v ON v.id=h.version_id AND v.org_id=h.org_id AND v.owner_user_id=h.owner_user_id AND v.repository_id=h.repository_id
     WHERE h.org_id=$1 AND h.owner_user_id=$2 AND h.repository_id=$3`, params(scope))).rows[0];
 }
-function environmentMaterial(scope: Scope, head: Head | undefined, keys: CloudAgentCredentialKeys): CloudEnvironmentMaterial {
+function environmentMaterial(scope: Scope, head: Version | undefined, keys: CloudAgentCredentialKeys): CloudEnvironmentMaterial {
   if (!head || head.version_id === null) return empty();
   try { return openCloudEnvironment(head.envelope, { ...scope, versionId: head.version_id, revision: Number(head.revision) }, keys); }
   catch { throw unreadable(); }
@@ -87,12 +88,12 @@ export async function pinCloudEnvironment(tx: Tx, workspace: Pick<CloudV2Workspa
     const envelope = sealCloudEnvironment(material.data, { ...scope, versionId, revision }, overrides.keys);
     await tx.query("INSERT INTO cloud_environment_versions(id,org_id,owner_user_id,repository_id,revision,envelope) VALUES($4,$1,$2,$3,$5,$6)",
       [...params(scope), versionId, revision, envelope]);
-    await tx.query(`INSERT INTO cloud_workspace_environment_pins(workspace_id,org_id,owner_user_id,repository_id,version_id)
-      VALUES($4,$1,$2,$3,$5)`, [...params(scope), workspace.id, versionId]);
+    await tx.query(`INSERT INTO cloud_workspace_environment_pins(workspace_id,org_id,owner_user_id,repository_id,version_id,override_names)
+      VALUES($4,$1,$2,$3,$5,$6)`, [...params(scope), workspace.id, versionId, Object.keys(overrides.variables)]);
     return;
   }
-  await tx.query(`INSERT INTO cloud_workspace_environment_pins(workspace_id,org_id,owner_user_id,repository_id,version_id)
-    SELECT $4,org_id,owner_user_id,repository_id,version_id FROM cloud_environment_heads
+  await tx.query(`INSERT INTO cloud_workspace_environment_pins(workspace_id,org_id,owner_user_id,repository_id,version_id,override_names)
+    SELECT $4,org_id,owner_user_id,repository_id,version_id,'{}'::text[] FROM cloud_environment_heads
     WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3 AND version_id IS NOT NULL`, [...params(scope), workspace.id]);
 }
 
@@ -207,6 +208,9 @@ export class CloudEnvironments {
       material.files = [...files].map(([path, content]) => ({ path, content }));
       const bounded = CloudEnvironmentMaterialSchema.safeParse(material);
       if (!bounded.success) throw invalid(bounded.error.issues);
+      // The outgoing head proves any legacy pin pointing to it inherits repository defaults.
+      if (current?.version_id) await tx.query(
+        "UPDATE cloud_workspace_environment_pins SET override_names='{}'::text[] WHERE version_id=$1 AND override_names IS NULL", [current.version_id]);
       const revision = input.expectedRevision + 1, versionId = Object.keys(material.variables).length || material.files.length ? randomUUID() : null;
       if (versionId) {
         const envelope = sealCloudEnvironment(material, { ...scope, versionId, revision }, this.keys);
@@ -238,22 +242,43 @@ export class CloudEnvironments {
 
   async reload(workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]> {
     requireWorkspaceCreator(workspace);
-    const rows = (await withSystemTx(this.pool, tx => tx.query<Head & { source_repository: string; update_id: string; repository_id: string }>(
-      `SELECT p.source_repository,p.update_id,p.repository_id::text,p.version_id,v.revision::text,v.envelope
+    const rows = (await withSystemTx(this.pool, tx => tx.query<Version & {
+      source_repository: string; update_id: string; repository_id: string;
+      override_names: string[] | null; boot_version_id: string | null; boot_revision: string; boot_envelope: CloudEnvironmentEnvelope | null;
+      possible_legacy_override: boolean | null;
+    }>(
+      `SELECT p.source_repository,p.update_id,p.repository_id::text,p.version_id,v.revision::text,v.envelope,
+              b.override_names,b.version_id AS boot_version_id,bv.revision::text AS boot_revision,bv.envelope AS boot_envelope,
+              (b.override_names IS NULL AND bv.revision=1 AND bv.created_at>=w.created_at) AS possible_legacy_override
        FROM cloud_workspace_environment_current_pins p
        JOIN cloud_v2_workspaces w ON w.id=p.workspace_id AND w.org_id=p.org_id AND w.creator_user_id=p.owner_user_id
        JOIN cloud_v2_github_sources s ON s.workspace_id=p.workspace_id AND s.source_repository=p.source_repository AND s.repository_id=p.repository_id
        LEFT JOIN cloud_environment_versions v ON v.id=p.version_id AND v.org_id=p.org_id AND v.owner_user_id=p.owner_user_id AND v.repository_id=p.repository_id
+       LEFT JOIN cloud_workspace_environment_pins b ON b.workspace_id=w.id AND p.source_repository=lower(w.repository)
+         AND b.org_id=p.org_id AND b.owner_user_id=p.owner_user_id AND b.repository_id=p.repository_id
+       LEFT JOIN cloud_environment_versions bv ON bv.id=b.version_id AND bv.org_id=b.org_id AND bv.owner_user_id=b.owner_user_id AND bv.repository_id=b.repository_id
        WHERE w.id=$1 AND w.org_id=$2 AND w.creator_user_id=$3 AND w.execution_mode<>'active' AND w.execution_transition_id IS NULL
          AND w.state IN ('creating','starting','running') AND w.archived_at IS NULL AND ${CLOUD_V2_LIVE_ACCESS}
          AND NOT (p.update_id=ANY($4::uuid[]))
        ORDER BY p.source_repository`, [workspace.id, workspace.organizationId, workspace.creatorUserId, known]))).rows;
-    return rows.map(row => ({
-      repository: row.source_repository,
-      updateId: row.update_id,
-      ...(row.version_id ? { environment: { versionId: row.version_id, repositoryId: row.repository_id,
-        ...environmentMaterial({ organizationId: workspace.organizationId, userId: workspace.creatorUserId!, repositoryId: row.repository_id }, row, this.keys) } } : {}),
-    }));
+    const creator = workspace.creatorUserId;
+    return rows.map(row => {
+      const scope = { organizationId: workspace.organizationId, userId: creator, repositoryId: row.repository_id };
+      let material = environmentMaterial(scope, row, this.keys), versionId = row.version_id;
+      if (row.boot_version_id && (row.override_names?.length || row.possible_legacy_override)) {
+        const pinned = environmentMaterial(scope, { version_id: row.boot_version_id, revision: row.boot_revision, envelope: row.boot_envelope }, this.keys);
+        const names = row.override_names;
+        // Legacy pins with possible overrides retain their original variables. Files were always inherited.
+        const variables = names
+          ? { ...material.variables, ...Object.fromEntries(names.map(name => [name, pinned.variables[name]])) }
+          : pinned.variables;
+        const merged = CloudEnvironmentMaterialSchema.safeParse({ variables, files: material.files });
+        material = merged.success ? merged.data : names ? pinned : { variables: pinned.variables, files: [] };
+        versionId ??= row.boot_version_id;
+      }
+      return { repository: row.source_repository, updateId: row.update_id,
+        ...(versionId ? { environment: { versionId, repositoryId: row.repository_id, ...material } } : {}) };
+    });
   }
 
   async resolve(workspace: CloudV2Workspace, transaction?: Tx): Promise<CloudWorkspaceEnvironment | undefined> {

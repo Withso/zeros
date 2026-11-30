@@ -1,6 +1,8 @@
 -- zeros-migration: expand
 SET LOCAL lock_timeout = '5s';
 
+ALTER TABLE cloud_workspace_environment_pins ADD COLUMN override_names text[];
+
 -- Boot pins stay immutable for workers that cannot reload and for seed recovery.
 -- The current pin includes an explicit empty selection when defaults are cleared.
 CREATE TABLE cloud_workspace_environment_current_pins (

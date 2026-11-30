@@ -70,6 +70,32 @@ d("creator cloud environments", () => {
     expect((await pool.query("SELECT 1 FROM cloud_environment_versions")).rowCount).toBe(0);
   });
 
+  it("updates inherited defaults while retaining explicit workspace overrides", async () => {
+    await patch(0, { APP_OVERRIDE: "synthetic-default", APP_INHERITED: "synthetic-before" });
+    const overrideStore = new CloudV2Store(pool, keys);
+    const workspace = await overrideStore.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: owner,
+      name: "override", repository: "fixture/repo", sourceRepositoryId: "42", branch: "workspace/one", baseBranch: "main",
+      computerBuildId: null, env: { APP_OVERRIDE: "synthetic-override", APP_WORKSPACE: "synthetic-only" } });
+    await patch(1, { APP_OVERRIDE: "synthetic-updated", APP_INHERITED: "synthetic-after" });
+    expect((await environments.reload(workspace, []))[0]?.environment?.variables).toEqual({
+      APP_OVERRIDE: "synthetic-override", APP_INHERITED: "synthetic-after", APP_WORKSPACE: "synthetic-only",
+    });
+    await environments.patch(org, owner, "42", "fixture/repo", { expectedRevision: 2, clear: true });
+    expect((await environments.reload(workspace, []))[0]?.environment?.variables).toEqual({
+      APP_OVERRIDE: "synthetic-override", APP_WORKSPACE: "synthetic-only",
+    });
+  });
+
+  it("retains older explicit pins whose original override keys were never recorded", async () => {
+    await patch(0, { APP_VALUE: "synthetic-default" });
+    const workspace = await create();
+    await pool.query("DELETE FROM cloud_workspace_environment_pins WHERE workspace_id=$1", [workspace.id]);
+    await withSystemTx(pool, tx => pinCloudEnvironment(tx, workspace, "42", { variables: { APP_VALUE: "synthetic-override" }, keys }));
+    await pool.query("UPDATE cloud_workspace_environment_pins SET override_names=NULL WHERE workspace_id=$1", [workspace.id]);
+    await patch(1, { APP_VALUE: "synthetic-updated" });
+    expect((await environments.reload(workspace, []))[0]?.environment?.variables).toEqual({ APP_VALUE: "synthetic-override" });
+  });
+
   it("fails closed on unreadable material instead of replacing unknown saved values", async () => {
     await patch();
     const wrongKeys = new CloudEnvironments(pool, { currentKeyVersion: 2, keys: { 2: randomBytes(32).toString("base64url") } }, admit);
