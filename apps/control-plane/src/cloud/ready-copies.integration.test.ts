@@ -1379,9 +1379,88 @@ d("cloud v2 ready copies", () => {
     const forked = await copies.isForkSandbox(current);
     const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked }));
     expect(config.firstSetup).toEqual(empty ? { setup: "pnpm install" } : {});
-    expect(forked).toBe(!empty);
-    expect(boat.machine(current.boatSandboxId!)!.source).toBe(empty ? null : copy.machineId);
-    expect(prepareRepository).toHaveBeenCalledTimes(empty ? 1 : 0);
+    expect(forked).toBe(true);
+    expect(boat.machine(current.boatSandboxId!)!.source).toBe(copy.machineId);
+    expect(prepareRepository).not.toHaveBeenCalled();
+  });
+
+  it("keeps built packages and configures setup only for unborn repositories on mixed ready-copy recovery", async () => {
+    const repositories = [
+      { repository: "withso/api", setup: "make api" },
+      { repository: "withso/web", setup: "make web" },
+      { repository: "withso/docs", setup: "make docs" },
+    ];
+    const app = await project(repositories, { name: "app" });
+    await liveBase();
+    await pool.query("DELETE FROM cloud_v2_ready_copies WHERE project_id=$1", [zeros]);
+    const installed = "/home/user/app/web/node_modules/fixture-private-package";
+    const keys = { keys: { 1: randomBytes(32).toString("base64url") }, currentKeyVersion: 1 };
+    const secrets = new CloudV2ReadyCopySecrets(pool, keys), value = "fixture-secret-only-for-ready-copy";
+    await secrets.save(org, app, admin, { NPM_TOKEN: value });
+    boat.script = (machine, command, input) => {
+      if (command.includes("make web")) {
+        expect(input).toContain(`NPM_TOKEN=${Buffer.from(value).toString("base64")}`);
+        boat.write(machine.id, installed, "installed");
+        return { exitCode: 0, stdout: "", timedOut: false };
+      }
+      if (!command.includes(" clone ")) return;
+      const empty = ["api", "docs"].find(name => command.includes(`https://github.com/withso/${name}.git`));
+      if (!empty) return;
+      machine.files.set(`/home/user/app/${empty}/.git/HEAD`, "unborn");
+      return { exitCode: 0, stdout: "zeros-build-branch=main\n", timedOut: false };
+    };
+    await copyBuilder({ secrets: (orgId, projectId) => secrets.open(orgId, projectId) }).tick();
+    const copy = await row(1, app);
+    expect(copy).toMatchObject({ state: "ready", result: [{ commit: null }, { commit: "c".repeat(40) }, { commit: null }] });
+    expect(boat.machine(copy.machineId!)!.files.has(installed)).toBe(true);
+    const store = new CloudV2Store(pool), base = (await copies.base(org))!, branch = "zeros/empty-fork";
+    const made = await store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: member, name: "app",
+      repository: "withso/api", branch, baseBranch: "main", computerBuildId: base.buildId, projectId: app,
+      checkoutFolder: "app/api", folder: "app", repositories: repositories.map(({ repository }) => ({
+        repository, repositoryId: repositoryId(repository), folder: repository.split("/")[1]!, branch, baseBranch: "main",
+      })) });
+    const lost = boat.stopped("lost-workspace", {});
+    boat.machine(lost)!.state = "deleted";
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='starting', boat_sandbox_id=$2,
+      backup_probe='clean', backup_probe_generation=stop_generation WHERE id=$1`, [made.id, lost]);
+    const prepareRepository = vi.fn(async () => {});
+    await new CloudV2Lifecycle({
+      store, compute: boat, readyCopies: forks(), runtime, prepareRepository, retention: true,
+      restoreSource: readyCopyRestoreSource(copies, () => new Date(clock)),
+      repositories: async () => repositories.slice(1).map(({ repository }) => ({
+        repository, checkoutFolder: `app/${repository.split("/")[1]}`, baseBranch: "main",
+      })),
+      checkpoints: { storage: { uploadUrl: vi.fn(), downloadUrl: vi.fn(), size: vi.fn(), delete: vi.fn(), prune: vi.fn() },
+        seal: vi.fn(), open: vi.fn() },
+      publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
+      sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
+      sandboxName: () => `zeros-fixture-${made.id}`, sleep: async () => {}, now: () => clock, logger,
+    }).tick();
+    const current = await store.get(made.id, member);
+    expect(current.state).toBe("starting");
+    expect(current.boatSandboxId).not.toBe(lost);
+    expect(await copies.forkOf(made.id)).toBeNull();
+    const forked = await copies.isForkSandbox(current);
+    const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked }));
+    const replacement = boat.machine(current.boatSandboxId!)!;
+    expect({
+      forked, source: replacement.source, clones: prepareRepository.mock.calls.length,
+      installed: replacement.files.get(installed),
+      setup: config.repositories?.map(repo => repo.setup ?? null),
+    }).toEqual({
+      forked: true, source: copy.machineId, clones: 0, installed: "installed",
+      setup: ["make api", null, "make docs"],
+    });
+    expect(config.firstSetup).toEqual({ setup: "make api" });
+    expect(replacement.env).not.toHaveProperty("NPM_TOKEN");
+    expect(JSON.stringify(config)).not.toContain(value);
+    const { rows: [provenance] } = await pool.query(`
+      SELECT ready_copy_restore_sandbox_id, ready_copy_restore_empty_repository_ids
+      FROM cloud_v2_workspaces WHERE id=$1`, [made.id]);
+    expect(provenance).toEqual({
+      ready_copy_restore_sandbox_id: current.boatSandboxId,
+      ready_copy_restore_empty_repository_ids: [repositoryId("withso/api"), repositoryId("withso/docs")],
+    });
   });
 
   it("keeps a removed project's workspaces working, private ones private, with nothing left on project_id", async () => {
@@ -1412,10 +1491,10 @@ d("cloud v2 ready copies", () => {
     await stageCheckpoint(restoring.id, original.sandboxId);
     const restoreSource = readyCopyRestoreSource(copies, () => new Date(clock));
     const selectedFork = await restoreSource(restoring);
-    expect(selectedFork).toBe(readyBuild);
+    expect(selectedFork?.machineId).toBe(readyBuild);
     const journaledAttempt = randomUUID();
     expect(await store.beginRestore(restoring.id, original.sandboxId, {
-      attempt: journaledAttempt, name: "fixture-restore", env: {}, fork: selectedFork!,
+      attempt: journaledAttempt, name: "fixture-restore", env: {}, fork: selectedFork!.machineId,
     })).toMatchObject({ create: { fork: readyBuild } });
 
     await projects.remove(org, admin, zeros);
@@ -1454,9 +1533,9 @@ d("cloud v2 ready copies", () => {
     expect(await store.replaceSandbox(shared.id, attempt, "bx_cloud_computer", new Date(clock))).toBe("starting");
     expect(await store.finishRestore(shared.id, "bx_cloud_computer")).toBe(true);
     expect(await setupForCurrentSandbox()).toEqual({ setup: "pnpm install" });
-    expect(await store.replaceLostSandbox(shared.id, "bx_cloud_computer", "bx_ready_clean", new Date(clock), true)).toBe(true);
+    expect(await store.replaceLostSandbox(shared.id, "bx_cloud_computer", "bx_ready_clean", new Date(clock), [])).toBe(true);
     expect(await setupForCurrentSandbox()).toEqual({});
-    expect(await store.replaceLostSandbox(shared.id, "bx_ready_clean", "bx_fresh_clean", new Date(clock), false)).toBe(true);
+    expect(await store.replaceLostSandbox(shared.id, "bx_ready_clean", "bx_fresh_clean", new Date(clock), null)).toBe(true);
     expect(await setupForCurrentSandbox()).toEqual({ setup: "pnpm install" });
     // The copies are retired and their machines deleted; the workspaces' forks are untouched.
     await copyBuilder().tick();

@@ -26,7 +26,8 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
   type SetupRow = Row & { empty_in_copy: boolean };
   const { rows } = await tx.query<SetupRow>(`SELECT r.position, r.repository, coalesce(r.repository_id, s.repository_id)::text AS repository_id, r.folder,
       r.branch, r.base_branch, r.base_commit, coalesce(p.setup, r.setup) AS setup, coalesce(p.setup_script, r.setup_script) AS setup_script,
-      EXISTS (SELECT 1 FROM jsonb_array_elements(c.result) AS built(entry)
+      coalesce(coalesce(r.repository_id, s.repository_id)::text=ANY(restored.ready_copy_restore_empty_repository_ids), false)
+      OR EXISTS (SELECT 1 FROM jsonb_array_elements(c.result) AS built(entry)
         WHERE built.entry->>'repositoryId'=coalesce(r.repository_id, s.repository_id)::text
           AND built.entry->'commit'='null'::jsonb) AS empty_in_copy,
       (SELECT jsonb_agg(jsonb_build_object('path', m.path, 'repository', m.repository, 'commit', m.commit, 'gitDir', m.git_dir, 'public', m.public)
@@ -37,6 +38,7 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
     LEFT JOIN cloud_project_repositories p ON p.project_id=$2 AND p.repository_id=coalesce(r.repository_id, s.repository_id)::text
     LEFT JOIN cloud_v2_ready_copy_forks f ON f.workspace_id=r.workspace_id AND f.sandbox_id=$3
     LEFT JOIN cloud_v2_ready_copies c ON c.id=f.copy_id
+    LEFT JOIN cloud_v2_workspaces restored ON restored.id=r.workspace_id AND restored.ready_copy_restore_sandbox_id=$3
     WHERE r.workspace_id=$1 ORDER BY r.position`, [workspace.id, workspace.projectId ?? null, options.forked ? workspace.boatSandboxId ?? null : null]);
   const setupOf = (row: SetupRow) => options.forked && !row.empty_in_copy ? {}
     : { ...(row.setup ? { setup: row.setup } : {}), ...(row.setup_script ? { setupScript: row.setup_script } : {}) };
