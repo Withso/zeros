@@ -22,19 +22,12 @@ import {
   useCreateWorkspaceProjectId,
   useWorkspaceDispatch,
   useWorkspaceStore,
-  normalizeChatPermissionMode,
   type ChatThread,
 } from "./state/store";
 import { resolveBootActiveChatId } from "./state/boot-active-chat";
-import { sanitizeChatDirectories } from "./state/chat-boot-cache";
-import { threadToRow } from "./state/chat-row-wire";
+import { rowToThread, threadToRow } from "./state/chat-row-wire";
+import { ChatEngineMirror } from "./state/chat-engine-mirror";
 import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
-import {
-  canMirrorChat,
-  reconcileChatSnapshot,
-  chatsAheadOfEngine,
-  persistedChatDiff,
-} from "./state/chat-reconciliation";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
 import { startPersonalPreferencesSync } from "./features/settings/personal-preferences-sync";
@@ -136,7 +129,6 @@ import {
   dbReplaceAllChats,
   dbClearChatProviderIdentity,
   dbDeleteChat,
-  type ChatRowWire,
 } from "./features/agent/agent-history-client";
 import {
   persistChatRowsWithBestEffortIdentityClears,
@@ -319,62 +311,6 @@ function HydrateAiApiKey() {
   return null;
 }
 
-function rowToThread(r: ChatRowWire): ChatThread {
-  const validEffort = [
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultracode",
-  ] as const;
-  type Effort = (typeof validEffort)[number];
-  const effort: Effort = (validEffort as readonly string[]).includes(r.effort)
-    ? (r.effort as Effort)
-    : "high";
-  // Normalize the persisted posture, migrating the legacy vocabulary
-  // (full/auto-edit/ask/plan-only) to the current one.
-  const permissionMode = normalizeChatPermissionMode(r.permissionMode);
-  // The wire widens `kind` to a nullable string so legacy rows round-trip;
-  // anything else becomes undefined (== "chat").
-  const resolvedKind: ChatThread["kind"] =
-    r.kind === "terminal" || r.kind === "chat" || r.kind === "side" ? r.kind : undefined;
-  const providerBinding =
-    r.providerBinding?.providerId === r.agentId ? r.providerBinding : undefined;
-  return {
-    id: r.id,
-    composerMode: r.composerMode === "design" ? "design" : "code",
-    composerModeRevision: Number.isSafeInteger(r.composerModeRevision) && r.composerModeRevision! >= 0 ? r.composerModeRevision : 0,
-    folder: r.folder,
-    agentId: r.agentId,
-    agentName: r.agentName,
-    model: r.model,
-    effort,
-    permissionMode,
-    // Exact mode ids round-trip as-is (string|null) — they're validated against
-    // the live agent's advertised modes at reconcile time, not here.
-    ...(r.lastModeId ? { lastModeId: r.lastModeId } : {}),
-    ...(r.prePlanModeId ? { prePlanModeId: r.prePlanModeId } : {}),
-    fast: !!r.fast,
-    additionalDirectories: sanitizeChatDirectories(r.additionalDirectories),
-    title: r.title,
-    createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
-    sessionId: r.sessionId ?? undefined,
-    providerBinding,
-    providerMetadata: providerBinding
-      ? (r.providerMetadata ?? undefined)
-      : undefined,
-    pinned: r.pinned,
-    archived: r.archived,
-    sourceChatId: r.sourceChatId ?? undefined,
-    kind: resolvedKind,
-    ...(r.parentChatId && r.rootChatId
-      ? { parentChatId: r.parentChatId, rootChatId: r.rootChatId }
-      : {}),
-  };
-}
-
 /** Marks chats unread when their agent finishes off screen, for the whole
  *  app session (chat-unread.ts). */
 function ChatUnreadTracking() {
@@ -417,50 +353,24 @@ function ChatsPersistence() {
   const activeChatId = useActiveChatId();
   const dispatch = useWorkspaceDispatch();
   const bridge = useBridge();
-  const engineRevalidated = React.useRef(false);
-  const engineChatsRef = React.useRef<Map<string, ChatThread>>(new Map());
-  const engineDeletedIdsRef = React.useRef<Set<string>>(new Set());
-  const confirmedCloudWorkspacesRef = React.useRef<Set<string>>(new Set());
-  const confirmedLocalChatsRef = React.useRef(false);
-
-  /** Write only rows that are genuinely ahead of the last engine snapshot.
-   * Optimistically advance the mirror so a React effect caused by the same
-   * reconciliation cannot send a duplicate batch back to the engine. */
-  const pushRowsToEngine = React.useCallback((candidates: ChatThread[]) => {
-    // A rename or archive held by the control plane reaches the worker through
-    // it; mirroring the optimistic row now could apply a refused edit.
-    const rows = candidates.filter((chat) => !hasPendingCloudChatEdit(chat.id) &&
-      canMirrorChat(chat, confirmedCloudWorkspacesRef.current, confirmedLocalChatsRef.current, canBackgroundSyncCloudWorkspace),
-    );
-    if (rows.length === 0) return;
-    const engineRows = engineChatsRef.current;
-    const previous = new Map<string, ChatThread | undefined>();
-    for (const row of rows) {
-      previous.set(row.id, engineRows.get(row.id));
-      engineRows.set(row.id, row);
-      engineDeletedIdsRef.current.delete(row.id);
-    }
-    chatSyncMetrics.pushed(rows.map((row) => {
-      const prior = previous.get(row.id);
-      return { id: row.id, fields: prior ? persistedChatDiff(prior, row) : ["new"] };
-    }));
-    const identityClears = rows.flatMap((row) => {
-      const clear = providerIdentityClearForTransition(
-        previous.get(row.id),
-        row,
-      );
-      return clear ? [clear] : [];
-    });
-    // A cloud chat that was just named names its workspace on the control
-    // plane once the worker mirrors it; Local's engine does so on this write.
-    const namedCloudWorkspaces = rows.flatMap((row) => {
-      const target = parseCloudWorkspaceKey(row.folder);
-      return target && row.kind !== "terminal" && !row.archived &&
-        isNamedChatTitle(row.title) && !isNamedChatTitle(previous.get(row.id)?.title)
-        ? [target]
-        : [];
-    });
-    void (async () => {
+  const mirror = React.useMemo(() => new ChatEngineMirror({
+    persist: async (rows, previous) => {
+      const identityClears = rows.flatMap((row) => {
+        const clear = providerIdentityClearForTransition(
+          previous.get(row.id),
+          row,
+        );
+        return clear ? [clear] : [];
+      });
+      // A cloud chat that was just named names its workspace on the control
+      // plane once the worker mirrors it; Local's engine does so on this write.
+      const namedCloudWorkspaces = rows.flatMap((row) => {
+        const target = parseCloudWorkspaceKey(row.folder);
+        return target && row.kind !== "terminal" && !row.archived &&
+          isNamedChatTitle(row.title) && !isNamedChatTitle(previous.get(row.id)?.title)
+          ? [target]
+          : [];
+      });
       // Same-agent NULL upserts ordinarily preserve an engine-learned binding,
       // which protects against stale renderer/remote snapshots. An intentional
       // renderer transition from a known binding to none therefore needs an
@@ -480,18 +390,14 @@ function ChatsPersistence() {
           failedIdentityClears.length === 1 ? "" : "s"
         } could not be confirmed; chat metadata was still saved.`,
       );
-    })().catch((err) => {
-      // Roll back only entries that still point at this failed batch. A newer
-      // user edit or live snapshot must never be overwritten by the rollback.
-      for (const row of rows) {
-        if (engineRows.get(row.id) !== row) continue;
-        const prior = previous.get(row.id);
-        if (prior) engineRows.set(row.id, prior);
-        else engineRows.delete(row.id);
-      }
-      console.warn("[Zeros] engine chat mirror failed:", err);
-    });
-  }, []);
+    },
+    deleteChat: dbDeleteChat,
+    hasPendingEdit: hasPendingCloudChatEdit,
+    canSyncCloud: canBackgroundSyncCloudWorkspace,
+    metrics: chatSyncMetrics,
+    warn: (message, error) => console.warn(message, error),
+  }), []);
+  const pushRowsToEngine = React.useCallback((candidates: ChatThread[]) => mirror.push(candidates), [mirror]);
 
   // A close the control plane refused as busy keeps today's path: hand the
   // closed row back to this mirror, which carries it to the worker as before.
@@ -503,27 +409,16 @@ function ChatsPersistence() {
   // Each backend confirms independently. A Local restart keeps the cloud
   // subscription installed and closes only Local's read-before-write gate.
   useEffect(() => {
-    engineRevalidated.current = false;
-    engineChatsRef.current = new Map();
-    engineDeletedIdsRef.current = new Set();
-    confirmedCloudWorkspacesRef.current = new Set();
-    confirmedLocalChatsRef.current = false;
+    mirror.reset();
     if (!bridge) return;
     return subscribeChatSnapshots({
       bridge,
-      onLocalReadinessChange: () => { confirmedLocalChatsRef.current = false; },
+      onLocalReadinessChange: () => mirror.localReadinessLost(),
       onError: error => console.warn("[Zeros] Chat reconciliation failed:", error),
       onSnapshot: snapshot => {
         if (cacheGeneration !== accountPresentationGeneration()) return;
-        const recovered = snapshot.chats.map(rowToThread);
         const before = useWorkspaceStore.getState();
-        const reconciled = reconcileChatSnapshot(
-          before.chats,
-          recovered,
-          snapshot.chatDeletions,
-          snapshot.confirmedCloudWorkspaces,
-          snapshot.confirmedLocalChats,
-        );
+        const reconciled = mirror.reconcile(before.chats, snapshot);
 
         // This is now the exact last-confirmed boot snapshot. If it is empty,
         // clear the recovery copy and record the empty tombstone immediately;
@@ -532,17 +427,6 @@ function ChatsPersistence() {
         persistWorkspaceChatCache(CHATS_STORAGE_KEY, reconciled.chats, cacheGeneration, before.activeChatId);
         persistWorkspaceChatCache(CHATS_BACKUP_KEY, reconciled.chats, cacheGeneration, before.activeChatId);
         setSetting(CHATS_TOMBSTONE_KEY, reconciled.chats.length === 0);
-
-        // Publish the authoritative baseline before dispatching. The chats
-        // persistence effect runs after React commits and will therefore see
-        // engine-originated rows as already confirmed rather than echoing them.
-        engineChatsRef.current = new Map(
-          recovered.map((chat) => [chat.id, chat] as const),
-        );
-        engineDeletedIdsRef.current = new Set(snapshot.chatDeletions);
-        confirmedCloudWorkspacesRef.current = new Set(snapshot.confirmedCloudWorkspaces ?? []);
-        confirmedLocalChatsRef.current = snapshot.confirmedLocalChats !== false;
-        engineRevalidated.current = true;
 
         if (reconciled.chats !== before.chats ||
             (before.pendingChatHydrationFolder && (isCloudWorkspace(before.pendingChatHydrationFolder) ? snapshot.confirmedCloudWorkspaces?.includes(before.pendingChatHydrationFolder) : snapshot.confirmedLocalChats !== false)) ||
@@ -582,7 +466,7 @@ function ChatsPersistence() {
         }
       },
     });
-  }, [bridge, dispatch, pushRowsToEngine, cacheGeneration]);
+  }, [bridge, dispatch, mirror, pushRowsToEngine, cacheGeneration]);
 
   // Persist on change. The tombstone needs a non-empty → empty transition that
   // lasts 5 s: a transient empty list (workspace swap, reducer race) must not
@@ -601,21 +485,14 @@ function ChatsPersistence() {
     if (chats.length > 0 && prevChatIdsRef.current) {
       for (const id of prevChatIdsRef.current) {
         if (currentIds.has(id)) continue;
-        // A tombstone-driven reconciliation is already durable. Echoing the
-        // delete would mint a new revision and notify every other client again.
-        if (!engineDeletedIdsRef.current.has(id)) {
-          void dbDeleteChat(id).catch(() => {});
-        }
-        engineChatsRef.current.delete(id);
+        mirror.removed(id);
       }
     }
     prevChatIdsRef.current = currentIds;
     // Mirror the (remaining) chats to the engine — the durable copy. Fire-and-
     // forget; the LS write above is the renderer's instant ack, the engine catches
     // up next tick. On failure the next mutation retries the full list.
-    if (engineRevalidated.current) {
-      pushRowsToEngine(chatsAheadOfEngine(chats, engineChatsRef.current));
-    }
+    mirror.pushAhead(chats);
     if (chats.length > 0) {
       persistWorkspaceChatCache(CHATS_BACKUP_KEY, chats, cacheGeneration, activeChatId);
       setSetting(CHATS_TOMBSTONE_KEY, false);
@@ -641,7 +518,7 @@ function ChatsPersistence() {
         tombstoneTimerRef.current = null;
       }, 5000);
     }
-  }, [chats, pushRowsToEngine, cacheGeneration, activeChatId]);
+  }, [chats, mirror, cacheGeneration, activeChatId]);
 
   useEffect(() => {
     // Mirror the active chat's picker state into sticky defaults so the next
