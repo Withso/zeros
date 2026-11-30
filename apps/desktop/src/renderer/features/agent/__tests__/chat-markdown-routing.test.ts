@@ -8,6 +8,7 @@ import { formatReply } from "../chat-selection";
 import { renderMarkdown, renderMarkdownSegments } from "../markdown";
 import { handleMarkdownActivate, TextMessage } from "../renderers/text-message";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
+import { useOpenChatPreviewInWorkbench } from "../../../shell/workbench/use-open-browser";
 import type { RendererContext } from "../renderers/types";
 
 const controls = vi.hoisted(() => ({
@@ -127,10 +128,24 @@ describe("Markdown link activation", () => {
     }
   });
 
-  it("routes localhost links in a quoted reply without attachments", async () => {
+  it.each([local, cloud])("consumes localhost links in a quoted reply without attachments in %s", async (cwd) => {
     const url = "http://localhost:3000/demo";
-    const openPreviewUrl = vi.fn(() => true);
-    const ctx = { isStreaming: false, attachmentCwd: local, openPreviewUrl } as unknown as RendererContext;
+    const previewRequested = vi.fn();
+    function QuotedReply() {
+      const openChatPreview = useOpenChatPreviewInWorkbench();
+      const ctx = {
+        isStreaming: false,
+        attachmentCwd: cwd,
+        openPreviewUrl: (href: string) => {
+          previewRequested(href);
+          return cwd === local || openChatPreview(cwd, href);
+        },
+      } as unknown as RendererContext;
+      return h(TextMessage, {
+        message: { id: "reply", kind: "text", role: "user", createdAt: 1, text: formatReply("Quote", url) },
+        ctx,
+      });
+    }
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -143,15 +158,12 @@ describe("Markdown link activation", () => {
       disconnect() {}
     });
     try {
-      await act(() => root.render(h(TooltipProvider, null, h(TextMessage, {
-        message: { id: "reply", kind: "text", role: "user", createdAt: 1, text: formatReply("Quote", url) },
-        ctx,
-      }))));
+      await act(() => root.render(h(TooltipProvider, null, h(QuotedReply))));
       const link = container.querySelector<HTMLAnchorElement>("[data-reply-message] a")!;
       const click = new MouseEvent("click", { bubbles: true, cancelable: true });
       link.dispatchEvent(click);
       expect(click.defaultPrevented).toBe(true);
-      expect(openPreviewUrl).toHaveBeenCalledExactlyOnceWith(url);
+      expect(previewRequested).toHaveBeenCalledExactlyOnceWith(url);
     } finally {
       await act(() => root.unmount());
       vi.unstubAllGlobals();
