@@ -21,6 +21,16 @@ const legacy = {
 };
 const oldWorkspacePath = { workspaces: { path: "/tmp/old-worktrees" } };
 
+function expectRetired(schema: unknown, ...keys: string[]) {
+  for (const key of keys) {
+    expect(schema).not.toHaveProperty(["properties", key]);
+    expect(schema).toHaveProperty(
+      ["patternProperties", `^${key}$`, "deprecated"],
+      true,
+    );
+  }
+}
+
 describe("published settings schema compatibility", () => {
   it("accepts old repository files while rejecting unknown top-level keys", () => {
     const validate = ajv.compile(repoSchema);
@@ -28,10 +38,6 @@ describe("published settings schema compatibility", () => {
     expect(
       validate({ ...legacy, workspace: oldWorkspacePath.workspaces }),
     ).toBe(false);
-    expect(repoSchema.properties).not.toHaveProperty("workspaces");
-    expect(repoSchema.patternProperties?.["^workspaces$"]?.deprecated).toBe(
-      true,
-    );
   });
 
   it("accepts old user and workspace files with the same layer restrictions", () => {
@@ -45,5 +51,19 @@ describe("published settings schema compatibility", () => {
     const validateWorkspace = ajv.compile(workspaceSchema);
     expect(validateWorkspace(legacy)).toBe(true);
     expect(validateWorkspace({ ...legacy, ...oldWorkspacePath })).toBe(false);
+  });
+
+  it("accepts retired names only through deprecated compatibility patterns", () => {
+    expectRetired(repoSchema, "workspaces");
+    expectRetired(userSchema, "workspaces");
+    expectRetired(userSchema.properties.models, "review");
+    for (const { properties } of [repoSchema, userSchema, workspaceSchema]) {
+      expectRetired(
+        properties.git,
+        "archive_on_merge",
+        "delete_branch_on_archive",
+      );
+      expectRetired(properties.scripts, "auto_run_after_setup", "run_mode");
+    }
   });
 });
