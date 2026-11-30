@@ -3,7 +3,8 @@ import { runCloudRepositorySetupSmoke } from "./ui-smoke-cloud-repository-setup.
 
 export async function runCloudEnvironmentSmoke({ page, check }) {
   const records = new Map(), writes = [], origin = new URL(page.url()).origin;
-  const multiline = "synthetic first line\n\n synthetic last line \n";
+  const canary = "synthetic-browser-environment-canary";
+  const multiline = `${canary}\n\n synthetic last line \n`;
   const pastedFile = "synthetic first line\r\n\r\n synthetic last line \r\n";
   const pastedVariable = "synthetic first line\r\nsynthetic second line";
   const editedVariable = "synthetic first line\n\r\nsynthetic second line";
@@ -32,13 +33,16 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
     await page.goto(`${origin}/apps/desktop/src/renderer/harnesses/harness-cloud-environment.html`);
     await expect(page.getByRole("heading", { name: "Cloud environment", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeEnabled();
-    const canary = "synthetic-browser-environment-canary";
     const fieldColors = [];
     for (const theme of ["dark", "light"]) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
       await page.getByLabel("Variable name", { exact: true }).fill("APP_BROWSER");
       const value = page.getByLabel("New value", { exact: true });
       await value.fill(multiline);
+      expect(await value.evaluate(element => !element.dispatchEvent(new DragEvent("dragstart", {
+        bubbles: true, cancelable: true, dataTransfer: new DataTransfer(),
+      })))).toBe(true);
+      expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(canary);
       const fieldStyle = () => value.evaluate(element => {
         const style = getComputedStyle(element);
         const probe = document.createElement("span");
@@ -59,7 +63,8 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
       expect(writes.at(-1)?.preservedMultiline).toBe(true);
       expect(masking).toBe("disc");
       await expect(value).toHaveValue("");
-      expect(await page.locator("body").innerText()).not.toContain(canary);
+      expect(await page.locator("body").textContent()).not.toContain(canary);
+      expect(await page.locator("body").evaluate(element => element.outerHTML)).not.toContain(canary);
       expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(canary);
       await value.evaluate((element, content) => {
         const clipboardData = new DataTransfer();
@@ -67,15 +72,28 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
         element.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
       }, pastedFile);
       await expect(page.getByText("4 lines · stays hidden after saving", { exact: true })).toBeVisible();
+      const path = page.getByLabel("Destination path", { exact: true });
+      const destination = theme === "dark" ? "config/.env.local" : "config/.env.light";
       await page.getByRole("button", { name: "Save as env file", exact: true }).click();
-      await expect(page.getByLabel("Destination path", { exact: true })).toBeFocused();
-      await expect(page.getByLabel("Destination path", { exact: true })).toHaveValue(".env.local");
-      await page.getByLabel("Destination path", { exact: true }).fill("config/.env.local");
+      await expect(path).toBeFocused();
+      await expect(path).toHaveValue(theme === "dark" ? ".env.local" : "config/.env.local");
+      if (theme === "light") {
+        const previousWrites = writes.length;
+        await expect(page.getByText("A saved environment file already uses this path.", { exact: true })).toBeVisible();
+        await page.getByRole("button", { name: "Save file", exact: true }).click();
+        const confirm = page.getByRole("dialog", { name: "Replace saved environment file?" });
+        await expect(confirm).toBeVisible();
+        expect(writes.length).toBe(previousWrites);
+        await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+      }
+      await path.fill(destination);
       await page.getByRole("button", { name: "Save file", exact: true }).click();
-      await expect(page.getByRole("button", { name: "Remove config/.env.local", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: `Remove ${destination}`, exact: true })).toBeVisible();
       await expect.poll(() => writes.at(-1)?.preservedPastedFile).toBe(true);
       await expect(value).toHaveValue("");
-      expect(await page.locator("body").innerText()).not.toContain("synthetic first line");
+      expect(await page.locator("body").textContent()).not.toContain("synthetic first line");
+      expect(await page.locator("body").evaluate(element => element.outerHTML)).not.toContain("synthetic first line");
+      expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("synthetic first line");
       await page.getByRole("button", { name: "Clear cloud defaults", exact: true }).click();
       await expect(page.getByRole("dialog")).toBeVisible();
       await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -106,6 +124,7 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
       File.prototype.text = function () { const file = this; return new Promise(resolve => { window.releaseEnvironmentFile = () => { File.prototype.text = original; void original.call(file).then(resolve); }; }); };
     });
     const before = writes.length;
+    await page.getByLabel("Destination path", { exact: true }).fill(".env.local");
     await page.getByLabel("Choose file", { exact: true }).setInputFiles({ name: ".env.local", mimeType: "text/plain", buffer: Buffer.from(`VALUE=${canary}\n`) });
     await page.getByRole("button", { name: "Save file", exact: true }).click();
     await expect.poll(() => page.evaluate(() => typeof window.releaseEnvironmentFile)).toBe("function");

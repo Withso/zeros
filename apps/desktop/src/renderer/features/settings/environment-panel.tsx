@@ -12,30 +12,10 @@ import { PlaceLabel, SettingsActions, SettingsField, SettingsGroup, SettingsRow,
 import { cloudEnvironmentCache, cloudEnvironmentError, cloudEnvironmentKey, readCloudEnvironment,
   saveCloudEnvironment, saveCloudEnvironmentFile } from "./cloud-environment-api";
 import { readEnvironmentSelection, saveEnvironmentSelection } from "./environment-selection";
+import { editMultilineValue, secretOffset, textareaValue } from "./environment-secret-value";
 import "./environment-panel.css";
 
 const defaultEnvironmentPath = ".env.local";
-const textareaValue = (value: string) => value.replace(/\r\n?/g, "\n");
-
-// Textarea offsets count CRLF as one character, but the saved value retains both.
-function secretOffset(value: string, offset: number): number {
-  for (const match of value.matchAll(/\r\n/g)) {
-    if (match.index >= offset) break;
-    offset++;
-  }
-  return offset;
-}
-
-function editMultilineValue(previous: string, next: string, caret: number): string {
-  if (!previous.includes("\r")) return next;
-  const shown = textareaValue(previous);
-  let start = 0, end = shown.length, nextEnd = next.length;
-  // Match the unchanged run after the caret first so adjacent LF and CRLF
-  // stay on the correct sides of the edit even when they look identical.
-  while (end > 0 && nextEnd > caret && shown[end - 1] === next[nextEnd - 1]) { end--; nextEnd--; }
-  while (start < end && start < nextEnd && shown[start] === next[start]) start++;
-  return previous.slice(0, secretOffset(previous, start)) + next.slice(start, nextEnd) + previous.slice(secretOffset(previous, end));
-}
 
 /** `unified` shows this Mac and the cloud as two groups on one page instead of two tabs. */
 export function EnvironmentPanel({ surfaceActive = true, unified = false }: { surfaceActive?: boolean; unified?: boolean }) {
@@ -90,6 +70,7 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
   const [name, setName] = useState(""), [value, setValue] = useState(""), [path, setPath] = useState(defaultEnvironmentPath);
   const [savedLines, setSavedLines] = useState(0);
   const [file, setFile] = useState<File | string | null>(null), [fileGeneration, setFileGeneration] = useState(0);
+  const [replacement, setReplacement] = useState<{ path: string; revision: number } | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [clearing, setClearing] = useState(false);
   const lifetime = useRef(new AbortController());
   const valueInput = useRef<HTMLTextAreaElement>(null), pathInput = useRef<HTMLInputElement>(null), running = useRef(false);
@@ -113,10 +94,11 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
   const shownValue = textareaValue(value);
   const lines = shownValue.split("\n").length;
   const pastedFile = typeof file === "string";
-  const saveFile = () => {
+  const pastedFileConflict = pastedFile && snapshot.data?.files.some(saved => saved.path === path);
+  const saveFile = (destination: string, expectedRevision: number) => {
     if (file === null) return;
     const selected = typeof file === "string" ? { size: new TextEncoder().encode(file).byteLength, text: async () => file } : file;
-    void run(s => saveCloudEnvironmentFile(key, revision, path, selected, s), () => {
+    void run(s => saveCloudEnvironmentFile(key, expectedRevision, destination, selected, s), () => {
       if (pastedFile) setValue(currentValue => currentValue === file ? "" : currentValue);
       setFile(null);
       setFileGeneration(g => g + 1);
@@ -140,6 +122,7 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
           aria-describedby="cloud-environment-value-hint" autoComplete="new-password" autoCapitalize="off" autoCorrect="off"
           spellCheck={false} value={shownValue} disabled={busy}
           onCopy={event => event.preventDefault()} onCut={event => event.preventDefault()}
+          onDragStart={event => event.preventDefault()}
           onChange={event => {
             const input = event.currentTarget;
             setValue(editMultilineValue(value, input.value, input.selectionStart));
@@ -158,7 +141,7 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
       </SettingsField>
       <SettingsActions>
         {lines > 1 && <Button variant="ghost" disabled={disabled} onClick={() => {
-          setPath(defaultEnvironmentPath);
+          if (!path) setPath(defaultEnvironmentPath);
           setFile(value);
           setFileGeneration(g => g + 1);
           pathInput.current?.focus();
@@ -173,12 +156,25 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
         <div className="flex gap-2"><Button variant="ghost" disabled={disabled} onClick={() => { setPath(saved.path); setFile(null); setFileGeneration(g => g + 1); }} aria-label={`Replace ${saved.path}`}>Replace</Button>
           <Button variant="ghost" disabled={disabled} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, files: [{ path: saved.path, content: null }] }, s))} aria-label={`Remove ${saved.path}`}>Remove</Button></div>
       </SettingsRow>)}
-      <SettingsField label="Destination path" htmlFor="cloud-environment-path"><Input id="cloud-environment-path" ref={pathInput} placeholder="config/.env.local" autoComplete="off" spellCheck={false} value={path} disabled={busy} onChange={event => setPath(event.target.value)} /></SettingsField>
+      <SettingsField label="Destination path" htmlFor="cloud-environment-path" hint={pastedFileConflict ? "A saved environment file already uses this path." : undefined}><Input id="cloud-environment-path" ref={pathInput} placeholder="config/.env.local" autoComplete="off" spellCheck={false} value={path} disabled={busy} onChange={event => setPath(event.target.value)} /></SettingsField>
       <SettingsField label="Choose file" htmlFor="cloud-environment-file" hint={pastedFile ? "Pasted contents ready to save." : undefined}><Input key={fileGeneration} id="cloud-environment-file" type="file" disabled={busy} onChange={event => setFile(event.target.files?.[0] ?? null)} /></SettingsField>
-      <SettingsActions><Button disabled={disabled || file === null || !path} onClick={saveFile}>Save file</Button></SettingsActions>
+      <SettingsActions><Button disabled={disabled || file === null || !path} onClick={() => {
+        if (pastedFileConflict) setReplacement({ path, revision });
+        else saveFile(path, revision);
+      }}>Save file</Button></SettingsActions>
     </SettingsGroup>
     <SettingsActions><Button variant="ghost" onClick={snapshot.refresh} disabled={busy}>Refresh</Button>
       <Button variant="ghost" disabled={disabled || !snapshot.data?.versionId} onClick={() => setClearing(true)}>Clear cloud defaults</Button></SettingsActions>
+    <Dialog open={replacement !== null} onOpenChange={open => { if (!open) setReplacement(null); }}>
+      <DialogContent><DialogHeader><DialogTitle>Replace saved environment file?</DialogTitle>
+        <DialogDescription>The pasted contents will replace the saved defaults for {replacement?.path}.</DialogDescription></DialogHeader><DialogBody />
+        <DialogFooter><Button variant="secondary" onClick={() => setReplacement(null)}>Cancel</Button>
+          <Button disabled={disabled} onClick={() => {
+            if (replacement) saveFile(replacement.path, replacement.revision);
+            setReplacement(null);
+          }}>Replace file</Button></DialogFooter>
+      </DialogContent>
+    </Dialog>
     <Dialog open={clearing} onOpenChange={setClearing}><DialogContent><DialogHeader><DialogTitle>Clear cloud defaults?</DialogTitle>
       <DialogDescription>New workspaces will have no saved variables or environment files. Existing workspaces keep their pinned version.</DialogDescription></DialogHeader><DialogBody />
       <DialogFooter><Button variant="secondary" onClick={() => setClearing(false)}>Cancel</Button><Button disabled={disabled} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, clear: true }, s), () => { setClearing(false); setName(""); setValue(""); setSavedLines(0); setFile(null); setFileGeneration(g => g + 1); })}>Clear defaults</Button></DialogFooter>
