@@ -317,16 +317,20 @@ export async function runCloudV2Gate0(options: CloudV2Gate0Options): Promise<Clo
       try {
         const samples = new Map<string, number[]>([["reply", []], ["sender_changed", []], ["peer_changed", []], ["skew", []], ["peer_list", []]]);
         const add = (name: string, ms: number) => samples.get(name)!.push(ms);
-        const changed = (frame: Frame) => frame.type === "DB_CHANGED" && Array.isArray(frame.kinds) && frame.kinds.includes("chats");
         const chatId = `gate0-fanout-${runId}`;
+        // The notice for this sample's write: a row-bearing worker (since #1390) must carry its row and title.
+        // An older worker sends no rows, so any chats notice is the best it can show.
+        const changed = (title: string) => (frame: Frame) => frame.type === "DB_CHANGED" && Array.isArray(frame.kinds) && frame.kinds.includes("chats") &&
+          (!Array.isArray(frame.chats) || frame.chats.some(row => !!row && typeof row === "object" &&
+            (row as { id?: unknown }).id === chatId && (row as { title?: unknown }).title === title));
         const Listed = z.object({ chats: z.array(z.object({ id: z.string(), title: z.string().optional() }).passthrough()) });
         for (let sample = 0; sample < options.fanoutSamples; sample++) {
           const title = `Gate0 fanout ${sample}`;
           const fromSender = sender.frames.length, fromPeer = peer.frames.length, sent = now();
           const reply = await sender.timedOp("chats.upsert", { chat: { id: chatId, folder: root, title, createdAt: 1, updatedAt: Date.now() } });
           add("reply", reply.arrivedAt - sent);
-          const [own, other] = await Promise.all([sender.arrivedAfter(fromSender, changed, "fanout_sender_changed"),
-            peer.arrivedAfter(fromPeer, changed, "fanout_peer_changed")]);
+          const [own, other] = await Promise.all([sender.arrivedAfter(fromSender, changed(title), "fanout_sender_changed"),
+            peer.arrivedAfter(fromPeer, changed(title), "fanout_peer_changed")]);
           add("sender_changed", own - sent); add("peer_changed", other - sent); add("skew", Math.abs(other - own));
           const listed = now(), list = await peer.timedOp("chats.list");
           // A notification alone does not prove the peer reads this sample's write.
