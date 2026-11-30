@@ -1826,7 +1826,7 @@ describe("ClaudeStreamTranslator local workflow progress", () => {
       )
       .at(-1)?.update as { workflows?: Array<{ status: string }> };
     expect(pausedFrame.workflows?.[0]?.status).toBe("paused");
-    expect(paused.t.hasActiveWork).toBe(false);
+    expect(paused.t.hasActiveWork).toBe(true);
     expect(paused.t.hasProcessWork).toBe(true);
 
     const terminal = collect();

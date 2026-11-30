@@ -745,18 +745,14 @@ export class ClaudeStreamTranslator {
     if (this.backgroundTasks.size > 0 || this.scheduledWakeups.size > 0) return true;
     for (const workflow of this.workflows.values()) {
       if (!this.ambientTaskIds.has(workflow.taskId) &&
-          workflow.status === "running") return true;
+          (workflow.status === "running" || workflow.status === "paused")) return true;
     }
     return false;
   }
 
   /** Runtime retention is independent of the visible activity projection. */
   get hasProcessWork(): boolean {
-    if (this.detachedToolKeys.size > 0 || this.liveBackgroundTasks.size > 0 || this.backgroundTaskOverflow || this.hasActiveWork) return true;
-    for (const workflow of this.workflows.values()) {
-      if (workflow.status === "paused" && !this.ambientTaskIds.has(workflow.taskId)) return true;
-    }
-    return false;
+    return this.detachedToolKeys.size > 0 || this.liveBackgroundTasks.size > 0 || this.backgroundTaskOverflow || this.hasActiveWork;
   }
 
   publishProcessWorkReleased(): void {

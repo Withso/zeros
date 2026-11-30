@@ -943,7 +943,7 @@ export function AgentSessionsProvider({
         if (chatId) queueMicrotask(() => {
           const slot = useSessionsStore.getState().sessions[chatId];
           if ((slot?.executionId ?? slot?.sessionId) !== sourceExecution) return;
-          if (!hasBackgroundAgentWork(slot)) {
+          if (!hasBackgroundAgentWork(slot, { forLocalRestart: true })) {
             promptBackgroundIdleRef.current.get(chatId)?.(sourceExecution);
             for (const queued of sendQueueRef.current.get(chatId) ?? []) {
               if (queued.backgroundRestartExecution === sourceExecution)
@@ -1717,7 +1717,7 @@ export function AgentSessionsProvider({
         else sendQueueRef.current.delete(chatId);
         sendQueueRef.current.release(chatId, entry.bubbleId);
         const localBackgroundOverride = explicitOverride && !entry.cloud && bridge?.executionIdentity?.kind === "local" &&
-            !isCloudWorkspace(slot.cwd) && (hasBackgroundAgentWork(slot) ||
+            !isCloudWorkspace(slot.cwd) && (hasBackgroundAgentWork(slot, { forLocalRestart: true }) ||
               !!entry.backgroundRestartExecution &&
               entry.backgroundRestartExecution === (slot.executionId ?? slot.sessionId));
         flushBubbleRef.current.set(chatId, { bubbleId: entry.bubbleId, localBackgroundOverride });
@@ -3651,7 +3651,7 @@ export function AgentSessionsProvider({
                 bubble: userMessage,
                 editable: !autoAction && !/^\s*<(?:from_previous_chat|context_handoff)/.test(text),
                 execution, currentExecution: slot?.executionId ?? slot?.sessionId,
-                backgroundActive: hasBackgroundAgentWork(slot),
+                backgroundActive: hasBackgroundAgentWork(slot, { forLocalRestart: true }),
                 backgroundReleasedAfterDispatch,
               });
               requeuedBehindTurn = true;

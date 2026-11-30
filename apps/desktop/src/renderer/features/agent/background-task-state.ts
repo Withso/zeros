@@ -14,10 +14,15 @@ function hasActiveBackgroundAgent(slot?: BackgroundSlot): boolean {
 }
 
 /** Process ownership remains active for Stop even after the foreground reply. */
-export function hasBackgroundAgentWork(slot?: BackgroundSlot): boolean {
+export function hasBackgroundAgentWork(
+  slot?: BackgroundSlot,
+  { forLocalRestart = false } = {},
+): boolean {
   return !!slot?.backgroundTasks?.length ||
     slot?.waitingForBackgroundTasks === true ||
-    hasActiveBackgroundAgent(slot);
+    hasActiveBackgroundAgent(slot) ||
+    (forLocalRestart && !isCloudWorkspace(slot?.cwd) &&
+      slot?.workflows?.some(workflow => workflow.status === "paused") === true);
 }
 
 export function backgroundBlocksPrompt(slot?: BackgroundSlot): boolean {
