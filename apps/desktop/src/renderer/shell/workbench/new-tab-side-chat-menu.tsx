@@ -174,9 +174,11 @@ function SideChatItems({ scope, folder, onDone }: { scope: string; folder: strin
           <MessageCircle className="text-fg2 mt-0.5 size-3.5" />
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="text-fg1 truncate">{chat.title.trim() || "Side chat"}</span>
-            <span className="text-fg3 truncate text-3xxs leading-4">
-              {from && `Branched from ${from} · `}
-              {open ? formatCompactAge(chat.updatedAt) : <ClosedSideChatStatus chatId={chat.id} />}
+            <span className="text-fg3 flex min-w-0 gap-1 text-3xxs leading-4">
+              {from && <span className="min-w-0 truncate">Branched from {from} ·</span>}
+              <span className="shrink-0">
+                {open ? formatCompactAge(chat.updatedAt) : <ClosedSideChatStatus chatId={chat.id} />}
+              </span>
             </span>
           </span>
           {open && <span className="text-fg3 shrink-0 text-3xxs leading-4">Open</span>}
