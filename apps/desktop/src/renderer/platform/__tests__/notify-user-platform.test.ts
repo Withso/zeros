@@ -57,14 +57,14 @@ describe("NotifyUser in the renderer", () => {
     store.patchSession(id, { cwd: "/repo", status: "streaming" });
     const stop = startNotifyUser();
     try {
-      const approval = Promise.withResolvers<boolean>();
-      state.agentShown = approval.promise;
+      let resolveApproval!: (shown: boolean) => void;
+      state.agentShown = new Promise<boolean>(resolve => { resolveApproval = resolve; });
       store.patchSession(id, { pendingPermission: { permissionId: "p", request: {} } as never });
       state.agentShown = true;
       store.patchSession(id, { pendingPermission: null, pendingQuestions: [
         { questionId: "q", request: { blocking: true } } as never,
       ] });
-      approval.resolve(false);
+      resolveApproval(false);
       await vi.waitFor(() => {
         expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
           { chatId: id, workspaceName: "", kind: "approval" },
