@@ -10,6 +10,7 @@ import { acceptCloudWorkspaceDocument, clearCloudWorkspaceCatalog } from "../../
 import { backgroundBlocksPrompt, hasBackgroundAgentWork } from "../background-task-state";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
 import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
+import { takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import type { LocalQueueJournal } from "../local-queue-journal";
 // Loaded lazily so this suite still runs (and fails on its assertions) on a
 // tree without the journal, which is how its zstack replay proves the bug.
@@ -116,7 +117,8 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     "chat",
     messages.map((m) => ({ bubbleId: m.id, args: ["chat", m.text] })),
   );
-  const flush = new Map<string, string>();
+  const flush = new Map<string, QueuedPromptDispatch>();
+  const dispatches: QueuedPromptDispatch[] = [];
   const context: any = {
     cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
     localQueueJournal: () => journal,
@@ -127,6 +129,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     ...lifecycle,
     backgroundBlocksPrompt,
     hasBackgroundAgentWork,
+    takeQueuedPromptDispatch,
     definitiveCloudStopFailure,
     isCloudWorkspace,
     parseCloudWorkspaceKey,
@@ -162,17 +165,16 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     flushLocalNotificationsRef: { current: vi.fn() },
     sendingChatsRef: { current: sending },
     flushBubbleRef: { current: flush },
-    localOverrideFlushRef: { current: new Set<string>() },
     ensureInFlightRef: { current: new Map() },
     sendPromptRef: {
       current: (...args: unknown[]) => {
         sent.push(args);
         sending.add("chat");
         store.sessions.chat.status = "streaming";
-        const id = flush.get("chat");
-        flush.delete("chat");
+        const dispatch = takeQueuedPromptDispatch(flush, "chat");
+        if (dispatch) dispatches.push(dispatch);
         store.sessions.chat.messages = store.sessions.chat.messages.map(
-          (m: { id: string }) => (m.id === id ? { ...m, queued: false } : m),
+          (m: { id: string }) => (m.id === dispatch?.bubbleId ? { ...m, queued: false } : m),
         );
       },
     },
@@ -223,6 +225,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     queue,
     requests,
     sent,
+    dispatches,
     store,
     actions: context.actions,
     finish,
@@ -240,7 +243,7 @@ it.each([true, false])("overrides an exact-execution restart deferral on Send no
   expect(h.sent).toEqual([]);
   await h.actions.steerQueued("chat", "B", true);
   expect(h.sent).toHaveLength(1);
-  expect(h.context.localOverrideFlushRef.current.has("chat")).toBe(true);
+  expect(h.dispatches).toEqual([{ bubbleId: "B", localBackgroundOverride: true }]);
 });
 
 describe.each(["claude", "codex", "cursor"])("%s follow-up submission", agentId => {

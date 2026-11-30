@@ -19,6 +19,7 @@ import { CloudWorkspaceWakeEndedError } from "../../../state/cloud-workspace-wak
 import { isCloudWorkspaceLifecyclePending } from "../../../state/cloud-workspace-catalog";
 import { notifyAgentSendFailure } from "../agent-send-failure-toast";
 import { backgroundBlocksPrompt } from "../background-task-state";
+import { takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import { getFollowUpBehavior } from "../../settings/follow-up-behavior";
 import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presentation";
 import { recoverPendingAutoSend } from "../../../state/persist-composer-drafts";
@@ -58,7 +59,7 @@ function deferred() { let resolve!: () => void; const promise = new Promise<void
 
 function harness(cloud = true, status = "stopped", resident = true) {
   const folder = cloud ? "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222" : "/local";
-  const wake = deferred(), initialize = deferred(), queue = new SendQueue<any>(), flush = new Map<string, string>();
+  const wake = deferred(), initialize = deferred(), queue = new SendQueue<any>(), flush = new Map<string, QueuedPromptDispatch>();
   const doc = { status, generation: { number: 7 }, capabilities: { canWrite: true }, deletedAt: null, error: null as { message: string } | null };
   const slot: any = { agentId: "codex", cwd: folder, status: "warming", transcriptState: resident ? "resident" : "loading", messages: [], sessionId: null };
   const store = { sessions: { chat: slot } as Record<string, typeof slot>, patchSession: (id: string, patch: object) => Object.assign(store.sessions[id], patch),
@@ -91,7 +92,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
   }
   const connection = (status: string) => { connectionStatus = status; for (const changed of connectionListeners) changed(); };
 
-  const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
+  const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
     cloudPrompts: { available: () => false, send: vi.fn() }, migrateCloudSends: vi.fn(async () => {}),
     hasCloudWorkspaceAccountAccess: (organizationId: string) => cloudWorkspaceAccountAccess(account.me, organizationId),
     cloudComputerV2: cloud && cloudWorkspaceAccountAccess(account.me), WorkspaceRuntimeClient, bridge: new WorkspaceRuntimeClient(), getStore: () => store, useWorkspaceStore: { getState: () => workspace },
@@ -102,7 +103,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     cancelGenerationsRef: { current: new Map() }, flushBubbleRef: { current: flush }, cloudFlushRef: { current: new Map() },
     ensureSessionRef: { current: vi.fn(async () => { await initialize.promise; Object.assign(store.sessions.chat, { status: "ready", sessionId: "replacement-route" }); }) },
     sendPromptRef: { current: (...args: unknown[]) => {
-      const id = flush.get("chat"); flush.delete("chat"); provider.cloudFlushRef.current.delete("chat"); delivered(id, args); sending.add("chat"); store.sessions.chat.status = "streaming";
+      const dispatch = takeQueuedPromptDispatch(flush, "chat"); provider.cloudFlushRef.current.delete("chat"); delivered(dispatch?.bubbleId, args); sending.add("chat"); store.sessions.chat.status = "streaming";
       store.sessions.chat.messages = store.sessions.chat.messages.map((m: any) => m.id === id ? { ...m, queued: false } : m);
     } },
     chatComposerEnv: () => undefined, chatEnvDriftKey: () => "", CloudSendWaitError, CloudWorkspaceWakeEndedError, isRecoverable,
