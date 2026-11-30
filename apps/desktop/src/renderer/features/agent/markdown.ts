@@ -115,7 +115,7 @@ function sanitizeProse(html: string, workspaceImages = false): string {
       break;
     }
   }
-  return DOMPurify.sanitize(html, {
+  const config: ProseConfig = {
     ALLOWED_TAGS: [
       "p", "br", "hr", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote",
       "ul", "ol", "li", "dl", "dt", "dd", "pre", "code", "a", "img",
@@ -128,7 +128,8 @@ function sanitizeProse(html: string, workspaceImages = false): string {
     ALLOW_ARIA_ATTR: false,
     ADD_ATTR: ["target"],
     WORKSPACE_IMAGES: workspaceImages,
-  } satisfies ProseConfig) + (truncated ? "<p>[…content truncated; open the originating tool card for the full output]</p>" : "");
+  };
+  return DOMPurify.sanitize(html, config) + (truncated ? "<p>[…content truncated; open the originating tool card for the full output]</p>" : "");
 }
 
 /** Render markdown text to sanitised HTML. Returns a string suitable
