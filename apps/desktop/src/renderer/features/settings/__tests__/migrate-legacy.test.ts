@@ -13,16 +13,33 @@ vi.mock("../../../platform/bridge/workspace-bridge", () => ({
 }));
 
 afterEach(() => {
+  vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
 
-it("marks settings migrated without sending a repository that saved only Workspaces path", async () => {
+it.each([
+  {
+    name: "skips a repository that saved only Workspaces path",
+    savedSettings: { workspacesPath: "/old/worktrees" },
+    repos: [],
+  },
+  {
+    name: "preserves a saved base branch and drops Workspaces path",
+    savedSettings: { workspacesPath: "/old/worktrees", baseBranch: "release" },
+    repos: [
+      {
+        repoRoot: "/fixture/repo",
+        settings: { baseBranch: "release", scripts: [] },
+      },
+    ],
+  },
+])("$name and marks settings migrated", async ({ savedSettings, repos }) => {
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => storage.set(key, value),
   });
-  setSetting("repo-settings:repo", { workspacesPath: "/old/worktrees" });
+  setSetting("repo-settings:repo", savedSettings);
   const bridge = new RuntimeClient();
   expect(getSetting("settings:toml-migrated", false)).toBe(false);
 
@@ -31,7 +48,7 @@ it("marks settings migrated without sending a repository that saved only Workspa
   expect(bridgeSettingsMigrateLegacy).toHaveBeenCalledOnce();
   expect(bridgeSettingsMigrateLegacy).toHaveBeenCalledWith(
     bridge,
-    expect.objectContaining({ repos: [] }),
+    expect.objectContaining({ repos }),
   );
   expect(getSetting("settings:toml-migrated", false)).toBe(true);
 });
