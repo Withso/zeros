@@ -1845,8 +1845,6 @@ async function createWorkspaceInner(
   }
   const tAdd = Date.now();
 
-  await installWorkspacePushDefault(workspacePath);
-
   // Files-to-copy: seed gitignored files (.env*, …) from the
   // main checkout into the new worktree. LOCAL creates only — a remote create
   // (runRepoScripts === false) skips it, since the patterns come from repo
@@ -2008,6 +2006,7 @@ async function createWorkspaceInner(
   writeWorktreeSeed(workspace);
   if (!internal?.beforePublish) finishWorkspaceLifecycle(workspaceId, {});
   await clearWorkspaceBranchOwnershipMarker(input.repoRoot, workspaceId);
+  await installWorkspacePushDefault(workspacePath);
 
   const tEnd = Date.now();
   console.log(

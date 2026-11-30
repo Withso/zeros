@@ -655,8 +655,6 @@ async function createWorkspaceFromBranchInner(
     throw err;
   }
 
-  await installWorkspacePushDefault(workspacePath);
-
   // Files-to-copy parity with createWorkspace: a from-branch / open-PR
   // workspace used to start with NO gitignored config at all (no .env, no
   // .worktreeinclude seeds) — the branch checkout only brings tracked files.
@@ -698,6 +696,7 @@ async function createWorkspaceFromBranchInner(
     throw err;
   }
 
+  await installWorkspacePushDefault(workspacePath);
   return {
     workspaceId,
     branch: opts.branchName,

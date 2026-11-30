@@ -247,26 +247,6 @@ describe("worktree lifecycle (integration)", () => {
     }
   });
 
-  it("lets plain git push set a new Personal workspace's upstream", async () => {
-    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
-    const cwd = created.path;
-    await execFileAsync("git", ["push"], { cwd });
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd });
-    expect(stdout.trim()).toBe(`origin/${created.branch}`);
-  });
-
-  it("respects an explicit false from an included Git configuration", async () => {
-    const included = path.join(workdir, "included-git-config");
-    await writeFile(included, "[push]\n\tautoSetupRemote = false\n");
-    await execFileAsync("git", ["config", "include.path", included], { cwd: repoRoot });
-    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
-    const cwd = created.path;
-    const { stdout } = await execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd });
-    expect(stdout.trim()).toBe("false");
-    await expect(execFileAsync("git", ["push"], { cwd })).rejects.toThrow("has no upstream branch");
-    await expect(execFileAsync("git", ["config", "--local", "--no-includes", "--get", "push.autoSetupRemote"], { cwd })).rejects.toMatchObject({ code: 1 });
-  });
-
   it("creates a design-at-birth workspace as a full territorial checkout with the code pipeline", async () => {
     upsertRepoByRoot({ repoRoot, repoSlug: "repo", name: "Odocs" });
     await mkdir(path.join(repoRoot, "src"), { recursive: true });
@@ -372,6 +352,9 @@ describe("worktree lifecycle (integration)", () => {
           return created;
         }),
       ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+      await expect(execFileAsync("git", ["config", "--local", "--get", "push.autoSetupRemote"], {
+        cwd: repoRoot,
+      })).rejects.toMatchObject({ code: 1 });
       expect(await readFile(path.join(occupied, "notes.txt"), "utf8")).toBe(
         "unrelated content\n",
       );
@@ -1465,6 +1448,26 @@ printf ran > '${sentinel}'
       ).not.toBe(headBefore);
     },
   );
+
+  it("lets plain git push set a new Personal workspace's upstream", async () => {
+    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
+    const cwd = created.path;
+    await execFileAsync("git", ["push"], { cwd });
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd });
+    expect(stdout.trim()).toBe(`origin/${created.branch}`);
+  });
+
+  it("respects an explicit false from an included Git configuration", async () => {
+    const included = path.join(workdir, "included-git-config");
+    await writeFile(included, "[push]\n\tautoSetupRemote = false\n");
+    await execFileAsync("git", ["config", "include.path", included], { cwd: repoRoot });
+    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
+    const cwd = created.path;
+    const { stdout } = await execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd });
+    expect(stdout.trim()).toBe("false");
+    await expect(execFileAsync("git", ["push"], { cwd })).rejects.toThrow("has no upstream branch");
+    await expect(execFileAsync("git", ["config", "--local", "--no-includes", "--get", "push.autoSetupRemote"], { cwd })).rejects.toMatchObject({ code: 1 });
+  });
 
   it("reconcileDesignModeTransition completes a crash-interrupted exit at boot", async () => {
     const created = await createWorkspace({ repoRoot, kind: "design" });
