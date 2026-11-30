@@ -563,6 +563,21 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     // The repository now has commits on another branch while Create still requests main.
     await create.click();
     await expect(card).toHaveCount(0);
+    const failedChat = await page.evaluate(async workspaceId => {
+      const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+      const { BLANK, useSessionsStore } = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
+      const state = useWorkspaceStore.getState();
+      const chat = state.chats.find(chat => chat.folder.includes(workspaceId));
+      if (!chat) throw new Error("Missing optimistic Cloud chat");
+      const { id: chatId, folder } = chat;
+      useWorkspaceStore.setState({ pendingWorkspaceValidationFolder: folder, pendingChatHydrationFolder: folder });
+      state.dispatch({ type: "SET_EDIT_DRAFT", chatId, messageId: "fixture-edit", stash: { text: "Fixture edit" } });
+      state.dispatch({ type: "ENQUEUE_COMPOSER_APPEND", append: { id: "fixture-append", chatId, text: "Fixture append", source: "manual" } });
+      useSessionsStore.getState().setSession(chatId, BLANK);
+      useSessionsStore.getState().setPendingLocalTurn(chatId, "fixture-turn");
+      return { chatId, autoSend: state.pendingAutoSend[chatId] !== undefined, draft: Boolean(state.chatComposerDrafts[chatId]) };
+    }, initial.id);
+    expect(failedChat).toEqual({ chatId: expect.any(String), autoSend: true, draft: true });
     await publish(failed);
     await expect(editor).toHaveText(submittedText);
     await expect(attachment).toBeVisible();
@@ -577,11 +592,27 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     await expect(page.getByText(/Choose an existing branch and press Create again\./)).toBeVisible();
     await expect.poll(() => deletes).toBe(1);
     await expect(page.getByText(initial.name, { exact: true })).toHaveCount(0);
-    const failedChatExists = await page.evaluate(async workspaceId => {
+    const removedState = await page.evaluate(async ({ workspaceId, chatId }) => {
       const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
-      return useWorkspaceStore.getState().chats.some(chat => chat.folder.includes(workspaceId));
-    }, initial.id);
-    expect(failedChatExists).toBe(false);
+      const { useSessionsStore } = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
+      const state = useWorkspaceStore.getState();
+      const sessions = useSessionsStore.getState();
+      return {
+        chat: state.chats.some(chat => chat.id === chatId),
+        autoSend: state.pendingAutoSend[chatId] !== undefined,
+        draft: state.chatComposerDrafts[chatId] !== undefined,
+        editDraft: Object.keys(state.editComposerDrafts).some(key => key.startsWith(`${chatId}:`)),
+        append: state.pendingComposerAppend?.chatId === chatId,
+        pendingValidation: state.pendingWorkspaceValidationFolder?.includes(workspaceId) ?? false,
+        pendingHydration: state.pendingChatHydrationFolder?.includes(workspaceId) ?? false,
+        session: sessions.sessions[chatId] !== undefined,
+        pendingTurn: sessions.pendingLocalTurns[chatId] !== undefined,
+      };
+    }, { workspaceId: initial.id, chatId: failedChat.chatId });
+    expect(removedState).toEqual({
+      chat: false, autoSend: false, draft: false, editDraft: false, append: false,
+      pendingValidation: false, pendingHydration: false, session: false, pendingTurn: false,
+    });
     await page.screenshot({ path: ".context/cloud-create-missing-branch-restored.png" });
     await create.click();
     await expect(card).toHaveCount(0);

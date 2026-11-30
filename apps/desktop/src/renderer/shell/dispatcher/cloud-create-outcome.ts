@@ -1,5 +1,6 @@
 import { toast } from "../../shared/ui/primitives/elements";
 import { registerAttachmentSourceOwner } from "../../features/agent/attachment-source-retention";
+import { useSessionsStore } from "../../features/agent/sessions-store";
 import { ControlPlaneError } from "../../features/team/control-plane";
 import { getActiveCloudOrganizationIdSnapshot, getOrganizationStoreGeneration } from "../../features/team/team-store";
 import { cloudWorkspaceKey, type CloudWorkspaceTarget } from "../../platform/bridge/cloud-workspace-key";
@@ -95,6 +96,9 @@ export function watchCloudCreateOutcome({
       if (showingFailedWorkspace) {
         rememberCreatePlacement("cloud");
         state.dispatch({ type: "OPEN_CREATE_PAGE", projectId: projectId ?? null, clearWorkspaceTarget: true });
+      }
+      for (const chat of state.chats) {
+        if (chat.folder === folder) useSessionsStore.getState().removeSession(chat.id);
       }
       state.dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
       if (activeOwner) showCloudCreateFailure(repository, document.error ?? {});

@@ -1313,10 +1313,14 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         retiredDraftChatIds: retireDraftChats(state, [
           ...state.chats.filter(chat => removed(chat.folder)).map(chat => chat.id),
           ...Object.keys(state.chatComposerDrafts).filter(removedChat),
+          ...Object.keys(state.pendingAutoSend).filter(removedChat),
         ]),
         chats: next.chats.filter(chat => !removed(chat.folder)),
         chatComposerDrafts: removeRecordKeysMatching(next.chatComposerDrafts, removedChat),
         editComposerDrafts: removeRecordKeysMatching(next.editComposerDrafts, key => removedChat(editDraftChatId(key))),
+        pendingAutoSend: removeRecordKeysMatching(next.pendingAutoSend, removedChat),
+        pendingComposerAppend: next.pendingComposerAppend?.chatId && removedChat(next.pendingComposerAppend.chatId)
+          ? null : next.pendingComposerAppend,
         pendingChatHydrationFolder: next.pendingChatHydrationFolder && removed(next.pendingChatHydrationFolder) ? null : next.pendingChatHydrationFolder,
         lastWorkspaceByRepoRoot: removeRecordKeysMatching(next.lastWorkspaceByRepoRoot, removed),
         ...(activeRemoved ? {
@@ -1734,7 +1738,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       // while still provisioning): the wait the watchdog bounds started at the
       // first press, and re-stamping would let repeated presses extend it
       // indefinitely.
-      if (state.pendingAutoSend[action.chatId] !== undefined) return state;
+      if (state.pendingAutoSend[action.chatId] !== undefined || state.retiredDraftChatIds?.includes(action.chatId)) return state;
       return {
         ...state,
         pendingAutoSend: {
