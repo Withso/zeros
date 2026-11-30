@@ -165,6 +165,11 @@
       "lanes": ["desktop-renderer", "electron"]
     },
     {
+      "id": "desktop-base-url",
+      "include": ["apps/desktop/shared/base-url.ts"],
+      "lanes": ["desktop-renderer", "desktop-engine", "cloud-runtime"]
+    },
+    {
       "id": "renderer-sources-imported-by-electron",
       "include": [
         "apps/desktop/src/renderer/shell/workbench/tabs/localhost-url.ts",

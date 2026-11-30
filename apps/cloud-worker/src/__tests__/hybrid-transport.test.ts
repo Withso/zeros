@@ -777,8 +777,26 @@ it("throttles busy activity and still heartbeats while idle", async () => {
   await expect.poll(() => f.requests.filter(request => request.path === "activity").length).toBeGreaterThan(before);
 });
 it("requires HTTPS away from loopback and rejects credentials or query parameters in API URLs", () => {
-  for (const apiUrl of ["http://elsewhere.test", "https://user:password@api.test", "https://api.test?token=synthetic"])
+  for (const apiUrl of ["http://elsewhere.test", "https://user:password@api.test", "https://api.test?token=synthetic", "https://api.test/p/zd-1/#fragment"])
     expect(() => new HybridTransport({ apiUrl, workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64) })).toThrow("Invalid worker API URL");
+});
+it.each([
+  // A Zeros Dev preview's router strips /p/<slot>/<lease> before the control plane sees the request.
+  ["https://dev-api.example.test/p/zd-1/0123456789ab", "https://dev-api.example.test/p/zd-1/0123456789ab/v2/cloud/worker/hello"],
+  ["https://dev-api.example.test/p/zd-1/0123456789ab/", "https://dev-api.example.test/p/zd-1/0123456789ab/v2/cloud/worker/hello"],
+  ["https://api.example.test", "https://api.example.test/v2/cloud/worker/hello"],
+  ["https://api.example.test/", "https://api.example.test/v2/cloud/worker/hello"],
+])("keeps the API base %s's path when it calls the control plane", async (apiUrl, expected) => {
+  const directory = await mkdtemp(join(tmpdir(), "hybrid-base-path-")), tokenFile = join(directory, "token");
+  await writeFile(tokenFile, "synthetic-worker-token", { mode: 0o600 });
+  const urls: string[] = [];
+  const transport = new HybridTransport({ apiUrl, workspaceId: config.workspace.id, runtimeSha256: "a".repeat(64), tokenFile,
+    publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()], port: 0,
+    retryBaseMs: 10, retryMaxMs: 10, fetch: async url => { urls.push(String(url)); return new Response(null, { status: 503 }); } });
+  cleanups.push(async () => { await transport.dispose(); await rm(directory, { recursive: true, force: true }); });
+  transport.start({ open: async () => {}, close: () => {}, frame: async () => {} });
+  await expect.poll(() => urls.length).toBeGreaterThan(0);
+  expect(urls[0]).toBe(expected);
 });
 it("asks the control plane for an activated context's own GitHub credential: the request keeps its contextId", async () => {
   const f = await fixture();

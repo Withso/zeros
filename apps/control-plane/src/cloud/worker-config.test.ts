@@ -153,6 +153,19 @@ it("reads the release's previous runtime pin only when it is a distinct publishe
   expect(() => loadConfig({ ...base, CLOUD_V2_RUNTIME_PREVIOUS_SHA256: "previous" })).toThrow("CLOUD_V2_RUNTIME_PREVIOUS_SHA256");
 });
 
+it("keeps a Zeros Dev preview's path prefix on the API and realtime bases, and origins exactly as before", () => {
+  const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
+  const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
+  expect(loadConfig(base).cloudV2).toMatchObject({ apiUrl: "https://api.example.test", realtimeUrl: "wss://realtime.example.test" });
+  expect(loadConfig({ ...base, CLOUD_V2_API_URL: "https://api.example.test/", CLOUD_V2_REALTIME_URL: "wss://realtime.example.test/" }).cloudV2)
+    .toMatchObject({ apiUrl: "https://api.example.test", realtimeUrl: "wss://realtime.example.test" });
+  for (const suffix of ["", "/"])
+    expect(loadConfig({ ...base, CLOUD_V2_API_URL: `https://dev-api.example.test/p/zd-1/0123456789ab${suffix}`,
+      CLOUD_V2_REALTIME_URL: `wss://dev-api.example.test/p/zd-1/0123456789ab${suffix}` }).cloudV2)
+      .toMatchObject({ apiUrl: "https://dev-api.example.test/p/zd-1/0123456789ab", realtimeUrl: "wss://dev-api.example.test/p/zd-1/0123456789ab" });
+  for (const apiUrl of ["https://api.example.test/p?lease=1", "https://api.example.test/p#lease", "https://user@api.example.test/p", "http://api.example.test/p"])
+    expect(() => loadConfig({ ...base, CLOUD_V2_API_URL: apiUrl })).toThrow("CLOUD_V2_API_URL");
+});
 it("keeps cloud in Personal organizations off until a deployment enables it", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };

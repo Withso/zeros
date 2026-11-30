@@ -22,6 +22,7 @@ import { readCloudTeamOwnership } from "./db-context.js";
 import { CloudV2WorkerSigner } from "./cloud/worker-auth.js";
 import { loadRuntimeCanaryPolicy, type RuntimeCanaryPolicy } from "./cloud/runtime-canary.js";
 import { loadRuntimeRelease, type RuntimeRelease } from "./cloud/runtime-release.js";
+import { trimmedBase } from "./base-url.js";
 
 function containsAsciiControl(value: string): boolean {
   for (const character of value) {
@@ -372,15 +373,17 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Conf
   const actingUserDefault = env.ZEROS_CLOUD_ACTING_USER_DEFAULT?.trim();
   if (actingUserDefault && !["0", "1"].includes(actingUserDefault)) throw new Error("Invalid environment: ZEROS_CLOUD_ACTING_USER_DEFAULT must be 0 or 1");
   const teamOwnership = readCloudTeamOwnership(env.ZEROS_CLOUD_TEAM_OWNERSHIP);
+  // An origin, or a Zeros Dev preview's router base `<origin>/p/<slot>/<lease>`;
+  // every URL built from it keeps that path.
   const origin = (name: string, protocol: "https:" | "wss:") => {
     const raw = env[name]?.trim();
     let url: URL;
-    try { url = new URL(raw ?? ""); } catch { throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin`); }
+    try { url = new URL(raw ?? ""); } catch { throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin or base URL`); }
     const local = protocol === "wss:" ? url.protocol === "ws:" : url.protocol === "http:";
     if ((url.protocol !== protocol && !(local && ["localhost", "127.0.0.1"].includes(url.hostname))) ||
-        url.pathname !== "/" || url.search || url.hash || url.username || url.password)
-      throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin`);
-    return url.origin;
+        url.pathname.includes("//") || url.search || url.hash || url.username || url.password)
+      throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin or base URL`);
+    return trimmedBase(url);
   };
   const sha256 = env.CLOUD_V2_RUNTIME_SHA256?.trim() ?? "";
   if (!/^[0-9a-f]{64}$/.test(sha256)) throw new Error("Invalid environment: CLOUD_V2_RUNTIME_SHA256 must name a published worker runtime");
