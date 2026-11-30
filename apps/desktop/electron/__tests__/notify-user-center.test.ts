@@ -17,7 +17,7 @@ describe("NotifyUserCenter", () => {
     expect(f.center.receive("app", arrival)).toBe(true);
     expect(f.center.receive("device", { ...arrival, createdAt: f.now() })).toBe(false);
     expect(f.shown).toHaveLength(1);
-    expect(f.shown[0]).toEqual({ workspaceName: "demo", body: "Ready for review", target: { workspaceId: arrival.workspaceId, chatId: "chat-1" } });
+    expect(f.shown[0]).toEqual({ workspaceName: "demo", body: "Needs your approval", target: { workspaceId: arrival.workspaceId, chatId: "chat-1" } });
     expect(f.marked).toEqual([]); // the app path already marked it
   });
 
@@ -45,9 +45,9 @@ describe("NotifyUserCenter", () => {
     expect(f.shown).toHaveLength(2);
   });
 
-  it("uses fixed approval copy for blocked requests", () => {
+  it("uses fixed question copy for blocked requests", () => {
     const f = fixture();
     f.center.receive("app", { ...arrival, kind: "blocked" });
-    expect(f.shown[0]!.body).toBe("Needs your approval");
+    expect(f.shown[0]!.body).toBe("Has a question");
   });
 });

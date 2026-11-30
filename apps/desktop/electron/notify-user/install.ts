@@ -15,7 +15,7 @@ const agentMessages = {
   approval: "Needs your approval",
   answer: "Has a question",
   finished: "Agent finished",
-  failed: "Agent stopped with an error",
+  failed: "Agent finished",
 } satisfies Record<AgentNotificationKind, string>;
 
 export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): void; dispose(): void } {

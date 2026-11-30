@@ -26,9 +26,10 @@ function isOwnTurn(actor: string | null | undefined): boolean {
 }
 
 function claimActiveTurn(chatId: string): boolean {
-  const { sessions, pendingLocalTurns } = useSessionsStore.getState();
+  const { sessions, pendingLocalTurns, cancellingChats } = useSessionsStore.getState();
   const slot = sessions[chatId];
-  if (!isOwnTurn(slot?.actingUserId)) return false;
+  if (!isOwnTurn(slot?.actingUserId) || slot?.lastStopReason === "cancelled" ||
+      cancellingChats.has(chatId)) return false;
   return !chatAgentActivity(slot, pendingLocalTurns[chatId]) || claimTurn(chatId);
 }
 
@@ -92,8 +93,10 @@ function subscribeAgentNotifications(): () => void {
         if (!before || (before === slot && previousPending === pending)) continue;
         const priorId = previousPending ?? before.foregroundTurnId;
         const turnId = pending ?? slot.foregroundTurnId;
-        if (chatAgentActivity(slot, pending) !== null &&
-            (chatAgentActivity(before, previousPending) === null || (priorId && turnId && priorId !== turnId))) {
+        const newTurn = priorId && turnId
+          ? priorId !== turnId
+          : chatAgentActivity(before, previousPending) === null;
+        if (newTurn && chatAgentActivity(slot, pending) !== null) {
           alertedTurns.delete(id);
         }
         if (!isOwnTurn(slot.actingUserId ?? before.actingUserId) ||

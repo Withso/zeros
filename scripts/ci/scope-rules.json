@@ -321,6 +321,7 @@
         "scripts/build-sidecar.mjs",
         "scripts/build-notification-permission.cjs",
         "apps/desktop/native/notification-permission/**",
+        "scripts/check-packaging-paths.mjs",
         "scripts/stage-ripgrep.mjs",
         "scripts/electron-*.cjs",
         "scripts/electron-*.mjs",

@@ -46,7 +46,7 @@ export class NotifyUserCenter {
     if (this.isInFocusedView(arrival)) return true;
     const { organizationId, workspaceId, chatId } = arrival;
     const target = { workspaceId, chatId, ...(organizationId ? { organizationId } : {}) };
-    this.deps.show(target, arrival.workspaceName, arrival.kind === "review" ? "Ready for review" : "Needs your approval");
+    this.deps.show(target, arrival.workspaceName, arrival.kind === "review" ? "Needs your approval" : "Has a question");
     return true;
   }
 }
