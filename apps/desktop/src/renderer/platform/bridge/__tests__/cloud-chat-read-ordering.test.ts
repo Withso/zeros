@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeClient } from "@/renderer/platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "@/renderer/platform/bridge/workspace-runtime-client";
 import { cloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
@@ -269,4 +269,72 @@ it("shows a refreshed mirror rather than a retired worker's older copy", async (
   await client.warmHistoryWorkspace(scope);
   expect(readHistory).toHaveBeenCalled();
   expect(titles(await client.chatSnapshot("retained"))).toEqual(["Mirror after"]);
+});
+
+describe("worker copy versus mirror", () => {
+  /** A worker whose chats.list replies the test sets, and a mirror the test sets, over one workspace. */
+  async function fixture() {
+    vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+    const state = { worker: [{ id: "chat", folder: scope.root, title: "Worker", updatedAt: 1 }] as unknown[], workerDeleted: [] as string[],
+      mirror: [] as unknown[], mirrorDeleted: [] as string[], hold: undefined as Promise<void> | undefined };
+    const request = vi.fn(async (message: Record<string, unknown>) => {
+      if (message.op !== "chats.list") return { type: "WORKSPACE_RESPONSE", op: message.op, result: {} };
+      const reply = { type: "WORKSPACE_RESPONSE", op: "chats.list", result: { chats: structuredClone(state.worker), chatDeletions: [...state.workerDeleted] } };
+      await state.hold;
+      return reply;
+    });
+    const peer = () => ({ client: { request, status: "connected", on: () => () => {}, onStatusChange: () => () => {} }, scope, release: () => {} } as unknown as CloudPeer);
+    let identity = "first";
+    const readHistory = vi.fn(async () => ({ chats: structuredClone(state.mirror), chatDeletions: [...state.mirrorDeleted] }));
+    const client = new WorkspaceRuntimeClient({ open: async () => peer(), workspaces: () => [], readHistory, historyRoot: () => scope.root, identity: () => identity });
+    clients.push(client);
+    const shown = async () => titles(await client.chatSnapshot("retained"));
+    const entry = () => (client as unknown as { peers: Map<string, unknown> }).peers.get(folder);
+    const retire = () => (client as unknown as { retirePeer(entry: unknown): void }).retirePeer(entry());
+    return { state, client, shown, retire, setIdentity: (next: string) => { identity = next; } };
+  }
+
+  it("keeps a mirror that replaced a retired worker through later invalidations", async () => {
+    const f = await fixture();
+    f.state.worker = [{ id: "chat", folder: scope.root, title: "Worker", updatedAt: 1 }, { id: "gone", folder: scope.root, title: "Gone", updatedAt: 1 }];
+    await f.client.warmWorkspace(scope);
+    f.setIdentity("second");
+    f.client.pruneCloudConnections();
+    f.state.mirror = [{ id: "chat", folder: scope.root, title: "Mirror", updatedAt: 2 }];
+    f.state.mirrorDeleted = ["gone"];
+    await f.client.warmHistoryWorkspace(scope);
+    expect(await f.shown()).toEqual(["Mirror"]);
+    // An invalidation (a reader event here; any other workspace's activity too) must not bring the retired rows back.
+    f.client.refreshHistoryWorkspace(scope);
+    expect(await f.shown()).toEqual(["Mirror"]);
+  });
+
+  it("keeps a worker copy newer than an earlier mirror read when that worker retires", async () => {
+    const f = await fixture();
+    f.state.mirror = [{ id: "chat", folder: scope.root, title: "Older mirror", updatedAt: 1 }];
+    await f.client.warmHistoryWorkspace(scope);
+    f.state.worker = [{ id: "chat", folder: scope.root, title: "Newer worker", updatedAt: 2 }];
+    await f.client.warmWorkspace(scope);
+    expect(await f.shown()).toEqual(["Newer worker"]);
+    f.retire();
+    expect(await f.shown()).toEqual(["Newer worker"]);
+  });
+
+  it("does not show a retired copy again while a new worker's first read is pending", async () => {
+    const f = await fixture();
+    await f.client.warmWorkspace(scope);
+    f.setIdentity("second");
+    f.client.pruneCloudConnections();
+    f.state.mirror = [{ id: "chat", folder: scope.root, title: "Mirror", updatedAt: 2 }];
+    await f.client.warmHistoryWorkspace(scope);
+    let release!: () => void;
+    f.state.hold = new Promise(resolve => { release = resolve; });
+    f.state.worker = [{ id: "chat", folder: scope.root, title: "New worker", updatedAt: 3 }];
+    const opening = f.client.warmWorkspace(scope);
+    await settle();
+    expect(await f.shown()).toEqual(["Mirror"]);
+    release();
+    await opening;
+    expect(await f.shown()).toEqual(["New worker"]);
+  });
 });

@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeClient, type ConnectionStatus } from "@/renderer/platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "@/renderer/platform/bridge/workspace-runtime-client";
 
@@ -256,13 +256,15 @@ it("bounds and paces whole-list retries when every reply predates a dropped chan
     await vi.advanceTimersByTimeAsync(10);
     // Paced: no second whole-list read within the first retry pause.
     expect(lists()).toBe(1);
+    await vi.advanceTimersByTimeAsync(240);
+    expect(lists()).toBe(1);
+    // Backing off (250 ms doubling to 30 s): a handful in the first minute, then at most one per 30 s.
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(lists()).toBeGreaterThan(1);
-    // One budget per gap across paced successors (CHAT_REPAIR_ROUNDS), not per catch-up.
-    expect(lists()).toBeLessThanOrEqual(16);
-    const settled = lists();
+    expect(lists()).toBeGreaterThan(3);
+    expect(lists()).toBeLessThanOrEqual(10);
+    const minute = lists();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(lists()).toBe(settled);
+    expect(lists() - minute).toBeLessThanOrEqual(2);
   } finally { vi.useRealTimers(); }
 });
 
@@ -284,14 +286,14 @@ it("cancels a pending whole-list retry when its connection closes", async () => 
     await vi.advanceTimersByTimeAsync(10);
     expect(vi.getTimerCount()).toBeGreaterThan(0);
     const peer = (client as unknown as { peers: Map<string, { chatCatchUp?: Promise<void> }> }).peers.values().next().value!;
-    let settled = false;
-    peer.chatCatchUp!.then(() => { settled = true; }, () => { settled = true; });
+    const requests = request.mock.calls.length;
     client.clearCloudConnections();
     await vi.advanceTimersByTimeAsync(0);
     expect(vi.getTimerCount()).toBe(0);
-    // Woken, not just unscheduled: the catch-up ends instead of waiting forever with no timer to resume it.
-    expect(settled).toBe(true);
     expect(peer.chatCatchUp).toBeUndefined();
+    // Nothing left to wake it: no request after retirement, however long it waits.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(request.mock.calls.length).toBe(requests);
   } finally { vi.useRealTimers(); }
 });
 
@@ -328,16 +330,76 @@ it("retries a failed gap repair while the connection stays up", async () => {
   expect(request.getMockImplementation()).toBe(numbered);
 });
 
-it("catches up when a sync point says the worker is past this copy", async () => {
+
+it("retries a reconnect's catch-up that fails, until the copy has what changed while away", async () => {
   const { worker, titles } = await open();
-  worker.change("b", "B1"); // made while the worker's carrier was down; its notice never arrived
-  const ahead = worker.change("b", "B2");
-  // The re-opened connection's sync point carries only the worker's number.
-  worker.deliver({ type: "DB_CHANGED", kinds: ["chats", "messages"], chatFeed: ahead.chatFeed });
-  await vi.waitFor(async () => expect(await titles()).toEqual({ a: "A1", b: "B2" }));
-  expect(worker.ops).toEqual(["chats.changes"]);
-  // A sync point the copy already covers needs nothing.
-  worker.deliver({ type: "DB_CHANGED", kinds: ["chats", "messages"], chatFeed: ahead.chatFeed });
-  await new Promise(resolve => setTimeout(resolve, 0));
-  expect(worker.ops).toEqual(["chats.changes"]);
+  const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+  worker.change("b", "B1"); worker.change("a", "A2"); // made while this Mac's link was down
+  request.mockImplementationOnce(async () => { throw new Error("Request timed out"); });
+  worker.reconnect();
+  // Quiet from here: no notices, no further reconnect.
+  await vi.waitFor(async () => expect(await titles()).toEqual({ a: "A2", b: "B1" }), { timeout: 3000 });
+});
+
+describe("paced gap repair", () => {
+  async function failing() {
+    const opened = await open();
+    const request = (opened.worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+    const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+    let failures = Infinity;
+    request.mockImplementation(async (message: Record<string, unknown>) => {
+      if (message.op === "chats.changes" && failures-- > 0) { opened.worker.ops.push("chats.changes"); throw new Error("Request failed"); }
+      return numbered(message);
+    });
+    return { ...opened, heal: () => { failures = 0; }, changes: () => opened.worker.ops.filter(op => op === "chats.changes").length };
+  }
+
+  it("is not bypassed by ordinary notices while a retry waits", async () => {
+    const { worker, changes } = await failing();
+    vi.useFakeTimers();
+    try {
+      worker.change("b", "B1"); // missed
+      // Each notice lands after the previous repair already failed fast, while its paced retry waits.
+      for (let index = 0; index < 16; index++) { worker.deliver(worker.change(`n${index}`, "N")); await vi.advanceTimersByTimeAsync(0); }
+      expect(changes()).toBe(1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("stops waiting once the missing notice itself fills the gap", async () => {
+    const { worker, changes } = await failing();
+    vi.useFakeTimers();
+    try {
+      const missing = worker.change("b", "B1");
+      worker.deliver(worker.change("c", "C1"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changes()).toBe(1);
+      worker.deliver(missing); // arrives late, in full
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(changes()).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("still repairs after many failures, and repairs a later gap afresh", async () => {
+    const { worker, titles, heal, changes } = await failing();
+    vi.useFakeTimers();
+    try {
+      worker.change("b", "B1");
+      worker.deliver(worker.change("c", "C1"));
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(changes()).toBeGreaterThan(5);
+      heal();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await titles()).toEqual({ a: "A1", b: "B1", c: "C1" });
+      // A new, independent gap starts its own repair at once.
+      const before = changes();
+      worker.change("d", "D1");
+      worker.deliver(worker.change("e", "E1"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(changes()).toBe(before + 1);
+      expect(await titles()).toEqual({ a: "A1", b: "B1", c: "C1", d: "D1", e: "E1" });
+    } finally { vi.useRealTimers(); }
+  });
 });

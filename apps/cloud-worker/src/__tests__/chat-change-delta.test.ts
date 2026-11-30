@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { CloudWorker } from "../worker";
-import { CLIENT_A, CLIENT_B, FakeRelay, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
+import { CLIENT_A, FakeRelay, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -65,26 +65,4 @@ it("numbers each chat change, and answers what changed after a number with the c
   // Another worker run, or a number this one never issued, cannot be answered from the log.
   expect(await op("chats.changes", { epoch: "other", after: base.sequence })).toMatchObject({ reset: true, chatFeed: { epoch: base.epoch } });
   expect(await op("chats.changes", { epoch: base.epoch, after: base.sequence + 4 })).toMatchObject({ reset: true });
-});
-
-it("tells a client re-opened after a carrier drop where chats are, so it catches up without its own reconnect", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "worker-chat-resync-")), relay = new FakeRelay();
-  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {} });
-  cleanups.push(async () => { await worker.dispose(); await rm(directory, { force: true, recursive: true }); });
-  worker.start(); await relay.receive(config); await relay.receive({ t: "open", clientId: CLIENT_A });
-  await relay.request(CLIENT_A, browserFrame("WORKSPACE_REQUEST", { op: "chats.upsert", params: { chat: { id: "chat", folder: WORKSPACE_KEY, agentId: "codex", title: "First", updatedAt: 5 } } }));
-  type Notice = { kinds: string[]; chatFeed?: { epoch: string; sequence: number }; chats?: unknown[] };
-  const syncPoints = (clientId: string) => relay.bridge("DB_CHANGED").filter(entry => entry.clientId === clientId)
-    .map(entry => entry.frame as unknown as Notice).filter(frame => frame.chatFeed && !frame.chats);
-  expect(syncPoints(CLIENT_A)).toEqual([]);
-  // The carrier drops and the relay redials, re-opening the desktop whose own socket never closed.
-  relay.disconnect();
-  await relay.reconnect();
-  await relay.receive(config);
-  await relay.receive({ t: "open", clientId: CLIENT_A });
-  await relay.receive({ t: "open", clientId: CLIENT_B });
-  await expect.poll(() => syncPoints(CLIENT_A).length).toBe(1);
-  expect(syncPoints(CLIENT_A)[0]).toMatchObject({ kinds: expect.arrayContaining(["chats", "messages"]), chatFeed: { sequence: expect.any(Number) } });
-  // A client opening for the first time reads everything anyway.
-  expect(syncPoints(CLIENT_B)).toEqual([]);
 });
