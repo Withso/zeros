@@ -139,6 +139,15 @@ export function userMessage(input: PromptInput, steeredTurnId?: string): AgentTe
 const persisted = (message: AgentMessage): CloudV2MessageRow => ({ msgId: message.id, kind: message.kind, payload: JSON.stringify(message), createdAt: message.createdAt });
 const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] => rows.map(decodeStoredAgentMessage);
 
+function isTitleSeedToolReply(message: AgentMessage): boolean {
+  if (message.kind === "tool") return true;
+  if (message.kind !== "unknown") return false;
+  // Older tool records can establish a reply even when they lack display fields.
+  const payload = message.rawPayload;
+  return !!payload && typeof payload === "object" && "kind" in payload && payload.kind === "tool" &&
+    "id" in payload && payload.id === message.id;
+}
+
 async function readSavedSession(path: string): Promise<SessionData | null> {
   try {
     const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -505,7 +514,7 @@ export class SessionStore {
         && message.localNote == null && typeof message.text === "string");
       const first = session.messages[index];
       if (first?.kind !== "text" || !first.text.trim()) return [];
-      const answered = session.messages.slice(index + 1).some(message => message.kind === "tool" ||
+      const answered = session.messages.slice(index + 1).some(message => isTitleSeedToolReply(message) ||
         (message.kind === "text" && message.role === "agent" && message.modelFallback == null && message.wakeupNotice == null && !!message.text.trim())) ||
         session.inbox.some(entry => entry.userMessageId === first.id && ["completed", "failed", "cancelled", "interrupted"].includes(entry.state));
       // The renderer's title request keeps the first 400 and last 100 Unicode
