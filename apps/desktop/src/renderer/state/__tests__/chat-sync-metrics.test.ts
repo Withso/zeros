@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { ChatSyncMetrics, CHAT_SYNC_MAX_PUSHED_IDS, CHAT_SYNC_PENDING_EXPIRY_MS, CHAT_SYNC_WINDOW_MS, type ChatSyncWindow } from "../chat-sync-metrics";
-import { subscribeChatSnapshots } from "../chat-snapshot-subscription";
+import { subscribeChatSnapshots, type ChatPaintTrace } from "../chat-snapshot-subscription";
 import { chatsAheadOfEngine, persistedChatDiff, sameMirroredChat, samePersistedChat } from "../chat-reconciliation";
 import { RuntimeClient } from "../../platform/bridge/ws-client";
 import type { ChatThread } from "../store";
@@ -188,7 +188,7 @@ it("traces when a numbered cloud change was painted, for pairing two Macs' logs"
   const bridge = new RuntimeClient();
   (bridge as unknown as { setStatus(next: string): void }).setStatus("connected");
   const windows: ChatSyncWindow[] = [];
-  const traces: Array<Record<string, unknown>> = [];
+  const traces: ChatPaintTrace[] = [];
   const onSnapshot = vi.fn();
   const off = subscribeChatSnapshots({ bridge, onSnapshot, onError: vi.fn(), onLocalReadinessChange: vi.fn(),
     metrics: new ChatSyncMetrics(window => windows.push(window)), trace: line => traces.push(line) });
