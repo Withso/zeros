@@ -50,6 +50,15 @@ export function startSecurityEventPublisher(pool:pg.Pool,logger:Pick<Console,"er
   return new SecurityEventPublisher(pool, logger).start();
 }
 
+/** Milliseconds until the publisher has work: 0 while any event awaits delivery (checked first, on the pending-delivery
+ * index, so a backlog costs one lookup), else until the earliest delivered event expires (negative if one already
+ * has), null when there are none. The scheduler treats 0 and negative alike as "now". This replaced a min() over every
+ * event, about 5,000 rows a call on Alpha. */
+export const SECURITY_EVENT_DELAY_SQL = `SELECT CASE
+  WHEN EXISTS (SELECT 1 FROM security_events WHERE delivery_sequence IS NULL) THEN 0
+  ELSE extract(epoch FROM ((SELECT min(expires_at) FROM security_events WHERE delivery_sequence IS NOT NULL) - now()))*1000
+END AS delay_ms`;
+
 export class SecurityEventPublisher {
   private readonly scheduler: CloudWorkerScheduler;
   private stopped = false;
@@ -57,7 +66,7 @@ export class SecurityEventPublisher {
     this.scheduler = new CloudWorkerScheduler(options.intervalMs ?? 60_000, async () => {
       for (let batch = 0; batch < 20 && !this.stopped; batch++) if (!await publishPendingSecurityEvents(pool)) break;
     }, () => logger.error("[security-events] publication failed"), () => withSystemTx(pool, async tx => {
-      const row = (await tx.query<{ delay_ms: string | null }>(`SELECT extract(epoch FROM (min(CASE WHEN delivery_sequence IS NULL THEN now() ELSE expires_at END)-now()))*1000 AS delay_ms FROM security_events`)).rows[0];
+      const row = (await tx.query<{ delay_ms: string | null }>(SECURITY_EVENT_DELAY_SQL)).rows[0];
       return row?.delay_ms == null ? null : Number(row.delay_ms);
     }, { consistentRead: true }),
     { readBeforeRun: true });

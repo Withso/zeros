@@ -8,6 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { CLOUD_V2_LEASE_SECONDS, type CloudV2Compute, type CloudV2CommandResult } from "./boat.js";
 import { archiveSuspect, diskSettled, stopKeepingWrites } from "./boat-disk.js";
 import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
+import type { ReadyCopyRestoreSource } from "./retention-restore-source.js";
 import { BoatBootPendingError, BoatCreateRejectedError, BoatForkRefusedError, BoatSnapshotExpiredError } from "./boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 import { CLOUD_V2_BREAKER_WINDOW_MS, CloudV2WakeBreaker } from "./wake-breaker.js";
@@ -261,7 +262,7 @@ export type CloudV2LifecycleDeps = {
   maintenancePerDay?: number;
   /** Retention: the stopped machine of the workspace's project's ready copy a restore may fork,
    * when it is laid out as this workspace is; null to create from the Cloud Computer. */
-  restoreSource?(workspace: CloudV2LifecycleWorkspace): Promise<string | null>;
+  restoreSource?(workspace: CloudV2LifecycleWorkspace): Promise<ReadyCopyRestoreSource | null>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** `error` carries the alert that a stop is left without a checkpoint. */
@@ -934,7 +935,7 @@ export class CloudV2Lifecycle {
       const fork = this.retention && this.deps.restoreSource ? await this.deps.restoreSource(workspace).catch(() => null) : null;
       const begun = await store.beginRestore(workspace.id, lost,
         { attempt: next, name: `${this.deps.sandboxName(workspace)}-r${next.slice(0, 8)}`, env: options.bootEnv ?? (await this.boot(workspace)).env,
-          ...(fork ? { fork } : {}) });
+          ...(fork ? { fork: fork.machineId } : {}) });
       if (begun === "no_computer") {
         await store.transition(workspace.id, ["starting"], "failed", { errorCode: "cloud_computer_build_required" });
         return null;
@@ -1661,16 +1662,17 @@ export class CloudV2Lifecycle {
   private async cleanReplacement(workspace: CloudV2LifecycleWorkspace, lost: string | null, bootEnv: Record<string, string>): Promise<string | null> {
     const { store, compute } = this.deps, key = `restore-clean:${workspace.id}:${workspace.stopGeneration}`;
     const start = this.deps.now?.() ?? Date.now();
-    const source = this.deps.restoreSource ? await this.deps.restoreSource(workspace).catch(() => null) : null;
+    const source = await this.deps.restoreSource?.(workspace).catch(() => null) ?? null;
     let sandboxId: string | null = null;
-    let inheritedSetup = false;
+    let emptyRepositoryIds: string[] | null = null;
     if (source) {
-      try { ({ sandboxId } = await compute.fork(source, { key, ttlSeconds: CLOUD_V2_LEASE_SECONDS })); }
+      try { ({ sandboxId } = await compute.fork(source.machineId, { key, ttlSeconds: CLOUD_V2_LEASE_SECONDS })); }
       catch (error) {
         if (!neverCreated(error)) throw error;
         this.deps.logger?.warn(`[cloud-v2] ready copy fork refused for a restore; creating from the Cloud Computer (${errorCode(error)})`);
       }
-      if (sandboxId) inheritedSetup = await this.forkCheckoutsOrClone(workspace, sandboxId, source);
+      if (sandboxId && await this.forkCheckoutsOrClone(workspace, sandboxId, source.machineId))
+        emptyRepositoryIds = source.emptyRepositoryIds;
     }
     if (!sandboxId) {
       // The organization's live Cloud Computer, as a backup restore uses (store.pinRestoreImage): never the
@@ -1691,7 +1693,7 @@ export class CloudV2Lifecycle {
     if (lost && !this.unbacked(workspace)) await compute.delete(lost).catch(() => {});
     else if (lost) (this.deps.logger?.error ?? this.deps.logger?.warn)?.call(this.deps.logger,
       `[cloud-v2] rebuilt a workspace whose machine is gone without a backup; the machine was kept workspace=${workspace.id.slice(0, 8)}`);
-    if (!await store.replaceLostSandbox(workspace.id, lost, sandboxId, new Date(this.deps.now?.() ?? Date.now()), inheritedSetup)) return null;
+    if (!await store.replaceLostSandbox(workspace.id, lost, sandboxId, new Date(this.deps.now?.() ?? Date.now()), emptyRepositoryIds)) return null;
     emitCloudV2Timing(this.deps.timing, { workspaceId: workspace.id.slice(0, 8), state: workspace.state, phase: "checkpoint_restore",
       durationMs: Math.max(0, Math.round((this.deps.now?.() ?? Date.now()) - start)), checkpoint: "none" });
     return sandboxId;

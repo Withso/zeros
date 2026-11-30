@@ -161,7 +161,7 @@
     },
     {
       "id": "desktop-local-storage-contract",
-      "include": ["apps/desktop/shared/local-storage.ts"],
+      "include": ["apps/desktop/shared/local-storage.ts", "apps/desktop/shared/notify-user.ts"],
       "lanes": ["desktop-renderer", "electron"]
     },
     {
@@ -319,6 +319,9 @@
         "scripts/release/**",
         "scripts/release-environment.ts",
         "scripts/build-sidecar.mjs",
+        "scripts/build-notification-permission.cjs",
+        "apps/desktop/native/notification-permission/**",
+        "scripts/check-packaging-paths.mjs",
         "scripts/stage-ripgrep.mjs",
         "scripts/electron-*.cjs",
         "scripts/electron-*.mjs",

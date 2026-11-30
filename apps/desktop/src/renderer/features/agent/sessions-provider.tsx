@@ -58,6 +58,8 @@ import { TranscriptHydrationRetries } from "./transcript-hydration-retries";
 import { cloudScopedId, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "./pristine-chat";
 import { cloudReplyOwnership } from "../../platform/bridge/cloud-runtime-wire";
+import { CLOUD_ANSWER_RECEIPTS_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
+import { readParkedCloudPlan } from "./cloud-plan-review";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
 import { hasCloudWorkspaceAccountAccess, useCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
 import { cloudCatalogGeneration, cloudWorkspaceDocument, cloudWorkspaceStopVersion, canBackgroundSyncCloudWorkspace, canReadCloudWorkspace, isCloudWorkspaceLifecyclePending, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
@@ -66,6 +68,7 @@ import { CloudSendPreparation } from "./cloud-send-preparation";
 import { CloudSendWait, CloudSendWaitError, type CloudSendWaitBudget } from "./cloud-send-wait";
 import { ControlPlaneError } from "../team/control-plane";
 import { chatChangeTargets } from "../../state/chat-change-targets";
+import { TranscriptRereads } from "./transcript-rereads";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
@@ -509,11 +512,14 @@ export function AgentSessionsProvider({
   useEffect(() => {
     const pending = pendingHydratesRef.current;
     const inFlight = hydrateInFlightRef.current;
-    return () => { pending.clear(); inFlight.clear(); };
+    const rereads = transcriptRereadsRef.current, reconciling = reconcileInFlightRef.current;
+    // Retiring the provider: in-flight reads stop counting as current, so a late failure cannot schedule a retry.
+    return () => { pending.clear(); inFlight.clear(); reconciling.clear(); rereads.dispose(); };
   }, []);
   // Warm retained chats reconcile against durable history in the background.
   // Hover intent followed by selection must share that same window read.
   const reconcileInFlightRef = useRef(new Map<string, Promise<void>>());
+  const transcriptRereadsRef = useRef(new TranscriptRereads());
   const conversationResetFlightsRef = useRef(new Map<string, Promise<void>>());
   const promptAbortRef = useRef(new Map<string, AbortController>());
   // Exact chat ids owned by the committed 12-view renderer deck. This is
@@ -1552,27 +1558,30 @@ export function AgentSessionsProvider({
    *  status, gates, questions, task wake-ups and config updates remain live. */
   const evictUnretainedTranscripts = useCallback((): void => {
     const store = getStore();
-    const openChatIds = new Set(
-      useWorkspaceStore
-        .getState()
-        .chats.filter((chat) => !chat.archived)
-        .map((chat) => chat.id),
-    );
+    const chats = new Map(useWorkspaceStore.getState().chats.map((chat) => [chat.id, chat]));
     for (const [chatId, slot] of Object.entries(store.sessions)) {
-      if (!openChatIds.has(chatId)) {
+      const chat = chats.get(chatId);
+      if (!chat) {
         pendingHydratesRef.current.delete(chatId);
         invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
         invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+        transcriptRereadsRef.current.forget(chatId);
         store.detachSession(chatId);
         continue;
       }
-      const queued = (sendQueueRef.current.get(chatId)?.length ?? 0) > 0;
+      const queued = (sendQueueRef.current.get(chatId)?.length ?? 0) > 0 ||
+        (slot.cloudOutbox?.pendingCount ?? 0) > 0;
+      const live = slot.status === "streaming" || slot.activeTurnStartedAt != null ||
+        !!slot.pendingPermission || slot.pendingPermissions.length > 0 ||
+        slot.pendingQuestions.length > 0 || hasBackgroundAgentWork(slot) ||
+        !!slot.cloudPromptPending || !!slot.cloudStop || !!store.pendingLocalTurns[chatId] ||
+        cloudSendPreparationRef.current.has(chatId);
       if (
         !shouldEvictTranscriptPayload({
           retained: retainedChatIdsRef.current.has(chatId),
-          sending: sendingChatsRef.current.has(chatId),
+          sending: sendingChatsRef.current.has(chatId) || live,
           queued,
-          queueHeld: queueHeldRef.current.has(chatId) && queued,
+          queueHeld: queueHeldRef.current.has(chatId),
           ensuring: ensureInFlightRef.current.has(chatId),
         })
       ) {
@@ -1586,6 +1595,7 @@ export function AgentSessionsProvider({
       pendingHydratesRef.current.delete(chatId);
       invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
       invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+      transcriptRereadsRef.current.forget(chatId);
 
       if (
         slot.transcriptState === "cold" &&
@@ -1685,6 +1695,8 @@ export function AgentSessionsProvider({
     ): Promise<boolean> => {
       if (!sendQueueRef.current.claim(chatId, entry.bubbleId)) return false;
       const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
+      const local = !entry.cloud && !isCloudWorkspace(getStore().sessions[chatId]?.cwd);
+      const stopped = () => cancelledSince(cancelGenerationsRef.current, chatId, generation);
       const ownsEntry = () =>
         sendQueueRef.current.get(chatId)?.includes(entry) === true;
       markQueuedDelivery(chatId, entry.bubbleId, "sending");
@@ -1700,7 +1712,7 @@ export function AgentSessionsProvider({
         if (
           !ownsEntry() ||
           !send ||
-          cancelledSince(cancelGenerationsRef.current, chatId, generation) ||
+          stopped() ||
           sendQueueRef.current.isPaused(chatId) ||
           queueHeldRef.current.has(chatId) ||
           sendingChatsRef.current.has(chatId) ||
@@ -1725,7 +1737,7 @@ export function AgentSessionsProvider({
         void send(...entry.args);
         return true;
       } catch (error) {
-        if (ownsEntry()) {
+        if (ownsEntry() && !(local && stopped())) {
           if (entry.cloud) {
             entry.prepared = false;
             beginCloudSendWaitRef.current?.(chatId);
@@ -1741,6 +1753,11 @@ export function AgentSessionsProvider({
         // Release even if Stop removed an admission placeholder during resolution.
         sendQueueRef.current.release(chatId, entry.bubbleId);
         if (ownsEntry()) markQueuedDelivery(chatId, entry.bubbleId, undefined);
+        // An explicit Send after Stop may have been waiting on this old claim.
+        const slot = getStore().sessions[chatId];
+        if (local && stopped() && slot?.status === "ready" && !isCloudWorkspace(slot.cwd)) {
+          releaseQueueRef.current(chatId);
+        }
       }
     },
     [bridge, getStore, markQueuedDelivery, pauseQueue, refreshQueuedAttachments],
@@ -4474,47 +4491,133 @@ export function AgentSessionsProvider({
     return true;
   }, [bridge, getStore, cloudPrompts]);
 
+  const cloudAnswersRef = useRef(new Set<string>());
+  const cloudPlanAnswersRef = useRef(new Map<string, "approve" | "reject">());
+  const resolveCloudPlanReview = useCallback<SessionsActions["resolveCloudPlanReview"]>((chatId, id, decision) => {
+    const generation = cloudCatalogGeneration();
+    const current = () => {
+      const slot = getStore().sessions[chatId];
+      return cloudCatalogGeneration() === generation && slot && (!slot.cloudStop || slot.cloudStop.state === "failed") &&
+        slot.transcriptState === "resident" && readParkedCloudPlan(slot.cwd, slot.messages)?.id === id;
+    };
+    const key = JSON.stringify([generation, chatId, id]);
+    if (!current()) return;
+    const pending = cloudPlanAnswersRef.current.get(key);
+    if (pending) {
+      if (pending !== decision) toast.error("Another answer for this plan is awaiting confirmation.", { id: `cloud-answer-${key}` });
+      return;
+    }
+    cloudPlanAnswersRef.current.set(key, decision);
+    const text = decision === "approve" ? "Approved the plan" : "Rejected the plan";
+    let accepted = false;
+    void cloudPrompts.send(chatId, { text }, { planReview: { id, decision }, accepted: () => { accepted = true; } })
+      .then(() => {
+        if (!accepted) throw new Error("The workspace couldn't confirm your answer. Try again.");
+      })
+      .catch((error: unknown) => {
+        if (current()) toast.error("Couldn't send your answer", {
+          description: error instanceof Error ? error.message : "The workspace couldn't confirm your answer. Try again.",
+          id: `cloud-answer-${key}`,
+        });
+      })
+      .finally(() => { cloudPlanAnswersRef.current.delete(key); });
+  }, [cloudPrompts, getStore]);
+
+  const answerCloudInteraction = useCallback((
+    chatId: string,
+    slot: AgentSessionState,
+    reply: Parameters<NonNullable<typeof bridge>["request"]>[0] & { chatId?: string; executionId?: string },
+    answerId: string,
+    isPending: (slot: AgentSessionState) => boolean,
+    accepted: (legacy: boolean) => void,
+  ) => {
+    const generation = cloudCatalogGeneration();
+    const key = JSON.stringify([generation, chatId, reply.executionId, answerId]);
+    if (cloudAnswersRef.current.has(key)) return;
+    const current = () => {
+      const latest = getStore().sessions[chatId];
+      return latest && latest.cwd === slot.cwd && latest.sessionId === slot.sessionId &&
+        latest.executionId === slot.executionId && cloudCatalogGeneration() === generation ? latest : undefined;
+    };
+    cloudAnswersRef.current.add(key);
+    void (async () => {
+      const needsReceipt = bridge?.supportsEngineCapability(CLOUD_ANSWER_RECEIPTS_FEATURE, slot.cwd ?? undefined) === true;
+      try {
+        if (!bridge || !reply.chatId || !reply.executionId) throw new Error("Cloud answer route is unavailable");
+        if (needsReceipt) {
+          const receipt = await bridge.request(reply, ANSWER_ACK_TIMEOUT_MS);
+          if (receipt.type !== "WORKSPACE_RESPONSE" || receipt.op !== reply.type ||
+              (receipt.result as { accepted?: boolean } | null)?.accepted !== true)
+            throw new Error("Cloud answer was not accepted");
+        } else {
+          bridge.send(reply);
+        }
+      } catch {
+        const latest = current();
+        if (!latest || !(isPending(latest) || readParkedCloudPlan(latest.cwd, latest.messages)?.id === answerId)) return;
+        toast.error("Couldn't send your answer", {
+          description: "The workspace couldn't confirm your answer. Try again.",
+          id: `cloud-answer-${key}`,
+        });
+        return;
+      } finally {
+        cloudAnswersRef.current.delete(key);
+      }
+      if (current()) accepted(!needsReceipt);
+    })();
+  }, [bridge, getStore]);
+
   const respondToPermission = useCallback<
     SessionsActions["respondToPermission"]
   >(
-    (chatId, response) => {
-      if (!bridge) return;
+    (chatId, response, onAccepted) => {
       const current = getStore().sessions[chatId];
-      if (!current?.pendingPermission) return;
-      bridge.send({
+      const pending = current?.pendingPermission;
+      if (!pending) return;
+      const reply = {
         type: "AGENT_PERMISSION_RESPONSE",
-        ...cloudReplyOwnership(current.cwd, chatId, current.pendingPermission.request),
-        permissionId: current.pendingPermission.permissionId,
+        ...cloudReplyOwnership(current.cwd, chatId, pending.request),
+        permissionId: pending.permissionId,
         response,
-      });
-      const permissionOutcome = response.outcome;
-      trackAgentPermissionDecided({
-        chatId,
-        agentId: current.agentId ?? "unknown",
-        decision:
-          permissionOutcome.outcome === "selected"
-            ? (current.pendingPermission.request.options.find(
-                (option) => option.optionId === permissionOutcome.optionId,
-              )?.kind ?? "selected_unknown")
-            : permissionOutcome.outcome,
-        toolKind: current.pendingPermission.request.toolCall?.kind,
-      });
-      promptActivityRef.current.get(chatId)?.();
-      getStore().settlePendingPermission(
-        chatId,
-        current.pendingPermission.permissionId,
-      );
+      } as const;
+      const accepted = () => {
+        const permissionOutcome = response.outcome;
+        trackAgentPermissionDecided({
+          chatId,
+          agentId: current.agentId ?? "unknown",
+          decision:
+            permissionOutcome.outcome === "selected"
+              ? (pending.request.options.find(
+                  (option) => option.optionId === permissionOutcome.optionId,
+                )?.kind ?? "selected_unknown")
+              : permissionOutcome.outcome,
+          toolKind: pending.request.toolCall?.kind,
+        });
+        promptActivityRef.current.get(chatId)?.();
+        getStore().settlePendingPermission(chatId, pending.permissionId);
+        onAccepted?.();
+      };
+      if (isCloudWorkspace(current.cwd)) {
+        answerCloudInteraction(chatId, current, reply, pending.permissionId,
+          slot => slot.pendingPermission?.permissionId === pending.permissionId ||
+            slot.pendingPermissions.some(item => item.permissionId === pending.permissionId), accepted);
+        return;
+      }
+      if (!bridge) return;
+      bridge.send(reply);
+      accepted();
     },
-    [bridge, getStore],
+    [answerCloudInteraction, bridge, getStore],
   );
 
   const respondToQuestion = useCallback<SessionsActions["respondToQuestion"]>(
     (chatId, response, options) => {
-      if (!bridge) return;
       const current = getStore().sessions[chatId];
       const head = current?.pendingQuestions?.[0];
-      if (!head) return;
-      if (!head.request.blocking && response.outcome.outcome === "answered") {
+      if (!head || !bridge) return;
+      const cloud = isCloudWorkspace(current.cwd);
+      const queueOptionalAnswer = () => {
+        if (head.request.blocking || response.outcome.outcome !== "answered") return;
         // Async asks have no native RPC resolver. Persist the reply through
         // the ordinary prompt queue, then steer only the entry it created.
         const answer = questionFallbackPrompt(head.request, response.outcome);
@@ -4524,7 +4627,8 @@ export function AgentSessionsProvider({
           steer: (bubbleId) => steerQueuedRef.current?.(chatId, bubbleId),
           drain: () => drainNextQueued(chatId),
         });
-      }
+      };
+      if (!cloud) queueOptionalAnswer();
       // URL/OAuth elicitation is a trusted UI action. Perform it from the
       // renderer that received the user's explicit choice, never from the
       // contained provider or a headless/cloud engine. shellOpenUrl validates
@@ -4539,13 +4643,9 @@ export function AgentSessionsProvider({
           });
         });
       }
-      const cloudReply = isCloudWorkspace(current.cwd);
-      const replySessionId = current.sessionId;
-      const replyCwd = current.cwd;
       const reply = {
         type: "AGENT_QUESTION_RESPONSE",
         ...cloudReplyOwnership(current.cwd, chatId, head.request),
-        ...(cloudReply ? { id: crypto.randomUUID() } : {}),
         questionId: head.questionId,
         response,
         // Vendor-id fallback: lets the adapter settle the ask even when its
@@ -4553,30 +4653,33 @@ export function AgentSessionsProvider({
         // while this client deduped and kept the original).
         nativeRequestId: head.request.nativeRequestId,
       } as const;
-      bridge.send(reply);
-      trackAgentQuestionAnswered({
-        chatId,
-        agentId: current.agentId ?? "unknown",
-        outcome: response.outcome.outcome,
-        source: head.request.source,
-        questionCount: head.request.questions.length,
-        blocking: head.request.blocking,
-      });
-      promptActivityRef.current.get(chatId)?.();
-      // Stamp the outcome (answered, declined or skipped) onto the transcript tool
-      // message so its read-only card shows it after the composer card is gone.
-      const toolCallId = head.request.toolCallId;
-      if (toolCallId) {
-        getStore().stampQuestionAnswer(
+      const accepted = (settleHere: boolean) => {
+        if (cloud) queueOptionalAnswer();
+        trackAgentQuestionAnswered({
           chatId,
-          toolCallId,
-          buildQuestionStamp(head.request, response.outcome),
-        );
+          agentId: current.agentId ?? "unknown",
+          outcome: response.outcome.outcome,
+          source: head.request.source,
+          questionCount: head.request.questions.length,
+          blocking: head.request.blocking,
+        });
+        promptActivityRef.current.get(chatId)?.();
+        if (!settleHere) return;
+        // Preserve the answer in the read-only transcript and dequeue only this question.
+        const toolCallId = head.request.toolCallId;
+        if (toolCallId) getStore().stampQuestionAnswer(chatId, toolCallId, buildQuestionStamp(head.request, response.outcome));
+        const latest = getStore().sessions[chatId];
+        if (latest) getStore().patchSession(chatId, {
+          pendingQuestions: latest.pendingQuestions.filter(q => q.questionId !== head.questionId),
+        });
+      };
+      if (cloud) {
+        answerCloudInteraction(chatId, current, reply, head.questionId,
+          slot => slot.pendingQuestions.some(item => item.questionId === head.questionId), accepted);
+        return;
       }
-      // Dequeue the head only — the next queued question (if any) surfaces.
-      getStore().patchSession(chatId, {
-        pendingQuestions: current.pendingQuestions.slice(1),
-      });
+      bridge.send(reply);
+      accepted(true);
 
       // Recover a lost answer invisibly. The engine echoes AGENT_QUESTION_SETTLED
       // after resolving the parked promise, so no echo means the answer never
@@ -4600,7 +4703,6 @@ export function AgentSessionsProvider({
           // Turn already over (finished / cancelled / crashed) — the missing
           // echo doesn't matter anymore.
           if (!slot || slot.status !== "streaming") return;
-          if (cloudReply && (slot.sessionId !== replySessionId || slot.cwd !== replyCwd || Date.now() >= head.request.expiresAt!)) return;
           // Echo-lost-but-answer-landed guard: if the agent visibly resumed
           // (any timeline activity after the answer), the answer WAS
           // delivered and only the receipt went missing — do nothing.
@@ -4613,17 +4715,13 @@ export function AgentSessionsProvider({
           if (!retriedAnswersRef.current.has(questionId)) {
             // Miss 1 — silent re-send over the (hopefully healed) socket.
             retriedAnswersRef.current.add(questionId);
-            try { bridge.send(reply); }
-            catch (error) { if (!cloudReply) throw error; }
+            bridge.send(reply);
             armWatchdog();
             return;
           }
           // Miss 2 — the blocking channel is gone. Deliver the answer the
           // guaranteed way: stop the parked turn, send it as a prompt.
           retriedAnswersRef.current.delete(questionId);
-          // Cloud has an exact durable action/resolver. Missing its settled
-          // echo is never authority to Stop a shared turn or dispatch again.
-          if (cloudReply) return;
           toast.warning("Answer didn't reach the agent", {
             description:
               "Delivering it as a message instead — no action needed.",
@@ -4648,7 +4746,7 @@ export function AgentSessionsProvider({
       };
       armWatchdog();
     },
-    [bridge, getStore, cancel, drainNextQueued],
+    [answerCloudInteraction, bridge, getStore, cancel, drainNextQueued],
   );
 
   // Browser-origin and Browser consequence approvals park the provider
@@ -5193,6 +5291,8 @@ export function AgentSessionsProvider({
       if (!slot.sessionId && !entry.steerRequest) return false;
       resumeQueue(chatId);
       const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
+      const stoppedLocalSteer = () => !isCloudWorkspace(slot.cwd) &&
+        cancelledSince(cancelGenerationsRef.current, chatId, generation);
       // A request whose reply was lost is retried with this SAME identity. The
       // engine's receipt ledger returns its outcome without injecting again.
       const retryingReceipt = entry.steerRequest != null;
@@ -5213,7 +5313,7 @@ export function AgentSessionsProvider({
           if (!(await refreshQueuedAttachments(chatId, entry)) ||
               cancelledSince(cancelGenerationsRef.current, chatId, generation)) return false;
         } catch (error) {
-          if (ownsEntry()) {
+          if (ownsEntry() && !stoppedLocalSteer()) {
             pauseQueue(chatId);
             toast.error("Queued message wasn't sent", {
               description: error instanceof Error ? error.message : String(error),
@@ -5223,6 +5323,7 @@ export function AgentSessionsProvider({
         } finally {
           sendQueueRef.current.release(chatId, messageId);
           if (ownsEntry()) markQueuedDelivery(chatId, messageId, undefined);
+          if (stoppedLocalSteer()) drainNextQueued(chatId);
         }
         const current = getStore().sessions[chatId];
         if (!ownsEntry() || current?.status !== "streaming" ||
@@ -5300,7 +5401,7 @@ export function AgentSessionsProvider({
           // receipt retry says nothing about the original delivery, so retain
           // its identity and uncertainty across access/admission failures.
           if (!retryingReceipt) delete entry.steerRequest;
-          pauseQueue(chatId);
+          if (!stoppedLocalSteer()) pauseQueue(chatId);
           return false;
         }
         delete entry.steerRequest;
@@ -5331,7 +5432,7 @@ export function AgentSessionsProvider({
       } catch {
         // The engine may still be delivering. Keep the request identity and
         // pause instead of turning an unknown acknowledgement into a duplicate.
-        if (ownsEntry()) pauseQueue(chatId);
+        if (ownsEntry() && !stoppedLocalSteer()) pauseQueue(chatId);
         return false;
       } finally {
         if (ownsEntry()) {
@@ -5390,6 +5491,7 @@ export function AgentSessionsProvider({
       pendingHydratesRef.current.delete(chatId);
       invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
       invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+      transcriptRereadsRef.current.forget(chatId);
       sendQueueRef.current.delete(chatId);
       discardLocalQueueRef.current(chatId);
       queueHeldRef.current.delete(chatId);
@@ -5422,7 +5524,9 @@ export function AgentSessionsProvider({
       if (cloud && !canBackgroundSyncCloudWorkspace(cloud)) return Promise.resolve();
       const existingRequest = reconcileInFlightRef.current.get(chatId);
       if (existingRequest) return existingRequest;
-      let retryAfterChange = false;
+      let retryAfterChange = false, readFailed = false;
+      // The change notices this read can show: those counted before it starts.
+      const generation = transcriptRereadsRef.current.started(chatId);
       // Assigned immediately after declaration; `let` is required because the
       // request's post-await race guard compares against its own identity.
       let request!: Promise<void>;
@@ -5517,15 +5621,22 @@ export function AgentSessionsProvider({
             ...(page.source === "worker" || page.source === "control-plane" ? { transcriptSource: page.source } : {}),
           });
         } catch (err) {
+          readFailed = true;
           console.warn("[Zeros agent-history] message reconcile failed:", err);
         }
       })().finally(() => {
         const current = isCurrentTranscriptRequest(reconcileInFlightRef.current, chatId, request);
         releaseTranscriptRequest(reconcileInFlightRef.current, chatId, request);
+        if (current) {
+          // A failure hands the next attempt to the paced timer; a success clears only what it could have shown.
+          if (readFailed) transcriptRereadsRef.current.failed(chatId, () => void Promise.resolve().then(() => reconcileChatMessagesRef.current(chatId)).catch(() => {}));
+          else transcriptRereadsRef.current.succeeded(chatId, generation);
+        }
+        if (current && readFailed) return;
         // A DB nudge during the stale read shared that in-flight request. Keep
         // its waiters attached to the fresh read, so reconnect recovery cannot
         // release queued work before the missing transcript is applied.
-        if (current && retryAfterChange) return reconcileChatMessagesRef.current(chatId);
+        if (current && (retryAfterChange || transcriptRereadsRef.current.take(chatId))) return reconcileChatMessagesRef.current(chatId);
       });
       reconcileInFlightRef.current.set(chatId, request);
       return request;
@@ -5556,7 +5667,8 @@ export function AgentSessionsProvider({
         // slot bound to a cloud workspace.
         const localChat = !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd);
         if (slot?.transcriptState === "resident") {
-          void reconcileChatMessages(chatId);
+          // A paced retry already owns this transcript's next read; hover, focus and reopen wait for it.
+          if (!transcriptRereadsRef.current.waiting(chatId)) void reconcileChatMessages(chatId);
           if (localChat) void restoreLocalQueueRef.current(chatId);
           return;
         }
@@ -5740,6 +5852,7 @@ export function AgentSessionsProvider({
     pendingHydratesRef.current.delete(chatId);
     invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
     invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+    transcriptRereadsRef.current.forget(chatId);
     sendQueueRef.current.delete(chatId);
     discardLocalQueueRef.current(chatId);
     queueHeldRef.current.delete(chatId);
@@ -5810,6 +5923,10 @@ export function AgentSessionsProvider({
           continue;
         }
         if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
+        // Count the change. A paced retry already owns the next read; a read in flight may predate this change (or
+        // belong to a dropped connection), so its completion reads again; otherwise read now.
+        transcriptRereadsRef.current.noticed(id);
+        if (transcriptRereadsRef.current.waiting(id) || reconcileInFlightRef.current.has(id)) continue;
         void reconcileChatMessages(id);
       }
     });
@@ -6450,11 +6567,16 @@ export function AgentSessionsProvider({
   );
 
   const getCloseActivity = useCallback<SessionsActions["getCloseActivity"]>(
-    (chatId) =>
-      closeActivityForSession(getStore().sessions[chatId], {
-        localSendInFlight: sendingChatsRef.current.has(chatId) || cloudSendPreparationRef.current.has(chatId),
-        queuedCount: (sendQueueRef.current.get(chatId)?.length ?? 0) + (getStore().sessions[chatId]?.cloudOutbox?.pendingCount ?? 0),
-      }),
+    (chatId) => {
+      const store = getStore(), slot = store.sessions[chatId];
+      return closeActivityForSession(slot, {
+        localSendInFlight: sendingChatsRef.current.has(chatId) || cloudSendPreparationRef.current.has(chatId) ||
+          !!store.pendingLocalTurns[chatId] || slot?.activeTurnStartedAt != null || !!slot?.cloudStop ||
+          !!slot?.cloudPromptPending || !!slot?.pendingPermission || !!slot?.pendingPermissions.length ||
+          !!slot?.pendingQuestions.length,
+        queuedCount: (sendQueueRef.current.get(chatId)?.length ?? 0) + (slot?.cloudOutbox?.pendingCount ?? 0),
+      });
+    },
     [getStore],
   );
   const getSendGeneration = useCallback((chatId: string) =>
@@ -6471,6 +6593,7 @@ export function AgentSessionsProvider({
     pendingHydratesRef.current.clear();
     hydrateInFlightRef.current.clear();
     reconcileInFlightRef.current.clear();
+    transcriptRereadsRef.current.clear();
     capabilityRefreshInFlightRef.current.clear();
     loadFlightAdoptOnlyRef.current.clear();
     authPromptsRef.current.clear();
@@ -6484,11 +6607,16 @@ export function AgentSessionsProvider({
       if (existing) return existing;
       const slot = getStore().sessions[chatId];
       const chat = useWorkspaceStore.getState().chats.find((row) => row.id === chatId);
-      const switchingCloudAgent = options?.reason === "agent-switch" && isCloudWorkspace(slot?.cwd ?? chat?.folder);
+      const cloud = isCloudWorkspace(slot?.cwd ?? chat?.folder);
+      const switchingCloudAgent = options?.reason === "agent-switch" && cloud;
       if (switchingCloudAgent) {
-        const activity = closeActivityForSession(slot, { localSendInFlight: sendingChatsRef.current.has(chatId),
-          queuedCount: sendQueueRef.current.get(chatId)?.length ?? 0 });
+        const activity = getCloseActivity(chatId);
         if (!canSwitchPristineChat(chat, slot) || activity.running || activity.queuedCount > 0) return Promise.resolve(false);
+      }
+      const closingIdleCloudTab = options?.reason === "idle-tab" && cloud;
+      if (closingIdleCloudTab) {
+        const activity = getCloseActivity(chatId);
+        if (activity.running || activity.queuedCount > 0) return Promise.resolve(false);
       }
       // Closing a tab has the same cancellation boundary as Stop. Record it
       // before any bridge/route guard so a prompt still awaiting create/load
@@ -6505,6 +6633,7 @@ export function AgentSessionsProvider({
         pendingHydratesRef.current.delete(chatId);
         invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
         invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+        transcriptRereadsRef.current.forget(chatId);
         // Release the dedupe owner immediately. Its promise still settles behind
         // identity checks, while a fast History reopen may start a fresh bind.
         ensureInFlightRef.current.delete(chatId);
@@ -6522,13 +6651,11 @@ export function AgentSessionsProvider({
       };
       const requestClose = () => bridge!.request({ type: "AGENT_CLOSE_SESSION", agentId: agentId!, chatId,
         ...closeRouteForSession(getStore().sessions[chatId]) }, { timeoutMs: 15_000 });
-      if (switchingCloudAgent) {
-        // The worker's next open with this same chatId owns rebinding. Retiring
-        // an unused view is not a user Stop and needs no network round trip.
-        // A late old open is fenced by the cancellation generation above.
+      if (switchingCloudAgent || closingIdleCloudTab) {
+        // Worker execution is shared. A view close must never issue durable Stop.
         if (bridge && agentId && (slot?.executionId ?? slot?.sessionId)) void requestClose().catch(() => {});
         release();
-        getStore().setSession(chatId, { ...BLANK, cwd: slot?.cwd ?? chat!.folder, transcriptState: "resident" });
+        if (switchingCloudAgent) getStore().setSession(chatId, { ...BLANK, cwd: slot?.cwd ?? chat!.folder, transcriptState: "resident" });
         return;
       }
       if (cloudPrompts.available(chatId)) {
@@ -6622,7 +6749,7 @@ export function AgentSessionsProvider({
       // the scroll anchor and policies; only explicit reset/delete removes those.
       release();
     },
-    [bridge, cancel, getStore, cloudPrompts, migrateCloudSends],
+    [bridge, cancel, getStore, cloudPrompts, migrateCloudSends, getCloseActivity],
   );
 
   // Stable across renders; consumers read sessions from the store directly.
@@ -6644,6 +6771,7 @@ export function AgentSessionsProvider({
       openBoundaryPort,
       respondToPermission,
       respondToQuestion,
+      resolveCloudPlanReview,
       setMode,
       setModel,
       compactContext,
@@ -6688,6 +6816,7 @@ export function AgentSessionsProvider({
       openBoundaryPort,
       respondToPermission,
       respondToQuestion,
+      resolveCloudPlanReview,
       setMode,
       setModel,
       compactContext,
@@ -6802,6 +6931,7 @@ export function AgentSessionsProvider({
           settled.delete(chatId);
           invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
           invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+          transcriptRereadsRef.current.forget(chatId);
           pendingHydratesRef.current.delete(chatId);
           // Closed, reset or deleted: the engine's list is the only truth now.
           forgetLocalChatPrompt(chatId);

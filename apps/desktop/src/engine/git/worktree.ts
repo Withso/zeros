@@ -52,6 +52,7 @@ import {
 } from "./naming";
 import { reserveWorkspaceNumber } from "../db/workspace-numbers";
 import { cachedGithubLogin } from "./github";
+import { emptyPushDestination } from "./first-push";
 import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
   beginWorkspaceLifecycle,
@@ -447,7 +448,7 @@ async function resolvePullRequestBase(
 async function resolveWorktreeBase(
   input: CreateWorkspaceInput,
   internal?: InternalCreateWorkspaceOptions,
-): Promise<{ baseRef: string; baseBranch: string }> {
+): Promise<{ baseRef: string | null; baseBranch: string }> {
   if (internal?.exactBaseCommit) {
     const commit = internal.exactBaseCommit.toLowerCase();
     if (
@@ -465,10 +466,13 @@ async function resolveWorktreeBase(
   if (input.basePullRequest) {
     return resolvePullRequestBase(input.repoRoot, input.basePullRequest);
   }
-  // Explicit caller base wins, without fetching. The source picker uses full
-  // refs to distinguish an unpushed local branch from its remote namesake.
-  // Keep the persisted base plain for downstream diff/PR/settings consumers;
-  // legacy shorthand refs and commit IDs retain their existing behavior.
+  const unborn = !(await refExists(input.repoRoot, "HEAD"));
+  const remote = resolveRepoGit(input.repoRoot).remote;
+  if (unborn && !input.baseBranch) {
+    const empty = await emptyPushDestination(input.repoRoot, remote, { direction: "fetch" });
+    if (empty) return { baseRef: null, baseBranch: empty.branch };
+  }
+  // The picker uses full refs to distinguish local and remote branches. Store the plain branch name.
   if (input.baseBranch) {
     if (input.baseBranch.startsWith("refs/heads/")) {
       return {
@@ -492,7 +496,6 @@ async function resolveWorktreeBase(
   }
 
   const {
-    remote,
     baseBranch: settingBase,
     baseBranchExplicit,
   } = resolveRepoGit(input.repoRoot);
@@ -528,8 +531,29 @@ async function resolveWorktreeBase(
   if (await refExists(input.repoRoot, `refs/heads/${settingBase}`)) {
     return { baseRef: settingBase, baseBranch: settingBase };
   }
+  if (unborn) throw new GitError({ code: "VALIDATION_FAILED", message: NO_COMMITS_MESSAGE });
   const head = await currentBranchName(input.repoRoot);
   return { baseRef: head, baseBranch: head };
+}
+
+async function addUnbornWorktree(repoRoot: string, branch: string, folder: string): Promise<void> {
+  assertSafeGitRef(branch, "unborn workspace branch");
+  try {
+    await runWorktreeRegistryMutation(repoRoot, ["worktree", "add", "--orphan", "-b", branch, folder]);
+  } catch (error) {
+    if (!isGitError(error) || !/unknown option .*orphan/i.test(String(error.context?.stderr))) throw error;
+    // Older Git needs a commit to register a detached worktree. This seed
+    // has no ref, and the checkout still begins with an unborn branch.
+    const { stdout: tree } = await runGit(repoRoot, ["hash-object", "-t", "tree", "-w", "--stdin"], { input: "" });
+    const { stdout: seed } = await runGit(repoRoot, ["commit-tree", tree.trim(), "-m", "Unborn worktree registration"], {
+      env: {
+        GIT_AUTHOR_NAME: "Zeros", GIT_AUTHOR_EMAIL: "worktree@zeros.build",
+        GIT_COMMITTER_NAME: "Zeros", GIT_COMMITTER_EMAIL: "worktree@zeros.build",
+      },
+    });
+    await runWorktreeRegistryMutation(repoRoot, ["worktree", "add", "--detach", "--no-checkout", folder, seed.trim()]);
+    await runGit(folder, ["symbolic-ref", "HEAD", `refs/heads/${branch}`]);
+  }
 }
 
 // (writeSeed removed — the crash-recovery seed now lives in app-data, written
@@ -1407,7 +1431,7 @@ async function deleteOwnedWorkspaceBranch(
  * intentionally NOT created here: if the client disconnects after prepare (or
  * its request times out), there is no empty orphan to leak forever. Folder-keyed
  * renderer surfaces are guarded by the settling state until create commits.
- * Cheap by contract: validation + naming only; no fetch or checkout. */
+ * Initialized checkouts only need local validation before naming. */
 export async function prepareWorkspaceCreate(input: {
   repoRoot: string;
   repoSlug?: string;
@@ -1420,18 +1444,8 @@ export async function prepareWorkspaceCreate(input: {
       message: `prepareWorkspaceCreate: ${input.repoRoot} is not a git repository`,
     });
   }
-  // Reject an unborn HEAD HERE rather than leaving it to createWorkspace. By the
-  // time create runs, the renderer has already reserved the identity, navigated
-  // to the announced path and spawned a provisional chat — so a late rejection
-  // flashes a "Setting up workspace…" tab and rolls it back. Both unusable-repo
-  // states now fail in the same phase, before any optimistic UI. A local ref
-  // read costs nothing and respects prepare's no-fetch/no-checkout contract.
-  if (!(await refExists(input.repoRoot, "HEAD"))) {
-    throw new GitError({
-      code: "VALIDATION_FAILED",
-      message: NO_COMMITS_MESSAGE,
-    });
-  }
+  // Unborn checkouts must prove a usable base before the renderer navigates.
+  if (!(await refExists(input.repoRoot, "HEAD"))) await resolveWorktreeBase(input);
   let repoSlug: string;
   if (input.repoSlug) {
     repoSlug = input.repoSlug;
@@ -1556,11 +1570,8 @@ async function createWorkspaceInner(
       message: "Cloud workspace copy identity already exists on this device",
     });
   }
-  // prepareWorkspaceCreate already rejects an unborn HEAD, so a prepared create
-  // never reaches here. Re-checked because createWorkspace is also callable
-  // WITHOUT a prepare (bare `{ repoRoot }` — tests, relay, adopt flows), and the
-  // repo can lose its only commit between the two phases.
-  if (!(await refExists(input.repoRoot, "HEAD"))) {
+  if (!(await refExists(input.repoRoot, "HEAD")) &&
+      !(await repoHasRemote(input.repoRoot, resolveRepoGit(input.repoRoot).remote))) {
     throw new GitError({
       code: "VALIDATION_FAILED",
       message: NO_COMMITS_MESSAGE,
@@ -1608,7 +1619,7 @@ async function createWorkspaceInner(
   // baseRef is a bare positional to `git worktree add`. A value starting
   // with "-" would be parsed as a flag (option injection); a NUL is rejected too.
   // ("origin/main" is fine — a slash is allowed.)
-  assertSafeGitRef(baseRef, "baseRef");
+  if (baseRef !== null) assertSafeGitRef(baseRef, "baseRef");
   // A prepared branch (prepareWorkspaceCreate) is reused verbatim — the
   // renderer already shows it as the workspace name. Shape-validated: only
   // the generator's own format is accepted, never an arbitrary ref.
@@ -1685,7 +1696,7 @@ async function createWorkspaceInner(
   // the canvas) depends on installs running — they write gitignored paths,
   // which the design lock deliberately leaves writable.
   const setupCommand =
-    input.runRepoScripts === false
+    input.runRepoScripts === false || baseRef === null
       ? null
       : await resolveSetupCommand({
           repoRoot: input.repoRoot,
@@ -1770,12 +1781,12 @@ async function createWorkspaceInner(
     payload: {
       copyPaths: input.copyPaths ?? [],
       symlinkPaths: input.symlinkPaths ?? [],
-      seedFiles: input.runRepoScripts !== false,
+      seedFiles: input.runRepoScripts !== false && baseRef !== null,
       ...(kind === "code" && input.optimisticChatId
         ? { optimisticChatId: input.optimisticChatId }
         : {}),
     },
-    includeBranch: true,
+    includeBranch: baseRef !== null,
     startedAt: now,
   };
   const provisionPaths = [
@@ -1800,20 +1811,18 @@ async function createWorkspaceInner(
   // remote start point from becoming the workspace branch's upstream.
   let branchCreated = false;
   try {
-    await createOwnedWorkspaceBranch({
-      repoRoot: input.repoRoot,
-      workspaceId,
-      branch,
-      startPoint: baseRef,
-    });
-    branchCreated = true;
-    updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
-    await runWorktreeRegistryMutation(input.repoRoot, [
-      "worktree",
-      "add",
-      workspacePath,
-      branch,
-    ]);
+    if (baseRef !== null) {
+      await createOwnedWorkspaceBranch({
+        repoRoot: input.repoRoot,
+        workspaceId,
+        branch,
+        startPoint: baseRef,
+      });
+      branchCreated = true;
+      updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
+    }
+    if (baseRef === null) await addUnbornWorktree(input.repoRoot, branch, workspacePath);
+    else await runWorktreeRegistryMutation(input.repoRoot, ["worktree", "add", workspacePath, branch]);
     updateWorkspaceLifecyclePhase(workspaceId, "worktree-created");
   } catch (err) {
     const rolledBack = await safeRollback(
@@ -1850,7 +1859,7 @@ async function createWorkspaceInner(
   let seedScanComplete = true;
   let tSeeds = tAdd;
   try {
-    if (input.runRepoScripts !== false) {
+    if (createJournal.payload.seedFiles) {
       const ftc = await resolveFilesToCopy(input.repoRoot);
       for (const w of ftc.warnings) console.warn(`[worktree] ${w}`);
       const explicit = new Set(input.copyPaths ?? []);
@@ -1952,7 +1961,7 @@ async function createWorkspaceInner(
       workspacePath,
       workspaceId,
       branch,
-      branch,
+      branchCreated ? branch : undefined,
     );
     if (!rolledBack) {
       throw new GitError({
@@ -3688,10 +3697,12 @@ async function revParseCommitOrNull(
   }
 }
 
+// Journal marker for an orphan restore. This is not a valid Git ref.
+const UNBORN_RESTORE_BASE = "HEAD^{unborn}";
+
 /** Pick the best anchor to recreate a DELETED branch from, most-faithful first:
  *  the archive-time tip, the stash's first parent, origin/<branch>, the base
- *  branch, finally the repo HEAD. Restore must ALWAYS yield a worktree, so the
- *  chain bottoms out at a guaranteed-resolvable ref. */
+ *  branch, finally the repo HEAD or an orphan checkout if HEAD is unborn. */
 async function resolveRestoreAnchor(
   ws: Workspace,
 ): Promise<{ ref: string; label: string }> {
@@ -3717,8 +3728,14 @@ async function resolveRestoreAnchor(
   ) {
     return { ref: ws.baseBranch, label: `the base branch "${ws.baseBranch}"` };
   }
-  // 5. Last resort — the repo's current HEAD. Loses branch-specific commits, but
-  //    the worktree + any stashed WIP still come back, so restore succeeds.
+  // Older archives can lack a branch tip even when the repo has commits.
+  if (!(await revParseCommitOrNull(ws.repoRoot, "HEAD", true))) {
+    const { stdout } = await runGit(ws.repoRoot, ["symbolic-ref", "--quiet", "HEAD"], { readOnly: true });
+    const headRef = stdout.trim();
+    if (headRef.startsWith("refs/heads/") && !(await refExists(ws.repoRoot, headRef))) {
+      return { ref: UNBORN_RESTORE_BASE, label: "an empty checkout" };
+    }
+  }
   return { ref: "HEAD", label: "the repository's current state" };
 }
 
@@ -4424,7 +4441,7 @@ async function restoreWorkspaceInner(
             message: `Restore branch "${targetBranch}" disappeared`,
           });
         }
-        if (!(await revParseCommitOrNull(ws.repoRoot, createFrom))) {
+        if (createFrom !== UNBORN_RESTORE_BASE && !(await revParseCommitOrNull(ws.repoRoot, createFrom))) {
           const missingBase = createFrom;
           const anchor = await resolveRestoreAnchor(ws);
           createFrom = anchor.ref;
@@ -4439,23 +4456,20 @@ async function restoreWorkspaceInner(
           });
           journal = { ...journal, createFrom, adaptations };
         }
-        assertSafeGitRef(targetBranch, "restore branch");
-        assertSafeGitRef(createFrom, "restore base");
-        await createOwnedRestoreBranch({
-          repoRoot: ws.repoRoot,
-          workspaceId,
-          branch: targetBranch,
-          startPoint: createFrom,
-        });
-        updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
-        targetBranchExists = true;
+        if (createFrom !== UNBORN_RESTORE_BASE) {
+          assertSafeGitRef(targetBranch, "restore branch");
+          assertSafeGitRef(createFrom, "restore base");
+          await createOwnedRestoreBranch({
+            repoRoot: ws.repoRoot,
+            workspaceId,
+            branch: targetBranch,
+            startPoint: createFrom,
+          });
+          updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
+        }
       }
-      await runWorktreeRegistryMutation(ws.repoRoot, [
-        "worktree",
-        "add",
-        targetPath,
-        targetBranch,
-      ]);
+      if (!targetBranchExists && createFrom === UNBORN_RESTORE_BASE) await addUnbornWorktree(ws.repoRoot, targetBranch, targetPath);
+      else await runWorktreeRegistryMutation(ws.repoRoot, ["worktree", "add", targetPath, targetBranch]);
     }
     updateWorkspaceLifecycleDetails(workspaceId, {
       phase: "worktree-created",

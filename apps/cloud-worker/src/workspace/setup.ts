@@ -8,6 +8,7 @@ import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/a
 import type { WorkerConfig } from "./scope";
 import { ApplicationEnvironment } from "../credentials/application-environment";
 import { RepositorySetupError, RepositorySetupSource } from "./repository-setup";
+import { commandRunner } from "./commands";
 import { operationEnvironment, type OperationEnvironment } from "../sharing/operation-environment";
 
 const MAX_LOG_BYTES = 256 * 1024;
@@ -41,6 +42,7 @@ type SetupStatus = {
   workspaceId: string; state: "running" | "succeeded" | "failed" | "interrupted";
   startedAt: string; finishedAt?: string; exitCode?: number | null; reason?: "timed_out" | "script_refused" | "source_changed";
   source?: { path: string; commit: string; blob: string };
+  deferred?: true;
 };
 interface SetupOptions {
   directory: string; workspace: WorkerConfig["workspace"]; gitEnvironment: NodeJS.ProcessEnv;
@@ -50,6 +52,7 @@ interface SetupOptions {
   /** setup-status-v1: best effort, never affects the setup itself. */
   report?(status: CloudV2SetupStatus): Promise<void>;
   recordNoop?: boolean;
+  unborn?: boolean;
   beforeRun?(): Promise<void>;
   /** `setup`: a selected setup (or LFS pull) was durably admitted. `noop`: nothing is selected and the recovery
    * no-op proof is durable; that is not a restored boot's completion (see `selected`). */
@@ -136,12 +139,15 @@ export class WorkspaceSetup {
   private lfs = false;
   private noop = false;
   private noopRecorded = false;
+  private deferredStart?: Promise<void>;
+  private deferredRequested = false;
 
   /** Whether this workspace has a setup to run (a selected script or command, or Git LFS). A workspace without one has
    * no setup admission, so its restore marker is cleared by the restored history delivery instead. */
   selected(): boolean {
-    return !!selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup }) ||
-      usesGitLfs(this.options.workspace.checkoutPath);
+    return !this.options.unborn && (
+      !!selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup }) ||
+      usesGitLfs(this.options.workspace.checkoutPath));
   }
 
   start(createdBranch: boolean): void {
@@ -150,10 +156,12 @@ export class WorkspaceSetup {
     const cloneMarker = join(this.options.workspace.checkoutPath, ".git", "zeros-setup-required");
     if (!createdBranch && !existsSync(cloneMarker)) return;
     this.bootstrap = operationEnvironment.getStore();
-    this.selection = selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
-    this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
+    if (!this.options.unborn) {
+      this.selection = selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
+      this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
+    }
     this.noop = !this.selection && !this.lfs;
-    if (this.noop && !this.options.recordNoop) {
+    if (this.noop && !this.options.recordNoop && !this.options.unborn) {
       // A later configuration should not turn this completed no-op into setup on wake.
       try { rmSync(cloneMarker, { force: true }); }
       catch { this.options.onStorageError?.(); }
@@ -161,6 +169,43 @@ export class WorkspaceSetup {
     }
     this.running = true; this.options.activity();
     this.operation = (this.noop ? this.recordNoop() : this.execute()).finally(() => { this.running = false; this.options.activity(); });
+  }
+
+  /** Resume a setup skipped solely because this checkout started unborn. */
+  startDeferred(): Promise<void> {
+    this.deferredRequested = true;
+    this.deferredStart ??= (async () => {
+      try {
+        // A newer HEAD can arrive while Git is still checking the previous one.
+        while (this.deferredRequested) {
+          this.deferredRequested = false;
+          await this.resumeDeferred();
+        }
+      } finally { this.deferredStart = undefined; }
+    })();
+    return this.deferredStart;
+  }
+
+  private async resumeDeferred(): Promise<void> {
+    await this.done();
+    if (this.controller.signal.aborted || !(await this.readStatus())?.deferred) return;
+    const run = commandRunner(this.options.workspace.checkoutPath, this.options.gitEnvironment);
+    const head = await run("git", ["rev-parse", "--verify", "HEAD^{commit}"], { readOnly: true })
+      .then(result => result.stdout.trim(), () => null);
+    if (!head || this.controller.signal.aborted) return;
+    this.selection = selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
+    if (this.selection?.kind === "script") {
+      const entry = await run("git", ["--no-replace-objects", "--literal-pathspecs", "ls-tree", "-z", head, "--", this.selection.path],
+        { readOnly: true, timeout: 5_000, maxBuffer: 4096 }).catch(() => null);
+      if (!entry?.stdout || this.controller.signal.aborted) return;
+    }
+    this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
+    if (!this.selection && !this.lfs) return;
+    this.noop = false;
+    this.bootstrap = undefined;
+    this.running = true; this.options.activity();
+    // Read the script from the commit we checked even if HEAD moves during admission.
+    this.operation = this.execute(head).finally(() => { this.running = false; this.options.activity(); });
   }
 
   /** Settles when the started run (if any) has ended. */
@@ -213,13 +258,16 @@ export class WorkspaceSetup {
   }
   private async readStatus(): Promise<SetupStatus | undefined> {
     const path = join(this.options.directory, "workspace-setup", `${this.options.workspace.id}.json`);
-    let text: string;
     try {
       const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try { if ((await file.stat()).size > 64 * 1024) return undefined; text = await readFile(file, "utf8"); } finally { await file.close(); }
+      try { return await this.readStatusFile(file); } finally { await file.close(); }
     } catch { return undefined; }
+  }
+
+  private async readStatusFile(file: FileHandle): Promise<SetupStatus | undefined> {
     try {
-      const value = JSON.parse(text) as SetupStatus;
+      if ((await file.stat()).size > 64 * 1024) return undefined;
+      const value = JSON.parse(await readFile(file, "utf8")) as SetupStatus;
       return value && typeof value === "object" && value.workspaceId === this.options.workspace.id ? value : undefined;
     } catch { return undefined; }
   }
@@ -228,6 +276,7 @@ export class WorkspaceSetup {
     // An in-flight report may finish; nothing retries after dispose, and the next hello reports the file.
     this.reportsClosed = true;
     this.cancel(); this.options.signal?.removeEventListener("abort", this.cancel);
+    await this.deferredStart;
     await this.operation;
   }
 
@@ -242,7 +291,8 @@ export class WorkspaceSetup {
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
       if (file) {
         const now = new Date().toISOString();
-        await this.persist(file, { workspaceId: this.options.workspace.id, state: "succeeded", startedAt: now, finishedAt: now, exitCode: 0 });
+        await this.persist(file, { workspaceId: this.options.workspace.id, state: "succeeded", startedAt: now, finishedAt: now, exitCode: 0,
+          ...(this.options.unborn ? { deferred: true } : {}) });
       }
       const status = await this.readStatus();
       if (!status || wireStatus(status, false)?.state !== "succeeded") return;
@@ -257,8 +307,9 @@ export class WorkspaceSetup {
     finally { await file?.close(); }
   }
 
-  private async execute(): Promise<void> {
+  private async execute(deferredHead?: string): Promise<void> {
     const { workspace } = this.options;
+    const deferred = deferredHead !== undefined;
     const directory = join(this.options.directory, "workspace-setup");
     let statusFile: FileHandle | undefined, log: FileHandle | undefined, snapshot: FileHandle | undefined, source: RepositorySetupSource | undefined;
     let writes = Promise.resolve(), bytes = 0, received = 0, truncated = false;
@@ -271,7 +322,12 @@ export class WorkspaceSetup {
     let output = application.stream(writeOutput);
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      try { statusFile = await open(join(directory, `${workspace.id}.json`), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+      try {
+        statusFile = await open(join(directory, `${workspace.id}.json`), deferred
+          ? constants.O_RDWR | constants.O_NOFOLLOW
+          : constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+        if (deferred && !(await this.readStatusFile(statusFile))?.deferred) return;
+      }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") { await this.options.onAdmitted?.("setup"); return; }
         throw error;
@@ -299,7 +355,8 @@ export class WorkspaceSetup {
         deadline.unref();
         try {
           if (this.selection?.kind === "script") {
-            source = await RepositorySetupSource.read(workspace.checkoutPath, this.selection.path, this.options.gitEnvironment, this.controller.signal);
+            source = await RepositorySetupSource.read(workspace.checkoutPath, this.selection.path, this.options.gitEnvironment,
+              this.controller.signal, deferredHead);
             source.assertCurrent();
             // Bash syntax errors can quote the source line even without tracing.
             const body = source.bytes.toString("utf8");

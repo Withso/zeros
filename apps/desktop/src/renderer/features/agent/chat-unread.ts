@@ -30,6 +30,8 @@ const EMPTY: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>();
 let snapshot: ReadonlySet<string> | null = null;
 let inView: ReadonlySet<string> = EMPTY;
+let deckChatIds: readonly string[] = [];
+const sideChatsInView = new Map<symbol, string>();
 
 const validId = (id: unknown): id is string =>
   typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH;
@@ -80,15 +82,30 @@ export function chatUnread(chatId: string): boolean {
   return current().has(chatId);
 }
 
-/** The chats on screen right now. They read at once, and a chat that finishes
- *  while on screen never turns unread. */
+/** Replace the visible conversation pane chats. Workbench reports its view separately. */
 export function setChatsInView(chatIds: readonly string[]): void {
+  deckChatIds = chatIds;
+  updateChatsInView();
+}
+
+/** A Workbench chat stays visible only while its active view is mounted. */
+export function registerChatInView(chatId: string): () => void {
+  const view = Symbol();
+  sideChatsInView.set(view, chatId);
+  updateChatsInView();
+  return () => {
+    sideChatsInView.delete(view);
+    updateChatsInView();
+  };
+}
+
+function updateChatsInView(): void {
   const previous = inView;
-  inView = chatIds.length === 0 ? EMPTY : new Set(chatIds);
+  inView = new Set([...deckChatIds, ...sideChatsInView.values()]);
   if (previous.size !== inView.size || [...inView].some((id) => !previous.has(id)))
     for (const listener of viewListeners) listener(inView);
   const unread = current();
-  if (chatIds.some((id) => unread.has(id))) {
+  if ([...inView].some((id) => unread.has(id))) {
     write([...unread].filter((id) => !inView.has(id)));
   }
 }
@@ -221,6 +238,8 @@ export function useAnyChatUnread(chatIds: readonly string[]): boolean {
 export function resetChatUnreadForTests(): void {
   snapshot = null;
   inView = EMPTY;
+  deckChatIds = [];
+  sideChatsInView.clear();
   listeners.clear();
   viewListeners.clear();
 }

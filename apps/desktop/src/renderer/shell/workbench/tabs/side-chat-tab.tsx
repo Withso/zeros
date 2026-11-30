@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { registerChatInView } from "../../../features/agent/chat-unread";
 import { ChatView } from "../../conversation/chat-view";
 import { useWorkspaceDispatch, useWorkspaceStore } from "../../../state/store";
 import type { WorkbenchTab } from "../tab-model";
@@ -11,6 +12,10 @@ export function SideChatTab({ tab, active }: { tab: WorkbenchTab; active: boolea
   const exists = useWorkspaceStore((state) => state.chats.some((chat) => chat.id === chatId && !chat.archived));
   const dispatch = useWorkspaceDispatch();
   const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (active && exists) return registerChatInView(chatId);
+  }, [active, chatId, exists]);
 
   useEffect(() => {
     const el = rootRef.current;

@@ -70,6 +70,22 @@ describe("application secret diagnostics", () => {
 });
 
 describe("worker-delivered secrets", () => {
+  it("replaces the child snapshot while old and live streams redact both generations", () => {
+    const old = "synthetic-old-value", next = "synthetic-reloaded-value";
+    const app = new ApplicationEnvironment({ variables: { VALUE: old, REMOVED: old }, files: [] });
+    const before = app.variables;
+    let output = "";
+    const stream = app.stream(text => { output += text; });
+    app.replace({ variables: { VALUE: next }, files: [] });
+    stream.push(Buffer.from(`${old} ${next.slice(0, 10)}`));
+    stream.push(Buffer.from(next.slice(10)));
+    stream.end();
+    expect(before === app.variables).toBe(false);
+    expect(before.VALUE === old && before.REMOVED === old).toBe(true);
+    expect(app.variables.VALUE === next && !("REMOVED" in app.variables)).toBe(true);
+    expect(output).toBe("[redacted] [redacted]");
+  });
+
   it("scrubs a protected token from text, values, diagnostics and later streams, and ignores empty or repeated values", () => {
     const token = `zw2a_${"P".repeat(43)}`, environment = new ApplicationEnvironment();
     expect(environment.text(`token ${token}`)).toBe(`token ${token}`);

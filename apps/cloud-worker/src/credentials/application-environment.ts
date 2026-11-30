@@ -35,21 +35,30 @@ function redactionVariants(values: readonly (string | undefined)[]): string[] {
 const redactionPattern = (variants: readonly string[]) => variants.length
   ? new RegExp(variants.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g") : undefined;
 
-/** Values are child inputs, never process-global state. The same immutable
- * selection scrubs diagnostics and mirrored prose, including escaped echoes. */
+/** Each child receives a snapshot. Redaction retains previous values while
+ * processes launched with those snapshots can still emit them. */
 export class ApplicationEnvironment {
-  readonly variables: Readonly<Record<string, string>>;
+  private current: Readonly<Record<string, string>> = Object.freeze({});
   private pattern?: RegExp;
   private carry = 0;
   private variants: readonly string[] = [];
-  private readonly values: (string | undefined)[];
+  private readonly values: string[] = [];
 
   constructor(material: CloudEnvironmentMaterial = { variables: {}, files: [] }) {
+    this.replace(material);
+  }
+
+  get variables(): Readonly<Record<string, string>> { return this.current; }
+
+  replace(material: CloudEnvironmentMaterial = { variables: {}, files: [] }): void {
     const checked = CloudEnvironmentMaterialSchema.safeParse(material);
     if (!checked.success) throw tagged(Object.assign(new Error("Invalid application environment."), { code: checked.error.issues[0]?.message }), "environment_invalid");
-    this.variables = Object.freeze({ ...material.variables });
-    this.values = [...Object.values(material.variables), ...material.files.flatMap(file => [file.content, ...Object.values(parseEnv(file.content))])];
-    this.rebuild();
+    this.protectMaterial(material);
+    this.current = Object.freeze({ ...material.variables });
+  }
+
+  protectMaterial(material: CloudEnvironmentMaterial): void {
+    this.protect([...Object.values(material.variables), ...material.files.flatMap(file => [file.content, ...Object.values(parseEnv(file.content))])]);
   }
 
   /** Worker-delivered secrets (the workspace API token) are scrubbed exactly
@@ -106,11 +115,16 @@ export class ApplicationEnvironment {
 
   stream(write: (text: string) => void, privateText: readonly string[] = []): { push(chunk: Buffer): void; end(truncated?: boolean): void } {
     const decoder = new StringDecoder("utf8");
-    const variants = privateText.length ? [...new Set([...this.variants, ...redactionVariants(privateText)])].sort((a, b) => b.length - a.length) : this.variants;
-    const pattern = privateText.length ? redactionPattern(variants) : this.pattern;
-    const carry = privateText.length ? variants.reduce((longest, value) => Math.max(longest, value.length - 1), 0) : this.carry;
+    const privateVariants = redactionVariants(privateText);
+    let baseline: readonly string[] | undefined, pattern: RegExp | undefined, carry = 0;
     let pending = "";
     const drain = (final: boolean) => {
+      if (baseline !== this.variants) {
+        baseline = this.variants;
+        const combined = privateVariants.length ? [...new Set([...baseline, ...privateVariants])].sort((a, b) => b.length - a.length) : baseline;
+        pattern = privateVariants.length ? redactionPattern(combined) : this.pattern;
+        carry = privateVariants.length ? Math.max(this.carry, privateVariants[0]!.length - 1) : this.carry;
+      }
       let boundary = final ? pending.length : Math.max(0, pending.length - carry);
       if (!boundary) return;
       let cursor = 0, output = "";

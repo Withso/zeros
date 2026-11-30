@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef } from "react";
+import { toast } from "sonner";
 import { CloudV2PromptSchema, type CloudV2Prompt } from "@zeros/protocol/cloud-v2-prompts";
 import { cloudPromptApi } from "../../platform/cloud-prompt-api";
 import { subscribeCloudPromptErasure } from "../../platform/cloud-prompt-erasure";
@@ -22,6 +23,7 @@ import { permissionModesAvailable } from "./chat-feature-availability";
 import { permissionModeIdForDisplay } from "./permission-mode-display";
 import { watchStoredProgress } from "./cloud-stored-progress";
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
+import { readParkedCloudPlan } from "./cloud-plan-review";
 
 const promptWorkspaceKey = (owner: Pick<CloudPromptOwner, "organizationId" | "workspaceId">) =>
   cloudWorkspaceKey({ organizationId: owner.organizationId, workspaceId: owner.workspaceId });
@@ -114,6 +116,25 @@ export class CloudPromptRuntime {
       if (value !== slot.cloudTurnPresentations?.[id]) void channel.rememberPresentation(id, value).catch(() => {});
     }
     if (record.entries.some(entry => promptTerminal(entry.state) && entry.state !== slot.cloudOutbox?.states[entry.payload.userMessageId])) {
+      const activeOwner = useWorkspaceStore.getState().activeChatId === chatId && this.context(chatId);
+      if (channel && this.coordinator.owns(channel) && activeOwner &&
+          promptOwnerKey(activeOwner) === promptOwnerKey(record.owner) && slot.transcriptState === "resident") {
+        const parked = readParkedCloudPlan(slot.cwd, slot.messages);
+        const ended = record.entries.find(entry => {
+          const previous = slot.cloudOutbox?.states[entry.payload.userMessageId];
+          return entry.payload.planReview && previous !== undefined && !promptTerminal(previous) &&
+            (entry.state === "failed" && entry.payload.planReview.id === parked?.id ||
+              entry.state === "interrupted" || entry.state === "cancelled");
+        });
+        if (ended) {
+          const title = ended.state === "cancelled" ? "Plan decision cancelled"
+            : ended.state === "interrupted" ? "Plan decision interrupted" : "Couldn’t deliver the plan decision";
+          toast.error(title, {
+            id: `cloud-plan-delivery-${ended.payload.userMessageId}`,
+            description: parked?.id === ended.payload.planReview?.id ? "The plan is still available. Try again from the review." : undefined,
+          });
+        }
+      }
       this.historyChanged(chatId);
     }
     if (!view.stopId && !view.activeId && slot.foregroundTurnId && promptTerminal(view.states[slot.foregroundTurnId])) {
@@ -130,7 +151,7 @@ export class CloudPromptRuntime {
     // survive unknown support and be refused rather than silently broadened.
     return exact && permissionModesAvailable(slot.cwd, slot.availableModes) ? "bypass" : undefined;
   }
-  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: () => void; committed?: () => void; deferDelivery?: boolean } = {}): Promise<void> {
+  async send(chatId: string, input: QueuedEditPayload, options: { id?: string; autoAction?: string; mode?: "prompt" | "steer"; accepted?: () => void; committed?: () => void; deferDelivery?: boolean; planReview?: CloudV2Prompt["planReview"] } = {}): Promise<void> {
     const owner = this.context(chatId); if (!owner) throw new Error("Cloud message delivery is unavailable for this conversation.");
     const chat = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId), state = useSessionsStore.getState();
     const slot = state.sessions[chatId], agentId = chat?.agentId ?? slot?.agentId;
@@ -139,21 +160,30 @@ export class CloudPromptRuntime {
     const channel = this.channel(owner), id = options.id ?? crypto.randomUUID(), startedAt = Date.now();
     // Freeze selection and rich input before any attachment read or network yield.
     const permissionMode = this.permissionMode(chatId, owner);
-    const selection = { agentId, ...(permissionMode ? { permissionMode } : {}), ...(chat?.model ? { model: chat.model } : {}), ...(chat?.effort ? { effort: chat.effort } : {}) };
+    const selection = options.planReview ? { agentId, planReview: options.planReview } :
+      { agentId, ...(permissionMode ? { permissionMode } : {}), ...(chat?.model ? { model: chat.model } : {}), ...(chat?.effort ? { effort: chat.effort } : {}) };
     const frozen = structuredClone({ text: input.text, displayText: input.displayText, attachments: input.attachments,
       bubbleAttachments: input.bubbleAttachments, segments: input.segments });
-    await channel.enqueue(async () => {
+    const savedId = await channel.enqueue(async () => {
+      const pendingReview = options.planReview && channel.snapshot.entries.find(entry =>
+        entry.payload.planReview?.id === options.planReview?.id &&
+        entry.phase !== "refused" && !promptTerminal(entry.state));
+      if (pendingReview) {
+        if (pendingReview.payload.planReview?.decision !== options.planReview?.decision)
+          throw new Error("Another answer for this plan is awaiting confirmation.");
+        return pendingReview.payload;
+      }
       if (input.cloudQueue && !input.cloudQueue.prepareDurable) throw new Error("Restore this saved draft in the composer before sending it.");
       const prepared = await input.cloudQueue?.prepareDurable?.() ?? frozen;
       return CloudV2PromptSchema.parse({ chatId: owner.chatId, userMessageId: id, ...selection, mode: options.mode ?? "prompt", startedAt,
         prompt: [{ type: "text", text: prepared.text }, ...(prepared.attachments ?? [])],
         bubble: { retryText: prepared.text, displayText: prepared.displayText ?? prepared.text, attachments: prepared.bubbleAttachments,
           segments: prepared.segments, ...(options.autoAction ? { autoAction: options.autoAction } : {}) } });
-    }, { cancelOnStop: !!input.cloudQueue });
+    }, { cancelOnStop: !!input.cloudQueue || !!options.planReview });
     if (this.coordinator.owns(channel)) {
-      const saved = channel.snapshot.entries.find(entry => entry.payload.userMessageId === id)?.payload;
+      const saved = channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.payload;
       if (saved && getAccountPresentationOwner() === accountPresentationOwner(owner.backend, owner.accountId))
-        noteLocalChatPrompt({ chatId, folder: cloudWorkspaceKey(owner), promptId: id, at: startedAt,
+        noteLocalChatPrompt({ chatId, folder: cloudWorkspaceKey(owner), promptId: savedId, at: saved.startedAt,
           text: saved.bubble?.displayText ?? frozen.displayText ?? frozen.text,
           title: chat?.title, agentId, agentName: chat?.agentName });
       options.committed?.();
@@ -164,7 +194,7 @@ export class CloudPromptRuntime {
     // Only a committed receipt is cloud acceptance; a lost reply keeps the
     // exact private attempt visibly unconfirmed until same-id repair succeeds.
     await this.coordinator.flush(channel);
-    if (channel.snapshot.entries.find(entry => entry.payload.userMessageId === id)?.receipt) options.accepted?.();
+    if (channel.snapshot.entries.find(entry => entry.payload.userMessageId === savedId)?.receipt) options.accepted?.();
   }
   async stop(chatId: string): Promise<boolean> {
     const owner = this.context(chatId); if (!owner) return false;
@@ -234,8 +264,8 @@ export class CloudPromptRuntime {
     if (entry.state === "completed") return true;
     if (!retry) return false;
     const { permissionMode: _previousMode, ...payload } = entry.payload;
-    await channel.enqueue(async () => ({ ...payload, ...selection, userMessageId: crypto.randomUUID(), startedAt: Date.now(), mode: "prompt",
-      model: selection.model ?? payload.model }));
+    const retrySelection = payload.planReview ? {} : { ...selection, model: selection.model ?? payload.model };
+    await channel.enqueue(async () => ({ ...payload, ...retrySelection, userMessageId: crypto.randomUUID(), startedAt: Date.now(), mode: "prompt" }));
     this.coordinator.wake(channel); return true;
   }
   refresh(chatId: string): void { const owner = this.context(chatId); if (owner) this.coordinator.wake(this.channel(owner), true); }

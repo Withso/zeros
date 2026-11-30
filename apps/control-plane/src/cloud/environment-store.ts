@@ -11,7 +11,7 @@ import { notifyCloudV2WorkerReady } from "./worker-ready.js";
 import type { CloudV2Workspace } from "./store.js";
 import { CLOUD_ENVIRONMENT_ERRORS, CLOUD_ENVIRONMENT_LIMITS, CloudEnvironmentMaterialSchema, CloudEnvironmentPatchSchema,
   CloudEnvironmentReportSchema, CloudEnvironmentRepositoryIdSchema, cloudEnvironmentMetadata,
-  type CloudEnvironmentMaterial, type CloudEnvironmentMetadata, type CloudWorkspaceEnvironment } from "./environment-contract.js";
+  type CloudEnvironmentMaterial, type CloudEnvironmentMetadata, type CloudWorkspaceEnvironment, type EnvironmentReloadReply } from "./environment-contract.js";
 import { openCloudEnvironment, sealCloudEnvironment, type CloudEnvironmentEnvelope } from "./environment-envelope.js";
 
 export type CloudEnvironmentAdmission = (organizationId: string, userId: string, repository: string) => Promise<{
@@ -19,6 +19,7 @@ export type CloudEnvironmentAdmission = (organizationId: string, userId: string,
 }>;
 type Scope = { organizationId: string; userId: string; repositoryId: string };
 type Head = { revision: string; version_id: string | null; updated_at: Date; envelope: CloudEnvironmentEnvelope | null };
+export const CLOUD_ENVIRONMENT_RELOAD_CHANNEL = "zeros_cloud_environment_reload";
 const empty = (): CloudEnvironmentMaterial => ({ variables: {}, files: [] });
 const notFound = () => new HttpError(404, "cloud_environment_not_found", "Cloud environment is unavailable for this repository.");
 const conflict = () => new HttpError(409, "cloud_environment_changed", "The environment changed elsewhere. Reload it before saving.");
@@ -62,7 +63,7 @@ async function environmentHead(tx: Tx, scope: Scope): Promise<Head | undefined> 
     LEFT JOIN cloud_environment_versions v ON v.id=h.version_id AND v.org_id=h.org_id AND v.owner_user_id=h.owner_user_id AND v.repository_id=h.repository_id
     WHERE h.org_id=$1 AND h.owner_user_id=$2 AND h.repository_id=$3`, params(scope))).rows[0];
 }
-function environmentMaterial(scope: Scope, head: Head | undefined, keys: CloudAgentCredentialKeys): CloudEnvironmentMaterial {
+function environmentMaterial(scope: Scope, head: Omit<Head, "updated_at"> | undefined, keys: CloudAgentCredentialKeys): CloudEnvironmentMaterial {
   if (!head || head.version_id === null) return empty();
   try { return openCloudEnvironment(head.envelope, { ...scope, versionId: head.version_id, revision: Number(head.revision) }, keys); }
   catch { throw unreadable(); }
@@ -86,12 +87,12 @@ export async function pinCloudEnvironment(tx: Tx, workspace: Pick<CloudV2Workspa
     const envelope = sealCloudEnvironment(material.data, { ...scope, versionId, revision }, overrides.keys);
     await tx.query("INSERT INTO cloud_environment_versions(id,org_id,owner_user_id,repository_id,revision,envelope) VALUES($4,$1,$2,$3,$5,$6)",
       [...params(scope), versionId, revision, envelope]);
-    await tx.query(`INSERT INTO cloud_workspace_environment_pins(workspace_id,org_id,owner_user_id,repository_id,version_id)
-      VALUES($4,$1,$2,$3,$5)`, [...params(scope), workspace.id, versionId]);
+    await tx.query(`INSERT INTO cloud_workspace_environment_pins(workspace_id,org_id,owner_user_id,repository_id,version_id,has_overrides)
+      VALUES($4,$1,$2,$3,$5,true)`, [...params(scope), workspace.id, versionId]);
     return;
   }
-  await tx.query(`INSERT INTO cloud_workspace_environment_pins(workspace_id,org_id,owner_user_id,repository_id,version_id)
-    SELECT $4,org_id,owner_user_id,repository_id,version_id FROM cloud_environment_heads
+  await tx.query(`INSERT INTO cloud_workspace_environment_pins(workspace_id,org_id,owner_user_id,repository_id,version_id,has_overrides)
+    SELECT $4,org_id,owner_user_id,repository_id,version_id,false FROM cloud_environment_heads
     WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3 AND version_id IS NOT NULL`, [...params(scope), workspace.id]);
 }
 
@@ -100,6 +101,7 @@ async function prune(tx: Tx, scope: Scope): Promise<void> {
     AND NOT EXISTS (SELECT 1 FROM cloud_environment_heads h WHERE h.version_id=v.id)
     AND NOT EXISTS (SELECT 1 FROM cloud_workspace_environment_pins p WHERE p.version_id=v.id)
     AND NOT EXISTS (SELECT 1 FROM cloud_workspace_environment_repository_pins p WHERE p.version_id=v.id)
+    AND NOT EXISTS (SELECT 1 FROM cloud_workspace_environment_current_pins p WHERE p.version_id=v.id)
       AND NOT EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.environment_version_id=v.id)`, params(scope));
 }
 
@@ -110,11 +112,15 @@ export async function releaseCloudEnvironment(tx: Tx, workspaceId: string): Prom
     `SELECT p.org_id,p.owner_user_id,p.repository_id::text FROM cloud_workspace_environment_pins p
        JOIN cloud_v2_workspaces w ON w.id=p.workspace_id WHERE w.id=$1 AND w.state='deleted'
      UNION SELECT p.org_id,p.owner_user_id,p.repository_id::text FROM cloud_workspace_environment_repository_pins p
-       JOIN cloud_v2_workspaces w ON w.id=p.workspace_id WHERE w.id=$1 AND w.state='deleted'`, [workspaceId])).rows;
+       JOIN cloud_v2_workspaces w ON w.id=p.workspace_id WHERE w.id=$1 AND w.state='deleted'
+     UNION SELECT p.org_id,p.owner_user_id,p.repository_id::text FROM cloud_workspace_environment_current_pins p
+       JOIN cloud_v2_workspaces w ON w.id=p.workspace_id WHERE w.id=$1 AND w.state='deleted'
+     ORDER BY org_id,owner_user_id`, [workspaceId])).rows;
   if (!rows.length) return;
-  await lockScope(tx, { organizationId: rows[0]!.org_id, userId: rows[0]!.owner_user_id });
+  for (const row of rows) await lockScope(tx, { organizationId: row.org_id, userId: row.owner_user_id });
   await tx.query("DELETE FROM cloud_workspace_environment_pins WHERE workspace_id=$1", [workspaceId]);
   await tx.query("DELETE FROM cloud_workspace_environment_repository_pins WHERE workspace_id=$1", [workspaceId]);
+  await tx.query("DELETE FROM cloud_workspace_environment_current_pins WHERE workspace_id=$1", [workspaceId]);
   for (const row of rows) await prune(tx, { organizationId: row.org_id, userId: row.owner_user_id, repositoryId: row.repository_id });
 }
 
@@ -142,7 +148,8 @@ export class CloudEnvironments {
     const deleted = await withSystemTx(this.pool, tx => tx.query<{ id: string }>(
       `SELECT w.id FROM cloud_v2_workspaces w WHERE w.state='deleted' AND (
          EXISTS (SELECT 1 FROM cloud_workspace_environment_pins p WHERE p.workspace_id=w.id)
-         OR EXISTS (SELECT 1 FROM cloud_workspace_environment_repository_pins p WHERE p.workspace_id=w.id))
+         OR EXISTS (SELECT 1 FROM cloud_workspace_environment_repository_pins p WHERE p.workspace_id=w.id)
+         OR EXISTS (SELECT 1 FROM cloud_workspace_environment_current_pins p WHERE p.workspace_id=w.id))
        ORDER BY w.id LIMIT 100`));
     for (const { id } of deleted.rows) await withSystemTx(this.pool, async tx => {
       const locked = await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 AND state='deleted' FOR UPDATE SKIP LOCKED", [id]);
@@ -153,6 +160,7 @@ export class CloudEnvironments {
        WHERE NOT EXISTS (SELECT 1 FROM cloud_environment_heads h WHERE h.version_id=v.id)
        AND NOT EXISTS (SELECT 1 FROM cloud_workspace_environment_pins p WHERE p.version_id=v.id)
        AND NOT EXISTS (SELECT 1 FROM cloud_workspace_environment_repository_pins p WHERE p.version_id=v.id)
+       AND NOT EXISTS (SELECT 1 FROM cloud_workspace_environment_current_pins p WHERE p.version_id=v.id)
       AND NOT EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.environment_version_id=v.id) LIMIT 100`));
     for (const row of unused.rows) await withSystemTx(this.pool, async tx => {
       const scope = { organizationId: row.org_id, userId: row.owner_user_id, repositoryId: row.repository_id };
@@ -199,6 +207,9 @@ export class CloudEnvironments {
       material.files = [...files].map(([path, content]) => ({ path, content }));
       const bounded = CloudEnvironmentMaterialSchema.safeParse(material);
       if (!bounded.success) throw invalid(bounded.error.issues);
+      // The outgoing head proves any legacy pin pointing to it inherits repository defaults.
+      if (current?.version_id) await tx.query(
+        "UPDATE cloud_workspace_environment_pins SET has_overrides=false WHERE version_id=$1 AND has_overrides IS NULL", [current.version_id]);
       const revision = input.expectedRevision + 1, versionId = Object.keys(material.variables).length || material.files.length ? randomUUID() : null;
       if (versionId) {
         const envelope = sealCloudEnvironment(material, { ...scope, versionId, revision }, this.keys);
@@ -208,9 +219,51 @@ export class CloudEnvironments {
       const saved = await tx.query<{ updated_at: Date }>(`INSERT INTO cloud_environment_heads(org_id,owner_user_id,repository_id,revision,version_id)
         VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,owner_user_id,repository_id) DO UPDATE
         SET revision=EXCLUDED.revision,version_id=EXCLUDED.version_id,updated_at=clock_timestamp() RETURNING updated_at`, [...params(scope), revision, versionId]);
+      await tx.query(`WITH updated AS (
+        INSERT INTO cloud_workspace_environment_current_pins(workspace_id,source_repository,org_id,owner_user_id,repository_id,update_id,version_id)
+        SELECT w.id,s.source_repository,$1,$2,$3,$4,$5
+        FROM cloud_v2_workspaces w JOIN cloud_v2_github_sources s ON s.workspace_id=w.id
+        WHERE w.org_id=$1 AND w.creator_user_id=$2 AND s.repository_id=$3
+          AND w.state NOT IN ('deleting','deleted')
+          AND (s.source_repository=lower(w.repository) OR EXISTS (
+            SELECT 1 FROM cloud_v2_workspace_repositories r WHERE r.workspace_id=w.id AND lower(r.repository)=s.source_repository))
+          AND NOT EXISTS (
+            SELECT 1 FROM cloud_workspace_environment_pins b
+            JOIN cloud_environment_versions v ON v.id=b.version_id
+            WHERE b.workspace_id=w.id AND b.org_id=$1 AND b.owner_user_id=$2 AND b.repository_id=$3
+              AND s.source_repository=lower(w.repository)
+              AND coalesce(b.has_overrides, v.revision=1 AND v.created_at>=w.created_at)
+          )
+        ON CONFLICT (workspace_id,source_repository) DO UPDATE SET
+          owner_user_id=EXCLUDED.owner_user_id,repository_id=EXCLUDED.repository_id,update_id=EXCLUDED.update_id,version_id=EXCLUDED.version_id
+        RETURNING workspace_id
+      )
+      SELECT pg_notify($6,workspace_id::text) FROM (SELECT DISTINCT workspace_id FROM updated) workspaces`,
+      [...params(scope), versionId ?? randomUUID(), versionId, CLOUD_ENVIRONMENT_RELOAD_CHANNEL]);
       await prune(tx, scope);
       return cloudEnvironmentMetadata(repositoryId, revision, versionId, saved.rows[0]!.updated_at.toISOString(), material);
     });
+  }
+
+  async reload(workspace: CloudV2Workspace, known: readonly string[]): Promise<EnvironmentReloadReply["updates"]> {
+    requireWorkspaceCreator(workspace);
+    const rows = (await withSystemTx(this.pool, tx => tx.query<Omit<Head, "updated_at"> & { source_repository: string; update_id: string; repository_id: string }>(
+      `SELECT p.source_repository,p.update_id,p.repository_id::text,p.version_id,v.revision::text,v.envelope
+       FROM cloud_workspace_environment_current_pins p
+       JOIN cloud_v2_workspaces w ON w.id=p.workspace_id AND w.org_id=p.org_id AND w.creator_user_id=p.owner_user_id
+       JOIN cloud_v2_github_sources s ON s.workspace_id=p.workspace_id AND s.source_repository=p.source_repository AND s.repository_id=p.repository_id
+       LEFT JOIN cloud_environment_versions v ON v.id=p.version_id AND v.org_id=p.org_id AND v.owner_user_id=p.owner_user_id AND v.repository_id=p.repository_id
+       WHERE w.id=$1 AND w.org_id=$2 AND w.creator_user_id=$3 AND w.execution_mode<>'active' AND w.execution_transition_id IS NULL
+         AND w.state IN ('creating','starting','running') AND w.archived_at IS NULL AND ${CLOUD_V2_LIVE_ACCESS}
+         AND NOT (p.update_id=ANY($4::uuid[]))
+       ORDER BY p.source_repository`, [workspace.id, workspace.organizationId, workspace.creatorUserId, known]))).rows;
+    const creator = workspace.creatorUserId;
+    return rows.map(row => ({
+      repository: row.source_repository,
+      updateId: row.update_id,
+      ...(row.version_id ? { environment: { versionId: row.version_id, repositoryId: row.repository_id,
+        ...environmentMaterial({ organizationId: workspace.organizationId, userId: creator, repositoryId: row.repository_id }, row, this.keys) } } : {}),
+    }));
   }
 
   async resolve(workspace: CloudV2Workspace, transaction?: Tx): Promise<CloudWorkspaceEnvironment | undefined> {

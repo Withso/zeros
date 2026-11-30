@@ -138,7 +138,8 @@ function harness(cloud = true, status = "stopped", resident = true) {
     designFrameContext: { capture: () => null, pin: vi.fn(), consume: vi.fn() }, hasPendingTextAttachmentDelivery: () => false, transcriptAttachesRef: { current: new Set() },
     composerAttachmentsReading: () => false, waitForComposerAttachmentReads: vi.fn(async () => {}), waitForPendingTextAttachmentDeliveries: vi.fn(async () => {}),
     useSessionsStore: { getState: () => store }, useWorkspaceStore: { getState: () => workspace }, transcriptParkedChatRef: { current: null },
-    serializeComposerState: () => current, sendPastPermission: () => "send", planReview: null, bareInlineSlashCommand: () => null,
+    serializeComposerState: () => current, sendPastPermission: () => "send", planReview: null, parkedPlanReview: null, setDismissedPlanReview: vi.fn(),
+    bareInlineSlashCommand: () => null,
     composerLiveRef: { current: null }, dispatch, recordWorkspaceActivity: vi.fn(), agentsList: null, envForChat: () => ({}),
     setCloudSendPreparing: vi.fn(), setSendPreparing: vi.fn(), encodeComposerAttachments: encoding.run, reportSkippedAttachments: vi.fn(),
     expandMentionsInText: (text: string) => text, browserPickerSelection: null, toMessageSegments: () => draft.segments, isSubmittedComposerDocument, sendClearsChatDraft,
@@ -158,7 +159,7 @@ describe("cloud composer readiness queue", () => {
     const h = harness(true, "ready"), saved = deferred();
     h.connection("disconnected"); h.provider.bridge = null;
     h.provider.cloudPrompts.available = () => true;
-    h.provider.cloudPrompts.send.mockImplementation(async (_chat: string, _input: unknown, options: { accepted?(): void }) => { await saved.promise; options.accepted?.(); });
+    h.provider.cloudPrompts.send.mockImplementation(async (_chat: string, _input: unknown, options: { committed?(): void }) => { await saved.promise; options.committed?.(); });
     const sending = h.send(); await vi.advanceTimersByTimeAsync(0);
     expect(h.provider.cloudPrompts.send).toHaveBeenCalledWith("chat", expect.objectContaining({ text: expect.any(String), cloudQueue: expect.anything() }), expect.objectContaining({ mode: "prompt" }));
     expect(h.clear).not.toHaveBeenCalled(); saved.resolve(); await sending; await vi.advanceTimersByTimeAsync(0);
@@ -173,6 +174,33 @@ describe("cloud composer readiness queue", () => {
     expect(h.dispatch).not.toHaveBeenCalledWith({ type: "CLEAR_CHAT_DRAFT", chatId: "chat" });
     expect(h.composer.serializeComposerState()).toBe(h.draft);
     expect(h.failureNotice).toHaveBeenCalledOnce(); expect(h.prepare).not.toHaveBeenCalled();
+  });
+  it("consumes attachments and the submitted Design frame only on composer commit", async () => {
+    const h = harness(true, "ready"),
+      frame = { workspaceId: "local-source", directoryId: "design", frame: "sign-in/index.html", intent: "code" };
+    expect(hasDesignFrameAttachmentSelection(frame)).toBe(true);
+    h.composer.designFrameContext.capture = () => frame;
+    h.composer.parkedPlanReview = { id: "review" };
+    h.provider.cloudPrompts.available = () => true;
+    const delivered = h.provider.cloudPrompts.send;
+    delivered.mockResolvedValueOnce(undefined);
+    await h.send();
+    expect(h.composer.serializeComposerState().attachments).toEqual(h.draft.attachments);
+    expect(h.composer.designFrameContext.consume).not.toHaveBeenCalled();
+    expect(h.composer.setDismissedPlanReview).not.toHaveBeenCalled();
+    expect(h.dispatch).not.toHaveBeenCalledWith({ type: "CLEAR_CHAT_DRAFT", chatId: "chat" });
+
+    delivered.mockRejectedValueOnce(new Error("Cannot save"));
+    await h.send();
+    expect(h.composer.serializeComposerState().attachments).toEqual(h.draft.attachments);
+    expect(h.composer.designFrameContext.consume).not.toHaveBeenCalled();
+
+    delivered.mockImplementationOnce(async (_chat: string, _input: unknown, options: { committed?(): void }) => options.committed?.());
+    await h.send();
+    expect(h.composer.designFrameContext.consume).toHaveBeenCalledExactlyOnceWith(frame);
+    expect(h.composer.setDismissedPlanReview).toHaveBeenCalledExactlyOnceWith("review");
+    expect(h.composer.serializeComposerState().attachments).toEqual([]);
+    expect(h.dispatch).toHaveBeenCalledWith({ type: "CLEAR_CHAT_DRAFT", chatId: "chat" });
   });
   it.each([false, true])("releases only the committed cloud draft while HTTPS is held (edited during commit=%s)", async edited => {
     const h = harness(true, "ready"), commit = deferred(), https = deferred();

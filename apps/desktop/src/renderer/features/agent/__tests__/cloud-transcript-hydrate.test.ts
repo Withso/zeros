@@ -22,6 +22,7 @@ import { groupMessagesIntoTurns } from "../turn-grouping";
 import { presentLeadingPrompt } from "../transcript-leading-prompt";
 import { bumpCancelGeneration, clearPrebindGoalSnapshotsForChat } from "../session-reload-lifecycle";
 import { chatChangeTargets } from "../../../state/chat-change-targets";
+import { TranscriptRereads } from "../transcript-rereads";
 import { WorkspaceOpError } from "../../../platform/bridge/workspace-bridge";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
@@ -60,7 +61,7 @@ function harness(backgroundAllowed = true) {
     console: { warn: vi.fn() }, BLANK, parseCloudScopedId, isCloudWorkspace, cloudComputerV2: true, HYDRATE_WINDOW: 200,
     reconcileHistoryMessages, messageSnapshotsEqual, retainMessageReferences, isCurrentTranscriptRequest, releaseTranscriptRequest,
     canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => backgroundAllowed,
-    reconcileInFlightRef: { current: new Map() }, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: new Set() },
+    reconcileInFlightRef: { current: new Map() }, transcriptRereadsRef: { current: new TranscriptRereads() }, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: Object.assign(new Set(), { nudge: vi.fn() }) },
     getStore: useSessionsStore.getState, useWorkspaceStore: { getState: () => ({ chats: [{ id, folder }], dispatch: vi.fn() }) },
     bridge: { status: "connecting", request: vi.fn(() => new Promise(() => {})), on: (_type: string, fn: (message: unknown) => void) => { changed = fn; return () => {}; } },
     persistMessageWindow: read, reconcileChatMessages: vi.fn(async () => {}), reconcileChatMessagesRef: { current: vi.fn() },
@@ -74,7 +75,9 @@ function harness(backgroundAllowed = true) {
   return { read, resolve: page.resolve, hydrate: context.hydrateChat as (id: string) => Promise<void>,
     reconcile: context.reconcileChatMessages as (id: string) => Promise<void>, subscribe: context.subscribe as () => () => void,
     reset: context.resetConversationContext as (id: string) => void, flights,
-    subscribeChanges: context.subscribeChanges as () => () => void, changed: (value: unknown) => changed(value) };
+    subscribeChanges: context.subscribeChanges as () => () => void, changed: (value: unknown) => changed(value),
+    rereads: (context.transcriptRereadsRef as { current: TranscriptRereads }).current,
+    rerun: (context.reconcileChatMessagesRef as { current: ReturnType<typeof vi.fn> }).current };
 }
 const slot = () => useSessionsStore.getState().sessions[id];
 beforeEach(() => {
@@ -399,3 +402,32 @@ describe("cloud cached transcript hydration", () => {
     expect(slot()?.transcriptPresentation).toBeNull();
   });
 });
+
+describe("cloud transcript retries", () => {
+  it("retries a failed cloud window read, paced, and lets change notices wait for that retry", async () => {
+    vi.useFakeTimers();
+    try {
+      useSessionsStore.getState().setSession(id, { ...BLANK, cwd: folder, transcriptState: "resident", messages: [user("a")], transcriptSource: "worker" });
+      const h = harness(), stop = h.subscribeChanges();
+      h.read.mockRejectedValueOnce(new Error("Cloud worker is reconnecting"));
+      await h.reconcile(id);
+      expect(h.rereads.waiting(id)).toBe(true);
+      // A change notice while the retry waits is counted, not read at once.
+      const reads = h.read.mock.calls.length;
+      h.changed({ type: "DB_CHANGED", kinds: ["messages"], chatIds: [id], cloudWorkspace: folder });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.read.mock.calls.length).toBe(reads);
+      expect(h.rereads.take(id)).toBe(true);
+      // The paced retry runs the real reconcile, which reads again and applies the newer window.
+      h.rerun.mockImplementation((chatId: string) => h.reconcile(chatId));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.rerun).toHaveBeenCalledWith(id);
+      expect(h.read.mock.calls.length).toBe(reads + 1);
+      h.resolve({ messages: [user("a"), user("b")], source: "worker", complete: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(slot()?.messages.map(message => message.id)).toEqual(["a", "b"]);
+      stop();
+    } finally { vi.useRealTimers(); }
+  });
+});
+

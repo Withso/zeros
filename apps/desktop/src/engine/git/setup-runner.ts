@@ -484,7 +484,7 @@ export class SetupManager {
       void this.finalizeBoundary(prev);
     }
     // Resolve the env BEFORE publishing "running". It awaits the login-shell
-    // PATH probe (up to 3s cold), and with the entry already registered a Stop
+    // PATH probe, and with the entry already registered a Stop
     // in that window found no live PTY to kill: it flipped the row to "stopped"
     // and returned, then create() spawned the install anyway — an unkillable
     // script running in a worktree the UI says is idle.

@@ -1352,6 +1352,8 @@ export interface PtyTerminalsChangedMessage extends BaseMessage {
 export interface ResolveAgentBinaryMessage extends BaseMessage {
   type: "RESOLVE_AGENT_BINARY";
   agentId: string;
+  /** Resolve only the trusted user or managed executable override. */
+  configuredOnly?: boolean;
 }
 /** Engine → client: the resolved binary. `path` is an absolute path when one
  *  was found, else the bare binary name (the login-shell PATH resolves it at

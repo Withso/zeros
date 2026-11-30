@@ -1,26 +1,24 @@
 import { describe, expect, it } from "vitest";
-import { NotifyUserCenter, type NotifyUserArrival, type NotifyUserTarget } from "../notify-user/center";
+import { NotifyUserCenter, type NotifyUserArrival } from "../notify-user/center";
 
 const arrival: NotifyUserArrival = { notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", workspaceId: "11111111-1111-4111-8111-111111111111",
-  chatId: "chat-1", chatTitle: "Simulator", title: "Ready for review" };
+  chatId: "chat-1", workspaceName: "demo", kind: "review" };
 function fixture(focused = false) {
   let now = 1_000_000;
-  const shown: Array<{ title: string; body: string; onClick(): void }> = [], opened: NotifyUserTarget[] = [], marked: string[] = [];
-  const center = new NotifyUserCenter({ now: () => now, focused: () => focused, show: n => { shown.push(n); }, open: t => { opened.push(t); },
+  const shown: Array<{ workspaceName: string; body: string; target: unknown }> = [], marked: string[] = [];
+  const center = new NotifyUserCenter({ now: () => now, focused: () => focused, show: (target, workspaceName, body) => { shown.push({ target, workspaceName, body }); },
     attention: a => { marked.push(a.notificationId); } });
-  return { center, shown, opened, marked, advance: (ms: number) => { now += ms; }, setFocused: (value: boolean) => { focused = value; }, now: () => now };
+  return { center, shown, marked, advance: (ms: number) => { now += ms; }, setFocused: (value: boolean) => { focused = value; }, now: () => now };
 }
 
 describe("NotifyUserCenter", () => {
-  it("shows one notification for both paths: the chat's title and the agent's title, never the message; click opens the chat", () => {
+  it("shows one fixed notification for both paths and keeps the exact target", () => {
     const f = fixture();
     expect(f.center.receive("app", arrival)).toBe(true);
     expect(f.center.receive("device", { ...arrival, createdAt: f.now() })).toBe(false);
     expect(f.shown).toHaveLength(1);
-    expect(f.shown[0]).toMatchObject({ title: "Simulator · needs you", body: "Ready for review" });
+    expect(f.shown[0]).toEqual({ workspaceName: "demo", body: "Needs your approval", target: { workspaceId: arrival.workspaceId, chatId: "chat-1" } });
     expect(f.marked).toEqual([]); // the app path already marked it
-    f.shown[0]!.onClick();
-    expect(f.opened).toEqual([{ workspaceId: arrival.workspaceId, chatId: "chat-1" }]);
   });
 
   it("marks the chat unread for a device arrival, and shows nothing while that chat is on screen in a focused window", () => {
@@ -47,9 +45,9 @@ describe("NotifyUserCenter", () => {
     expect(f.shown).toHaveLength(2);
   });
 
-  it("names an untitled chat plainly", () => {
+  it("uses fixed question copy for blocked requests", () => {
     const f = fixture();
-    f.center.receive("app", { ...arrival, chatTitle: "  " });
-    expect(f.shown[0]!.title).toBe("A chat · needs you");
+    f.center.receive("app", { ...arrival, kind: "blocked" });
+    expect(f.shown[0]!.body).toBe("Has a question");
   });
 });

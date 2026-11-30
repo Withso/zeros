@@ -120,6 +120,16 @@ const CHAT_UNAVAILABLE = "You don't have access to that chat.";
 const numbered = (href: string) => parseLocalLink(href) as OrganizationWorkspaceLink;
 
 describe("opening a cloud workspace link", () => {
+  it("selects the notification's exact chat in an unnumbered workspace across organizations", async () => {
+    state.active = NORTHWIND;
+    const target = { ...link, chatId: "chat-2" };
+    await run(target);
+    expect(state.byNumber).not.toHaveBeenCalled();
+    expect(openWorkspace).toHaveBeenCalledWith(row, { wake: false, chatId: `cloud:${ACME}:${WS}:chat-2` });
+    expect(state.calls).toEqual([
+      "beforeCommit", `switch:${ACME}:false`, `open:${KEY}`, `select:${KEY}:cloud:${ACME}:${WS}:chat-2`,
+    ]);
+  });
   it.each([
     ["Local", PERSONAL],
     ["another organization", NORTHWIND],

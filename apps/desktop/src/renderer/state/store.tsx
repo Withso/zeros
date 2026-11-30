@@ -274,6 +274,7 @@ export type WorkspaceState = {
   // On reload, knowing that a workspace exists does not mean its chat list is
   // loaded. Keep the default-chat keeper idle until that backend has replied.
   pendingChatHydrationFolder: string | null;
+  pendingLinkedChatId: string | null;
 
   // The chat last viewed per workspace folder; viewing never bumps `updatedAt`,
   // so that cannot stand in for it. Recorded after every dispatch, validated on

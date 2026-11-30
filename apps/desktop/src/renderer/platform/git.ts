@@ -44,6 +44,7 @@ import {
   bridgeGitClean,
   bridgeGitCommit,
   bridgeGitPush,
+  bridgeGitRebase,
   bridgeGitPull,
   bridgeGitFetch,
   bridgeGitRenameBranch,
@@ -1324,6 +1325,9 @@ export async function dialogPickFolder(
 }
 
 export interface StatusResult {
+  firstPush?: { branch: string; committed: boolean } | null;
+  firstPushRequired?: boolean;
+  firstPushProbeUnavailable?: boolean;
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
@@ -1357,7 +1361,7 @@ export interface ChangeLineCounts {
 
 export async function gitStatus(
   workspaceId: string,
-  options: { paths?: string[]; includeTracking?: boolean; includeSummary?: boolean } = {},
+  options: { paths?: string[]; includeTracking?: boolean; includeSummary?: boolean; includeFirstPush?: boolean } = {},
 ): Promise<StatusResult> {
   return bridgeGitStatus(
     requireBridge("read Git status"),
@@ -1693,6 +1697,7 @@ export async function gitPush(args: {
   setUpstream?: boolean;
   force?: boolean;
   remote?: string;
+  firstCommitTo?: string;
 }): Promise<{ remoteRef: string; ahead: number; behind: number }> {
   return bridgeGitPush(requireBridge("push Git changes"), args);
 }
@@ -1704,6 +1709,14 @@ export async function gitPull(args: {
   remote?: string;
 }): Promise<{ applied: number; conflicts: string[] }> {
   return bridgeGitPull(requireBridge("pull Git changes"), args);
+}
+
+export async function gitRebase(args: {
+  workspaceId: string;
+  ontoBranch: string;
+  autoStash?: boolean;
+}): Promise<{ applied: number; conflicts: string[] }> {
+  return bridgeGitRebase(requireBridge("rebase Git changes"), args);
 }
 
 export async function gitChangeTargetBranch(args: {

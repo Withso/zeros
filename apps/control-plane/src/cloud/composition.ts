@@ -64,7 +64,7 @@ import type { CloudV2WorkerRouteDeps } from "./worker-routes.js";
 import { cloudV2SandboxName } from "./resource-names.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
 import { createMcpServices } from "../mcp/composition.js";
-import { CloudEnvironments } from "./environment-store.js";
+import { CLOUD_ENVIRONMENT_RELOAD_CHANNEL, CloudEnvironments } from "./environment-store.js";
 import { RuntimeCanaryAuthority } from "./runtime-canary.js";
 import { readRuntimeCanary, workspaceRuntimeResolver } from "./runtime-canary-store.js";
 import { RuntimeHandoffStore } from "./runtime-handoff-store.js";
@@ -440,6 +440,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       githubPullRequests: 1,
       githubUserTokens: 1,
       agentInteractions: 1,
+      environmentReload: 1,
       runtimeUpdate: 1,
       ...(v2.promptOutbox ? { promptOutbox: 1 as const, pushSignals: 1 as const, notifyUser: 1 as const } : {}),
       loginRevision: access.loginRevision,
@@ -531,6 +532,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     config: workerConfig,
     workerRoute,
     waitReady: (workspace, signal, ms) => readySignals.wait(workspace.id, Date.parse(workspace.updatedAt), workspace.state !== "running", signal, ms),
+    ...(readyCopies ? { firstCommitPublished: async (workspace: CloudV2Workspace) => { await readyCopies.markStale(workspace.organizationId); } } : {}),
     workerActivity: async (binding, idle) => {
       const current = await store.relayActivity(binding, idle);
       if (!current) return null;
@@ -544,6 +546,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   const relay = roles.relay ? connections : null;
   const promptSignals = new CloudV2PromptSignals();
+  const environmentSignals = new CloudV2PromptSignals();
   // Every instance answers worker pulls from its own barrier, so each one runs it (one transaction per 10 s).
   const authorityBarrier = new AuthorityBarrier(pool, Date.now, console);
   const authorityPull = new AuthorityPull(pool, authorityBarrier);
@@ -567,6 +570,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return { sha256: selected.sha256, channel: selected === runtime };
     },
     environmentReport: (token, bootId, value) => environments.report(token, bootId, value),
+    environmentReload: {
+      read: (workspace, known) => environments.reload(workspace, known),
+      wait: (id, ms, signal) => environmentSignals.wait(id, ms, signal),
+    },
     repositoryEnvironmentReport: (token, bootId, repository, value) => environments.reportRepository(token, bootId, repository, value),
     githubCheckout: (token,bootId,value) => github.metadata.checkout(token,bootId,value),
     ...(mcp ? { mcpAuthorization: async (workspace, id, force) => {
@@ -614,10 +621,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const loginListener = postgresNotificationSubscription(listenerPool, {
     // The existing shared LISTEN connection carries these hints. No connection
     // or polling loop is added for permission-cache invalidation or readiness.
-    channels: ["zeros_cloud_v2_logins", "zeros_cloud_github_access", "zeros_cloud_v2_execution", CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL],
-    onReady: () => { source.invalidate(); relay?.revalidateSources({}); void relay?.refreshLogins(); void executionScope({}).catch(() => {}); void executionSweep().catch(() => {}); },
+    channels: ["zeros_cloud_v2_logins", "zeros_cloud_github_access", "zeros_cloud_v2_execution", CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL, CLOUD_ENVIRONMENT_RELOAD_CHANNEL],
+    onReady: () => { environmentSignals.wakeAll(); source.invalidate(); relay?.revalidateSources({}); void relay?.refreshLogins(); void executionScope({}).catch(() => {}); void executionSweep().catch(() => {}); },
     onNotification: notice => {
       if (notice.channel === CLOUD_V2_BOOT_CHANNEL) { readySignals.notification(notice.payload ?? ""); return; }
+      if (notice.channel === CLOUD_ENVIRONMENT_RELOAD_CHANNEL) {
+        if (/^[a-f0-9-]{36}$/.test(notice.payload ?? "")) environmentSignals.wake(notice.payload!);
+        return;
+      }
       if (notice.channel === "zeros_cloud_v2_execution") {
         try {
           const value = JSON.parse(notice.payload ?? "");
@@ -755,7 +766,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         () => authorizeSourceTargets(organizationId, userId, [target]))).token;
     },
     ...(remoteHeads ? { remoteHead: (org: string, user: string, target: CloudSourceTarget, branch: string) =>
-      remoteHeads(org, user, target.repository, branch, target.repositoryId) } : {}),
+      remoteHeads(org, user, target.repository, branch, target.repositoryId, true) } : {}),
+    defaultBranch: github.defaultBranch,
     ...(readyCopies ? { onActivated: async ({ organizationId, reason }: { organizationId: string; reason: string }) => {
       if (readyCopyBuilder) await readyCopyBuilder.baseActivated(organizationId, reason);
       else await readyCopies.markStale(organizationId);

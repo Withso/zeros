@@ -106,10 +106,7 @@ export const HANDOFF_CONTEXT_OPEN = "<context_handoff";
 
 export type HarnessSwitchCommit = "switched" | "stale" | "unsupported";
 
-/** Moves the chat to the picked harness. A cloud worker rejects a settings
- * upsert while the chat still belongs to the old agent, so its own switch
- * (which also stops the turn and saves the row) runs first. `unsupported`
- * means a pinned older worker; nothing has changed yet. */
+/** Cloud must commit the switch before a renderer settings upsert will be accepted. */
 export async function commitHarnessSwitch(steps: {
   cloud: boolean;
   switchCloudAgent: () => Promise<HarnessSwitchCommit>;
@@ -122,27 +119,25 @@ export async function commitHarnessSwitch(steps: {
     const outcome = await steps.switchCloudAgent();
     if (outcome !== "switched") return outcome;
   }
-  await steps.recordRow();
-  await Promise.resolve(steps.closeSession()).catch(() => false);
   if (!steps.stillCurrent()) return "stale";
+  const closing = steps.closeSession();
+  if (closing && (await closing) === false) return "stale";
+  if (closing && !steps.stillCurrent()) return "stale";
   steps.updateSettings();
+  await steps.recordRow();
   return "switched";
 }
 
-/** What a composer send does with a staged pick. A pick never interrupts the
- *  running turn: a harness change waits for it unless the user steers. */
 export function stagedPickOnSend(state: {
   harnessChanged: boolean;
   hasDraft: boolean;
   queuedCount: number;
   running: boolean;
-  behavior: "queue" | "steer";
-}): "none" | "model" | "blocked" | "hold" | "restart" | "switch" {
+}): "none" | "model" | "blocked" | "hold" | "switch" {
   if (!state.hasDraft) return "none";
   if (!state.harnessChanged) return "model";
   if (harnessSwitchBlockedByQueue(true, state.queuedCount)) return "blocked";
-  if (!state.running) return "switch";
-  return state.behavior === "steer" ? "restart" : "hold";
+  return state.running ? "hold" : "switch";
 }
 
 /** A send held for the running turn goes once the turn ends, unless Stop

@@ -299,7 +299,7 @@ export interface AgentSessionControls {
     portId: string,
   ): Promise<{ url: string; admissionUrl: string; expiresAt: number }>;
   /** Resolve a pending permission request. */
-  respondToPermission(response: RequestPermissionResponse): void;
+  respondToPermission(response: RequestPermissionResponse, onAccepted?: () => void): void;
   /** Answer the head pending question (queue front). */
   respondToQuestion(response: QuestionResponse): void;
   /** Change the agent session mode (calls `session/set_mode`). */

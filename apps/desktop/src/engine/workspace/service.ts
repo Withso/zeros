@@ -1738,6 +1738,10 @@ export class WorkspaceService {
   setSetupInfoGetter(fn: (workspaceId: string) => SetupInfo): void {
     this.setupInfoGetter = fn;
   }
+  private setupActivityGetter: (() => boolean) | null = null;
+  setSetupActivityGetter(fn: () => boolean): void {
+    this.setupActivityGetter = fn;
+  }
   /** Starts a run-action PTY (RunManager). Wired by the engine; driven by the
    *  LOCAL-ONLY workspace.startRun op. */
   private runStarter: ((args: RunStartArgs) => Promise<RunStartResult>) | null =
@@ -2941,6 +2945,10 @@ export class WorkspaceService {
           prompt: optStr(params, "prompt"),
         });
       }
+
+      // App-wide activity includes rowless trunk setup. This op is local-only.
+      case "workspace.localSetupActivity":
+        return { running: this.setupActivityGetter?.() ?? null };
 
       // ── Setup tab: live setup output + state. LOCAL-ONLY (absent from every
       // remote allowlist) so a remote client can't read host setup output. The
@@ -4517,6 +4525,7 @@ export class WorkspaceService {
           paths: optStrArr(params, "paths"),
           includeTracking: optBool(params, "includeTracking"),
           includeSummary: optBool(params, "includeSummary"),
+          includeFirstPush: optBool(params, "includeFirstPush"),
         });
         if (!remote) return result;
         // (#1) Mirror the file.tree/read/diff secret boundary: a remote client
@@ -4753,6 +4762,7 @@ export class WorkspaceService {
           setUpstream: optBool(params, "setUpstream"),
           force: optBool(params, "force") ?? false,
           remote: optStr(params, "remote"),
+          firstCommitTo: optStr(params, "firstCommitTo"),
         });
       case "git.pull":
         return pull({

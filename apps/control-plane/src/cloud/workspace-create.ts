@@ -9,6 +9,7 @@ import { projectFolderName, repositoryFolderNames } from "./workspace-layout.js"
 import { executionWorkerRequired } from "./execution/errors.js";
 import { workspaceSubmoduleNotice } from "./workspace-submodules.js";
 import type { CloudV2BaseState } from "./computer.js";
+import type { RemoteBranchHead } from "./pending-create.js";
 
 const uuid = z.string().uuid();
 const branchName = z.string().min(1).max(255).regex(/^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9._/-]+$/);
@@ -213,7 +214,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     const requested = named;
     const namedIndex = computer.repositories.findIndex(requested), indices = [...computer.repositories.keys()];
     const resolved: Awaited<ReturnType<typeof buildRepository>>[] = [];
-    let originalError: HttpError | undefined, early: Promise<string | null> | undefined;
+    let originalError: HttpError | undefined, early: Promise<RemoteBranchHead> | undefined;
     for (const index of namedIndex < 0 ? indices : [namedIndex, ...indices.filter(other => other !== namedIndex)]) {
       const entry = computer.repositories[index]!;
       // The other repositories decide whether the creator may take a v3 image

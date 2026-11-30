@@ -20,7 +20,7 @@ const record = z.object({ type: z.string(), id: CloudV2PromptIdSchema.optional()
 const READ_OPERATIONS: ReadonlySet<string> = new Set([
   "workspace.list", "workspace.get", "workspace.resources", "skills.list",
   "file.read", "file.readRange", "file.tree", "file.ignored", "fs.listDir",
-  "chats.list", "chats.changes", "chats.titleSeeds", "chats.summariesForFolder", "messages.window", "messages.windowOlder", "messages.search",
+  "chats.list", "chats.changes", "chats.titleSeeds", "chats.summariesForFolder", "messages.window", "messages.changes", "messages.windowOlder", "messages.search",
   "turns.get", "turns.list", "turns.diff", "turns.commits",
   "git.status", "git.changeCounts", "git.changeLineCounts", "git.hasChanges", "git.diff", "git.show", "git.blame", "git.log",
   "git.branches", "git.remoteBranches", "git.listAllBranches", "git.stashList", "git.tagList", "git.repoBranchCatalog",
@@ -30,6 +30,7 @@ const READ_OPERATIONS: ReadonlySet<string> = new Set([
 export function cloudClientReadFrame(frame: unknown): boolean {
   const parsed = record.safeParse(frame);
   if (!parsed.success || parsed.data.type !== "WORKSPACE_REQUEST" || !parsed.data.id || !parsed.data.op || !READ_OPERATIONS.has(parsed.data.op)) return false;
+  if (parsed.data.op === "git.status") return (parsed.data.params as { includeFirstPush?: unknown } | null)?.includeFirstPush !== true;
   return parsed.data.op !== "git.repoBranchCatalog" || (parsed.data.params as { fetch?: unknown } | null)?.fetch !== true;
 }
 
@@ -163,8 +164,7 @@ export class CloudExecutionClients {
     const request = parsed.data;
     const terminal = request.type === "PTY_CREATE";
     const operation = terminal ? "terminal.create" : request.type === "WORKSPACE_REQUEST" &&
-      CLOUD_V2_CLIENT_OPERATIONS.some(op => op === request.op) && (request.op !== "git.repoBranchCatalog" ||
-        (request.params as { fetch?: unknown } | undefined)?.fetch === true) ? request.op : null;
+      CLOUD_V2_CLIENT_OPERATIONS.some(op => op === request.op) && !cloudClientReadFrame(request) ? request.op : null;
     return withExecutionLifetimeRetry(async () => {
       const { context: handle, proof } = await this.current(workspaceId, id, operation ? EXECUTION_MINIMUM_LIFETIME_MS : 0);
       if (handle.kind !== "client" || handle.operation || handle.sync_device_id) throw actorChanged();
