@@ -121,8 +121,12 @@ it("restores the draft typed in a prepared default chat after a prompt-free Crea
 
 it("saves the original project's draft and removes only its failed workspace while a different project is showing", async () => {
   mocks.page.mockReturnValue("create");
-  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", chatId, payload, isShowingCreateDraft: () => false });
-  await Promise.resolve();
+  const unregister = outcome.registerVisibleCreateDraft("different-project-key");
+  try {
+    await failCreate();
+  } finally {
+    unregister();
+  }
   expect(mocks.setDraft).toHaveBeenCalledWith(payload.draft?.key, original);
   expect(mocks.flush).toHaveBeenCalledOnce();
   expect(mocks.manage).toHaveBeenCalledWith(target, "delete");

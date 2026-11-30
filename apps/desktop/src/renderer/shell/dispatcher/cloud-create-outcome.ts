@@ -52,6 +52,15 @@ interface CloudCreateRecovery {
 
 const recoveries = new Map<string, CloudCreateRecovery>();
 const recoveryListeners = new Set<() => void>();
+let visibleCreateDraft: { key: string | null } | undefined;
+
+export function registerVisibleCreateDraft(key: string | null) {
+  const surface = { key };
+  visibleCreateDraft = surface;
+  return () => {
+    if (visibleCreateDraft === surface) visibleCreateDraft = undefined;
+  };
+}
 
 export function subscribeCloudCreateRecovery(listener: () => void) {
   recoveryListeners.add(listener);
@@ -70,7 +79,7 @@ createComposerDrafts.subscribe(key => {
 });
 
 export function watchCloudCreateOutcome({
-  target, repository, chatId, repoRoot, payload, emptyDraftKey, projectId, isShowingCreateDraft, backgroundOrganization,
+  target, repository, chatId, repoRoot, payload, emptyDraftKey, projectId, backgroundOrganization,
 }: {
   target: CloudWorkspaceTarget;
   repository: string;
@@ -79,7 +88,6 @@ export function watchCloudCreateOutcome({
   payload?: DispatcherCreatePayload;
   emptyDraftKey?: string;
   projectId?: string | null;
-  isShowingCreateDraft?: () => boolean;
   backgroundOrganization?: string;
 }) {
   const generation = getOrganizationStoreGeneration(), catalog = cloudCatalogGeneration();
@@ -154,11 +162,8 @@ export function watchCloudCreateOutcome({
         try {
           const restored = createComposerDrafts.set(draftKey, draft);
           if (!restored || !createComposerDrafts.flush()) throw new Error("Create draft was not saved");
-          if (!showingFailedWorkspace && isShowingCreateDraft?.() === false) {
-            removeFailedWorkspace();
-            return;
-          }
-          let confirmed = false;
+          const showingAnotherDraft = !showingFailedWorkspace && visibleCreateDraft != null && visibleCreateDraft.key !== draftKey;
+          let confirmed = showingAnotherDraft;
           const navigationVersion = state.navigationVersion;
           recoveries.set(draftKey, {
             revision: restored.revision, generation, configuration: payload,
@@ -173,6 +178,10 @@ export function watchCloudCreateOutcome({
               removeFailedWorkspace();
             },
           });
+          if (showingAnotherDraft) {
+            removeFailedWorkspace();
+            return;
+          }
         } catch {
           retained("Couldn't restore the Create draft on this device. Your prompt is still in the failed chat.");
           return;
