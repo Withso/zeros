@@ -41,6 +41,22 @@ it("loads legacy Local messages with empty or stale envelope kinds", async () =>
   expect(await windowMessagesSnapshot("legacy-local", 1)).toMatchObject({ messages: [answer], leadingPrompt: prompt });
 });
 
+it("keeps an orphaned provisional Local tool inspectable alongside compatible legacy tools", () => {
+  const pending = {
+    id: "tool", kind: "tool", createdAt: 1, toolKind: "execute", title: "Running shell command", status: "pending",
+  };
+  const decode = (value: typeof pending) => fromPersistedMessage({ msgId: value.id, kind: value.kind, createdAt: value.createdAt, payload: JSON.stringify(value) }, "local");
+  const described = { ...pending, rawInput: { command: "echo fixture" } };
+  const working = { ...pending, toolCallId: "call-1" };
+  for (const valid of [described, working]) expect(decode(valid)).toEqual(valid);
+  const payload = { ...pending, updatedAt: "legacy-stamp" };
+  const decoded = decode(payload)!;
+  const fallback = { id: pending.id, kind: "unknown", createdAt: 1, rawPayload: payload };
+  expect(partitionTurnSequence([decoded], { live: false })).toEqual([{ kind: "output", key: pending.id, events: [fallback] }]);
+  const cache = decodeLocalTranscriptWindow(JSON.stringify({ version: 1, messages: [payload] }));
+  expect(cache?.messages).toEqual([fallback]);
+});
+
 it("contains a throwing message renderer and exposes its payload", () => {
   function FixtureText({ message }: { message: AgentTextMessage }) {
     if (message.id === "broken") throw new Error("Fixture renderer failed");

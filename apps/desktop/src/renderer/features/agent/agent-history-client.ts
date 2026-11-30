@@ -10,6 +10,7 @@ import {
 } from "../../platform/context-graph";
 import type { AgentMessage } from "./use-agent-session";
 import { isUserPromptRow, type LeadingPrompt } from "./transcript-leading-prompt";
+import { inspectOrphanedLocalTool } from "./renderers/tool-readiness";
 import { decodeStoredAgentMessage, type StoredAgentMessageSource } from "@zeros/protocol/agent-messages";
 import type {
   ProviderBinding,
@@ -75,7 +76,9 @@ export function fromPersistedMessage(
   p: PersistedMessageWire,
   source?: StoredAgentMessageSource,
 ): AgentMessage | null {
-  return p.msgId && Number.isFinite(p.createdAt) ? decodeStoredAgentMessage(p, source) : null;
+  if (!p.msgId || !Number.isFinite(p.createdAt)) return null;
+  const message = decodeStoredAgentMessage(p, source);
+  return source === "local" ? inspectOrphanedLocalTool(message, () => JSON.parse(p.payload)) : message;
 }
 
 const transcriptSource = (chatId: string): StoredAgentMessageSource => parseCloudScopedId(chatId) ? "cloud" : "local";

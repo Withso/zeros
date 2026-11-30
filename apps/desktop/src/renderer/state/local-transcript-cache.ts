@@ -35,6 +35,7 @@ import {
 import { readPreferenceCache, writePreferenceCache } from "../platform/personal-preferences";
 import type { AgentMessage, AgentTextMessage } from "../features/agent/use-agent-session";
 import { decodeStoredAgentMessage, normalizeStoredAgentMessage } from "@zeros/protocol/agent-messages";
+import { inspectOrphanedLocalTool } from "../features/agent/renderers/tool-readiness";
 import type { NativeCloudCacheSnapshot } from "../platform/cloud-chat-cache-client";
 import { nativeCloudChatCache } from "../platform/cloud-chat-cache";
 import { createNativeCloudTranscriptCache } from "./cloud-native-transcript-cache";
@@ -339,7 +340,10 @@ function decodeTranscriptWindow(json: string, namespace: "local" | "cloud"): Loc
     const historyState = state?.success ? state.data : undefined;
     if (parsed.messages.length === 0 && !historyState?.revision || parsed.messages.length > LOCAL_TRANSCRIPT_CACHE_ROWS) return null;
     if (!parsed.messages.every(hasMessageIdentity)) return null;
-    const messages = parsed.messages.map(message => normalizeStoredAgentMessage(message, message.id, message.createdAt, undefined, namespace));
+    const messages = parsed.messages.map(message => {
+      const decoded = normalizeStoredAgentMessage(message, message.id, message.createdAt, undefined, namespace);
+      return namespace === "local" ? inspectOrphanedLocalTool(decoded, () => message) : decoded;
+    });
     const ids = new Set(messages.map((message) => message.id));
     if (ids.size !== messages.length) return null;
     const opening = hasMessageIdentity(parsed.leadingPrompt)
