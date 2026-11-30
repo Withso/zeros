@@ -40,6 +40,7 @@ const forkPr = {
   headSha: "b".repeat(40),
   headRepository: "contributor/repo",
 };
+let listedPr = forkPr;
 
 vi.mock("../../../platform/bridge/use-bridge", () => ({
   useBridgeStatus: () => "connected",
@@ -62,7 +63,7 @@ vi.mock("../../../state/use-recovering-read", () => ({
               branches,
             }
           : cache === openPrsCache
-            ? [forkPr]
+            ? [listedPr]
             : undefined,
   }),
 }));
@@ -79,6 +80,7 @@ vi.mock("../../../shared/ui/primitives", async (importOriginal) => ({
 let container: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => {
+  listedPr = forkPr;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(300);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(300);
@@ -214,4 +216,43 @@ it("selects the exact Local fork PR source with a same-named base branch", async
       },
     }),
   );
+});
+
+it("updates the selected Local pull request head after its PR list refreshes", async () => {
+  const onChange = vi.fn();
+  const props = {
+    onChange,
+    project: {
+      id: "fixture",
+      name: "repo",
+      repoSlug: "repo",
+      repoRoot,
+      originUrl,
+    } as Project,
+    value: {
+      kind: "pr" as const,
+      source: "github" as const,
+      branch: "refs/pull/58/head",
+      label: "#58 · Add dark mode to settings",
+      prNumber: 58,
+      prUrl: forkPr.url,
+      localPullRequest: {
+        number: 58,
+        remote: "origin",
+        headSha: forkPr.headSha,
+        targetBranch: "main",
+      },
+    },
+  };
+  await act(async () => root.render(createElement(CreateFromSource, props)));
+  expect(onChange).not.toHaveBeenCalled();
+  listedPr = { ...forkPr, headSha: "c".repeat(40) };
+  await act(async () => root.render(createElement(CreateFromSource, props)));
+  expect(onChange).toHaveBeenCalledExactlyOnceWith({
+    ...props.value,
+    localPullRequest: {
+      ...props.value.localPullRequest,
+      headSha: listedPr.headSha,
+    },
+  });
 });

@@ -203,6 +203,22 @@ export function CreateFromSource({
     if (!active || disabled) setOpen(false);
   }, [active, disabled]);
 
+  const selectedPr = value?.localPullRequest;
+  const refreshedHead =
+    selectedPr && selectedPr.remote === remote?.name
+      ? prsRead.data?.find(
+          (pr) => pr.number === selectedPr.number && pr.url === value?.prUrl,
+        )?.headSha
+      : undefined;
+  useEffect(() => {
+    if (!active || !value || !selectedPr || !refreshedHead || refreshedHead === selectedPr.headSha)
+      return;
+    onChange({
+      ...value,
+      localPullRequest: { ...selectedPr, headSha: refreshedHead },
+    });
+  }, [active, onChange, refreshedHead, selectedPr, value]);
+
   const warm = () => {
     if (!active || !connected || disabled || !catalogKey || !localKey) return;
     void createBranchCatalogCache
@@ -253,7 +269,7 @@ export function CreateFromSource({
   const prs = (prsRead.data ?? NO_PRS).filter((p) =>
     `${p.title} ${p.headBranch} ${p.number}`.toLowerCase().includes(q),
   );
-  const refreshing = branchesRead.refreshing || remoteRead.refreshing;
+  const refreshing = branchesRead.refreshing || remoteRead.refreshing || prsRead.refreshing;
   const refresh = () => {
     branchesRead.refresh();
     catalogRead.refresh();
