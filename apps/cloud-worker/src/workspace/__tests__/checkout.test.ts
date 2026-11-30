@@ -87,6 +87,35 @@ it("opens an empty remote on the workspace branch without creating any commit", 
   expect((await run("git", ["status", "--porcelain"], { cwd: checkout })).stdout).toBe("");
 });
 
+it("wakes an unborn workspace after another workspace publishes without touching local work", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-unborn-wake-")); directories.push(root);
+  const { source, git } = await fixture();
+  const checkout = join(root, "checkout");
+  await git(root, "init", "--initial-branch=workspace/fixture", checkout);
+  const workspace = { ...config.workspace, branch: "workspace/fixture", checkoutPath: checkout };
+  await git(checkout, "remote", "add", "origin", source);
+  await writeFile(join(checkout, "local.txt"), "local work\n");
+  await git(checkout, "add", "local.txt");
+  const result = await prepareCheckout(workspace);
+  expect(result.createdBranch).toBe(false);
+  expect(await git(checkout, "status", "--porcelain")).toBe("A  local.txt");
+  expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe(workspace.branch);
+  await expect(git(checkout, "rev-parse", "--verify", "HEAD")).rejects.toThrow();
+});
+
+it("fetches a published base before using an empty Cloud snapshot for a new workspace", async () => {
+  const root = await mkdtemp(join(tmpdir(), "worker-unborn-snapshot-")); directories.push(root);
+  const { source, git } = await fixture();
+  const checkout = join(root, "checkout");
+  await git(root, "init", "--initial-branch=main", checkout);
+  const workspace = { ...config.workspace, checkoutPath: checkout, baseCommit: await git(source, "rev-parse", "HEAD") };
+  await git(checkout, "remote", "add", "origin", source);
+  const result = await prepareCheckout(workspace);
+  expect(result.createdBranch).toBe(true);
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(workspace.baseCommit);
+  expect(await git(checkout, "symbolic-ref", "--short", "HEAD")).toBe(workspace.branch);
+});
+
 it("uses a locally present baseCommit and never advances it after fetching", async () => {
   const { checkout, git, workspace, advance } = await fixture();
   const baseCommit = await git(checkout, "rev-parse", "HEAD"), remote = await advance();

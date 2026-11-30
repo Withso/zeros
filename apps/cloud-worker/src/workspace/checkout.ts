@@ -15,7 +15,7 @@ export interface CheckoutRefresh {
   /** Stop must join Git and its children before the VM disk is checkpointed. */
   dispose(): Promise<void>;
 }
-export type CheckoutResult = { createdBranch: boolean; refresh?: CheckoutRefresh };
+export type CheckoutResult = { createdBranch: boolean; unborn?: boolean; refresh?: CheckoutRefresh };
 type Git = (args: string[], signal?: AbortSignal) => Promise<string>;
 
 /** No shell or stderr in errors. Background Git owns a process group so a
@@ -167,21 +167,30 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
       if (error && typeof error === "object" && "code" in error && error.code === 1) return false;
       throw error;
     });
-    const pinned = !exists && baseCommit !== undefined && await run(["cat-file", "-e", `${baseCommit}^{commit}`]).then(() => true, () => false);
-    if (!exists && baseCommit === undefined &&
-        !await run(["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false) &&
-        !(await run(["ls-remote", "--refs", "origin"])).trim()) {
-      await measureStartup("worker_checkout_switch", () => run(["symbolic-ref", "HEAD", `refs/heads/${branch}`]), timing);
-      return { createdBranch: true };
+    const branchRef = `refs/heads/${branch}`;
+    const current = await run(["symbolic-ref", "-q", "HEAD"]).then(value => value.trim(), () => "");
+    const unborn = !exists && current && !await run(["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
+    if (unborn) {
+      if (current === branchRef && baseCommit === undefined) {
+        // A resumed empty workspace owns its index and worktree even if origin now has commits.
+        return { createdBranch: false, unborn: true, refresh: new BackgroundRefresh(false, run, branch, baseBranch, undefined, timing) };
+      }
+      if (baseCommit === undefined && !(await run(["ls-remote", "--refs", "origin"])).trim()) {
+        await measureStartup("worker_checkout_switch", () => run(["symbolic-ref", "HEAD", branchRef]), timing);
+        return { createdBranch: true, unborn: true };
+      }
+      // A Cloud Computer snapshot can still be empty when its origin now has a base.
+      await measureStartup("worker_checkout_fetch", () => run(["fetch", "--no-auto-maintenance", "--no-tags", "origin",
+        `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`]), timing);
     }
+    const pinned = !exists && baseCommit !== undefined && await run(["cat-file", "-e", `${baseCommit}^{commit}`]).then(() => true, () => false);
     const startCommit = exists ? undefined : pinned ? baseCommit
       : (await run(["rev-parse", "--verify", `refs/remotes/origin/${baseBranch}^{commit}`])).trim();
     // A resumed disk already has its branch checked out. A no-op switch would
     // still refresh the whole index, which is slow on a freshly restored disk.
-    const current = exists ? await run(["symbolic-ref", "-q", "HEAD"]).then(value => value.trim(), () => "") : "";
     await measureStartup("worker_checkout_switch", () => !exists
       ? run(["switch", "--no-track", "-c", branch, startCommit!])
-      : current === `refs/heads/${branch}` ? Promise.resolve("") : run(["switch", "--", branch]), timing);
+      : current === branchRef ? Promise.resolve("") : run(["switch", "--", branch]), timing);
     return { createdBranch: !exists, refresh: new BackgroundRefresh(!exists && !pinned, run, branch, baseBranch, startCommit, timing) };
   } catch { throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Could not prepare the workspace branch. Existing work has been retained."); }
 }
