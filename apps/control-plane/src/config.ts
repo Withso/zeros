@@ -373,15 +373,19 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Conf
   const actingUserDefault = env.ZEROS_CLOUD_ACTING_USER_DEFAULT?.trim();
   if (actingUserDefault && !["0", "1"].includes(actingUserDefault)) throw new Error("Invalid environment: ZEROS_CLOUD_ACTING_USER_DEFAULT must be 0 or 1");
   const teamOwnership = readCloudTeamOwnership(env.ZEROS_CLOUD_TEAM_OWNERSHIP);
-  // An origin, or a Zeros Dev preview's router base `<origin>/p/<slot>/<lease>`;
-  // every URL built from it keeps that path.
+  // An origin; only a Zeros Dev preview may use its router base
+  // `<origin>/p/<slot>/<lease>`, and every URL built from it keeps that path.
+  const previewBase = env.ZEROS_DEV_ENVIRONMENT === "preview" &&
+    /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})$/.test(env.RAILWAY_ENVIRONMENT_NAME ?? "") && /^[0-9a-f]{12}$/.test(env.ZEROS_PREVIEW_LEASE ?? "")
+    ? `/p/${env.RAILWAY_ENVIRONMENT_NAME}/${env.ZEROS_PREVIEW_LEASE}` : undefined;
   const origin = (name: string, protocol: "https:" | "wss:") => {
     const raw = env[name]?.trim();
     let url: URL;
     try { url = new URL(raw ?? ""); } catch { throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin or base URL`); }
     const local = protocol === "wss:" ? url.protocol === "ws:" : url.protocol === "http:";
     if ((url.protocol !== protocol && !(local && ["localhost", "127.0.0.1"].includes(url.hostname))) ||
-        url.pathname.includes("//") || url.search || url.hash || url.username || url.password)
+        !(url.pathname.replace(/\/+$/, "") === "" || (previewBase && url.pathname.replace(/\/+$/, "") === previewBase)) ||
+        url.search || url.hash || url.username || url.password)
       throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin or base URL`);
     return trimmedBase(url);
   };

@@ -153,18 +153,28 @@ it("reads the release's previous runtime pin only when it is a distinct publishe
   expect(() => loadConfig({ ...base, CLOUD_V2_RUNTIME_PREVIOUS_SHA256: "previous" })).toThrow("CLOUD_V2_RUNTIME_PREVIOUS_SHA256");
 });
 
-it("keeps a Zeros Dev preview's path prefix on the API and realtime bases, and origins exactly as before", () => {
+it("accepts a router path only as a Zeros Dev preview's own base, and origins exactly as before", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
   const base = { ...env, CLOUD_V2_WORKER_SIGNING_KEY: key };
   expect(loadConfig(base).cloudV2).toMatchObject({ apiUrl: "https://api.example.test", realtimeUrl: "wss://realtime.example.test" });
   expect(loadConfig({ ...base, CLOUD_V2_API_URL: "https://api.example.test/", CLOUD_V2_REALTIME_URL: "wss://realtime.example.test/" }).cloudV2)
     .toMatchObject({ apiUrl: "https://api.example.test", realtimeUrl: "wss://realtime.example.test" });
-  for (const suffix of ["", "/"])
-    expect(loadConfig({ ...base, CLOUD_V2_API_URL: `https://dev-api.example.test/p/zd-1/0123456789ab${suffix}`,
-      CLOUD_V2_REALTIME_URL: `wss://dev-api.example.test/p/zd-1/0123456789ab${suffix}` }).cloudV2)
-      .toMatchObject({ apiUrl: "https://dev-api.example.test/p/zd-1/0123456789ab", realtimeUrl: "wss://dev-api.example.test/p/zd-1/0123456789ab" });
-  for (const apiUrl of ["https://api.example.test/p?lease=1", "https://api.example.test/p#lease", "https://user@api.example.test/p", "http://api.example.test/p"])
+  for (const apiUrl of ["https://api.example.test/p/zd-1/0123456789ab", "https://api.example.test/p?lease=1",
+    "https://api.example.test/p#lease", "https://user@api.example.test/p", "http://api.example.test/p"])
     expect(() => loadConfig({ ...base, CLOUD_V2_API_URL: apiUrl })).toThrow("CLOUD_V2_API_URL");
+  const database = new URL("postgresql://aws-eu-central-1-1.pg.psdb.cloud:5432/postgres?sslmode=verify-full");
+  database.username = "pscale_api_runtime.zdab12cd34"; database.password = "synthetic-test-password";
+  const preview = { ...base, NODE_ENV: "production", HOST: "0.0.0.0", RAILWAY_PROJECT_ID: "eb9b82dc-f117-48f1-8806-e63e9d2984c6",
+    RAILWAY_ENVIRONMENT_NAME: "zd-1", DATABASE_URL: database.toString(), DATABASE_MIGRATIONS_ON_BOOT: "false",
+    ZEROS_DEV_ENVIRONMENT: "preview", ZEROS_PREVIEW_ID: "ab12cd34", ZEROS_PREVIEW_LEASE: "0123456789ab", ZEROS_PREVIEW_COMMIT: "a".repeat(40), AUTH_PROVIDER: "workos",
+    AUTH_AUDIENCE: "https://dev-api.zeros.build", APP_ORIGIN: "https://dev-app.zeros.build", INVITE_LINK_BASE: "https://dev-app.zeros.build/invite" };
+  for (const suffix of ["", "/"])
+    expect(loadConfig({ ...preview, CLOUD_V2_API_URL: `https://dev-api.zeros.build/p/zd-1/0123456789ab${suffix}`,
+      CLOUD_V2_REALTIME_URL: `wss://dev-api.zeros.build/p/zd-1/0123456789ab${suffix}` }).cloudV2)
+      .toMatchObject({ apiUrl: "https://dev-api.zeros.build/p/zd-1/0123456789ab", realtimeUrl: "wss://dev-api.zeros.build/p/zd-1/0123456789ab" });
+  // Another slot's or lease's base is not this preview's.
+  for (const path of ["/p/zd-2/0123456789ab", "/p/zd-1/ffffffffffff", "/p/zd-1/0123456789ab/extra"])
+    expect(() => loadConfig({ ...preview, CLOUD_V2_API_URL: `https://dev-api.zeros.build${path}` })).toThrow("CLOUD_V2_API_URL");
 });
 it("keeps cloud in Personal organizations off until a deployment enables it", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
