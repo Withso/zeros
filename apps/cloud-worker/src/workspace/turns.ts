@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -26,6 +26,8 @@ const ref = (chatId: string, turnId: string, phase: "pre" | "post" | "observed")
   return `${refPrefix(chatId)}${hash(key)}/${observed ? "post" : phase}`;
 };
 const MAX_PATCH_BYTES = 6 * 1024 * 1024;
+const TURN_REF_SUFFIX = /^[a-f0-9]{64}\/(?:pre|post)$/;
+const RESET_REF_SUFFIX = /^[0-9]{1,16}-([a-f0-9-]{36})\/(pre|post)$/;
 
 /** One repository the turn history reads and writes: its folder in the project
  * folder (empty for a workspace of one), its own scope and Git. */
@@ -274,8 +276,8 @@ export class TurnService {
     }
   }
 
-  async reset(chatId: string, turns: TurnInfo[]) {
-    const reset = `${Date.now()}-${randomUUID()}`;
+  async reset(chatId: string, resetUuid: string, turns: TurnInfo[]) {
+    const reset = `${Date.now()}-${resetUuid}`;
     return applyTurnSpanReset(this.resetHost(phase => this.capture(`refs/zeros/resets/${hash(chatId)}/${reset}/${phase}`)),
       turns.filter(turn => turn.files.length).map(turn => ({ paths: turn.files.map(file => file.path),
         preSnapshot: turn.preSnapshot, postSnapshot: turn.postSnapshot })));
@@ -327,7 +329,8 @@ export class TurnService {
 
   async prune(chatId: string): Promise<void> {
     const session = this.store.snapshot(chatId);
-    const turns = [...session?.turns ?? [], ...(session?.resets ?? []).flatMap(reset => reset.turns)];
+    const resets = new Map((session?.resets ?? []).map(reset => [reset.resetId, reset]));
+    const turns = [...session?.turns ?? [], ...[...resets.values()].flatMap(reset => reset.turns)];
     const owned = new Map<string, string>();
     for (const turn of turns) {
       if (turn.preSnapshot) owned.set(ref(chatId, turn.turnId, "pre"), turn.preSnapshot);
@@ -335,26 +338,50 @@ export class TurnService {
       const observed = turn.observation?.postSnapshot;
       if (observed && observed !== turn.postSnapshot) owned.set(ref(chatId, turn.turnId, "observed"), observed);
     }
-    const kept = [...owned.values(), ...(session?.resets ?? []).flatMap(reset => [reset.snapshot, reset.postSnapshot])]
-      .filter((value): value is string => !!value);
+    const turnPrefix = refPrefix(chatId), resetPrefix = `refs/zeros/resets/${hash(chatId)}/`;
     for (const repository of this.repositories) {
-      // Each repository keeps the trees its records name.
-      const keep = new Set(kept.flatMap(snapshot => { const tree = this.trees(snapshot).get(repository.folder); return tree ? [tree] : []; }));
-      const refs = (await this.git(repository, ["for-each-ref", "--format=%(objectname) %(refname)", refPrefix(chatId), `refs/zeros/resets/${hash(chatId)}/`]))
-        .split("\n").filter(Boolean).map(line => line.split(" "));
-      // Keep each turn's own pin, even when a mutable observed ref shares its
-      // tree. Older records and Undo may still depend on a pin by object ID.
+      const treeFor = (snapshot: string | null | undefined) => snapshot ? this.trees(snapshot).get(repository.folder) : undefined;
+      const legacyUndoTrees = new Set([...resets.values()].flatMap(reset => [treeFor(reset.snapshot), treeFor(reset.postSnapshot)]));
+      const liveTrees = new Set([...owned.values()].map(treeFor));
+      for (const tree of legacyUndoTrees) liveTrees.add(tree);
+      const refs = (await this.git(repository, ["for-each-ref", "--format=%(objectname) %(refname)", turnPrefix, resetPrefix]))
+        .split("\n").filter(Boolean).map(line => line.split(" ") as [string, string]);
+      // Several refs can point at one tree. Keep each live turn and Undo pin by name.
       const pinned = new Set<string>();
+      const candidates = [];
       for (const [object, name] of refs) {
-        const snapshot = owned.get(name!);
-        if (snapshot && this.trees(snapshot).get(repository.folder) === object) {
-          pinned.add(name!);
-          keep.delete(object);
+        if (name.startsWith(turnPrefix) && TURN_REF_SUFFIX.test(name.slice(turnPrefix.length))) {
+          if (treeFor(owned.get(name)) === object) {
+            pinned.add(name);
+            liveTrees.delete(object);
+          }
+          candidates.push({ object, name, undo: false });
+        } else if (name.startsWith(resetPrefix)) {
+          const match = RESET_REF_SUFFIX.exec(name.slice(resetPrefix.length));
+          if (!match) continue;
+          const reset = resets.get(`reset-${match[1]}`);
+          const snapshot = match[2] === "pre" ? reset?.snapshot : reset?.postSnapshot;
+          if (treeFor(snapshot) === object) {
+            pinned.add(name);
+            legacyUndoTrees.delete(object);
+            liveTrees.delete(object);
+          }
+          candidates.push({ object, name, undo: true });
         }
       }
-      const removed = refs.filter(([object, name]) => !pinned.has(name!) &&
-        /^refs\/zeros\/(?:turns\/[a-f0-9]{64}\/[a-f0-9]{64}\/(?:pre|post)|resets\/[a-f0-9]{64}\/[0-9]{1,16}-[a-f0-9-]{36}\/(?:pre|post))$/.test(name!) && !keep.delete(object));
-      if (removed.length) await this.git(repository, ["update-ref", "--no-deref", "--stdin"], { input: removed.map(([object, name]) => `delete ${name} ${object}\n`).join("") });
+      // Older Undo records used an unrelated UUID in their snapshot refs.
+      for (const { object, name, undo } of candidates) {
+        if (undo && legacyUndoTrees.delete(object)) {
+          pinned.add(name);
+          liveTrees.delete(object);
+        }
+      }
+      // Older pruning could deduplicate a retained turn's pin by tree ID.
+      for (const { object, name } of candidates) {
+        if (liveTrees.delete(object)) pinned.add(name);
+      }
+      const removed = candidates.filter(({ name }) => !pinned.has(name));
+      if (removed.length) await this.git(repository, ["update-ref", "--no-deref", "--stdin"], { input: removed.map(({ object, name }) => `delete ${name} ${object}\n`).join("") });
     }
   }
 
