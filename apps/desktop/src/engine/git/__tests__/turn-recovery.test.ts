@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -43,7 +43,7 @@ async function initRepo(root: string): Promise<void> {
   await exec("git", ["commit", "-q", "-m", "init"], { cwd: root });
 }
 
-function persistedTurnTranscript(chatId: string, turnId: string): void {
+function persistedTurnTranscript(chatId: string, turnId: string, editedPath = "a.txt"): void {
   // What the streaming persist hook leaves on disk mid-turn: the opening user
   // message and the agent's (completed) edit tool call — no final answer.
   upsertChatMessagesBulk(chatId, [
@@ -68,7 +68,7 @@ function persistedTurnTranscript(chatId: string, turnId: string): void {
         title: "Edit",
         toolKind: "edit",
         status: "completed",
-        rawInput: { file_path: "a.txt" },
+        rawInput: { file_path: editedPath },
       }),
       createdAt: 2,
     },
@@ -221,27 +221,31 @@ describe("turn-recovery (crash janitor)", () => {
     expect(await repairUnattributedFinishedTurns()).toBe(0);
   });
 
-  it.each(["edited again", "reverted", "only changed after the reply"] as const)(
+  it.each(["edited again", "reverted", "only changed after the reply", "a literal bracketed filename"] as const)(
     "repairs the authored and public file lists when a path is %s",
     async (timing) => {
       const chatId = "chat", turnId = "turn";
       const capture = (phase: "pre" | "post" | "observed") =>
         snapshotWorkingTree(root, snapshotRef(chatId, turnId, phase));
-      const file = path.join(root, "a.txt");
+      const bracketed = timing === "a literal bracketed filename";
+      const editedPath = bracketed ? "routes/[id].tsx" : "a.txt";
+      if (bracketed) await mkdir(path.join(root, "routes"));
+      const file = path.join(root, editedPath);
       await writeFile(file, "one\n");
       startTurn({
         chatId, turnId, workspaceId: "w1", folder: root, agentId: "claude",
         summary: "change a.txt", startedAt: 1000, preSnapshot: await capture("pre"),
       });
-      persistedTurnTranscript(chatId, turnId);
+      persistedTurnTranscript(chatId, turnId, editedPath);
       const lateOnly = timing === "only changed after the reply";
       if (!lateOnly) await writeFile(file, "one\ntwo\n");
       const terminal = await capture("post");
       await writeFile(file, timing === "reverted" ? "one\n" : "one\ntwo\nthree\n");
-      await writeFile(path.join(root, "generated.txt"), "late output\n");
+      const generatedPath = bracketed ? "routes/i.tsx" : "generated.txt";
+      await writeFile(path.join(root, generatedPath), "late output\n");
       const observed = await capture("observed");
-      const generated = { path: "generated.txt", status: "added" as const, additions: 1, deletions: 0 };
-      const observedEdit = { path: "a.txt", status: "modified" as const, additions: 2, deletions: 0 };
+      const generated = { path: generatedPath, status: "added" as const, additions: 1, deletions: 0 };
+      const observedEdit = { path: editedPath, status: "modified" as const, additions: 2, deletions: 0 };
       finishTurn(chatId, turnId, {
         endedAt: 2000, stopReason: "end_turn", status: "completed", postSnapshot: observed,
         files: lateOnly ? [observedEdit, generated] : [generated],
