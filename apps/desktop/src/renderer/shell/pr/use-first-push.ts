@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { toast } from "../../shared/ui/primitives/elements";
-import { gitCommit, gitPush, gitStage, gitStatus, type StatusResult, type Workspace } from "../../platform/git";
+import { gitCommit, gitDiff, gitPush, gitStage, gitStatus, type StatusResult, type Workspace } from "../../platform/git";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../state/use-cached-read";
@@ -21,7 +21,7 @@ export function useFirstPush(workspace: Workspace | null, active: boolean) {
     previousRefresh.current = refreshKey;
     if (id && active && changed) statuses.invalidate(id);
   }, [id, active, refreshKey]);
-  const busy = !!useWorkspaceGitActionClaim(id ?? "");
+  const action = useWorkspaceGitActionClaim(id ?? "");
 
   async function push() {
     const branch = snapshot.data?.branch;
@@ -32,8 +32,14 @@ export function useFirstPush(workspace: Workspace | null, active: boolean) {
       const status = await gitStatus(id, { includeTracking: false, includeFirstPush: true });
       if (!status.firstPush || status.firstPush.branch !== branch)
         throw new Error("The remote is no longer empty or its default branch changed. Refresh Git and try again.");
-      const work = summarizePendingWork(status);
+      let work = summarizePendingWork(status);
       if (work.blocker) throw new Error("Finish the current Git operation and resolve any conflicts before pushing.");
+      if (work.paths.length) {
+        const comparison = await gitDiff({ workspaceId: id, mode: "worktree-vs-head", rawPatch: false, summaryLimit: 0 });
+        if (!comparison.files && comparison.hunks?.length)
+          throw new Error("Git didn't return a complete file list. Refresh the workspace and try again.");
+        work = summarizePendingWork(status, comparison.files ?? []);
+      }
       if (work.paths.length) {
         const { subject, body } = buildAutoCommitMessage(work.paths);
         // Local scoped commits use a temporary index and leave the real index as staged.
@@ -51,5 +57,5 @@ export function useFirstPush(workspace: Workspace | null, active: boolean) {
       releaseWorkspaceGitAction(claim);
     }
   }
-  return { data: snapshot.data, busy, push };
+  return { data: snapshot.data, busy: !!action, publishing: action?.kind === "first-push", push };
 }
