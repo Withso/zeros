@@ -393,6 +393,7 @@ export interface AgentUnknownMessage {
   kind: "unknown";
   createdAt: number;
   rawPayload: unknown;
+  userTurn?: { steeredTurnId?: string };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -513,7 +514,8 @@ function isStoredMessageShape(message: unknown): message is AgentMessage {
       isString(message.marker) && ["start", "end"].includes(message.marker) && optionalStrings(message, ["description", "summary"]);
     case "error_notice": return isString(message.message) && isString(message.severity) && ["warning", "error"].includes(message.severity) &&
       typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind"]);
-    case "unknown": return Object.hasOwn(message, "rawPayload");
+    case "unknown": return Object.hasOwn(message, "rawPayload") &&
+      (message.userTurn == null || isRecord(message.userTurn) && optionalStrings(message.userTurn, ["steeredTurnId"]));
     default: return false;
   }
 }
@@ -521,6 +523,11 @@ function isStoredMessageShape(message: unknown): message is AgentMessage {
 /** Keep an invalid saved row inspectable without putting it through a typed renderer. */
 export function normalizeStoredAgentMessage(rawPayload: unknown, id: string, createdAt: number, kind?: string): AgentMessage {
   if (isStoredMessageShape(rawPayload) && rawPayload.id === id && (kind === undefined || rawPayload.kind === kind)) return rawPayload;
+  if ((kind === undefined || kind === "text") && isRecord(rawPayload) &&
+      rawPayload.id === id && rawPayload.kind === "text" && rawPayload.role === "user") {
+    const userTurn = isString(rawPayload.steeredTurnId) ? { steeredTurnId: rawPayload.steeredTurnId } : {};
+    return { id, createdAt, kind: "unknown", rawPayload, userTurn };
+  }
   return { id, createdAt, kind: "unknown", rawPayload };
 }
 

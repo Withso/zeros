@@ -106,7 +106,22 @@ export function groupMessagesIntoTurns(messages: AgentMessage[]): Turn[] {
       // emit them; this skip hides the ones persisted by older builds.
       continue;
     }
-    if (m.kind === "text" && m.role === "user") {
+    if (m.kind === "unknown" && m.userTurn) {
+      const { steeredTurnId } = m.userTurn;
+      const providerTurn: Turn | null = steeredTurnId && current?.recordedTurnId === steeredTurnId ? current : null;
+      const switches: AgentMessage[] = current ? takeTrailingSwitches(current.events, moved) : [];
+      if (current && !isEmptyTurn(current) && !isSleepOnlySystemTurn(current)) turns.push(current);
+      const events: AgentMessage[] = [m, ...switches];
+      current = {
+        userPrompt: null,
+        recordedTurnId: steeredTurnId ?? m.id,
+        recordedStartedAt: providerTurn?.recordedStartedAt ?? m.createdAt,
+        recordedSummary: providerTurn?.recordedSummary,
+        isSteer: steeredTurnId != null,
+        events,
+        providerEvents: events,
+      };
+    } else if (m.kind === "text" && m.role === "user") {
       const steeredTurnId = m.steeredTurnId;
       if (m.localNote && steeredTurnId && current?.recordedTurnId === steeredTurnId) {
         current.events.push(m);

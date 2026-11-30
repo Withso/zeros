@@ -39,6 +39,19 @@ it.each([
   });
 });
 
+it("keeps a damaged user prompt and its reply separate from the previous turn", () => {
+  const first = message("u1", "user", "First question");
+  const firstAnswer = message("a1", "agent", "First answer");
+  const damaged = message("u2", "user", { fixture: "Damaged prompt" });
+  const secondAnswer = message("a2", "agent", "Second answer");
+  const messages = [first, firstAnswer, damaged, secondAnswer].map(value => fromPersistedMessage(wire(value))!);
+  const turns = groupMessagesIntoTurns(messages);
+  expect(turns.map(turn => ({ prompt: turn.userPrompt, turnId: turn.recordedTurnId, events: turn.events }))).toEqual([
+    { prompt: first, turnId: first.id, events: [firstAnswer] },
+    { prompt: null, turnId: damaged.id, events: [expect.objectContaining({ kind: "unknown", rawPayload: damaged }), secondAnswer] },
+  ]);
+});
+
 it.each([
   message("a2", "agent", { synthetic: "Damaged text body" }),
   { ...message("a2", "agent", "Fallback"), modelFallback: {
