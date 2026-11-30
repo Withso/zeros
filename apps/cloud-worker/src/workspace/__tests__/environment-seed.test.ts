@@ -3,7 +3,7 @@ import { link, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/pro
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { CloudWorkspaceEnvironment } from "@zeros/protocol/cloud-v2-relay";
-import { seedEnvironment } from "../environment-seed";
+import { reloadSeededEnvironment, seedEnvironment } from "../environment-seed";
 import { repositoryFixture } from "./repository-fixture";
 
 const material = (): CloudWorkspaceEnvironment => ({ versionId: randomUUID(), repositoryId: "42", variables: { APP_SECRET: "synthetic-app-secret" },
@@ -28,6 +28,18 @@ describe("durable cloud environment seeds", () => {
       expect(JSON.stringify(journal).includes(value)).toBe(false);
     expect(await f.git("diff", "--cached", "--name-only")).toBe("");
   });
+  it("keeps a file recreated by the user after Settings removed it", async () => {
+    const f = await fixture(); await f.seed();
+    const file = f.environment.files[0]!;
+    const path = join(f.root, file.path);
+    const signal = new AbortController().signal;
+    await reloadSeededEnvironment(f.scope, f.state, undefined, signal);
+    await writeFile(path, file.content);
+    const updated = { ...file, content: "VALUE=synthetic-settings\n" };
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated] }, signal)).resolves.toBe(1);
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated] }, signal)).resolves.toBe(1);
+    expect((await readFile(path, "utf8")) === file.content).toBe(true);
+  });
   it("preserves completed edits and deletions on a fresh seed service", async () => {
     const f = await fixture(); await f.seed();
     await writeFile(join(f.root, ".env.local"), "user-edited\n");
@@ -37,6 +49,24 @@ describe("durable cloud environment seeds", () => {
     await expect(stat(join(f.root, "private-env/.env.local"))).rejects.toMatchObject({ code: "ENOENT" });
     await expect(f.seed({ ...f.environment, versionId: randomUUID() })).rejects.toMatchObject({ code: "cloud_environment_pin_changed" });
     await expect(seedEnvironment(f.scope, f.state, undefined, new AbortController().signal)).rejects.toMatchObject({ code: "cloud_environment_pin_changed" });
+  });
+  it("restores a file removed by Settings while preserving a user's deliberate deletion", async () => {
+    const f = await fixture(); await f.seed();
+    const [managed, userDeleted] = f.environment.files;
+    const path = join(f.root, managed!.path);
+    await rm(join(f.root, userDeleted!.path));
+    const signal = new AbortController().signal;
+    await reloadSeededEnvironment(f.scope, f.state, undefined, signal);
+    await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+    await f.seed();
+    const files = [managed!, { ...userDeleted!, content: "VALUE=synthetic-readded\n" }];
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files }, signal)).resolves.toBe(1);
+    expect((await readFile(path, "utf8")) === files[0]!.content).toBe(true);
+    await expect(stat(join(f.root, userDeleted!.path))).rejects.toMatchObject({ code: "ENOENT" });
+    await rm(path);
+    const updated = [{ ...managed!, content: "VALUE=synthetic-next\n" }];
+    await expect(reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: updated }, signal)).resolves.toBe(1);
+    await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
   });
   it.each(["tracked", "visible", "existing", "symlink", "nested-owner"])("refuses %s paths before publishing any seed", async kind => {
     const f = await fixture();

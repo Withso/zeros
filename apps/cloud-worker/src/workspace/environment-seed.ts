@@ -59,14 +59,15 @@ async function save(directory: FileHandle, journal: Journal): Promise<void> {
   await directory.sync();
 }
 
-async function retire(path: string, identity: Pick<Entry, "dev" | "ino">): Promise<void> {
+async function retire(path: string, identity: Pick<Entry, "dev" | "ino">): Promise<boolean> {
   const privateDirectory = await mkdtemp(join(dirname(path), "retired-")), captured = join(privateDirectory, "entry");
   try {
     await rename(path, captured);
-    if (owns(identity, await lstat(captured))) await unlink(captured);
-    else await link(captured, path).catch(() => {});
+    if (owns(identity, await lstat(captured))) { await unlink(captured); return true; }
+    await link(captured, path).catch(() => {});
   } catch (error) { if (!missing(error)) throw error; }
   finally { await rmdir(privateDirectory).catch(() => {}); }
+  return false;
 }
 
 async function indexLock(scope: WorkspaceScope, action: (assertOwned: () => Promise<void>) => Promise<void>): Promise<void> {
@@ -224,14 +225,27 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
   if (!state) return environment?.files.length ?? 0;
   const desired = new Map(environment?.files.map(file => [file.path, file.content]));
   try {
-    const stored = await open(`${descriptorPath(state)}/manifest.json`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stored = await open(`${descriptorPath(state)}/manifest.json`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+      .catch(error => {
+        if (missing(error) || (error as NodeJS.ErrnoException).code === "ELOOP") return refuse("cloud_environment_seed_uncertain");
+        throw error;
+      });
     let journal: Journal;
-    try { journal = journalSchema.parse(JSON.parse((await readBounded(stored, 32 * 1024)).toString("utf8"))); }
+    try {
+      const parsed = journalSchema.safeParse(JSON.parse((await readBounded(stored, 32 * 1024)).toString("utf8")));
+      if (!parsed.success) return refuse("cloud_environment_seed_uncertain");
+      journal = parsed.data;
+    } catch (error) { if (error instanceof SyntaxError) return refuse("cloud_environment_seed_uncertain"); throw error; }
     finally { await stored.close(); }
     if (!journal.complete || journal.version !== 2 || journal.workspace !== scope.key ||
         (environment && environment.repositoryId !== journal.repositoryId)) return refuse("cloud_environment_seed_uncertain");
     if (!journal.files.length) return desired.size;
     const git = commandRunner(scope.root), checked = new CheckedFiles(scope);
+    const eligible = async (path: string) => {
+      const tracked = await git("git", ["ls-files", "--cached", "-z", "--", `:(literal)${path}`], { readOnly: true });
+      const ignored = await git("git", ["check-ignore", "--quiet", "--", path], { readOnly: true, allowExitCodes: [1] });
+      return !tracked.stdout && ignored.code === 0;
+    };
     let kept = 0;
     await indexLock(scope, async assertOwned => {
       for (const entry of journal.files) {
@@ -239,7 +253,20 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
         const content = desired.get(entry.path);
         desired.delete(entry.path);
         const digest = content === undefined ? undefined : contentDigest(content);
-        if (digest === entry.sha256) continue;
+        // A sidecar distinguishes Settings removals from user deletions and keeps old journals readable.
+        const marker = `${descriptorPath(state)}/retired-${entry.alias}`;
+        const removedBySettings = content !== undefined && (await noEntry(marker))?.isFile();
+        if (!removedBySettings && digest === entry.sha256) continue;
+        const discardMarker = async () => {
+          await unlink(marker);
+          await state.sync();
+        };
+        const keepReplacement = async () => {
+          delete entry.sha256;
+          await save(state, journal);
+          await discardMarker();
+          kept++;
+        };
         let parent: FileHandle | undefined;
         try {
           parent = await openDirectoryNoFollow(dirname(scope.path(entry.path)));
@@ -249,22 +276,54 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
             if (["ENOENT", "ELOOP", "EISDIR", "ENXIO", "EACCES"].includes(error.code ?? "")) return undefined;
             throw error;
           });
-          if (!file) { if (content !== undefined || await noEntry(target)) kept++; continue; }
+          if (!file) {
+            const existing = await noEntry(target);
+            if (removedBySettings && !existing && await eligible(entry.path)) {
+              const stage = await mkdtemp(join(descriptorPath(state), "reload-")), staged = join(stage, "entry");
+              try {
+                const output = await open(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+                try { await output.writeFile(content); await output.sync(); } finally { await output.close(); }
+                await checked.assertDescriptor(parent);
+                await assertOwned();
+                signal.throwIfAborted();
+                const linked = await link(staged, target).then(() => true, error => {
+                  if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+                  throw error;
+                });
+                if (linked) {
+                  await parent.sync();
+                  entry.sha256 = digest;
+                  await save(state, journal);
+                  await discardMarker();
+                } else await keepReplacement();
+              } finally { await rm(stage, { recursive: true, force: true }); }
+            } else {
+              if (removedBySettings && existing) await keepReplacement();
+              else if (content !== undefined || existing) kept++;
+            }
+            continue;
+          }
           try {
+            if (removedBySettings) {
+              await keepReplacement();
+              continue;
+            }
             const info = await file.stat();
             if (!info.isFile() || info.nlink !== 1 || info.uid !== process.getuid?.() || info.size > CLOUD_ENVIRONMENT_LIMITS.fileBytes ||
                 bytesDigest(await readBounded(file, CLOUD_ENVIRONMENT_LIMITS.fileBytes)) !== entry.sha256) { kept++; continue; }
-            const tracked = await git("git", ["ls-files", "--cached", "-z", "--", `:(literal)${entry.path}`], { readOnly: true });
-            const ignored = await git("git", ["check-ignore", "--quiet", "--", entry.path], { readOnly: true, allowExitCodes: [1] });
-            if (tracked.stdout || ignored.code !== 0) { kept++; continue; }
+            if (!await eligible(entry.path)) { kept++; continue; }
             await checked.assertDescriptor(parent);
             await assertOwned();
             const latest = await noEntry(target);
             if (!latest || !owns(info, latest) || latest.nlink !== 1 || latest.ctimeMs !== info.ctimeMs || latest.mtimeMs !== info.mtimeMs) { kept++; continue; }
             signal.throwIfAborted();
             if (content === undefined) {
-              await retire(target, info);
-              await parent.sync();
+              if (await retire(target, info)) {
+                await parent.sync();
+                const proof = await open(marker, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+                try { await proof.sync(); } finally { await proof.close(); }
+                await state.sync();
+              } else kept++;
             } else {
               const bytes = Buffer.from(content);
               await file.writeFile(bytes);

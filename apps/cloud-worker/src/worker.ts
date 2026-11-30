@@ -57,6 +57,7 @@ import { MemoryWatchdog, type KillReport } from "./resources/watchdog";
 import { WorkerCodeReview } from "./workspace/code-review";
 import { measureStartup, recordStartupTiming, type StartupTimingObserver } from "./startup-timings";
 import { EnvironmentSeedError, reloadSeededEnvironment, seedEnvironment } from "./workspace/environment-seed";
+import { NoFollowRefusal } from "./sharing/no-follow";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { WorkspaceApiEnvironment } from "./credentials/workspace-api";
 import { RuntimeQuiescence, type RuntimeCensus } from "./runtime-quiescence";
@@ -207,8 +208,10 @@ export class CloudWorker {
   private environmentVersion?: string;
   private readonly environmentLifetime = new AbortController();
   private readonly environmentUpdates = new Map<string, string>();
+  private readonly environmentFileRetries = new Map<string, string>();
   private environmentReloadEnabled = false;
   private environmentPolling = false;
+  private environmentMutation?: Promise<number>;
   private idle?: boolean;
   private activeMutations = 0;
   private lastMutationAt = -Infinity;
@@ -400,6 +403,7 @@ export class CloudWorker {
     this.environmentLifetime.abort();
     void agentsClosing?.catch(() => {});
     await this.configuring.catch(() => {});
+    await this.environmentMutation?.catch(() => {});
     await this.stopCheckout();
     await this.promptInbox?.dispose();
     await this.terminals?.dispose();
@@ -621,6 +625,7 @@ export class CloudWorker {
     this.acting = config.actingUser === 1;
     this.environmentReloadEnabled = !this.acting && config.environmentReload === 1 && !!this.options.transport.environmentUpdates;
     if (this.acting && this.contexts) {
+      await this.environmentMutation?.catch(() => {});
       const sweep = this.options.bootClean, workspaceRoot = config.workspace.checkoutPath;
       // Slice D (Q-D2): after the sweep (nothing old can rewrite it), the phase-1 Creator material goes, with proof.
       // Only a boot with a real sweep cleans; without one it is unproven anyway.
@@ -1042,20 +1047,33 @@ export class CloudWorker {
       if (position < 0) continue;
       const runtime = position ? repositories.get(repository.toLowerCase()) : undefined;
       if (position && !runtime?.setup) continue;
-      const selected = runtime?.application ?? application;
-      if (environment) {
-        application.protectMaterial(environment);
-        if (selected !== application) selected.protectMaterial(environment);
-      }
+      if (!this.runtimeGate.open) return;
+      const leave = await this.runtimeGate.admit();
+      if (!this.environmentReloadEnabled || signal.aborted) { leave(); return; }
       const directory = position ? join(this.options.directory, "repositories", String(position)) : this.options.directory;
       try {
-        const kept = await reloadSeededEnvironment(runtime?.scope ?? scope, directory, environment, signal);
+        const selected = runtime?.application ?? application;
+        if (environment && selected !== application) application.protectMaterial(environment);
+        selected.replace(environment && { variables: environment.variables, files: environment.files });
+        this.environmentMutation = reloadSeededEnvironment(runtime?.scope ?? scope, directory, environment, signal);
+        const kept = await this.environmentMutation;
         if (kept) this.options.log?.(`[environment] Kept ${kept} existing, changed or unseeded environment file(s).`);
-      } catch {
-        if (!signal.aborted) this.options.log?.("[environment] Environment files were kept where ownership could not be verified.");
+      } catch (error) {
+        if (signal.aborted) return;
+        if (error instanceof EnvironmentSeedError || error instanceof NoFollowRefusal) {
+          this.options.log?.("[environment] Environment files were kept where ownership could not be verified.");
+        } else {
+          if (this.environmentFileRetries.get(repository) !== updateId)
+            this.options.log?.("[environment] An environment file refresh is delayed. Retrying.");
+          this.environmentFileRetries.set(repository, updateId);
+          continue;
+        }
+      } finally {
+        this.environmentMutation = undefined;
+        leave();
       }
       if (!this.environmentReloadEnabled || signal.aborted) return;
-      selected.replace(environment && { variables: environment.variables, files: environment.files });
+      this.environmentFileRetries.delete(repository);
       this.environmentUpdates.set(repository, updateId);
     }
   }
@@ -1268,6 +1286,7 @@ export class CloudWorker {
     this.environmentLifetime.abort();
     void agentsClosing?.catch(() => {});
     await this.configuring.catch(() => {});
+    await this.environmentMutation?.catch(() => {});
     await this.stopCheckout();
     await this.workspace?.stopAttachmentTransfers();
     await this.promptInbox?.dispose();
