@@ -18,7 +18,7 @@ const order = (a: TurnInfo, b: Pick<TurnInfo, "startedAt" | "chatId" | "turnId">
   b.startedAt - a.startedAt || b.chatId.localeCompare(a.chatId) || b.turnId.localeCompare(a.turnId);
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const refPrefix = (chatId: string) => `refs/zeros/turns/${hash(chatId)}/`;
-const ref = (chatId: string, turnId: string, phase: "pre" | "post") =>
+const ref = (chatId: string, turnId: string, phase: "pre" | "post" | "observed") =>
   `${refPrefix(chatId)}${hash(turnId)}/${phase}`;
 const MAX_PATCH_BYTES = 6 * 1024 * 1024;
 
@@ -174,39 +174,58 @@ export class TurnService {
   }
 
   private async finishTurn(chatId: string, turnId: string, state: Pick<TurnInfo, "status" | "stopReason" | "usage"> | undefined, backgroundPaths: ReadonlySet<string> | undefined, inferPaths: boolean): Promise<AgentTextMessage | undefined> {
-    const turn = this.store.turnRecord(chatId, turnId);
+    const turn = this.store.storedTurn(chatId, turnId);
     if (!turn) return;
     const messages = this.store.messagesForTurn(chatId, turnId);
-    const previousResettable = this.store.turnRecord(chatId, turnId, { resettableOnly: true })?.files.map(file => file.path) ?? [];
-    const authored = new Set([...previousResettable, ...authoredPathsFromMessages(messages, this.scope.root).map(file => file.path),
+    const authored = new Set([...turn.files.map(file => file.path), ...authoredPathsFromMessages(messages, this.scope.root).map(file => file.path),
       ...backgroundPaths ?? []].filter(path => { try { this.scope.path(path); return true; } catch { return false; } }));
     // Commits this turn's shell tools reported, kept only when they exist here.
     const commits = state ? await this.resolveCommits(commitShasFromMessages(messages)) : turn.commits;
     const postSnapshot = turn.preSnapshot ? await this.snapshot(chatId, turnId, "post") : null;
-    let files = turn.files;
-    let resettablePaths = previousResettable;
-    let confirmedPost = turn.postSnapshot;
+    // Retain the terminal merge base when a background refresh captures later edits.
+    const summaryOnly = !state && turn.endedAt !== null;
+    const lastObservation = turn.observation ?? turn;
+    const record: StoredTurn = { ...turn, ...state, endedAt: state ? Date.now() : turn.endedAt,
+      ...(commits?.length ? { commits } : {}) };
     if (turn.preSnapshot && postSnapshot) {
       try {
         const paths = new Set(authored);
-        for (const file of turn.files) {
+        for (const file of lastObservation.files) {
           paths.add(file.path);
           if (file.oldPath) paths.add(file.oldPath);
         }
-        if (inferPaths) for (const file of await this.metadata(turn.postSnapshot ?? turn.preSnapshot, postSnapshot)) {
-          paths.add(file.path);
-          if (file.oldPath) paths.add(file.oldPath);
+        if (inferPaths) {
+          const observed = await this.metadata(lastObservation.postSnapshot ?? turn.preSnapshot, postSnapshot);
+          const otherPaths = new Set<string>();
+          if (turn.endedAt !== null) {
+            for (const other of this.store.turnRecords()) {
+              if (other.chatId === chatId || other.endedAt === null || other.endedAt < turn.endedAt) continue;
+              for (const file of other.files) {
+                otherPaths.add(file.path);
+                if (file.oldPath) otherPaths.add(file.oldPath);
+              }
+            }
+          }
+          for (const file of observed) {
+            if (otherPaths.has(file.path) || (file.oldPath && otherPaths.has(file.oldPath))) continue;
+            paths.add(file.path);
+            if (file.oldPath) paths.add(file.oldPath);
+          }
         }
         const nextFiles = (await this.metadata(turn.preSnapshot, postSnapshot, [...paths])).map(({ path, oldPath, status, additions, deletions }) =>
           ({ path, oldPath, status: status as TurnInfo["files"][number]["status"], additions, deletions }));
-        await this.pin(ref(chatId, turnId, "post"), postSnapshot);
-        files = nextFiles; confirmedPost = postSnapshot;
-        resettablePaths = files.filter(file => authored.has(file.path)).map(file => file.path);
+        if (summaryOnly) {
+          if (postSnapshot !== turn.postSnapshot) await this.pin(ref(chatId, turnId, "observed"), postSnapshot);
+          record.observation = { postSnapshot, files: nextFiles };
+        } else {
+          await this.pin(ref(chatId, turnId, "post"), postSnapshot);
+          record.postSnapshot = postSnapshot;
+          record.files = nextFiles.filter(file => authored.has(file.path));
+          record.observation = record.files.length < nextFiles.length ? { postSnapshot, files: nextFiles } : undefined;
+        }
       }
       catch { /* A failed refresh retains the last confirmed comparison. */ }
     }
-    const record: StoredTurn = { ...turn, ...state, endedAt: state ? Date.now() : turn.endedAt,
-      postSnapshot: confirmedPost, files, resettablePaths, ...(commits?.length ? { commits } : {}) };
     return this.store.saveTurn(record);
   }
 
@@ -304,20 +323,33 @@ export class TurnService {
 
   async prune(chatId: string): Promise<void> {
     const session = this.store.snapshot(chatId);
-    const kept = [
-      ...(session?.turns ?? []).flatMap(turn => [turn.preSnapshot, turn.postSnapshot]),
-      ...(session?.resets ?? []).flatMap(reset => [reset.snapshot, reset.postSnapshot,
-        ...reset.turns.flatMap(turn => [turn.preSnapshot, turn.postSnapshot])]),
-    ].filter((value): value is string => !!value);
+    const turns = [...session?.turns ?? [], ...(session?.resets ?? []).flatMap(reset => reset.turns)];
+    const owned = new Map<string, string>();
+    for (const turn of turns) {
+      if (turn.preSnapshot) owned.set(ref(chatId, turn.turnId, "pre"), turn.preSnapshot);
+      if (turn.postSnapshot) owned.set(ref(chatId, turn.turnId, "post"), turn.postSnapshot);
+      const observed = turn.observation?.postSnapshot;
+      if (observed && observed !== turn.postSnapshot) owned.set(ref(chatId, turn.turnId, "observed"), observed);
+    }
+    const kept = [...owned.values(), ...(session?.resets ?? []).flatMap(reset => [reset.snapshot, reset.postSnapshot])]
+      .filter((value): value is string => !!value);
     for (const repository of this.repositories) {
       // Each repository keeps the trees its records name.
       const keep = new Set(kept.flatMap(snapshot => { const tree = this.trees(snapshot).get(repository.folder); return tree ? [tree] : []; }));
       const refs = (await this.git(repository, ["for-each-ref", "--format=%(objectname) %(refname)", refPrefix(chatId), `refs/zeros/resets/${hash(chatId)}/`]))
         .split("\n").filter(Boolean).map(line => line.split(" "));
-      // Records address trees by object ID. One owned pin per retained tree is
-      // enough; repeated resets must not retain every alias of the same object.
-      const removed = refs.filter(([object, name]) =>
-        /^refs\/zeros\/(?:turns\/[a-f0-9]{64}\/[a-f0-9]{64}|resets\/[a-f0-9]{64}\/[0-9]{1,16}-[a-f0-9-]{36})\/(?:pre|post)$/.test(name!) && !keep.delete(object));
+      // Keep each turn's own pin, even when a mutable observed ref shares its
+      // tree. Older records and Undo may still depend on a pin by object ID.
+      const pinned = new Set<string>();
+      for (const [object, name] of refs) {
+        const snapshot = owned.get(name!);
+        if (snapshot && this.trees(snapshot).get(repository.folder) === object) {
+          pinned.add(name!);
+          keep.delete(object);
+        }
+      }
+      const removed = refs.filter(([object, name]) => !pinned.has(name!) &&
+        /^refs\/zeros\/(?:turns\/[a-f0-9]{64}\/[a-f0-9]{64}\/(?:pre|post|observed)|resets\/[a-f0-9]{64}\/[0-9]{1,16}-[a-f0-9-]{36}\/(?:pre|post))$/.test(name!) && !keep.delete(object));
       if (removed.length) await this.git(repository, ["update-ref", "--no-deref", "--stdin"], { input: removed.map(([object, name]) => `delete ${name} ${object}\n`).join("") });
     }
   }

@@ -59,7 +59,8 @@ export interface SteerReceipt extends Omit<PromptInput, "startedAt"> {
   historyRemoved?: true;
 }
 /** Worker-only reset authority. Legacy rows use their authored file list. */
-export type StoredTurn = TurnInfo & { resettablePaths?: string[] };
+// Older workers read files and postSnapshot directly when resetting a turn.
+export type StoredTurn = TurnInfo & { observation?: Pick<TurnInfo, "postSnapshot" | "files"> };
 
 export interface ResetUndo {
   resetId: string;
@@ -170,13 +171,13 @@ async function readSavedSession(path: string): Promise<SessionData | null> {
   }
 }
 
-function recordedPrompt(message: AgentTextMessage, turn?: TurnInfo, previous?: AgentMessage): AgentTextMessage {
+function recordedPrompt(message: AgentTextMessage, turn?: StoredTurn, previous?: AgentMessage): AgentTextMessage {
   const prompt = { ...message };
   delete prompt.turnSummary;
   if (turn) {
     // Keep transport identities and Git object IDs out of mirrored payloads.
     const { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage } = turn;
-    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage };
+    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files: turn.observation?.files ?? files, usage };
     // Replaying or importing a prompt cannot change the worker summary's
     // freshness. Keep the stamp paired with the saved summary, even if absent
     // on a legacy row, rather than accepting an imported clock value.
@@ -388,17 +389,20 @@ export class SessionStore {
   }
 
   turnRecord(chatId: string, turnId: string, options?: { resettableOnly: boolean }): TurnInfo | undefined {
-    const session = this.sessions.get(chatId);
-    const turn = session?.chat && session.turns?.find(turn => turn.turnId === turnId);
-    return turn ? structuredClone(this.turnInfo(turn, options?.resettableOnly)) : undefined;
+    const turn = this.storedTurn(chatId, turnId);
+    return turn ? this.turnInfo(turn, options?.resettableOnly) : undefined;
   }
 
-  private turnInfo({ resettablePaths, ...turn }: StoredTurn, resettableOnly = false): TurnInfo {
-    if (resettableOnly && resettablePaths) {
-      const eligible = new Set(resettablePaths);
-      turn.files = turn.files.filter(file => eligible.has(file.path));
-    }
-    return turn;
+  storedTurn(chatId: string, turnId: string): StoredTurn | undefined {
+    const session = this.sessions.get(chatId);
+    const turn = session?.chat && session.turns?.find(turn => turn.turnId === turnId);
+    return turn ? structuredClone(turn) : undefined;
+  }
+
+  private turnInfo({ observation, ...turn }: StoredTurn, resettableOnly = false): TurnInfo {
+    return !resettableOnly && observation
+      ? { ...turn, files: observation.files, postSnapshot: observation.postSnapshot }
+      : turn;
   }
 
   resetRecord(resetId: string): { chatId: string; record: ResetUndo } | undefined {
@@ -468,7 +472,7 @@ export class SessionStore {
     return messages.slice(start + 1, next < 0 ? undefined : next);
   }
 
-  async saveTurn(turn: TurnInfo): Promise<AgentTextMessage | undefined> {
+  async saveTurn(turn: StoredTurn): Promise<AgentTextMessage | undefined> {
     let prompt: AgentTextMessage | undefined;
     await this.update(turn.chatId, draft => {
       const opening = draft.messages.find(message => message.id === turn.turnId);
