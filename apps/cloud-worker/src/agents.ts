@@ -48,6 +48,7 @@ interface Runtime {
   resumedFresh?: boolean;
   cancelling?: Promise<"succeeded" | "failed" | "cancelled">;
   active?: InboxEntry; nativeRunning?: boolean; background?: BackgroundTasksUpdate;
+  workflowRunning?: boolean;
   pumping?: Promise<void>; events: Promise<void>; stopping: number; closed: boolean;
   settling?: Promise<void>; steers: Map<string, Promise<SteerReceipt>>;
   waiters: Map<string, Waiter[]>;
@@ -830,6 +831,8 @@ export class Agents {
             (!notification.update.turnFailure || notification.update.turnFailure.turnId === active.userMessageId)) route.turnFailureNotice = providerFailure(route.agentId,
               { cloud: notification.update.cloud }, "prompt", notification.update.failureKind);
         let backgroundTurnId: string | undefined;
+        if (notification.update.sessionUpdate === "workflow_progress_update")
+          route.workflowRunning = notification.update.workflows.some(workflow => workflow.status === "running");
         if (notification.update.sessionUpdate === "background_tasks_update") {
           const hadBackground = this.hasBackground(route);
           route.background = notification.update; this.activity();
@@ -1073,6 +1076,7 @@ export class Agents {
 
   private pump(route: Runtime): void {
     if (route.pumping || route.closed || route.cancelling || route.stopInFlight || route.outboxSteering || this.backgroundBlocksPrompt(route)) return;
+    const canClaim = (entry: InboxEntry) => !this.backgroundBlocksPrompt(route, entry);
     route.pumping = (async () => {
       while (!route.closed && !route.cancelling && !route.stopInFlight && !this.backgroundBlocksPrompt(route)) {
         await route.events;
@@ -1080,7 +1084,7 @@ export class Agents {
         // The finished turn's person leaves with its driver before anyone else's turn starts.
         if (route.context) await this.retireContext(route);
         const stopping = route.stopping;
-        let entry = await this.store.claim(route.chatId);
+        let entry = await this.store.claim(route.chatId, canClaim);
         if (!entry) break;
         route.turnTiming = agentTiming(route.agentId, route.chatId, "turn", this.onTiming, route.waiters.get(entry.requestId)?.[0]?.receivedAt);
         route.idleInputStop = false; route.blockedInputTools = undefined;
@@ -1243,8 +1247,8 @@ export class Agents {
     }).finally(() => {
       route.pumping = undefined;
       if (route.context && !route.active && (!this.hasBackground(route) || route.context.ended) && !route.cancelling && !route.stopInFlight)
-        void this.retireContext(route).finally(() => { if (this.store.hasQueued(route.chatId)) this.pump(route); });
-      else if (this.store.hasQueued(route.chatId)) this.pump(route);
+        void this.retireContext(route).finally(() => { if (this.store.hasQueued(route.chatId, canClaim)) this.pump(route); });
+      else if (this.store.hasQueued(route.chatId, canClaim)) this.pump(route);
     });
   }
 
@@ -1380,13 +1384,21 @@ export class Agents {
 
   private hasBackground(route: Runtime): boolean { return !!route.background && (route.background.tasks.length > 0 || (!!route.background.activity && route.background.activity.state !== "idle")); }
 
-  private backgroundBlocksPrompt(route: Runtime): boolean {
+  private backgroundBlocksPrompt(route: Runtime, entry?: InboxEntry): boolean {
     // Shared execution must retire the previous person's context before a new turn.
     if (this.acting || route.context) return this.hasBackground(route);
+    if (route.workflowRunning) return true;
     const background = route.background;
     return !!background && (
       (!!background.activity && background.activity.state !== "idle") ||
-      background.tasks.some(task => !isLongLivedBackgroundTask(task))
+      background.tasks.some(task => !isLongLivedBackgroundTask(task)) ||
+      (background.tasks.length > 0 && (
+        route.driver?.promptRequiresRestart === true ||
+        (!!entry?.outbox && (
+          entry.outbox.model !== route.model || entry.outbox.effort !== route.effort ||
+          (entry.outbox.permissionMode !== undefined && entry.outbox.permissionMode !== (route.permissionMode ?? "bypass"))
+        ))
+      ))
     );
   }
   private update(route: Runtime, notification: SessionNotification): Promise<void> {

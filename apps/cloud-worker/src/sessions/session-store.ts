@@ -123,6 +123,11 @@ const pendingInput = (data: SessionData | undefined): boolean => !!data && (
   data.inbox.some(entry => entry.state === "queued") || data.steers.some(steer => steer.outcome === "pending")
 );
 
+function claimableHead(data: SessionData | undefined): InboxEntry | undefined {
+  const entry = data?.chat && data.inbox.find(item => item.state === "queued" && (!data.paused || !!item.outbox));
+  return entry && (!entry.outbox || entry.outbox.acknowledged) ? entry : undefined;
+}
+
 export function userMessage(input: PromptInput, steeredTurnId?: string): AgentTextMessage {
   const { bubble } = input;
   return {
@@ -478,10 +483,9 @@ export class SessionStore {
     return data?.chat !== null && !established(data);
   }
 
-  hasQueued(chatId: string): boolean {
-    const value = this.sessions.get(chatId);
-    const entry = value?.chat && value.inbox.find(entry => entry.state === "queued" && (!value.paused || !!entry.outbox));
-    return !!entry && (!entry.outbox || entry.outbox.acknowledged);
+  hasQueued(chatId: string, canClaim?: (entry: InboxEntry) => boolean): boolean {
+    const entry = claimableHead(this.sessions.get(chatId));
+    return !!entry && (!canClaim || canClaim(entry));
   }
 
   receipt(chatId: string, requestId: string): InboxEntry | undefined {
@@ -799,12 +803,12 @@ export class SessionStore {
     });
   }
 
-  async claim(chatId: string): Promise<InboxEntry | undefined> {
+  async claim(chatId: string, canClaim?: (entry: InboxEntry) => boolean): Promise<InboxEntry | undefined> {
     return this.change(chatId, (draft) => {
       if (draft.inbox.some((entry) => entry.state === "running")) return undefined;
-      const entry = draft.inbox.find((entry) => entry.state === "queued" && (!draft.paused || !!entry.outbox));
-      if (entry?.outbox) return entry.outbox.acknowledged ? entry : undefined;
-      if (entry) { entry.state = "running"; recordUser(draft, entry); }
+      const entry = claimableHead(draft);
+      if (!entry || canClaim && !canClaim(entry)) return undefined;
+      if (!entry.outbox) { entry.state = "running"; recordUser(draft, entry); }
       return entry;
     });
   }

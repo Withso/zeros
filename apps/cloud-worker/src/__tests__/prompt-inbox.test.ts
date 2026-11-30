@@ -201,6 +201,49 @@ it.each(["pnpm test src/server/router.test.ts", "pnpm build --filter server"])(
   },
 );
 
+it.each(["settings", "plan", "workflow"] as const)("keeps the FIFO behind a dev server when %s would prevent safe reuse", async reason => {
+  const drivers: FakeDriver[] = [];
+  const f = await setup({ agent: "claude", interactions: true, createDriver: () => {
+    const driver = new FakeDriver(); drivers.push(driver); return driver;
+  } });
+  const opening = delivery(randomUUID(), "chat", "0", "1", "claude");
+  const followUp = delivery(randomUUID(), "chat", "0", "2", "claude");
+  const later = delivery(randomUUID(), "chat", "0", "3", "claude");
+  const payload = { ...followUp.payload,
+    ...(reason === "settings" ? { model: "claude-opus-4-7", effort: "max" } : {}),
+    ...(reason === "plan" ? { permissionMode: "plan" as const } : {}),
+  };
+  const isCompleted = (item: Delivery) => f.relay.calls.some(call => call.op === "outcome" &&
+    call.body.userMessageId === item.payload.userMessageId && call.body.state === "completed");
+  f.relay.enqueue({ prompts: [opening], stops: [] });
+  await until(() => drivers[0]?.prompts.length).toBe(1);
+  const driver = drivers[0]!;
+  driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
+    { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
+  ], waiting: true, activity: { state: "idle", startedAt: 1 } });
+  if (reason === "workflow") driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [
+    { taskId: "workflow", name: "Verify", status: "running", startedAt: 1, updatedAt: 1, phases: [] },
+  ] });
+  driver.complete();
+  await until(() => isCompleted(opening)).toBe(true);
+
+  f.relay.enqueue({ prompts: [{ ...followUp, payload }, later], stops: [] });
+  await until(() => f.relay.calls.filter(call => call.op === "ack").length).toBe(3);
+  await expect(until(() => f.relay.calls.filter(call => call.op === "begin").length).toBeGreaterThan(1)).rejects.toThrow();
+  expect(driver.prompts).toHaveLength(1);
+  expect(driver.disposed).toBe(false);
+
+  if (reason === "workflow") driver.emit({ sessionUpdate: "workflow_progress_update", workflows: [] });
+  else driver.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  await until(() => drivers.reduce((sum, current) => sum + current.prompts.length, 0)).toBe(2);
+  expect(f.relay.calls.filter(call => call.op === "begin").at(-1)?.body.userMessageId).toBe(followUp.payload.userMessageId);
+  const nextDriver = drivers.at(-1)!;
+  if (reason === "settings") expect(nextDriver.opened).toMatchObject({ model: payload.model, effort: payload.effort });
+  if (reason === "plan") expect(nextDriver.modes).toContain("plan");
+  nextDriver.complete();
+  await until(() => isCompleted(followUp)).toBe(true);
+});
+
 it("does not call the provider when Stop wins the dispatch fence", async () => {
   const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   relay.onBegin = async () => ({ dispatch: false, state: "cancelled" });
