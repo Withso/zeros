@@ -2337,6 +2337,31 @@ printf ran > '${sentinel}'
     });
   });
 
+  it("creates and rolls back linked worktrees from a truly empty clone", async () => {
+    const remote = path.join(workdir, "empty.git"), clone = path.join(workdir, "empty-clone");
+    const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+    await git(workdir, "init", "--bare", "--initial-branch=trunk", remote);
+    await git(workdir, "-c", "init.defaultBranch=master", "clone", "--", remote, clone);
+    const prepared = await prepareWorkspaceCreate({ repoRoot: clone, repoSlug: "empty-clone" });
+    const workspace = await createWorkspace({ repoRoot: clone, repoSlug: prepared.repoSlug,
+      preparedId: prepared.workspaceId, preparedBranch: prepared.branch });
+    expect(getWorkspace(workspace.workspaceId).baseBranch).toBe("trunk");
+    expect(await git(workspace.path, "symbolic-ref", "--short", "HEAD")).toBe(workspace.branch);
+    await expect(git(workspace.path, "rev-parse", "--verify", "HEAD")).rejects.toThrow();
+    expect(await git(workspace.path, "status", "--porcelain")).toBe("");
+    expect(await git(remote, "for-each-ref")).toBe("");
+    const failed = await prepareWorkspaceCreate({ repoRoot: clone, repoSlug: "empty-clone" });
+    const hooks = vi.spyOn(setupHooks, "runSetupHooks").mockRejectedValueOnce(new Error("provisioning failed"));
+    try {
+      await expect(createWorkspace({ repoRoot: clone, repoSlug: failed.repoSlug,
+        preparedId: failed.workspaceId, preparedBranch: failed.branch })).rejects.toThrow("provisioning failed");
+    } finally {
+      hooks.mockRestore();
+    }
+    expect(existsSync(failed.path)).toBe(false);
+    expect(await git(clone, "worktree", "list", "--porcelain")).not.toContain(failed.branch);
+  });
+
   it("Initialize Git makes an empty folder workspace-ready end to end", async () => {
     // The exact journey both guards point at: a folder that can't host a
     // workspace → Initialize Git → create succeeds. An EMPTY folder is the case

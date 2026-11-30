@@ -3,13 +3,13 @@ import { resolve } from "node:path";
 import { assertSafeGitRef, runGit } from "./git-exec";
 
 /** Git's ls-remote omits HEAD when the remote default branch is unborn. */
-export async function emptyPushDestination(cwd: string, remote: string) {
+export async function emptyPushDestination(cwd: string, remote: string, direction: "fetch" | "push" = "push") {
   assertSafeGitRef(remote, "push.remote");
   const read = async (args: string[], path = cwd) => (await runGit(path, args, {
     readOnly: true, timeoutMs: 5_000, maxBufferBytes: 1024 * 1024,
   })).stdout.trim();
   try {
-    const url = await read(["remote", "get-url", "--push", "--all", remote]);
+    const url = await read(["remote", "get-url", ...(direction === "push" ? ["--push"] : []), "--all", remote]);
     if (!url || url.startsWith("-") || /[\r\n]/.test(url)) return null;
     let branch: string;
     if (url.startsWith("file:") || !url.includes(":")) {
