@@ -22,6 +22,7 @@ vi.mock("../../../config/release-channel", async original => ({
   isFeatureEnabled: () => state.cloudChannel,
 }));
 vi.mock("../../../features/team/team-store", () => ({
+  getTeamStoreState: () => ({ me: { user: { id: computerUser } } }),
   useTeams: () => ({ me: { user: { id: computerUser } } }),
   useActiveOrganization: () => ({
     id: computerOrg,
