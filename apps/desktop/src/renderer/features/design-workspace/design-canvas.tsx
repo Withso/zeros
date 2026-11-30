@@ -89,6 +89,7 @@ import {
   toast,
 } from "../../shared/ui/primitives";
 import { isEditableHotkeyTarget } from "../../shell/editable-target";
+import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { hasDesignAssetDrag, readDesignAssetDrag } from "./design-assets";
 import {
@@ -6793,7 +6794,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (designSurfaceFocused && !editableTarget && shortcutFrame && selectedNodeDetails && canEditDesignNodeText(selectedNodeDetails) &&
         selectedNodeDetails.oid === shortcutView.selectedNodeId && shortcutView.selectedNodeIds.length === 1 &&
         !designCanvasStyleToolsBlocked(shortcutFrame, [selectedNodeDetails.oid]) &&
-        (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.code === "KeyB") {
+        (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && matchesShortcutLetter(event, "b")) {
         event.preventDefault();
         if (!event.repeat) {
           const weight = selectedNodeDetails.styles.fontWeight;
@@ -6802,7 +6803,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       if (!editableTarget && designSurfaceFocused && shortcutFrame && shortcutView.selectedNodeId && workspaceId && folder &&
-        (event.metaKey || event.ctrlKey) && event.code === "KeyG" && !(event.shiftKey && event.altKey)) {
+        (event.metaKey || event.ctrlKey) && matchesShortcutLetter(event, "g") && !(event.shiftKey && event.altKey)) {
         event.preventDefault();
         if (event.repeat) return;
         const kind = event.shiftKey ? "ungroup" : event.altKey ? "frame" : "group";
@@ -6861,7 +6862,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       if (!editableTarget && designSurfaceFocused && shortcutFrame && shortcutView.selectedNodeId && workspaceId && folder &&
-        event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && event.code === "KeyA") {
+        event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && matchesShortcutLetter(event, "a")) {
         event.preventDefault();
         if (event.repeat) return;
         const owner = captureDesignPageOwner(workspaceId);
@@ -6939,7 +6940,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !event.ctrlKey &&
         !event.altKey &&
         !event.shiftKey &&
-        (["v", "t", "f", "a"].includes(event.key.toLowerCase()) || event.code === "KeyR");
+        ["v", "t", "f", "a", "r"].some((letter) => matchesShortcutLetter(event, letter));
       const panelControlKeepsArrows =
         event.target instanceof Element &&
         event.target.closest('[data-design-panel-resize], [role="separator"]');
@@ -7150,7 +7151,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           activateTool("text");
           return;
         }
-        if (event.code === "KeyR") {
+        if (matchesShortcutLetter(event, "r")) {
           event.preventDefault();
           activateTool("rectangle");
           return;

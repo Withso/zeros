@@ -3,6 +3,7 @@ import { matchesCommandPaletteHotkey } from "../use-command-palette-hotkey";
 
 const key = {
   code: "KeyK",
+  key: "k",
   metaKey: true,
   ctrlKey: false,
   altKey: false,
@@ -12,6 +13,11 @@ const key = {
 };
 
 describe("command palette shortcut", () => {
+  it("uses the layout letter for Command+K, including from a non-QWERTY position", () => {
+    expect(matchesCommandPaletteHotkey({ ...key, code: "KeyV" })).toBe(true);
+    expect(matchesCommandPaletteHotkey({ ...key, key: "t" })).toBe(false);
+  });
+
   it("accepts Command+K and Control+K", () => {
     expect(matchesCommandPaletteHotkey(key)).toBe(true);
     expect(
@@ -23,7 +29,7 @@ describe("command palette shortcut", () => {
     { metaKey: false },
     { altKey: true },
     { shiftKey: true },
-    { code: "KeyJ" },
+    { code: "KeyJ", key: "j" },
     { repeat: true },
     { isComposing: true },
   ])(

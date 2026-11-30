@@ -4,13 +4,13 @@ import { useEffect } from "react";
 
 import { addChildSession } from "../features/agent/add-child-session";
 import { sessionViewChatId } from "../features/agent/side-chat";
+import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
 import { useWorkspaceDispatch, useWorkspaceStore, type ChatThread } from "../state/store";
 
-/** `code`, not `key`: Option rewrites the character on macOS. */
 export function isAddChildSessionShortcut(
-  event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code">,
+  event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code" | "key">,
 ): boolean {
-  return event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyT";
+  return event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && matchesShortcutLetter(event, "t");
 }
 
 /** The session ⌥⌘T adds a child to: the focused chat, or, while a side chat

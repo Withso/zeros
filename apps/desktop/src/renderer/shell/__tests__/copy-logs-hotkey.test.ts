@@ -27,7 +27,7 @@ vi.mock("../../shared/lib/clipboard", () => ({
 
 function key(
   overrides: Partial<
-    Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code">
+    Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code" | "key">
   > = {},
 ) {
   return {
@@ -36,6 +36,7 @@ function key(
     altKey: false,
     shiftKey: true,
     code: "KeyL",
+    key: "L",
     ...overrides,
   };
 }
@@ -60,7 +61,7 @@ describe("matchesCopyLogsHotkey", () => {
     expect(matchesCopyLogsHotkey(key({ metaKey: false, ctrlKey: false }))).toBe(
       false,
     );
-    expect(matchesCopyLogsHotkey(key({ code: "KeyK" }))).toBe(false);
+    expect(matchesCopyLogsHotkey(key({ key: "K" }))).toBe(false);
   });
 });
 

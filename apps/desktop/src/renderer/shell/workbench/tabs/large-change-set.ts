@@ -5,7 +5,7 @@
 export const LARGE_CHANGE_FILE_LIMIT = 1_000;
 
 const EAGER_UNTRACKED_READ_LIMIT = 32;
-const CHANGE_ROW_HEIGHT = 28;
+export const CHANGE_ROW_HEIGHT = 28;
 const CHANGE_ROW_OVERSCAN = 12;
 
 export interface VisibleChangeWindow {

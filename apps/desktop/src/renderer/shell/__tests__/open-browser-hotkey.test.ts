@@ -4,7 +4,7 @@ import { matchesOpenBrowserHotkey } from "../use-open-browser-hotkey";
 
 function key(
   overrides: Partial<
-    Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code">
+    Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code" | "key">
   > = {},
 ) {
   return {
@@ -13,6 +13,7 @@ function key(
     altKey: false,
     shiftKey: true,
     code: "KeyB",
+    key: "B",
     ...overrides,
   };
 }
@@ -28,6 +29,7 @@ describe("matchesOpenBrowserHotkey", () => {
   it("rejects missing Shift, Option, and unrelated keys", () => {
     expect(matchesOpenBrowserHotkey(key({ shiftKey: false }))).toBe(false);
     expect(matchesOpenBrowserHotkey(key({ altKey: true }))).toBe(false);
-    expect(matchesOpenBrowserHotkey(key({ code: "KeyD" }))).toBe(false);
+    expect(matchesOpenBrowserHotkey(key({ key: "D" }))).toBe(false);
+    expect(matchesOpenBrowserHotkey(key({ code: "KeyN" }))).toBe(true);
   });
 });

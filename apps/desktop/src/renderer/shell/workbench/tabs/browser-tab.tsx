@@ -13,6 +13,7 @@ import React, {
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { createPortal } from "react-dom";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
+import { matchesShortcutLetter } from "../../../shared/lib/shortcut-letter";
 import { workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
 import { useCloudWorkspaceAccountAccess } from "../../../features/team/cloud-workspace-account-access";
@@ -1296,7 +1297,7 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
   useEffect(() => {
     if (!active || !designModeEnabled) return;
     const handler = (e: KeyboardEvent) => {
-      if (e.shiftKey && (e.metaKey || e.ctrlKey) && e.code === "KeyD") {
+      if (e.shiftKey && (e.metaKey || e.ctrlKey) && !e.altKey && matchesShortcutLetter(e, "d")) {
         e.preventDefault();
         webview.setDesignMode(!webview.designModeActive);
       }

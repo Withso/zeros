@@ -6,6 +6,7 @@
 //   ⌘⇧T  → new default terminal-agent tab (feature enabled only)
 
 import { useEffect } from "react";
+import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
 
 import { useAgentSessions } from "../features/agent/sessions-hooks";
 import { useExperimentalFeature } from "../features/settings/experimental-features";
@@ -21,14 +22,14 @@ export type NewTabShortcut = "chat" | "terminal";
 export function resolveNewTabShortcut(
   event: Pick<
     KeyboardEvent,
-    "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code"
+    "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code" | "key"
   >,
   terminalAgentsEnabled: boolean,
   agentTabsEnabled = true,
 ): NewTabShortcut | null {
   if (!agentTabsEnabled) return null;
   if (!event.metaKey || event.ctrlKey || event.altKey) return null;
-  if (event.code !== "KeyT") return null;
+  if (!matchesShortcutLetter(event, "t")) return null;
   if (event.shiftKey) {
     return terminalAgentsEnabled ? "terminal" : null;
   }

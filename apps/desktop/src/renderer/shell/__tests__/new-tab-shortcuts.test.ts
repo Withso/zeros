@@ -4,7 +4,7 @@ import { resolveNewTabShortcut } from "../use-new-chat-hotkey";
 
 function key(
   overrides: Partial<
-    Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code">
+    Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code" | "key">
   > = {},
 ) {
   return {
@@ -13,11 +13,18 @@ function key(
     altKey: false,
     shiftKey: false,
     code: "KeyT",
+    key: "t",
     ...overrides,
   };
 }
 
 describe("resolveNewTabShortcut", () => {
+  it("uses the layout letter for chat and terminal, restoring neither from the physical T", () => {
+    expect(resolveNewTabShortcut(key({ code: "KeyK" }), true)).toBe("chat");
+    expect(resolveNewTabShortcut(key({ code: "KeyK", key: "T", shiftKey: true }), true)).toBe("terminal");
+    expect(resolveNewTabShortcut(key({ key: "y" }), true)).toBeNull();
+  });
+
   it("maps Command-T to a chat regardless of terminal availability", () => {
     expect(resolveNewTabShortcut(key(), false)).toBe("chat");
     expect(resolveNewTabShortcut(key(), true)).toBe("chat");
@@ -35,7 +42,7 @@ describe("resolveNewTabShortcut", () => {
       resolveNewTabShortcut(key({ metaKey: false, ctrlKey: true }), true),
     ).toBeNull();
     expect(resolveNewTabShortcut(key({ altKey: true }), true)).toBeNull();
-    expect(resolveNewTabShortcut(key({ code: "KeyN" }), true)).toBeNull();
+    expect(resolveNewTabShortcut(key({ code: "KeyN", key: "n" }), true)).toBeNull();
   });
 
   it("disables both agent-backed tab shortcuts outside a coding workspace", () => {

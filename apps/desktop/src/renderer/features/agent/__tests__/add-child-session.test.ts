@@ -108,7 +108,7 @@ describe("Add child session", () => {
   });
 
   it("answers ⌥⌘T only", () => {
-    const key = { metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "KeyT" };
+    const key = { metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "KeyK", key: "t" };
     expect(isAddChildSessionShortcut(key)).toBe(true);
     expect(isAddChildSessionShortcut({ ...key, shiftKey: true })).toBe(false);
     expect(isAddChildSessionShortcut({ ...key, altKey: false })).toBe(false);

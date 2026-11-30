@@ -12,6 +12,7 @@ import { Button } from "../../shared/ui";
 import { toast } from "../../shared/ui/primitives/elements";
 import { Kbd, Pill, Tooltip } from "@/renderer/shared/ui/primitives";
 import { branchDisplayName } from "../../shared/lib/branch-name";
+import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
 import { WorkbenchToggleButton } from "../workbench/toggle-button";
 import {
   DropdownMenu,
@@ -275,7 +276,7 @@ function OpenInDropdown({ path }: OpenInDropdownProps) {
       if (!workspacePageActive) return;
       if (e.defaultPrevented) return;
       if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      if (e.code !== "KeyO") return;
+      if (!matchesShortcutLetter(e, "o")) return;
       e.preventDefault();
       void openWith(resolveOpenInDefault(getDetectedOpenApps(), defaultId));
     };

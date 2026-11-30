@@ -112,6 +112,7 @@ import {
   saveStickyDefaults,
 } from "./shell/sticky-defaults";
 import { isEditableHotkeyTarget } from "./shell/editable-target";
+import { matchesShortcutLetter } from "./shared/lib/shortcut-letter";
 import { getSetting, setSetting } from "./platform/settings";
 import {
   useInviteDeepLink,
@@ -673,12 +674,11 @@ function ShellRouter() {
     [updateWorkbenchColumn],
   );
 
-  // ⌥⌘B toggles Workbench. Match `e.code`: on macOS, Option remaps `e.key` to a
-  // glyph (Option+B → "∫").
+  // ⌥⌘B toggles Workbench.
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-      if (e.code !== "KeyB") return;
+      if (!matchesShortcutLetter(e, "b")) return;
       // Skipped inside editable surfaces — but NOT inside a focused
       // terminal (xterm's hidden textarea would otherwise swallow this
       // global chord). See apps/desktop/src/renderer/shell/editable-target.ts.
@@ -692,11 +692,10 @@ function ShellRouter() {
 
   // ⇧⌥⌘T flips the resolved variant, not the stored mode: with the OS in dark
   // mode, "system" and "dark" look identical, so cycling modes could look dead.
-  // `e.code` for the same Option reason as ⌥⌘B.
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey || !e.shiftKey) return;
-      if (e.code !== "KeyT") return;
+      if (!matchesShortcutLetter(e, "t")) return;
       // Skipped inside editable surfaces, but pass through a focused
       // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
       if (isEditableHotkeyTarget(e.target)) return;
@@ -720,7 +719,7 @@ function ShellRouter() {
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-      if (e.code !== "KeyF") return;
+      if (!matchesShortcutLetter(e, "f")) return;
       if (!isFeedbackConfigured()) return;
       e.preventDefault();
       setFeedbackOpen(true);
