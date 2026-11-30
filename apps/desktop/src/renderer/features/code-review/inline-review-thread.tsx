@@ -220,8 +220,8 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const cancelDeleteRef = useRef<HTMLButtonElement>(null);
-  const deleteTrigger = useRef<HTMLButtonElement>(null);
-  const surroundingCode = useRef<HTMLElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null);
+  const surroundingCode = useRef<HTMLElement | null>(null);
   const deletionConfirmed = useRef(false);
   const [historyBusy, setHistoryBusy] = useState(false);
   const historyFlight = useRef(false);
@@ -633,7 +633,8 @@ export const InlineReviewThread = memo(function InlineReviewThread({
               Cancel
             </Button>
             <Button variant="destructive" loading={busy === "delete"}
-              disabled={!deleteTarget || !thread.comments.some(comment => comment.id === deleteTarget && isViewer(comment))}
+              disabled={!operations.deleteComment || !deleteTarget ||
+                !thread.comments.some(comment => comment.id === deleteTarget && isViewer(comment))}
               onClick={() => {
                 const remove = operations.deleteComment;
                 if (!remove || !deleteTarget) return;

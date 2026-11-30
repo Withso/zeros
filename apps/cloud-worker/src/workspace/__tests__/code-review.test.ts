@@ -45,6 +45,18 @@ describe("bounded private VM review storage", () => {
     expect(f.list().threads).toEqual([first]);
   });
 
+  it("counts empty review threads against the thread budget and accepts repeated deletion", async () => {
+    const f = await fixture({ ...CLOUD_REVIEW_LIMITS, threads: 1 });
+    const first = f.create("first", "create-once");
+    const params = { workspaceId: f.scope.key, threadId: first.id, commentId: first.comments[0]!.id };
+    const deleted = f.store.handle("codeReview.deleteComment", params);
+    expect(deleted).toMatchObject({ thread: null });
+    expect(f.store.handle("codeReview.deleteComment", params)).toEqual(deleted);
+    expect(f.list().threads).toEqual([]);
+    expect(() => f.create("second")).toThrow(expect.objectContaining({ code: "CODE_REVIEW_CAPACITY" }));
+    expect(() => f.create("first", "create-once")).toThrow(expect.objectContaining({ code: "CODE_REVIEW_NOT_FOUND" }));
+  });
+
   it("checks UTF-8 bytes independently of the Local character limit", async () => {
     const f = await fixture({ ...CLOUD_REVIEW_LIMITS, bodyBytes: 8 });
     const first = f.create("🙂🙂");

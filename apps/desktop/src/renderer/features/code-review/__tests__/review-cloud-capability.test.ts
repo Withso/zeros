@@ -3,7 +3,7 @@ import type { CodeReviewThread } from "@zeros/protocol/code-review";
 const f = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
   subscriptions: [] as Array<(listener: () => void) => () => void>,
-  list: vi.fn(), reply: vi.fn(), resolve: vi.fn(), available: false,
+  list: vi.fn(), create: vi.fn(), reply: vi.fn(), resolve: vi.fn(), available: false,
   drafts: new Map<string, unknown>(),
   handlers: new Map<string, Set<(message?: unknown) => void>>(),
 }));
@@ -20,7 +20,7 @@ vi.mock("react", async original => ({ ...await original<typeof import("react")>(
   useEffect: (effect: () => void | (() => void)) => { f.effects.push(effect); },
   useSyncExternalStore: (subscribe: (listener: () => void) => () => void, snapshot: () => unknown) => { f.subscriptions.push(subscribe); return snapshot(); },
 }));
-vi.mock("../../../platform/bridge/code-review-bridge", () => ({ listCodeReviewThreads: f.list, createCodeReviewThread: vi.fn(), replyCodeReviewThread: f.reply, setCodeReviewThreadResolved: f.resolve }));
+vi.mock("../../../platform/bridge/code-review-bridge", () => ({ listCodeReviewThreads: f.list, createCodeReviewThread: f.create, replyCodeReviewThread: f.reply, setCodeReviewThreadResolved: f.resolve }));
 vi.mock("../review-external-context", () => ({ useCodeReviewExternal: () => undefined }));
 const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const thread: CodeReviewThread = { id: "thread", workspaceId: folder, anchor: { path: "example.ts", side: "new", startLine: 1, endLine: 1, revision: "original" },
@@ -146,6 +146,23 @@ it("keeps the peer's reply draft attached to a deleted thread", async () => {
   expect(review.drafts.getSnapshot("reply:workspace:thread").body).toBe("Keep this draft");
   review.drafts.setBody("reply:workspace:thread", "");
   expect(useCodeReview(input).threads).toEqual([]);
+});
+
+it("publishes a new Cloud discussion after the worker's earlier DB_CHANGED", async () => {
+  f.available = true;
+  const { loadCodeReview, useCodeReview } = await import("../use-code-review");
+  const { codeReviewCacheKey } = await import("../review-cache");
+  const input = { cwd: folder, workspaceId: folder, active: true };
+  const review = useCodeReview(input);
+  effects();
+  await loadCodeReview(codeReviewCacheKey(folder, folder));
+  const created = { ...thread, id: "created" };
+  f.create.mockImplementationOnce(async () => {
+    emit("DB_CHANGED", { type: "DB_CHANGED", kinds: ["codeReview"], workspaceIds: [folder] });
+    return created;
+  });
+  await review.operations.create(created.anchor, "Review", "create");
+  expect(useCodeReview(input).threads.map(({ id }) => id)).toEqual([thread.id, created.id]);
 });
 
 it.each([["cloud", folder], ["Local", "/Users/someone/projects/app"]])("turns %s comments off for a surface that does not host review", async (_placement, target) => {
