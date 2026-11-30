@@ -173,6 +173,35 @@ describe("branch ops", () => {
     ).rejects.toThrow();
   });
 
+  it("renames the terminal checkout in its own namespace while leaving the remembered ref intact", async () => {
+    const ws = getWorkspace(workspaceId);
+    await execFileAsync("git", ["switch", "-c", "feature/login"], { cwd: ws.path });
+
+    await expect(renameBranch({ workspaceId, newName: "login-fix" })).resolves.toBe("feature/login-fix");
+    expect(getWorkspace(workspaceId).branch).toBe("feature/login-fix");
+    await expect(execFileAsync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: ws.path }))
+      .resolves.toMatchObject({ stdout: "feature/login-fix\n" });
+    await expect(execFileAsync("git", ["show-ref", "--verify", `refs/heads/${ws.branch}`], { cwd: ws.path }))
+      .resolves.toBeDefined();
+  });
+
+  it("rejects a rename when the checkout is detached", async () => {
+    const ws = getWorkspace(workspaceId);
+    await execFileAsync("git", ["switch", "--detach"], { cwd: ws.path });
+
+    await expect(renameBranch({ workspaceId, newName: ws.branch })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(getWorkspace(workspaceId).branch).toBe(ws.branch);
+  });
+
+  it("preserves the Git checkout when a branch name uses an Indic script", async () => {
+    const ws = getWorkspace(workspaceId);
+    for (const newName of ["लॉगिन", "লগইন", "உள்நுழைவு", "లాగిన్", "ಲಾಗಿನ್", "ലോഗിൻ", "લૉગિન", "ਲੌਗਇਨ", "ଲଗଇନ"]) {
+      await expect(renameBranch({ workspaceId, newName })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    }
+    expect(getWorkspace(workspaceId).branch).toBe(ws.branch);
+    expect((await execFileAsync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: ws.path })).stdout.trim()).toBe(ws.branch);
+  });
+
   it("renameBranch accepts the same name as no-op", async () => {
     const ws = getWorkspace(workspaceId);
     await renameBranch({ workspaceId, newName: ws.branch });

@@ -445,9 +445,12 @@ export class GitService {
       }
       case "git.renameBranch": {
         const current = await this.requireBranch(), prefix = current.slice(0, current.lastIndexOf("/") + 1), input = reqString(params, "newName");
+        if (typeof params.expectedBranch === "string" && current !== params.expectedBranch) {
+          throw new WorkspaceError("VALIDATION_FAILED", "The checked-out branch changed.");
+        }
         const slug = prefix && input.startsWith(prefix) ? input.slice(prefix.length) : input;
         if (!/^[a-zA-Z][a-zA-Z0-9-]{2,48}$/.test(slug)) throw new WorkspaceError("VALIDATION_FAILED", "Use 3–49 letters, numbers or hyphens, starting with a letter.");
-        const branch = await this.validBranch(prefix + slug); if (branch !== current) await this.git(["branch", "-m", branch]);
+        const branch = await this.validBranch(prefix + slug); if (branch !== current) await this.git(["branch", "-m", "--", current, branch]);
         return { ok: true, branch };
       }
       case "git.changeTarget": {

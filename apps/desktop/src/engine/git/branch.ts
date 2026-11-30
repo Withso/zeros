@@ -10,7 +10,7 @@ import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
 import path from "node:path";
 import { allocateWorkspaceBranch, getWorkspace } from "./worktree";
-import { assertSafeGitRef, runGit } from "./git-exec";
+import { assertSafeGitRef, runGit, runGitRead } from "./git-exec";
 import { resolveRepoGit } from "../settings/repo-git";
 import { GitError } from "./errors";
 import { branchDisplayName, isValidBranchName } from "./naming";
@@ -143,14 +143,14 @@ export async function listRemoteBranches(
  *  `zeros-experiment` starts with `zeros`, so renaming it produced the
  *  run-together `zerosadd-canvas-zoom`. A namespace is a slash-delimited thing;
  *  guessing one from a substring match creates refs nobody asked for. */
-function resolveExistingBranchPrefix(ws: { branch: string }): string {
-  const cut = ws.branch.lastIndexOf("/");
-  return cut === -1 ? "" : ws.branch.slice(0, cut + 1);
+function resolveExistingBranchPrefix(branch: string): string {
+  return branch.slice(0, branch.lastIndexOf("/") + 1);
 }
 
 export interface RenameBranchOptions {
   workspaceId: string;
   newName: string;
+  expectedBranch?: string;
 }
 
 /** Rename the workspace's current branch. Updates the DB row to keep
@@ -173,6 +173,21 @@ export async function renameBranch(opts: RenameBranchOptions): Promise<string> {
       message: "renameBranch: 'newName' must be a non-empty string",
     });
   }
+  const { stdout } = await runGitRead(ws.path, ["rev-parse", "--symbolic-full-name", "HEAD"]);
+  const ref = stdout.trim();
+  if (!ref.startsWith("refs/heads/")) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "Not on a branch. Check out a branch to rename it.",
+    });
+  }
+  const current = ref.slice("refs/heads/".length);
+  if (opts.expectedBranch !== undefined && current !== opts.expectedBranch) {
+    throw new GitError({
+      code: "VALIDATION_FAILED",
+      message: "The checked-out branch changed.",
+    });
+  }
   // The prefix ALWAYS comes from the existing branch — never from `newName`,
   // even when the caller supplied a prefixed ref. `newName` is untrusted (the
   // inline rename box, and `git.renameBranch` is remote-reachable) and lands as
@@ -187,7 +202,7 @@ export async function renameBranch(opts: RenameBranchOptions): Promise<string> {
   // `jordan/Cream` used to hand back `zeros/add-canvas-zoom`, silently dropping
   // the user's configured namespace. Derived from the existing branch, so it
   // stays correct even if the setting changed since the workspace was created.
-  const currentPrefix = resolveExistingBranchPrefix(ws);
+  const currentPrefix = resolveExistingBranchPrefix(current);
   // The caller may pass either the bare slug or an already-prefixed ref, and
   // the validator only accepts the bare slug — so peel first. This workspace's
   // OWN prefix leads: branchDisplayName recognises a prefix only when the tail
@@ -210,13 +225,14 @@ export async function renameBranch(opts: RenameBranchOptions): Promise<string> {
   }
   const target = `${currentPrefix}${slug}`;
   // Defence in depth for the prefix half (the slug half is isValidBranchName'd
-  // above): it came from an existing row, but a row can be written by a paired
-  // device. createOwnedBranch guards its own refs the same way.
+  // above): it came from a branch Git can read, which may still use syntax
+  // this engine does not permit in command arguments.
   assertSafeGitRef(target, "renameBranch.target");
-  if (target === ws.branch) {
+  if (target === current) {
     return target; // No-op rename.
   }
-  await runGit(ws.path, ["branch", "-m", target]);
+  // Name the source explicitly so a concurrent checkout cannot redirect the rename.
+  await runGit(ws.path, ["branch", "-m", "--", current, target]);
   updateWorkspace(opts.workspaceId, { branch: target });
   return target;
 }

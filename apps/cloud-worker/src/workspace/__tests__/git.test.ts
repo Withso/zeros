@@ -64,6 +64,14 @@ it("serializes mutations, commits selected files, and publishes branch changes",
   expect(changes.length).toBe(4);
 });
 
+it("retains the current branch if the checkout changed after opening rename", async () => {
+  const { scope, git } = await repositoryFixture();
+  const service = new GitService(scope, {});
+  await expect(service.handle("git.renameBranch", { newName: "renamed", expectedBranch: "workspace/other" }))
+    .rejects.toMatchObject({ code: "VALIDATION_FAILED", message: "The checked-out branch changed." });
+  expect(await git("symbolic-ref", "--short", "HEAD")).toBe("workspace/fixture");
+});
+
 it("keeps target selection metadata-only with a dirty checkout", async () => {
   const { root, scope, git } = await repositoryFixture(); let target = scope.workspace.baseBranch;
   const service = new GitService(scope, { baseBranch: () => target, setBaseBranch: async value => { target = value; } });
