@@ -169,7 +169,7 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   const cloudDetails = page.getByRole("dialog", { name: "Cloud workspace details", exact: true });
   await identity.click();
   await expect(cloudDetails).toBeVisible();
-  await expect(cloudDetails.getByText("cloud-one", { exact: true })).toBeVisible();
+  await expect(cloudDetails.getByRole("paragraph")).toHaveText("cloud-one");
   await expect(cloudDetails.getByText("example/cloud-one", { exact: true })).toBeVisible();
   await expect(cloudDetails.getByRole("button", { name: "Start workspace", exact: true })).toBeVisible();
   await away();
