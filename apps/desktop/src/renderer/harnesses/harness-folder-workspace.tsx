@@ -320,7 +320,15 @@ const fixtureBridge = {
     }
     if (message.op === "gh.prList") {
       await sourcePrGate;
-      result = [{ number: 42, title: "Improve the project picker", headBranch: "feature/remote", url: "https://github.com/example/project/pull/42" }];
+      result = [{
+        number: 42,
+        title: "Improve the project picker",
+        headBranch: "main",
+        headSha: "a".repeat(40),
+        headRepository: "contributor/project",
+        baseBranch: "main",
+        url: "https://github.com/example/project/pull/42",
+      }];
     }
     if (message.op === "settings.resolve")
       result = { effective: {}, sources: {}, warnings: [] };
