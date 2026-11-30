@@ -25,7 +25,7 @@ it("publishes only the verified default branch for an empty GitHub origin", asyn
     if (args[0] === "remote" && args[1] === "get-url") return { stdout: destination + "\n", code: 0 };
     if (args[0] === "ls-remote") return { stdout: pushed ? "a\trefs/heads/trunk\n" : "", code: 0 };
     if (args[0] === "push") {
-      expect(args).toEqual(["push", "--force-with-lease=refs/heads/trunk:", "--", destination,
+      expect(args).toEqual(["push", "--no-follow-tags", "--force-with-lease=refs/heads/trunk:", "--", destination,
         `${await git("rev-parse", "HEAD")}:refs/heads/trunk`]);
       pushed = true;
       return { stdout: "", code: 0 };

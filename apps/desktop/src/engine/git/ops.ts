@@ -821,7 +821,7 @@ export async function push(opts: PushOptions): Promise<PushResult> {
     if (!(await runGit(ws.path, ["ls-tree", "--name-only", head.trim()], { readOnly: true })).stdout.trim())
       throw new GitError({ code: "VALIDATION_FAILED", message: "Commit your first file before pushing." });
     const ref = `refs/heads/${destination.branch}`;
-    await runGit(ws.path, ["push", `--force-with-lease=${ref}:`, "--", destination.url, `${head.trim()}:${ref}`], {
+    await runGit(ws.path, ["push", "--no-follow-tags", `--force-with-lease=${ref}:`, "--", destination.url, `${head.trim()}:${ref}`], {
       timeoutMs: 60_000,
       mapErrorCode: (stderr) => classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
     });

@@ -713,6 +713,8 @@ describe("write ops", () => {
     await writeFile(path.join(ws.path, "first.txt"), "first\n");
     await stagePaths({ workspaceId, paths: ["first.txt"] });
     await commit({ workspaceId, message: "first", files: ["first.txt"] });
+    await run(ws.path, "config", "push.followTags", "true");
+    await run(ws.path, "tag", "-a", "v1", "-m", "First local tag");
     expect(await status(workspaceId, { includeFirstPush: true })).toMatchObject({ firstPush: { branch: "trunk", committed: true } });
     await expect(push({ workspaceId, firstCommitTo: "main" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
     await expect(push({ workspaceId, firstCommitTo: "trunk" })).resolves.toMatchObject({ remoteRef: "origin/trunk" });

@@ -435,7 +435,7 @@ export class GitService {
           if (!head || !await this.probe(["ls-tree", "--name-only", head]))
             throw invalid("Commit your first file before pushing.");
           const ref = `refs/heads/${destination.branch}`;
-          await this.git(["push", `--force-with-lease=${ref}:`, "--", destination.url, `${head}:${ref}`], { timeout: 120_000 });
+          await this.git(["push", "--no-follow-tags", `--force-with-lease=${ref}:`, "--", destination.url, `${head}:${ref}`], { timeout: 120_000 });
           await this.git(["fetch", "--no-tags", "--", destination.url, `${ref}:refs/remotes/origin/${destination.branch}`], { timeout: 10_000 }).catch(() => {});
           if (this.baseBranch !== destination.branch) await this.options.setBaseBranch?.(destination.branch);
           return { remoteRef: `origin/${destination.branch}`, ahead: 0, behind: 0 };
