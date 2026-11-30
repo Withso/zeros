@@ -130,6 +130,24 @@ it("runs setup once for a newly cloned checkout with an existing branch", async 
   expect(runner).toHaveBeenCalledOnce();
 });
 
+it("does not run newly configured setup on wake after a clone needed no setup", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-rebuilt-no-setup-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const checkoutPath = join(directory, "checkout");
+  await mkdir(join(checkoutPath, ".git"), { recursive: true });
+  await writeFile(join(checkoutPath, ".git", "zeros-setup-required"), "");
+  const runner = vi.fn<SetupRunner>(async () => 0);
+  const options = { directory, checkoutPath, createdBranch: false };
+  const first = await fixture(runner, { ...options, setup: "" });
+  await first.worker.dispose();
+  expect(runner).not.toHaveBeenCalled();
+
+  const wake = await fixture(runner, options);
+  await expect.poll(wake.idle).toEqual({ t: "idle", idle: true });
+  expect(runner).not.toHaveBeenCalled();
+  await expect(stat(wake.statusPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("admits restored-checkpoint setup on an existing branch and removes the marker after admission", async () => {
   const runner = vi.fn<SetupRunner>(async () => 0), f = await fixture(runner, { createdBranch: false, restored: true });
   await expect.poll(() => runner.mock.calls.length).toBe(1);

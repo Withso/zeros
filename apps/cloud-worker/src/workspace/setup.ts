@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, open, readFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { CloudV2SetupStatusSchema, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
@@ -147,12 +147,18 @@ export class WorkspaceSetup {
   start(createdBranch: boolean): void {
     if (this.operation || this.controller.signal.aborted) return;
     // The control plane can clone a checkout and restore its branch before this worker boots.
-    if (!createdBranch && !existsSync(join(this.options.workspace.checkoutPath, ".git", "zeros-setup-required"))) return;
+    const cloneMarker = join(this.options.workspace.checkoutPath, ".git", "zeros-setup-required");
+    if (!createdBranch && !existsSync(cloneMarker)) return;
     this.bootstrap = operationEnvironment.getStore();
     this.selection = selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
     this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
     this.noop = !this.selection && !this.lfs;
-    if (this.noop && !this.options.recordNoop) return;
+    if (this.noop && !this.options.recordNoop) {
+      // A later configuration should not turn this completed no-op into setup on wake.
+      try { rmSync(cloneMarker, { force: true }); }
+      catch { this.options.onStorageError?.(); }
+      return;
+    }
     this.running = true; this.options.activity();
     this.operation = (this.noop ? this.recordNoop() : this.execute()).finally(() => { this.running = false; this.options.activity(); });
   }
