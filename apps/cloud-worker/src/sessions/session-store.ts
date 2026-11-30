@@ -120,8 +120,9 @@ const MESSAGE_CHANGE_IDS = 8192;
 const CHAT_MESSAGE_CHANGE_ROWS = 1024;
 /** `stamp` is its latest position in the eviction order; a re-edited (coalesced) change moves to the newest. */
 interface MessageChange { chatId: string; sequence: number; ids: string[]; live: boolean; stamp: number }
-/** A delta reply over this many bytes, or more than this slack over the full window it describes, answers reset. */
-const MESSAGE_CHANGES_MAX_BYTES = 4 * 1024 * 1024;
+/** A delta reply over this many UTF-8 bytes (the relay frame limit, less framing), or more than this slack over the
+ * full window it describes, answers reset. */
+const MESSAGE_CHANGES_MAX_BYTES = 15 * 1024 * 1024;
 const MESSAGE_CHANGES_SLACK_BYTES = 16 * 1024;
 interface MessageChangeLog {
   /** The newest number that changed this chat's rows. */
@@ -497,8 +498,9 @@ export class SessionStore {
     const messages = inside.filter(row => changed.has(row.msgId));
     const opening = range.opening !== undefined ? session.rows[range.opening] : undefined;
     const sendOpening = !!opening && changed.has(opening.msgId);
-    const size = (rows: readonly CloudV2MessageRow[]) => rows.reduce((total, row) => total + row.payload.length + row.msgId.length + 96, 0);
-    const delta = size(messages) + inside.reduce((total, row) => total + row.msgId.length + 3, 0) + (sendOpening ? size([opening!]) : 0);
+    // UTF-8, as the relay writes it; JSON escaping and field names are covered by the per-row allowance.
+    const size = (rows: readonly CloudV2MessageRow[]) => rows.reduce((total, row) => total + Buffer.byteLength(row.payload) + Buffer.byteLength(row.msgId) + 96, 0);
+    const delta = size(messages) + inside.reduce((total, row) => total + Buffer.byteLength(row.msgId) + 3, 0) + (sendOpening ? size([opening!]) : 0);
     // At most the full window plus its ID list and some slack, and never past the frame budget: otherwise a whole read.
     if (delta > MESSAGE_CHANGES_MAX_BYTES || delta > size(inside) + (opening ? size([opening]) : 0) + MESSAGE_CHANGES_SLACK_BYTES)
       return { messageFeed, reset: true };

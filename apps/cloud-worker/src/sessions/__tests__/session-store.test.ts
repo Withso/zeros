@@ -361,7 +361,8 @@ describe("transcript change log memory", () => {
     const stream = (text: string) => store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "big", content: { type: "text", text } } });
     await stream("x");
     const before = store.messageFeed("chat");
-    await stream("y".repeat(5 * 1024 * 1024));
+    // Counted in UTF-8 bytes: 6 million CJK characters are 18 MB on the wire, though under 16 million code units.
+    await stream("字".repeat(6 * 1024 * 1024));
     expect(store.messageChangesSince("chat", before.epoch, before.sequence)).toMatchObject({ reset: true });
   });
 });
