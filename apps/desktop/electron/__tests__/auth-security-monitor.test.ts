@@ -32,6 +32,18 @@ describe("desktop WorkOS security lifecycle", () => {
     expect(emit).toHaveBeenCalledWith("auth-security-event",expect.objectContaining({kind:"snapshot.changed"}));
     await monitor.stop();
   });
+  it("keeps a Zeros Dev preview's router path and refuses any other path", async () => {
+    const preview = "https://dev-api.zeros.build/p/zd-2/0123456789ab";
+    const fetcher = vi.fn(async () => Response.json({ error: { code: "unavailable" } }, { status: 503 }));
+    const monitor = new WorkOSDesktopSecurityMonitor({ baseUrl: preview, connectStreams: false,
+      getSession: async () => ({ provider: "workos", accessToken: "test-access", accountId: "account", sessionId: "session" }),
+      clearSession: () => false, emit: vi.fn(), fetch: fetcher as unknown as typeof fetch });
+    await monitor.revalidate("launch", true);
+    expect((fetcher.mock.calls[0] as unknown[])[0]).toBe(`${preview}/v1/auth/snapshot`);
+    await monitor.stop();
+    for (const baseUrl of [`${preview}/v1`, "https://dev-api.example.test/p/zd-2/0123456789ab", "https://api.example.test/prefix"])
+      expect(() => new WorkOSDesktopSecurityMonitor({ baseUrl, connectStreams: false, emit: vi.fn() } as never)).toThrow(/origin/);
+  });
   it("re-reads the session after an account switch that lands during a check in flight", async () => {
     let active = "account-b";
     const read = vi.fn(async () => ({ provider: "workos" as const, accessToken: `token-${active}`, accountId: active, sessionId: `session-${active}` }));

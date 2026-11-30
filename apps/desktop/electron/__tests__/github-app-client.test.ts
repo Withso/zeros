@@ -163,6 +163,16 @@ describe("GitHub App control-plane client", () => {
     ).toThrow(/origin/);
   });
 
+  it("keeps a Zeros Dev preview's router path and nothing else", async () => {
+    const preview = "https://dev-api.zeros.build/p/zd-2/0123456789ab";
+    const fetchImpl = vi.fn(async () => jsonResponse({}));
+    const client = new GithubAppClient({ baseUrl: `${preview}/`, fetch: fetchImpl as typeof fetch, now: () => 1_000_000 });
+    await client.start("auth-access", { nonce: "n".repeat(43), variantKey: "github.com", scheme: "zeros-dev", installFlow: true }).catch(() => undefined);
+    expect(String((fetchImpl.mock.calls[0] as unknown[])[0])).toMatch(new RegExp(`^${preview}/v1/`));
+    for (const baseUrl of [`${preview}/v1`, "https://dev-api.example.test/p/zd-2/0123456789ab", "https://dev-api.zeros.build/p/zd-0/0123456789ab"])
+      expect(() => new GithubAppClient({ baseUrl })).toThrow(/origin/);
+  });
+
   it("validates and aggregates installation metadata", async () => {
     const client = new GithubAppClient({
       baseUrl: "https://api.zeros.test",
