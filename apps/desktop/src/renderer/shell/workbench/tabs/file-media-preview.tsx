@@ -135,7 +135,7 @@ export function FileMediaPreview({
     const controller = new AbortController();
     pendingCopy.current = controller;
     setCopying(controller);
-    void copyFileMediaImage(media, displayedSource, controller.signal)
+    void copyFileMediaImage(media, source ?? displayedSource, controller.signal)
       .then(() => {
         if (!controller.signal.aborted)
           toast.success(
