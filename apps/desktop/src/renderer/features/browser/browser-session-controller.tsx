@@ -170,10 +170,12 @@ export function BrowserSessionController({
       }
       capabilityRefreshRunningRef.current.set(chatId, request.revision);
       let deferred = false;
+      let bridgeUnavailable = false;
       void sessions
         .refreshProviderCapabilities(chatId)
         .then((completed) => {
           const pending = capabilityRefreshPendingRef.current.get(chatId);
+          bridgeUnavailable = completed === null;
           if (completed && pending?.revision === request.revision) {
             capabilityRefreshPendingRef.current.delete(chatId);
           } else if (completed === false && pending?.providerFamily === request.providerFamily) {
@@ -195,7 +197,8 @@ export function BrowserSessionController({
           // A second setting edge may have arrived while this refresh was in
           // flight. Its newer revision must not be consumed by the older load.
           const pending = capabilityRefreshPendingRef.current.get(chatId);
-          if (pending && (deferred || pending.revision !== request.revision)) {
+          const actionsChanged = drainCapabilityRefreshesRef.current !== drainCapabilityRefreshes;
+          if (pending && (deferred || pending.revision !== request.revision || bridgeUnavailable && actionsChanged)) {
             drainCapabilityRefreshesRef.current();
           }
         });
