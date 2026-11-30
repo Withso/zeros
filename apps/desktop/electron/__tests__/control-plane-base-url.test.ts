@@ -62,7 +62,7 @@ describe("the desktop control-plane base", () => {
 
   it("resolves the account under the preview's router path", async () => {
     process.env.ZEROS_CONTROL_PLANE_URL = preview;
-    const fetcher = vi.fn(async () => Response.json({ user: { id: "00000000-0000-4000-8000-000000000001" } }));
+    const fetcher = vi.fn(async (_url: string) => Response.json({ user: { id: "00000000-0000-4000-8000-000000000001" } }));
     await resolveWorkOSDesktopAccountId("access-token", fetcher as unknown as typeof fetch).catch(() => undefined);
     expect(fetcher.mock.calls[0]?.[0]).toBe(`${preview}/v1/me`);
   });

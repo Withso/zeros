@@ -5,7 +5,7 @@ const m = vi.hoisted(() => ({
   appOrigin: "",
   auth: {} as Record<string, string>,
   opened: [] as string[],
-  relays: [] as Array<{ store: unknown; register: ReturnType<typeof vi.fn>; deliver: ReturnType<typeof vi.fn> }>,
+  relays: [] as Array<{ store?: unknown; register: ReturnType<typeof vi.fn>; deliver: ReturnType<typeof vi.fn> }>,
   localStore: { kind: "callback-only mailbox" },
   localStoreCalls: 0,
 }));

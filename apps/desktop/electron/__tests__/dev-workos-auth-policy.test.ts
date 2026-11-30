@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { devWorkOSConfigurationIssue } from "../dev-workos-auth-policy";
+import { devWorkOSConfigurationIssue, previewSignInAppBase } from "../dev-workos-auth-policy";
 import type { DesktopAuthConfig } from "../workos-desktop-config";
 
 const workos: DesktopAuthConfig = {
@@ -149,5 +149,19 @@ describe("Zeros Dev preview WorkOS policy", () => {
       appOrigin: "https://app-alpha.zeros.build",
       controlPlaneOrigin: "https://dev-api.zeros.build/p/zd-2/0123456789ab",
     })).toBe("control_plane_origin");
+  });
+});
+
+describe("Zeros Dev preview sign-in app base", () => {
+  it("names only the validated preview's own lease on the Dev app host", () => {
+    expect(previewSignInAppBase("https://dev-app.zeros.build", "https://dev-api.zeros.build/p/zd-2/0123456789ab"))
+      .toBe("https://dev-app.zeros.build/p/zd-2/0123456789ab");
+    for (const [app, api] of [
+      ["https://app-alpha.zeros.build", "https://dev-api.zeros.build/p/zd-2/0123456789ab"],
+      ["https://dev-app.zeros.build", "https://api-alpha.zeros.build"],
+      ["https://dev-app.zeros.build", "https://dev-api.zeros.build/p/zd-2/0123456789ab/"],
+      ["https://dev-app.zeros.build", "https://dev-api.example.test/p/zd-2/0123456789ab"],
+      ["https://dev-app.zeros.build/", "https://dev-api.zeros.build/p/zd-2/0123456789ab"],
+    ]) expect(previewSignInAppBase(app!, api!)).toBeNull();
   });
 });
