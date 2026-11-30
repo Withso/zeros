@@ -28,6 +28,7 @@ import {
 } from "node:fs/promises";
 import { existsSync, promises as fs } from "node:fs";
 import * as setupHooks from "../setup-hooks";
+import * as gitCommands from "../git-exec";
 import * as contextArchive from "../../files/archived-contexts";
 import { opSettingsWrite } from "../../settings/ops";
 import { worktreeSeedPath } from "../../db/paths";
@@ -64,6 +65,8 @@ import {
   designWorktreesRoot,
   migrateWorktreesToNewRoot,
 } from "..";
+import { workspacePushEnvironment } from "../workspace-push-default";
+import { adoptExistingWorktree } from "../cross-tool";
 import { upsertRepoByRoot } from "../../db/projects";
 import { openZerosDb } from "../../db/database";
 import { upsertChatMessage, windowChatMessages } from "../../db/messages";
@@ -352,6 +355,9 @@ describe("worktree lifecycle (integration)", () => {
           return created;
         }),
       ).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+      await expect(execFileAsync("git", ["config", "--local", "--get", "push.autoSetupRemote"], {
+        cwd: repoRoot,
+      })).rejects.toMatchObject({ code: 1 });
       expect(await readFile(path.join(occupied, "notes.txt"), "utf8")).toBe(
         "unrelated content\n",
       );
@@ -1445,6 +1451,80 @@ printf ran > '${sentinel}'
       ).not.toBe(headBefore);
     },
   );
+
+  const isolatedGitEnv = () => ({
+    PATH: process.env.PATH ?? "",
+    HOME: workdir,
+    GIT_CONFIG_GLOBAL: path.join(workdir, "global-git-config"),
+    GIT_CONFIG_NOSYSTEM: "1",
+  });
+
+  it("lets plain git push set a new workspace upstream only in the spawned environment", async () => {
+    const baseEnv = isolatedGitEnv();
+    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
+    const cwd = created.path;
+    const workspace = getWorkspace(created.workspaceId);
+    for (const checkout of [cwd, repoRoot]) {
+      await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd: checkout, env: baseEnv }))
+        .rejects.toMatchObject({ code: 1 });
+    }
+    await expect(workspacePushEnvironment(repoRoot, baseEnv, workspace)).resolves.toBe(baseEnv);
+    await expect(workspacePushEnvironment(cwd, baseEnv, null)).resolves.toBe(baseEnv);
+    await expect(execFileAsync("git", ["push"], { cwd, env: baseEnv })).rejects.toThrow("has no upstream branch");
+    const env = await workspacePushEnvironment(cwd, baseEnv, workspace);
+    await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd: repoRoot, env }))
+      .rejects.toMatchObject({ code: 1 });
+    const nested = path.join(cwd, "another-repository");
+    await mkdir(nested);
+    await execFileAsync("git", ["init", "-q"], { cwd: nested, env: baseEnv });
+    await execFileAsync("git", ["config", "push.autoSetupRemote", "false"], { cwd: nested, env: baseEnv });
+    await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd: nested, env }))
+      .resolves.toMatchObject({ stdout: "false\n" });
+    await execFileAsync("git", ["push"], { cwd, env });
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd, env });
+    expect(stdout.trim()).toBe(`origin/${created.branch}`);
+  });
+
+  it("respects a global false added after creation, an include, and environment overrides", async () => {
+    const env = isolatedGitEnv();
+    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
+    const cwd = created.path;
+    const workspace = getWorkspace(created.workspaceId);
+    const fromEnv = {
+      ...env,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "Push.AutoSetupRemote",
+      GIT_CONFIG_VALUE_0: "false",
+    };
+    const unrelated = { ...fromEnv, GIT_CONFIG_KEY_0: "push.default", GIT_CONFIG_VALUE_0: "simple" };
+    const extra = await workspacePushEnvironment(cwd, unrelated, workspace);
+    expect(extra).toMatchObject({ ...unrelated, GIT_CONFIG_COUNT: "2" });
+    await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd, env: extra }))
+      .resolves.toMatchObject({ stdout: "true\n" });
+    expect(await workspacePushEnvironment(cwd, fromEnv, workspace)).toBe(fromEnv);
+    const legacyEnv = { ...env, GIT_CONFIG_PARAMETERS: "'push.autosetupremote'='false'" };
+    expect(await workspacePushEnvironment(cwd, legacyEnv, workspace)).toBe(legacyEnv);
+    await writeFile(env.GIT_CONFIG_GLOBAL, "[push]\n\tautoSetupRemote = false\n");
+    expect(await workspacePushEnvironment(cwd, env, workspace)).toBe(env);
+    await expect(execFileAsync("git", ["push"], { cwd, env })).rejects.toThrow("has no upstream branch");
+    await rm(env.GIT_CONFIG_GLOBAL);
+    const included = path.join(workdir, "included-git-config");
+    await writeFile(included, "[push]\n\tautoSetupRemote = false\n");
+    await execFileAsync("git", ["config", "include.path", included], { cwd: repoRoot, env });
+    expect(await workspacePushEnvironment(cwd, env, workspace)).toBe(env);
+    await expect(execFileAsync("git", ["config", "--local", "--no-includes", "--get", "push.autoSetupRemote"], { cwd, env }))
+      .rejects.toMatchObject({ code: 1 });
+  });
+
+  it("keeps the push default after Locate reconnects a workspace outside the managed root", async () => {
+    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
+    const cwd = path.join(workdir, "returned worktree");
+    await rename(created.path, cwd);
+    const { workspace } = await locateWorkspaceFolder(created.workspaceId, cwd);
+    const env = await workspacePushEnvironment(cwd, isolatedGitEnv(), workspace);
+    await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd, env }))
+      .resolves.toMatchObject({ stdout: "true\n" });
+  });
 
   it("reconcileDesignModeTransition completes a crash-interrupted exit at boot", async () => {
     const created = await createWorkspace({ repoRoot, kind: "design" });
@@ -4513,6 +4593,111 @@ printf ran > '${sentinel}'
     expect(getChat("chat_rebind")?.updatedAt).toBeGreaterThan(chat.updatedAt);
     // The squatter worktree is left intact at the original path.
     expect(existsSync(path.join(created.path, ".git"))).toBe(true);
+  });
+
+  it("retires a missing adopted worktree without mutating its Git registration", async () => {
+    const checkout = path.join(workdir, "external-checkout");
+    const branch = "feature/external";
+    await execFileAsync("git", ["worktree", "add", "-b", branch, checkout], { cwd: repoRoot });
+    const { workspaceId } = await adoptExistingWorktree({ repoRoot, worktreePath: checkout, branchName: branch });
+    const moved = `${checkout}-moved`;
+    await rename(checkout, moved);
+    expect(await getWorkspaceRecoveryInfo(workspaceId)).toMatchObject({ action: "none", deletable: true });
+    await expect(deleteWorkspace({ workspaceId, includeBranch: false, missingOnly: true })).resolves.toBeUndefined();
+    expect(() => getWorkspace(workspaceId)).toThrow();
+    await rename(moved, checkout);
+    await expect(execFileAsync("git", ["branch", "--show-current"], { cwd: checkout }))
+      .resolves.toMatchObject({ stdout: `${branch}\n` });
+  });
+
+  it("does not offer missing-only deletion for an unverified external checkout", async () => {
+    const { workspaceId, branch } = await createWorkspace({ repoRoot, runRepoScripts: false });
+    updateWorkspace(workspaceId, { path: path.join(workdir, "unverified-external-checkout") });
+    await expect(getWorkspaceRecoveryInfo(workspaceId)).resolves.toMatchObject({ action: "none", deletable: false });
+    await expect(deleteWorkspace({ workspaceId, includeBranch: false, missingOnly: true }))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(getWorkspace(workspaceId).branch).toBe(branch);
+  });
+
+  it("preserves a missing workspace when its source exists but recovery cannot be verified", async () => {
+    const { workspaceId, path: checkout } = await createWorkspace({ repoRoot, runRepoScripts: false });
+    await rename(checkout, `${checkout}-offline`);
+    await rename(path.join(repoRoot, ".git"), path.join(repoRoot, ".git-hidden"));
+    await expect(getWorkspaceRecoveryInfo(workspaceId)).rejects.toThrow();
+    await expect(deleteWorkspace({ workspaceId, includeBranch: false, missingOnly: true })).rejects.toThrow();
+    expect(getWorkspace(workspaceId).path).toBe(checkout);
+  });
+
+  it("offers a verified archive snapshot when worktree registration lookup fails", async () => {
+    const created = await createWorkspace({ repoRoot });
+    await archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true });
+    await restoreWorkspace(created.workspaceId);
+    await rename(created.path, `${created.path}-offline`);
+    const runGit = gitCommands.runGit;
+    const git = vi.spyOn(gitCommands, "runGit").mockImplementation((cwd, args, options) => {
+      if (args[0] === "worktree" && args[1] === "list")
+        return Promise.reject(new Error("worktree registration unavailable"));
+      return runGit(cwd, args, options);
+    });
+    try {
+      await expect(getWorkspaceRecoveryInfo(created.workspaceId)).resolves.toMatchObject({ action: "restore" });
+    } finally {
+      git.mockRestore();
+    }
+  });
+
+  it("keeps a checkout that reappears after a missing-folder delete is offered", async () => {
+    const created = await createWorkspace({ repoRoot, runRepoScripts: false });
+    const workspace = getWorkspace(created.workspaceId);
+    const pendingFile = path.join(workspace.path, "pending.txt");
+    await writeFile(pendingFile, "uncommitted changes\n");
+    const chat: ChatRow = {
+      id: "chat_reconnected_checkout",
+      folder: workspace.path,
+      agentId: null,
+      agentName: null,
+      model: null,
+      effort: "",
+      permissionMode: "default",
+      lastModeId: null,
+      prePlanModeId: null,
+      fast: false,
+      additionalDirectories: [],
+      title: "Keep me",
+      createdAt: 1,
+      updatedAt: 1,
+      sessionId: null,
+      pinned: false,
+      archived: false,
+      sourceChatId: null,
+      kind: "chat",
+    };
+    upsertChat(chat);
+    const offlineRepo = `${repoRoot}-offline`;
+    const offlineCheckout = `${workspace.path}-offline`;
+    await rename(repoRoot, offlineRepo);
+    await rename(workspace.path, offlineCheckout);
+    expect(await getWorkspaceRecoveryInfo(workspace.id)).toMatchObject({ action: "none" });
+    await rename(offlineRepo, repoRoot);
+    await rename(offlineCheckout, workspace.path);
+
+    const deleteMissing = { workspaceId: workspace.id, includeBranch: false, missingOnly: true };
+    const reap = vi.fn();
+    await expect(deleteWorkspace(deleteMissing, reap)).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(reap).not.toHaveBeenCalled();
+    expect(await readFile(pendingFile, "utf8")).toBe("uncommitted changes\n");
+    expect(getWorkspace(workspace.id).path).toBe(workspace.path);
+    expect(getChat(chat.id)).toMatchObject({ folder: workspace.path, title: chat.title });
+    await expect(execFileAsync("git", ["show-ref", "--verify", `refs/heads/${workspace.branch}`], {
+      cwd: repoRoot,
+    })).resolves.toMatchObject({ stdout: expect.any(String) });
+
+    await rename(repoRoot, offlineRepo);
+    await rename(workspace.path, offlineCheckout);
+    await expect(deleteWorkspace(deleteMissing, reap)).resolves.toBeUndefined();
+    expect(() => getWorkspace(workspace.id)).toThrow();
+    expect(getChat(chat.id)).toMatchObject({ folder: workspace.path, title: chat.title });
+    expect(reap).not.toHaveBeenCalled();
   });
 
   it("commits an adapted chat rebind and workspace publication atomically", async () => {

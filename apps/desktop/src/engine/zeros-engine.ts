@@ -217,6 +217,7 @@ import { HostExecutionBoundary } from "./agents/containment/host-boundary";
 import { RoutingExecutionBoundary } from "./agents/containment/routing-boundary";
 import { createRepoTaskBoundaryFactory } from "./agents/containment/repo-task-boundary";
 import type { ExecutionBoundary } from "./agents/containment/types";
+import { workspacePushEnvironment } from "./git/workspace-push-default";
 import { buildPtyEnv } from "./pty/shell-setup";
 import { resolveMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./agents/mcp-registry";
 import { McpServerStartError } from "./agents/mcp-registration";
@@ -515,6 +516,7 @@ const DESIGN_OWNER_REGISTRY_CHANGE_OPS = new Set<string>([
   "workspace.adoptExisting",
   "workspace.archive",
   "workspace.delete",
+  "workspace.deleteMissing",
   "workspace.restore",
   "workspace.recover",
   "workspace.locate",
@@ -7676,6 +7678,7 @@ export class ZerosEngine {
         if (
           op !== "workspace.archive" &&
           op !== "workspace.delete" &&
+          op !== "workspace.deleteMissing" &&
           op !== "workspace.restore" &&
           op !== "workspace.recover"
         ) {
@@ -9047,9 +9050,10 @@ export class ZerosEngine {
         canonicalWsId ? `workspace:${canonicalWsId}` : `folder:${resolvedCwd}`,
         baseEnv.PATH ?? "",
       );
-      env = credentialEnv ? { ...baseEnv, ...credentialEnv.env } : baseEnv;
+      const shellEnv = credentialEnv ? { ...baseEnv, ...credentialEnv.env } : baseEnv;
+      env = msg.loginProvider ? shellEnv : await workspacePushEnvironment(resolvedCwd, shellEnv, scriptWorkspace);
     }
-    // Local credential setup is asynchronous too. Avoid spawning at all when
+    // Local credential and Git config setup is asynchronous too. Avoid spawning at all when
     // archive/delete acquired the workspace while it was resolving.
     if (!this.workspaceAllowsProcessStart(canonicalWsId)) {
       ptyExit();

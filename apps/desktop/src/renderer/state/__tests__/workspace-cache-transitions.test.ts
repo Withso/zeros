@@ -11,6 +11,7 @@ import {
   resetDesignWorkspaceCacheForTests,
 } from "../../features/design-workspace/state/design-workspace-cache";
 import { setActiveBridge } from "../../platform/bridge/active-bridge";
+import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
 import type { RuntimeClient } from "../../platform/bridge/ws-client";
 import {
   classifyTimedOutBranchWorkspaceCreate,
@@ -57,6 +58,17 @@ function workspace(
 }
 
 describe("confirmed workspace cache transitions", () => {
+  it("drops Viewed marks only for confirmed Local deletions", () => {
+    const local = workspace("ws_viewed_a", "cache-viewed");
+    const retained = workspace("ws_viewed_b", "cache-viewed");
+    setWorkspaceRowsForTesting(local.repoSlug, [local, retained]);
+    for (const id of [local.id, retained.id]) setFileViewed(id, "file.md", true, "hash");
+    commitWorkspaceArchived({ ...local, archivedAt: 1 });
+    expect(isFileViewed(local.id, "file.md")).toBe(true);
+    commitWorkspaceDeleted(local);
+    expect(isFileViewed(local.id, "file.md")).toBe(false);
+    expect(isFileViewed(retained.id, "file.md")).toBe(true);
+  });
   it("exposes one synchronous deduplicated union for cross-repository navigation", () => {
     const a = workspace("ws_union_a", "cache-union-a");
     const b = workspace("ws_union_b", "cache-union-b");

@@ -57,6 +57,7 @@ import {
   listWorkspaces,
   worktreesRoot,
 } from "../git/state";
+import { workspacePushEnvironment } from "../git/workspace-push-default";
 import { listKnownRepoRoots } from "../db/projects";
 import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
@@ -5161,6 +5162,8 @@ export class AgentGateway {
       ),
     );
     spawn.env = stripBrowserServiceCredentials(spawn.env);
+    if (this.isNativeCodeActor("agent-code") && spawn.env)
+      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -5499,6 +5502,8 @@ export class AgentGateway {
       ),
     );
     spawn.env = stripBrowserServiceCredentials(spawn.env);
+    if (this.isNativeCodeActor("agent-code") && spawn.env)
+      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,
@@ -5841,6 +5846,8 @@ export class AgentGateway {
       ),
     );
     spawn.env = stripBrowserServiceCredentials(spawn.env);
+    if (this.isNativeCodeActor("agent-code") && spawn.env)
+      spawn.env = await workspacePushEnvironment(cwd, spawn.env, managedWorkspace);
     const primaryTerritory = await this.prepareCodeAgentTerritory(
       adapter,
       cwd,

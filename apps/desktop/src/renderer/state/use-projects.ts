@@ -3,6 +3,7 @@ import { WorkspaceRuntimeClient } from "../platform/bridge/workspace-runtime-cli
 import { useBridgeStatus } from "../platform/bridge/use-bridge";
 import { useReadRecovery } from "./use-read-recovery";
 import { isCloudOwnedSlug, isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
+import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
 // React bindings for the persisted projects registry and per-project workspace
 // lists. Projects use a small publish bus over localStorage, since they are
 // small and change rarely; workspace lists are one keyed renderer-wide cache, so
@@ -605,6 +606,7 @@ export function commitWorkspaceMode(args: {
 /** Confirmed permanent deletion from either live or archived state. */
 export function commitWorkspaceDeleted(workspace: Workspace): void {
   unstable_batchedUpdates(() => {
+    forgetViewedWorkspaces([workspace.id]);
     const prior = workspaceCache.peekSnapshot(workspace.repoSlug).data;
     if (prior !== undefined) {
       ingestWorkspaceRows(

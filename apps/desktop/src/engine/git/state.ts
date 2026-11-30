@@ -56,6 +56,7 @@ import { workspaceViewMode } from "./types";
 import { setManagedWorkspaceRootsForTesting } from "./workspace-ceiling";
 
 export const WORKSPACE_OWNERSHIP_META_KEY = "workspace.ownership.v1";
+export const LOCATED_WORKSPACE_PATH = "workspace.located-path.v1";
 
 let rootOverride: string | null = null;
 
@@ -147,6 +148,12 @@ export function isManagedWorktreePath(p: string): boolean {
     if (real === rr || real.startsWith(rr + path.sep)) return true;
   }
   return false;
+}
+
+/** Locate keeps ownership of a verified checkout moved outside our roots. */
+export function hasManagedWorkspaceLocation(ws: Pick<Workspace, "id" | "path">): boolean {
+  return isManagedWorktreePath(ws.path) ||
+    getWorkspaceMeta(ws.id, LOCATED_WORKSPACE_PATH) === ws.path;
 }
 
 export function stateDbPath(): string {

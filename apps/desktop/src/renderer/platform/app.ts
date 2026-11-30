@@ -129,9 +129,9 @@ export function canOpenPathLocally(path: string | null | undefined): boolean {
   return !!path && !isCloudWorkspace(path) && isNativeRuntime();
 }
 
-export async function revealInFinder(path: string): Promise<void> {
+export async function revealInFinder(path: string, options?: { open: true }): Promise<void> {
   if (!canOpenPathLocally(path)) return;
-  await nativeInvoke<void>("reveal_in_finder", { path });
+  await nativeInvoke<void>("reveal_in_finder", { path, ...options });
 }
 
 export async function openInTerminal(path: string): Promise<void> {

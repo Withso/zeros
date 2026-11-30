@@ -133,7 +133,7 @@ export async function openPathWithApp(
   path: string,
 ): Promise<void> {
   if (!canOpenPathLocally(path)) return;
-  if (appId === FINDER_APP_ID) return revealInFinder(path);
+  if (appId === FINDER_APP_ID) return revealInFinder(path, { open: true });
   if (appId === TERMINAL_APP_ID) return openInTerminal(path);
   if (!isNativeRuntime()) return;
   await nativeInvoke<void>("open_in_app", { appId, path });

@@ -191,6 +191,47 @@ const FILE_LINE_WRAP_EXTENSIONS: Extension[] = [
   }),
 ];
 
+function firstLineBreak(value: string): string {
+  return /\r\n?|\n/.exec(value)?.[0] ?? "\n";
+}
+
+function applyEditorChanges(
+  value: string,
+  lineBreak: string,
+  normalized: string,
+  { changes }: ViewUpdate,
+): string {
+  if (lineBreak === "\n" && !value.includes("\r")) return normalized;
+
+  // CodeMirror positions count CRLF as one character. Convert its changed
+  // ranges back to raw offsets so unchanged separators in mixed files survive.
+  const crlfs = /\r\n/g;
+  let match = crlfs.exec(value);
+  let extra = 0;
+  const rawOffset = (offset: number) => {
+    while (match && match.index - extra < offset) {
+      extra++;
+      match = crlfs.exec(value);
+    }
+    return offset + extra;
+  };
+  const parts: string[] = [];
+  const append = (part: string) => {
+    if (!part) return;
+    // Adjacent bare CR and LF would otherwise become a single separator.
+    if (parts.at(-1)?.endsWith("\r") && part.startsWith("\n")) parts.push("\n");
+    parts.push(part);
+  };
+  let end = 0;
+  changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+    append(value.slice(end, rawOffset(from)));
+    append(inserted.sliceString(0, inserted.length, lineBreak));
+    end = rawOffset(to);
+  });
+  append(value.slice(end));
+  return parts.join("");
+}
+
 export function CodeEditor({
   tokenCacheScope,
   value,
@@ -215,6 +256,8 @@ export function CodeEditor({
   const [vimExt, setVimExt] = useState<Extension | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const initialValue = useRef(value.replace(/\r\n?/g, "\n"));
+  const liveValue = useRef(value);
+  const lineBreak = useRef(firstLineBreak(value));
   const received = useRef({ value, historyRevision, filePath });
   const pendingChanges = useRef<Text[]>([]);
 
@@ -244,6 +287,10 @@ export function CodeEditor({
     const incoming = view.state.toText(value);
     if (!reset && view.state.doc.eq(incoming)) {
       pendingChanges.current = [];
+      if (liveValue.current !== value) {
+        liveValue.current = value;
+        lineBreak.current = firstLineBreak(value);
+      }
       return;
     }
     const acknowledged = pendingChanges.current.findIndex(doc => doc.eq(incoming));
@@ -252,6 +299,8 @@ export function CodeEditor({
       return;
     }
     pendingChanges.current = [];
+    liveValue.current = value;
+    lineBreak.current = firstLineBreak(value);
     const selection = EditorSelection.create(view.state.selection.ranges.map(range =>
       EditorSelection.range(Math.min(range.anchor, incoming.length), Math.min(range.head, incoming.length))), view.state.selection.mainIndex);
     view.dispatch({
@@ -273,8 +322,8 @@ export function CodeEditor({
 
   // Keep the latest value + onSave for the ⌘S keymap WITHOUT re-creating the
   // extension on every keystroke (that would churn the whole editor config).
-  const latest = useRef({ value, onSave, offscreen });
-  latest.current = { value, onSave, offscreen };
+  const latest = useRef({ onSave, offscreen });
+  latest.current = { onSave, offscreen };
 
   useEffect(() => {
     let cancelled = false;
@@ -302,13 +351,9 @@ export function CodeEditor({
 
   // ⌘S / Ctrl-S → save, and Vim's :w. Prec.highest so it beats any default binding.
   const saveKeymap = useMemo(() => {
-    const save = (view: EditorView) => {
-      const { value: controlled, onSave, offscreen: hidden } = latest.current;
-      // CodeMirror normalizes line endings. Save the controlled text while
-      // it is the same document, so an untouched CRLF file stays as is;
-      // the live document wins only when the parent has not caught up.
-      if (!hidden)
-        onSave?.(view.state.toText(controlled).eq(view.state.doc) ? controlled : view.state.doc.toString());
+    const save = () => {
+      const { onSave, offscreen: hidden } = latest.current;
+      if (!hidden) onSave?.(liveValue.current);
     };
     return [
       editorSaveCommand.of(save),
@@ -317,8 +362,8 @@ export function CodeEditor({
           {
             key: "Mod-s",
             preventDefault: true,
-            run: (view) => {
-              save(view);
+            run: () => {
+              save();
               return true;
             },
           },
@@ -394,9 +439,10 @@ export function CodeEditor({
 
   const handleChange = useCallback(
     (next: string, update: ViewUpdate) => {
+      liveValue.current = applyEditorChanges(liveValue.current, lineBreak.current, next, update);
       if (onChange) {
         pendingChanges.current = [...pendingChanges.current.slice(-63), update.state.doc];
-        onChange(next);
+        onChange(liveValue.current);
       }
     },
     [onChange],

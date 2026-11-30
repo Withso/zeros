@@ -985,6 +985,7 @@ export async function workspaceCreateFromBranchStatus(args: {
 export async function workspaceDelete(args: {
   workspaceId: string;
   includeBranch: boolean;
+  missingOnly?: boolean;
 }): Promise<void> {
   return bridgeWorkspaceDelete(requireBridge("delete the workspace"), args);
 }
@@ -998,6 +999,8 @@ export async function workspaceRecover(args: {
 export interface WorkspaceRecoveryInfo {
   action: "restore" | "locate" | "none";
   snapshotAt: number | null;
+  /** Older Local engines omit this; only an explicit true enables deletion. */
+  deletable?: boolean;
 }
 
 export function workspaceRecoveryInfo(

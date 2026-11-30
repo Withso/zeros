@@ -58,6 +58,7 @@ describe("dbChangedKinds", () => {
     "workspace.reassignLocalOrganization",
     "workspace.archive",
     "workspace.delete",
+    "workspace.deleteMissing",
     "workspace.createFromBranch",
     "workspace.adoptExisting",
     "workspace.proposeBranchName",
