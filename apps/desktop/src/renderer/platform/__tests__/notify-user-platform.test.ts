@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ws = "11111111-1111-4111-8111-111111111111", org = "22222222-2222-4222-8222-222222222222";
 const state = vi.hoisted(() => ({ invokes: [] as Array<{ cmd: string; args?: unknown }>, listeners: new Map<string, (value: unknown) => void>(),
-  docs: [] as Array<{ id: string; organizationId: string; number?: number }>, refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true }));
+  docs: [] as Array<{ id: string; organizationId: string; number?: number }>, refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true as boolean | Promise<boolean> }));
 vi.mock("../runtime", async original => ({ ...await original<typeof import("../runtime")>(), isElectron: () => true,
   nativeInvoke: async (cmd: string, args?: unknown) => {
     state.invokes.push({ cmd, args });
@@ -51,6 +51,31 @@ describe("NotifyUser in the renderer", () => {
     }
   });
 
+  it("keeps a later request eligible while main is still suppressing an approval", async () => {
+    const id = "pending-focused-approval";
+    const store = useSessionsStore.getState();
+    store.patchSession(id, { cwd: "/repo", status: "streaming" });
+    const stop = startNotifyUser();
+    try {
+      const approval = Promise.withResolvers<boolean>();
+      state.agentShown = approval.promise;
+      store.patchSession(id, { pendingPermission: { permissionId: "p", request: {} } as never });
+      state.agentShown = true;
+      store.patchSession(id, { pendingPermission: null, pendingQuestions: [
+        { questionId: "q", request: { blocking: true } } as never,
+      ] });
+      approval.resolve(false);
+      await vi.waitFor(() => {
+        expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
+          { chatId: id, workspaceName: "", kind: "approval" },
+          { chatId: id, workspaceName: "", kind: "answer" },
+        ]);
+      });
+    } finally {
+      stop();
+    }
+  });
+
   it("marks an attention chat unread unless on screen and hands main only routing and workspace metadata", () => {
     expect(noteAttention(scoped("chat-1"), { sessionUpdate: "turn_state" })).toBe(false);
     expect(noteAttention(scoped("chat-1"), update)).toBe(true);
@@ -79,7 +104,7 @@ describe("NotifyUser in the renderer", () => {
     expect(open).toHaveBeenCalledTimes(2);
   });
 
-  it("sends one alert per turn even after duplicate requests, later questions and completion", () => {
+  it("sends one alert per turn even after duplicate requests, later questions and completion", async () => {
     const store = useSessionsStore.getState();
     const local = "local-notification-chat";
     store.patchSession(local, { cwd: "/repo", status: "streaming", agentId: "claude" });
@@ -95,6 +120,7 @@ describe("NotifyUser in the renderer", () => {
       store.patchSession(local, { pendingPermission: null });
       store.patchSession(local, { pendingQuestions: [{ ...question, request: { ...question.request, blocking: false } } as never] });
       store.patchSession(local, { status: "ready", lastStopReason: "end_turn" });
+      await Promise.resolve();
       expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
         { chatId: local, workspaceName: "", kind: "approval" },
       ]);

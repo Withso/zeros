@@ -13,11 +13,15 @@ import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./lo
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
 import { myUserId } from "./team-sharing-state";
 
-const alertedTurns = new Map<string, symbol>();
+interface TurnAlert {
+  pending?: { next?: AgentNotificationKind };
+}
 
-function claimTurn(chatId: string): symbol | undefined {
+const alertedTurns = new Map<string, TurnAlert>();
+
+function claimTurn(chatId: string): TurnAlert | undefined {
   if (alertedTurns.has(chatId)) return undefined;
-  const claim = Symbol();
+  const claim: TurnAlert = {};
   alertedTurns.set(chatId, claim);
   return claim;
 }
@@ -73,20 +77,39 @@ function notificationTarget(chatId: string): NotifyUserChat {
 }
 
 function notifyAgent(chatId: string, cwd: string | null | undefined, kind: AgentNotificationKind): void {
+  const previous = alertedTurns.get(chatId);
+  if (previous?.pending) {
+    // State can advance while main is checking focus or macOS permission.
+    previous.pending.next = kind;
+    return;
+  }
   const claim = claimTurn(chatId);
   if (!claim) return;
+  const pending: NonNullable<TurnAlert["pending"]> = {};
+  claim.pending = pending;
   const target = notificationTarget(chatId);
   // Workspace titles can also come from prompts. Use the catalog name or
   // worktree branch so the lock screen never contains a chat-derived title.
   const workspaceName = target.workspaceId
     ? cloudWorkspaceDocumentById(target.workspaceId)?.name
     : peekLiveWorkspaceUnion().find(workspace => workspace.path === cwd)?.branch;
-  const release = () => {
-    if (alertedTurns.get(chatId) === claim) alertedTurns.delete(chatId);
+  const settle = (shown: boolean) => {
+    if (alertedTurns.get(chatId) !== claim) return;
+    claim.pending = undefined;
+    if (shown) return;
+    alertedTurns.delete(chatId);
+    const next = pending.next;
+    if (!next) return;
+    const { sessions, cancellingChats } = useSessionsStore.getState();
+    const slot = sessions[chatId];
+    if (!slot || !isOwnTurn(slot.actingUserId) || slot.lastStopReason === "cancelled" || cancellingChats.has(chatId)) return;
+    if (next === "approval" && !slot.pendingPermission) return;
+    if (next === "answer" && !slot.pendingQuestions.some(question => question.request.blocking)) return;
+    notifyAgent(chatId, slot.cwd, next);
   };
   void nativeInvoke<boolean>("notify_user_agent", {
     ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", kind,
-  }).then(shown => { if (!shown) release(); }, release);
+  }).then(settle, () => settle(false));
 }
 
 function subscribeAgentNotifications(): () => void {
