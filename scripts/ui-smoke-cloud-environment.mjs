@@ -6,6 +6,7 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
   const canary = "synthetic-browser-environment-canary";
   const multiline = `${canary}\n\n synthetic last line \n`;
   const pastedFile = "synthetic first line\r\n\r\n synthetic last line \r\n";
+  const uploadedReplacement = "VALUE=synthetic replacement\r\n";
   const pastedVariable = "synthetic first line\r\nsynthetic second line";
   const editedVariable = "synthetic first line\n\r\nsynthetic second line";
   const endpoint = "https://api.example.test/v1/cloud-v2/organizations/*/environment/*";
@@ -24,7 +25,8 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
       records.set(key, row); writes.push({ key, names: Object.keys(input.variables ?? {}), paths: (input.files ?? []).map(file => file.path), clear: !!input.clear,
         preservedMultiline: input.variables?.APP_BROWSER === multiline,
         preservedEditedVariable: input.variables?.APP_BROWSER === editedVariable,
-        preservedPastedFile: input.files?.some(file => file.content === pastedFile) === true });
+        preservedPastedFile: input.files?.some(file => file.content === pastedFile) === true,
+        preservedUploadedReplacement: input.files?.some(file => file.content === uploadedReplacement) === true });
     }
     await route.fulfill({ json: { environment: row } });
   };
@@ -123,7 +125,7 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
     const fileInput = page.getByLabel("Choose file", { exact: true });
     const saveFile = page.getByRole("button", { name: "Save file", exact: true });
     await filePath.fill("config/.env.local");
-    await fileInput.setInputFiles({ name: ".env.local", mimeType: "text/plain", buffer: Buffer.from("VALUE=synthetic replacement\n") });
+    await fileInput.setInputFiles({ name: ".env.local", mimeType: "text/plain", buffer: Buffer.from(uploadedReplacement) });
     const beforeReplace = writes.length;
     await saveFile.click();
     const replacement = page.getByRole("dialog", { name: "Replace saved environment file?" });
@@ -132,8 +134,9 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
     await replacement.getByRole("button", { name: "Replace file", exact: true }).click();
     await expect.poll(() => writes.length).toBe(beforeReplace + 1);
     expect(writes.at(-1)?.paths).toEqual(["config/.env.local"]);
+    expect(writes.at(-1)?.preservedUploadedReplacement).toBe(true);
     await expect(replacement).toHaveCount(0);
-    check("Uploaded environment files require confirmation before replacing saved defaults", true);
+    check("Uploaded environment files require confirmation and replace saved defaults with the exact bytes", true);
 
     await page.evaluate(() => {
       const original = File.prototype.text;
