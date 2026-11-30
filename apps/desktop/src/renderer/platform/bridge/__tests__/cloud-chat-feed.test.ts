@@ -264,3 +264,32 @@ it("bounds and paces whole-list retries when every reply predates a dropped chan
     expect(lists()).toBe(settled);
   } finally { vi.useRealTimers(); }
 });
+
+it("cancels a pending whole-list retry when its connection closes", async () => {
+  const { worker, client } = await open();
+  vi.useFakeTimers();
+  try {
+    const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+    const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+    request.mockImplementation(async (message: Record<string, unknown>) => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (message.op === "chats.changes") return { type: "WORKSPACE_RESPONSE", op: message.op, result: { reset: true, chatFeed: { epoch: "run-1", sequence: 1 } } };
+      const reply = await numbered(message) as { result?: { chatFeed?: { epoch: string; sequence: number } } };
+      if (message.op === "chats.list" && reply.result?.chatFeed) reply.result.chatFeed = { ...reply.result.chatFeed, sequence: 1 };
+      return reply;
+    });
+    worker.change("b", "B1");
+    for (let index = 0; index < 258; index++) worker.deliver(worker.change(`other-${index}`, "Other"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    const peer = (client as unknown as { peers: Map<string, { chatCatchUp?: Promise<void> }> }).peers.values().next().value!;
+    let settled = false;
+    peer.chatCatchUp!.then(() => { settled = true; }, () => { settled = true; });
+    client.clearCloudConnections();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+    // Woken, not just unscheduled: the catch-up ends instead of waiting forever with no timer to resume it.
+    expect(settled).toBe(true);
+    expect(peer.chatCatchUp).toBeUndefined();
+  } finally { vi.useRealTimers(); }
+});
