@@ -5620,7 +5620,11 @@ export function AgentSessionsProvider({
           // disconnected case above: retry on the next connected edge.
           // Retain an actual read failure for the visible chat's bounded
           // recovery policy; elapsed time alone is never a failure signal.
-          getStore().patchSession(chatId, { transcriptReadError: "Couldn't load chat history." });
+          const unreadable = !localChat && err && typeof err === "object" &&
+            "code" in err && err.code === "CLOUD_CHAT_UNREADABLE";
+          getStore().patchSession(chatId, { transcriptReadError: unreadable
+            ? "This chat’s saved history is unreadable. Its data has been retained."
+            : "Chat history isn’t available yet." });
           pendingHydratesRef.current.add(chatId);
           console.warn("[Zeros agent-history] hydrate failed:", err);
         }

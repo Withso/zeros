@@ -290,7 +290,7 @@ export function decodeNativeCloudTranscriptWindow(
   const range = snapshot.range;
   if (!range) return null;
   try {
-    const messages = range.rows.map(decodeStoredAgentMessage);
+    const messages = range.rows.map(row => decodeStoredAgentMessage(row));
     const ids = new Set(messages.map(message => message.id));
     if (ids.size !== messages.length) return null;
     const opening = range.turnOpening ? decodeStoredAgentMessage(range.turnOpening) : null;
@@ -339,11 +339,11 @@ function decodeTranscriptWindow(json: string, namespace: "local" | "cloud"): Loc
     const historyState = state?.success ? state.data : undefined;
     if (parsed.messages.length === 0 && !historyState?.revision || parsed.messages.length > LOCAL_TRANSCRIPT_CACHE_ROWS) return null;
     if (!parsed.messages.every(hasMessageIdentity)) return null;
-    const messages = parsed.messages.map(message => normalizeStoredAgentMessage(message, message.id, message.createdAt));
+    const messages = parsed.messages.map(message => normalizeStoredAgentMessage(message, message.id, message.createdAt, undefined, namespace));
     const ids = new Set(messages.map((message) => message.id));
     if (ids.size !== messages.length) return null;
     const opening = hasMessageIdentity(parsed.leadingPrompt)
-      ? normalizeStoredAgentMessage(parsed.leadingPrompt, parsed.leadingPrompt.id, parsed.leadingPrompt.createdAt) : null;
+      ? normalizeStoredAgentMessage(parsed.leadingPrompt, parsed.leadingPrompt.id, parsed.leadingPrompt.createdAt, undefined, namespace) : null;
     const leading = opening && isUserPromptRow(opening) && !ids.has(opening.id)
       ? opening
       : null;

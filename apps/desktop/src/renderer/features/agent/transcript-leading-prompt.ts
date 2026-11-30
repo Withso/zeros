@@ -1,8 +1,6 @@
-import type { AgentMessage, AgentTextMessage, AgentUnknownMessage } from "@zeros/protocol/agent-messages";
-
-export type LeadingPrompt = AgentTextMessage | (AgentUnknownMessage & {
-  userTurn: NonNullable<AgentUnknownMessage["userTurn"]>;
-});
+import { isUserTurnMessage as isUserPromptRow, userTurnSteeredId,
+  type AgentMessage, type AgentUserTurnMessage as LeadingPrompt } from "@zeros/protocol/agent-messages";
+export { isUserPromptRow, type LeadingPrompt };
 
 // ──────────────────────────────────────────────────────────
 // Leading prompt — the opening prompt of a turn the window starts inside
@@ -18,20 +16,9 @@ export type LeadingPrompt = AgentTextMessage | (AgentUnknownMessage & {
 // revalidate an explicit retry; a provisional cache copy cannot.
 // ──────────────────────────────────────────────────────────
 
-export function isUserPromptRow(
-  message: AgentMessage | null | undefined,
-): message is LeadingPrompt {
-  return (message?.kind === "text" && message.role === "user") ||
-    (message?.kind === "unknown" && message.userTurn != null);
-}
-
-function steeredTurnId(message: LeadingPrompt): string | undefined {
-  return message.kind === "text" ? message.steeredTurnId : message.userTurn.steeredTurnId;
-}
-
 function continuesTurn(message: AgentMessage | undefined, opening: LeadingPrompt): boolean {
   return !!message && message.id !== opening.id &&
-    (!isUserPromptRow(message) || steeredTurnId(message) === opening.id);
+    (!isUserPromptRow(message) || userTurnSteeredId(message) === opening.id);
 }
 
 function openingForWindow(first: AgentMessage | undefined, opening: LeadingPrompt | null | undefined): LeadingPrompt | null {
@@ -61,7 +48,7 @@ function leadingPromptAfterTrim(
   for (let index = dropped.length - 1; index >= 0; index -= 1) {
     const message = dropped[index];
     if (!isUserPromptRow(message)) continue;
-    const owner = steeredTurnId(message);
+    const owner = userTurnSteeredId(message);
     if (!owner) return message;
     for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
       const candidate = dropped[earlier];

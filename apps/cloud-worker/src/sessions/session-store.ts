@@ -1,11 +1,11 @@
 import { cancelledInteraction, INPUT_STOPPED, interactionSettled, type SavedInteraction } from "./interaction-history";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import { link, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { z } from "zod";
-import { applyUpdate, decodeStoredAgentMessage, readQuestionStamp, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
+import { applyUpdate, decodeStoredAgentMessage, isUserTurnMessage, readQuestionStamp, userTurnSteeredId, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { ContentBlock, PromptResponse, SessionNotification } from "@zeros/protocol/agent-events";
 import type { AgentPromptBubble, BridgeAgentFailure, SteerOutcome } from "@zeros/protocol/messages";
 import { CloudV2MessageRowSchema, type CloudV2MessageRow, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
@@ -136,8 +136,8 @@ export function userMessage(input: PromptInput, steeredTurnId?: string): AgentTe
     ...(bubble?.autoAction != null ? { autoAction: bubble.autoAction } : {}),
   };
 }
-const persisted = (message: AgentMessage): CloudV2MessageRow => ({ msgId: message.id, kind: message.kind, payload: JSON.stringify(message), createdAt: message.createdAt });
-const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] => rows.map(decodeStoredAgentMessage);
+const persisted = (message: Exclude<AgentMessage, { kind: "unknown" }>): CloudV2MessageRow => ({ msgId: message.id, kind: message.kind, payload: JSON.stringify(message), createdAt: message.createdAt });
+const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] => rows.map(row => decodeStoredAgentMessage(row));
 
 function isTitleSeedToolReply(message: AgentMessage): boolean {
   if (message.kind === "tool") return true;
@@ -182,8 +182,7 @@ export function recordUser(draft: SessionData, input: PromptInput, steeredTurnId
   if ([...draft.inbox, ...draft.steers].some(entry => entry.userMessageId === input.userMessageId && entry.historyRemoved)) return;
   const message = recordedPrompt(userMessage(input, steeredTurnId), draft.turns?.find(turn => turn.turnId === input.userMessageId),
     draft.messages.find(message => message.id === input.userMessageId));
-  draft.messages = applyUpdate(draft.messages, { sessionId: "", update: { sessionUpdate: "user_message_recorded", message } });
-  upsertRows(draft.rows, [persisted(draft.messages.find((entry) => entry.id === message.id)!)]);
+  recordNotification(draft, { sessionId: "", update: { sessionUpdate: "user_message_recorded", message } });
 }
 
 function dismissal(message: AgentMessage | undefined): string | undefined {
@@ -198,10 +197,30 @@ function retainInteractionResult(previous: AgentMessage | undefined, incoming: A
   return incoming;
 }
 
+function foldTranscript(previous: AgentMessage[], notification: SessionNotification) {
+  const folded = applyUpdate(previous, notification);
+  if (folded === previous) return { messages: previous, rows: [] };
+  const unchanged = new Set<AgentMessage>();
+  const damagedIds = new Set<string>();
+  for (const message of previous) {
+    unchanged.add(message);
+    if (message.kind === "unknown") damagedIds.add(message.id);
+  }
+  const rows: CloudV2MessageRow[] = [];
+  const messages = folded.filter(message => {
+    if (unchanged.has(message)) return true;
+    // A replay can append a new row using a damaged row's existing id.
+    if (message.kind === "unknown" || damagedIds.has(message.id)) return false;
+    rows.push(persisted(message));
+    return true;
+  });
+  return { messages, rows };
+}
+
 function recordNotification(draft: SessionData, notification: SessionNotification): void {
-  const previous = new Set(draft.messages);
-  draft.messages = applyUpdate(draft.messages, notification);
-  upsertRows(draft.rows, draft.messages.filter(message => !previous.has(message)).map(persisted));
+  const { messages, rows } = foldTranscript(draft.messages, notification);
+  draft.messages = messages;
+  upsertRows(draft.rows, rows);
 }
 
 function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unreadable" {
@@ -428,19 +447,19 @@ export class SessionStore {
     const messages = this.sessions.get(chatId)?.messages ?? [];
     const start = messages.findIndex(message => message.id === turnId);
     if (start < 0) return [];
-    const next = messages.findIndex((message, index) => index > start && message.kind === "text" && message.role === "user" && !message.steeredTurnId);
+    const next = messages.findIndex((message, index) => index > start && isUserTurnMessage(message) && !userTurnSteeredId(message));
     return messages.slice(start + 1, next < 0 ? undefined : next);
   }
 
   async saveTurn(turn: TurnInfo): Promise<AgentTextMessage | undefined> {
     let prompt: AgentTextMessage | undefined;
     await this.update(turn.chatId, draft => {
-      if (draft.historyRevision && !draft.messages.some(message => message.id === turn.turnId)) return;
+      const opening = draft.messages.find(message => message.id === turn.turnId);
+      if (draft.historyRevision && !isUserTurnMessage(opening)) return;
       const turns = draft.turns ??= [];
       const index = turns.findIndex(value => value.turnId === turn.turnId);
       if (index < 0) turns.push(turn); else turns[index] = turn;
-      const opening = draft.messages.find(message => message.id === turn.turnId);
-      if (opening?.kind !== "text" || opening.role !== "user") return;
+      if (!isUserTurnMessage(opening) || opening.kind !== "text") return;
       prompt = recordedPrompt(opening, turn, opening);
       if (JSON.stringify(prompt.turnSummary) !== JSON.stringify(opening.turnSummary)) {
         // The mirror uses this existing field to prove a newer summary after
@@ -730,10 +749,7 @@ export class SessionStore {
         if (dismissal(saved) && saved?.kind === "tool") notification = { ...notification,
           update: { ...update, status: "failed", rawOutput: saved.rawOutput } };
       }
-      const folded = applyUpdate(previous, notification);
-      if (folded === previous) return;
-      const unchanged = new Set(previous);
-      const changed = folded.filter((message) => !unchanged.has(message)).map(persisted);
+      const { messages: folded, rows: changed } = foldTranscript(previous, notification);
       if (!changed.length) return;
       // Keep immutable message objects and row payload strings shared. A token
       // must not clone or JSON-encode all earlier turns in a long conversation.
@@ -805,9 +821,7 @@ export class SessionStore {
       if (entry.state === "failed" && failureNotice) {
         // The reporter observes this terminal state as soon as change() saves
         // it. Commit the user row and notice in that same durable snapshot.
-        const previous = new Set(draft.messages);
-        draft.messages = applyUpdate(draft.messages, failureNotice);
-        upsertRows(draft.rows, draft.messages.filter(message => !previous.has(message)).map(persisted));
+        recordNotification(draft, failureNotice);
       }
     });
   }
@@ -929,7 +943,8 @@ export class SessionStore {
 
   private change<T>(chatId: string, edit: (draft: SessionData) => T, initial?: ChatRow | null, allowDeleted = false): Promise<T> {
     return this.serialize(chatId, async () => {
-      this.requireReadable(chatId);
+      const unreadable = this.isUnreadable(chatId);
+      if (unreadable && !allowDeleted) this.requireReadable(chatId);
       const previous = this.sessions.get(chatId);
       if (previous?.chat === null && !allowDeleted) throw new Error("Cloud conversation was deleted.");
       if (!previous && initial === undefined) throw new Error("Unknown chat.");
@@ -938,7 +953,14 @@ export class SessionStore {
       });
       const result = edit(draft);
       if (JSON.stringify(draft) === JSON.stringify(previous)) return structuredClone(result);
+      const filename = this.filename(chatId);
+      if (unreadable) {
+        const path = join(this.directory, filename);
+        // Keep the original path intact until save atomically replaces it with the tombstone.
+        await link(path, `${path}.unreadable-${randomUUID()}`);
+      }
       await this.save(draft);
+      if (unreadable) this.unreadableFiles.delete(filename);
       this.clearTimer(chatId);
       this.dirty.delete(chatId);
       this.writeFailures.delete(chatId);

@@ -10,7 +10,7 @@ import {
 } from "../../platform/context-graph";
 import type { AgentMessage } from "./use-agent-session";
 import { isUserPromptRow, type LeadingPrompt } from "./transcript-leading-prompt";
-import { decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
+import { decodeStoredAgentMessage, type StoredAgentMessageSource } from "@zeros/protocol/agent-messages";
 import type {
   ProviderBinding,
   ProviderMetadata,
@@ -22,7 +22,7 @@ import {
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { runtimeExecutionKey } from "../../platform/bridge/ws-client";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
-import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { resolveBridgeWorkspaceIdForCwd } from "../../platform/bridge/workspace-id-resolver";
 import {
   bridgeAttachmentWrite,
@@ -73,9 +73,12 @@ export interface PersistedMessageWire {
 
 export function fromPersistedMessage(
   p: PersistedMessageWire,
+  source?: StoredAgentMessageSource,
 ): AgentMessage | null {
-  return p.msgId && Number.isFinite(p.createdAt) ? decodeStoredAgentMessage(p) : null;
+  return p.msgId && Number.isFinite(p.createdAt) ? decodeStoredAgentMessage(p, source) : null;
 }
+
+const transcriptSource = (chatId: string): StoredAgentMessageSource => parseCloudScopedId(chatId) ? "cloud" : "local";
 
 /** Persist the exact user row needed for sign-in or failed-send recovery.
  * Uses the engine's existing message upsert, including before admission. */
@@ -157,9 +160,10 @@ export type AgentMessageWindow = Omit<MessageWindowSnapshot, "messages" | "turnO
 function leadingPromptFromWire(
   row: PersistedMessageWire | undefined,
   messages: readonly AgentMessage[],
+  source: StoredAgentMessageSource,
 ): LeadingPrompt | undefined {
   if (!row) return undefined;
-  const message = fromPersistedMessage(row);
+  const message = fromPersistedMessage(row, source);
   return isUserPromptRow(message) &&
     !messages.some((candidate) => candidate.id === message.id)
     ? message
@@ -174,10 +178,11 @@ export async function windowMessagesSnapshot(
   const bridge = requireBridge("load the chat transcript");
   const page = await bridgeMessageWindowSnapshot(bridge, chatId, limit, before);
   const { turnOpening, ...rest } = page;
+  const source = transcriptSource(chatId);
   const messages = page.messages
-    .map(fromPersistedMessage)
+    .map(row => fromPersistedMessage(row, source))
     .filter((m): m is AgentMessage => m !== null);
-  const leadingPrompt = leadingPromptFromWire(turnOpening, messages);
+  const leadingPrompt = leadingPromptFromWire(turnOpening, messages, source);
   return { ...rest, messages, ...(rest.complete !== undefined ? { complete: rest.complete && messages.length === page.messages.length } : {}),
     ...(leadingPrompt ? { leadingPrompt } : {}) };
 }
@@ -196,8 +201,9 @@ export async function windowOlderMessages(
     limit,
     beforeMsgId,
   );
+  const source = transcriptSource(chatId);
   return rows
-    .map(fromPersistedMessage)
+    .map(row => fromPersistedMessage(row, source))
     .filter((m): m is AgentMessage => m !== null);
 }
 
@@ -305,10 +311,11 @@ export async function loadFullTranscript(
       TRANSCRIPT_PAGE_TIMEOUT_MS,
     );
   }
+  const source = transcriptSource(chatId);
   return {
     messages: pages
       .flat()
-      .map(fromPersistedMessage)
+      .map(row => fromPersistedMessage(row, source))
       .filter((m): m is AgentMessage => m !== null),
     complete,
   };

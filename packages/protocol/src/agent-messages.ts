@@ -393,8 +393,24 @@ export interface AgentUnknownMessage {
   kind: "unknown";
   createdAt: number;
   rawPayload: unknown;
+  parentToolId?: string;
   userTurn?: { steeredTurnId?: string };
 }
+
+export type AgentUserTurnMessage = AgentTextMessage | (AgentUnknownMessage & {
+  userTurn: NonNullable<AgentUnknownMessage["userTurn"]>;
+});
+
+export function isUserTurnMessage(message: AgentMessage | null | undefined): message is AgentUserTurnMessage {
+  return (message?.kind === "text" && message.role === "user") ||
+    (message?.kind === "unknown" && message.userTurn != null);
+}
+
+export function userTurnSteeredId(message: AgentUserTurnMessage): string | undefined {
+  return message.kind === "text" ? message.steeredTurnId : message.userTurn.steeredTurnId;
+}
+
+export type StoredAgentMessageSource = "local" | "cloud";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -479,7 +495,7 @@ function isTurnUsage(value: unknown): boolean {
       isRecord(model) && isString(model.model) && optionalNumbers(model, [...tokenFields, "costUsd"]));
 }
 
-function isStoredMessageShape(message: unknown): message is AgentMessage {
+function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource): message is AgentMessage {
   if (!isRecord(message) || !isString(message.id) || !message.id || !isNumber(message.createdAt) ||
       message.updatedAt != null && !isNumber(message.updatedAt) ||
       !optionalStrings(message, ["parentToolId", "messageId"])) return false;
@@ -500,8 +516,9 @@ function isStoredMessageShape(message: unknown): message is AgentMessage {
       [message.localFrom, message.localNote].every(ref => ref == null || isRecord(ref) &&
         isString(ref.chatId) && isString(ref.title) && isString(ref.link) && optionalStrings(ref, ["agentId", "status", "cardId", "cardKind", "cardTitle"]));
     case "thinking": return isString(message.text);
-    case "tool": return isString(message.toolCallId) && isString(message.title) &&
-      isString(message.status) && ["pending", "in_progress", "completed", "failed"].includes(message.status) &&
+    case "tool": return isString(message.title) &&
+      (source === "local" ? optionalStrings(message, ["toolCallId", "status"]) :
+        isString(message.toolCallId) && isString(message.status) && ["pending", "in_progress", "completed", "failed"].includes(message.status)) &&
       optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey"]) && optionalArray(message.content, isToolContent) &&
       optionalArray(message.locations, location => isRecord(location) && isString(location.path) && (location.line == null || isNumber(location.line))) &&
       optionalArray(message.resourceLinks, link => isRecord(link) && link.type === "resource_link" && isContent(link)) &&
@@ -516,29 +533,46 @@ function isStoredMessageShape(message: unknown): message is AgentMessage {
       typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind"]);
     case "unknown": return Object.hasOwn(message, "rawPayload") &&
       (message.userTurn == null || isRecord(message.userTurn) && optionalStrings(message.userTurn, ["steeredTurnId"]));
-    default: return false;
+    // Local caches historically kept future/legacy kinds for registry fallback.
+    default: return source === "local" && isString(message.kind);
   }
 }
 
 /** Keep an invalid saved row inspectable without putting it through a typed renderer. */
-export function normalizeStoredAgentMessage(rawPayload: unknown, id: string, createdAt: number, kind?: string): AgentMessage {
-  if (isStoredMessageShape(rawPayload) && rawPayload.id === id && (kind === undefined || rawPayload.kind === kind)) return rawPayload;
-  if ((kind === undefined || kind === "text") && isRecord(rawPayload) &&
-      rawPayload.id === id && rawPayload.kind === "text" && rawPayload.role === "user") {
-    const userTurn = isString(rawPayload.steeredTurnId) ? { steeredTurnId: rawPayload.steeredTurnId } : {};
-    return { id, createdAt, kind: "unknown", rawPayload, userTurn };
+export function normalizeStoredAgentMessage(rawPayload: unknown, id: string, createdAt: number, kind?: string,
+  source: StoredAgentMessageSource = "cloud"): AgentMessage {
+  let payload = rawPayload;
+  if (source === "local" && isRecord(rawPayload)) {
+    // Older imports may only have a timestamp in the SQLite envelope.
+    const missingCreatedAt = !isNumber(rawPayload.createdAt);
+    const invalidUpdatedAt = rawPayload.updatedAt !== undefined && !isNumber(rawPayload.updatedAt);
+    if (missingCreatedAt || invalidUpdatedAt) {
+      const normalized = { ...rawPayload };
+      if (missingCreatedAt) normalized.createdAt = createdAt;
+      if (invalidUpdatedAt) delete normalized.updatedAt;
+      payload = normalized;
+    }
   }
-  return { id, createdAt, kind: "unknown", rawPayload };
+  const matchKind = source === "cloud" && !!kind;
+  if (isStoredMessageShape(payload, source) && payload.id === id && (!matchKind || payload.kind === kind)) return payload;
+  const parentToolId = isRecord(rawPayload) && isString(rawPayload.parentToolId) ? rawPayload.parentToolId : undefined;
+  const unknown: AgentUnknownMessage = { id, createdAt, kind: "unknown", rawPayload, ...(parentToolId ? { parentToolId } : {}) };
+  if ((!matchKind || kind === "text") && isRecord(rawPayload) &&
+      rawPayload.id === id && rawPayload.kind === "text" && rawPayload.role === "user") {
+    unknown.userTurn = isString(rawPayload.steeredTurnId) ? { steeredTurnId: rawPayload.steeredTurnId } : {};
+  }
+  return unknown;
 }
 
-export function decodeStoredAgentMessage(row: { msgId: string; kind: string; createdAt: number; payload: string }): AgentMessage {
+export function decodeStoredAgentMessage(row: { msgId: string; kind: string; createdAt: number; payload: string },
+  source?: StoredAgentMessageSource): AgentMessage {
   let rawPayload: unknown;
   try {
     rawPayload = JSON.parse(row.payload);
   } catch {
     rawPayload = row.payload;
   }
-  return normalizeStoredAgentMessage(rawPayload, row.msgId, row.createdAt, row.kind);
+  return normalizeStoredAgentMessage(rawPayload, row.msgId, row.createdAt, row.kind, source);
 }
 
 /** Durable resolution record on a question tool message's rawOutput (key
@@ -669,6 +703,7 @@ export function applyUpdate(
       const index = messages.findIndex((m) => m.id === message.id);
       if (index < 0) return [...messages, message];
       const previous = messages[index]!;
+      if (previous.kind === "unknown") return messages;
       const next = [...messages];
       next[index] = previous.kind === "text" && previous.messageId !== undefined && message.messageId === undefined
         ? { ...message, messageId: previous.messageId }
@@ -820,6 +855,7 @@ export function applyUpdate(
       const ids = new Set(upd.messageIds);
       let changed = false;
       const next = messages.map((message) => {
+        if (message.kind === "unknown") return message;
         const key = message.kind === "tool" ? message.toolCallId
           : message.kind === "text" ? message.messageId : message.id;
         if (!key || !ids.has(key) || ("parentToolId" in message && message.parentToolId === upd.parentToolId)) return message;
@@ -857,6 +893,7 @@ export function applyUpdate(
       }
       let changed = false;
       const next = messages.map((m): AgentMessage => {
+        if (m.kind === "unknown") return m;
         const key = m.kind === "tool" ? m.toolCallId : m.kind === "text" ? m.messageId : undefined;
         if ((!retiredIds.has(m.id) && (!key || !ids.has(key))) || (m.kind === "text" && (m.retracted || m.role === "user"))) return m;
         changed = true;

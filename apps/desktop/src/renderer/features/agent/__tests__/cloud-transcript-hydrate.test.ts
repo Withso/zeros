@@ -22,6 +22,7 @@ import { groupMessagesIntoTurns } from "../turn-grouping";
 import { presentLeadingPrompt } from "../transcript-leading-prompt";
 import { bumpCancelGeneration, clearPrebindGoalSnapshotsForChat } from "../session-reload-lifecycle";
 import { chatChangeTargets } from "../../../state/chat-change-targets";
+import { WorkspaceOpError } from "../../../platform/bridge/workspace-bridge";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const folder = cloudWorkspaceKey(target), id = cloudScopedId(target, "chat");
@@ -140,6 +141,21 @@ describe("cloud transcript replacement", () => {
 });
 
 describe("cloud cached transcript hydration", () => {
+  it("shows an unreadable history message for just the affected chat", async () => {
+    const other = cloudScopedId(target, "healthy");
+    useSessionsStore.getState().setSession(other, { ...BLANK, cwd: folder, messages: [agent("healthy")] });
+    const healthy = useSessionsStore.getState().sessions[other];
+    useSessionsStore.getState().setSession(id, { ...BLANK, cwd: folder, transcriptState: "cold" });
+    const h = harness();
+    h.read.mockRejectedValueOnce(new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "messages.window", code: "CLOUD_CHAT_UNREADABLE",
+      message: "This is an unreadable persisted chat. Its data has been retained.",
+    }));
+    await h.hydrate(id);
+    expect(slot()?.transcriptReadError).toBe("This chat’s saved history is unreadable. Its data has been retained.");
+    expect(useSessionsStore.getState().sessions[other]).toBe(healthy);
+  });
+
   it.each([
     { leading: false, runningSummary: false }, { leading: true, runningSummary: false },
     { leading: false, runningSummary: true }, { leading: true, runningSummary: true },

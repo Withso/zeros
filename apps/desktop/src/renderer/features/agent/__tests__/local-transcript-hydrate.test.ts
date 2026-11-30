@@ -109,7 +109,7 @@ it.each(["/personal/repo", "/organization/repo"])("records an actual history fai
   const h = harness();
   h.read.mockRejectedValueOnce(new Error("temporary history failure"));
   await h.hydrate("chat-1");
-  expect(slot("chat-1")).toMatchObject({ transcriptState: "loading", transcriptReadError: "Couldn't load chat history." });
+  expect(slot("chat-1")).toMatchObject({ transcriptState: "loading", transcriptReadError: "Chat history isn’t available yet." });
   const retry = h.hydrate("chat-1");
   expect(slot("chat-1")?.transcriptReadError).toBeNull();
   h.resolve({ messages: [user("restored")], source: "local" });

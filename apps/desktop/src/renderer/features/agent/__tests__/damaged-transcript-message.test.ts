@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { setActiveBridge } from "../../../platform/bridge/active-bridge";
@@ -9,6 +11,8 @@ import { decodeCloudTranscriptWindow, decodeLocalTranscriptWindow, decodeNativeC
   encodeCloudTranscriptWindow, encodeLocalTranscriptWindow } from "../../../state/local-transcript-cache";
 import { fromPersistedMessage, windowMessagesSnapshot } from "../agent-history-client";
 import { MessageView, type RendererContext } from "../renderers";
+import { defaultRegistry } from "../renderers/registry";
+import type { AgentTextMessage } from "../use-agent-session";
 import { capMessagesKeepingLeadingPrompt, presentLeadingPrompt } from "../transcript-leading-prompt";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { partitionTurnSequence } from "../turn-partition";
@@ -25,6 +29,51 @@ const wire = (value: ReturnType<typeof message>) => ({
 });
 
 afterEach(() => setActiveBridge(null));
+
+it("loads legacy Local messages with empty or stale envelope kinds", async () => {
+  const prompt = message("u1", "user", "Legacy prompt");
+  const answer = message("a1", "agent", "Legacy answer");
+  const request = vi.fn(async () => ({ type: "WORKSPACE_RESULT", result: {
+    messages: [{ ...wire(answer), kind: "message" }],
+    turnOpening: { ...wire(prompt), kind: "" },
+  } }));
+  setActiveBridge({ request } as unknown as RuntimeClient);
+  expect(await windowMessagesSnapshot("legacy-local", 1)).toMatchObject({ messages: [answer], leadingPrompt: prompt });
+});
+
+it("contains a throwing message renderer and exposes its payload", () => {
+  function FixtureText({ message }: { message: AgentTextMessage }) {
+    if (message.id === "broken") throw new Error("Fixture renderer failed");
+    return createElement("p", null, message.text);
+  }
+  const registry = { ...defaultRegistry, text: { ...defaultRegistry.text, agent: FixtureText } };
+  const ctx = { chatId: "fixture", subagentChildren: new Map() } as RendererContext;
+  const rows: AgentTextMessage[] = ["Before", "Broken payload", "After"].map((text, index) => ({
+    id: index === 1 ? "broken" : String(index), kind: "text", role: "agent", text, createdAt: index,
+  }));
+  const host = document.createElement("div");
+  document.body.append(host);
+  const expectedError = (event: ErrorEvent) => {
+    if (event.error?.message === "Fixture renderer failed") event.preventDefault();
+  };
+  window.addEventListener("error", expectedError);
+  const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+  const root = createRoot(host);
+  try {
+    flushSync(() => root.render(rows.map(message => createElement(MessageView, { key: message.id, message, ctx, registry }))));
+    expect(host.textContent).toContain("Before");
+    expect(host.textContent).toContain("After");
+    const toggle = host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!;
+    expect(toggle.textContent).toContain("Tool");
+    flushSync(() => toggle.click());
+    expect(host.textContent).toContain("Broken payload");
+  } finally {
+    flushSync(() => root.unmount());
+    host.remove();
+    window.removeEventListener("error", expectedError);
+    consoleError.mockRestore();
+  }
+});
 
 it.each([
   ["invalid JSON", "text", "{invalid"],

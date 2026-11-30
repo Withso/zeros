@@ -159,6 +159,64 @@ describe("durable per-chat sessions", () => {
       { chatId: "chat", messageId: "prompt", prompt: "prompt", answered: true },
     ]);
   });
+
+  it("preserves damaged rows through parent updates, retractions and restart", async () => {
+    const { store, directory } = await setup();
+    const parent = { msgId: "parent", kind: "tool", createdAt: 100, payload: JSON.stringify({
+      id: "parent", kind: "tool", toolCallId: "parent", title: "Task", status: "completed", createdAt: 100,
+    }) };
+    const child = row("broken", "agent", { parentToolId: "parent" });
+    child.payload = JSON.stringify({ ...JSON.parse(child.payload), text: {} });
+    await store.importMessages("chat", [row("u", "user"), parent, child]);
+    expect(store.messagesForTurn("chat", "u")).toContainEqual(expect.objectContaining({
+      id: "broken", kind: "unknown", parentToolId: "parent",
+    }));
+    await store.fold("chat", { sessionId: "", update: {
+      sessionUpdate: "message_parent_update", messageIds: ["broken"], parentToolId: "other",
+    } });
+    await store.fold("chat", { sessionId: "", update: {
+      sessionUpdate: "message_retraction", messageIds: ["parent"],
+    } });
+    await store.flush();
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.window("chat").messages).toContainEqual(child);
+    expect(reopened.window("chat").messages.some(message => message.kind === "unknown")).toBe(false);
+  });
+
+  it("stops turn reads at a damaged prompt and saves its summary without replacing the row", async () => {
+    const { store, directory } = await setup();
+    const broken = row("user-one", "user");
+    broken.payload = JSON.stringify({ ...JSON.parse(broken.payload), text: {} });
+    const steer = row("steer", "user", { steeredTurnId: "earlier" });
+    steer.payload = JSON.stringify({ ...JSON.parse(steer.payload), text: {} });
+    await store.importMessages("chat", [row("earlier", "user"), steer, row("answer", "agent"), broken, row("next", "agent")]);
+    expect(store.messagesForTurn("chat", "earlier").map(message => message.id)).toEqual(["steer", "answer"]);
+    expect(store.messagesForTurn("chat", "user-one").map(message => message.id)).toEqual(["next"]);
+    const turn = runningTurn();
+    expect(await store.saveTurn(turn)).toBeUndefined();
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.window("chat").messages).toContainEqual(broken);
+    expect(reopened.turnRecord("chat", "user-one")).toEqual(turn);
+  });
+
+  it("archives an unreadable file when deleting and publishes a durable tombstone", async () => {
+    const { directory } = await setup();
+    const filename = `${createHash("sha256").update("chat").digest("hex")}.json`;
+    const damaged = "{damaged";
+    await writeFile(join(directory, filename), damaged);
+    const store = await SessionStore.open(directory, workspace);
+    const changes: unknown[] = [];
+    store.onChange(change => changes.push(change));
+    await store.delete("chat");
+    expect(changes).toContainEqual(expect.objectContaining({ chatId: "chat", deleted: true }));
+    const archive = (await readdir(directory)).find(name => name.startsWith(`${filename}.unreadable`));
+    expect(archive).toBeDefined();
+    expect(await readFile(join(directory, archive!), "utf8")).toBe(damaged);
+    const reopened = await SessionStore.open(directory, workspace);
+    expect(reopened.list().chatDeletions).toEqual(["chat"]);
+    expect(reopened.window("chat").messages).toEqual([]);
+    await expect(reopened.upsert({ id: "chat", folder: workspace, agentId: "codex", createdAt: 42 })).rejects.toThrow("was deleted");
+  });
   it("keeps native identity, creation time and rich rows across restart and stale metadata writes", async () => {
     const { store, directory } = await setup();
     await store.bind("chat", "codex", "native-thread");
