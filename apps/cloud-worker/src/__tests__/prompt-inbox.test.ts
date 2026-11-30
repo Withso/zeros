@@ -911,7 +911,8 @@ it("still announces the transcript when the notice that covered it fails to send
     expect(dropped).toBe(1);
     const atDeletion = notices().length;
     await vi.advanceTimersByTimeAsync(250);
-    // The transcript notice it would have replaced still goes out, so viewers re-read and see the deletion.
+    // The paced transcript notice it cancelled still goes out. (The chat list recovers a lost deletion through its
+    // change numbers: the next chat change or reconnect finds the gap.)
     expect(notices().length).toBe(atDeletion + 1);
   } finally { vi.useRealTimers(); }
 });
