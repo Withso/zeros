@@ -482,7 +482,7 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
 export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
   const initial = workspaceFixture({ name: "Empty repository fixture", repository: "example/empty-repo",
     branch: "workspace/empty-repo", state: "creating" });
-  const failed = { ...initial, state: "failed", errorCode: "repository_empty", updatedAt: "2026-10-21T10:00:01Z" };
+  const failed = { ...initial, state: "failed", errorCode: "repository_branch_not_found", updatedAt: "2026-10-21T10:00:01Z" };
   const successful = { ...initial, id: "44444444-4444-4444-8444-444444444444", name: "Successful retry" };
   const createKeys = [];
   let deletes = 0;
@@ -558,6 +558,9 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     await expect(attachment).toBeVisible();
     await expect(cloud).toHaveAttribute("aria-selected", "true");
     await expect(model).toHaveText(selectedModel);
+    await expect(empty).toHaveCount(1);
+    await page.screenshot({ path: ".context/cloud-create-empty-guidance.png" });
+    // The repository now has commits on another branch while Create still requests main.
     await create.click();
     await expect(card).toHaveCount(0);
     await publish(failed);
@@ -570,7 +573,8 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     const preview = page.getByRole("complementary", { name: "Attachment preview" });
     await expect(preview.getByRole("heading", { name: "Retry notes", exact: true })).toBeVisible();
     await preview.getByRole("button", { name: "Close attachment preview" }).click();
-    await expect(empty).toHaveCount(1);
+    await expect(page.getByText("Couldn't confirm cloud workspace creation", { exact: true })).toHaveCount(1);
+    await expect(page.getByText(/Choose an existing branch and press Create again\./)).toBeVisible();
     await expect.poll(() => deletes).toBe(1);
     await expect(page.getByText(initial.name, { exact: true })).toHaveCount(0);
     const failedChatExists = await page.evaluate(async workspaceId => {
@@ -578,7 +582,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
       return useWorkspaceStore.getState().chats.some(chat => chat.folder.includes(workspaceId));
     }, initial.id);
     expect(failedChatExists).toBe(false);
-    await page.screenshot({ path: ".context/cloud-create-empty-restored.png" });
+    await page.screenshot({ path: ".context/cloud-create-missing-branch-restored.png" });
     await create.click();
     await expect(card).toHaveCount(0);
     expect(new Set(createKeys).size).toBe(3);
@@ -588,7 +592,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     expect(deletes).toBe(1);
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
     await expect(editor).toBeEmpty();
-    check("Cloud Create restores the prompt, attachment, Cloud project and model after early and late failures, and drops the snapshot once ready", true);
+    check("Cloud Create keeps the draft on an empty-repo rejection, restores it after a late missing-branch failure, and drops the snapshot once ready", true);
   } finally {
     await page.unrouteAll({ behavior: "wait" });
   }
