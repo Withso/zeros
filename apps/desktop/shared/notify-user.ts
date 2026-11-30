@@ -1,10 +1,15 @@
 /** Main -> renderer: a device-channel NotifyUser; mark the chat unread. */
 export const NOTIFY_USER_ATTENTION_EVENT = "notify-user:attention";
-/** Main -> renderer: a NotifyUser notification was clicked; open its chat. */
+/** Main -> renderer: consume the latest notification click. */
 export const NOTIFY_USER_OPEN_EVENT = "notify-user:open";
 
-export interface NotifyUserChat {
-  workspaceId: string;
-  /** The worker's chat id; the renderer scopes it to its workspace. */
-  chatId: string;
+export type NotifyUserChat = { chatId: string } & (
+  | { workspaceId?: undefined; organizationId?: undefined }
+  | { workspaceId: string; organizationId?: string }
+);
+
+export type AgentNotificationKind = "approval" | "answer" | "finished";
+
+export function notifyUserViewKey({ workspaceId, chatId }: NotifyUserChat): string {
+  return workspaceId ? `${workspaceId}/${chatId}` : `local:${chatId}`;
 }

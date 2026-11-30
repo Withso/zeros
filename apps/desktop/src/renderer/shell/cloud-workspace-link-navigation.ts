@@ -1,6 +1,5 @@
 import {
   isCloudWorkspacePageOwner,
-  type CloudWorkspaceLink,
   type OrganizationWorkspaceLink,
 } from "@zeros/protocol/cloud-workspace-link";
 import type { WorkspaceAddress } from "@zeros/protocol/local-orchestration";
@@ -16,6 +15,7 @@ import {
   cloudWorkspaceKey,
   type CloudWorkspaceTarget,
 } from "../platform/bridge/cloud-workspace-key";
+import type { CloudWorkspaceNavigationLink } from "../platform/local-links";
 import { toast } from "../shared/ui/primitives/elements";
 import { selectCloudChatWhenLoaded } from "../state/cloud-chat-link-selection";
 import {
@@ -27,7 +27,7 @@ import {
 } from "../state/cloud-workspace-catalog";
 import type { WorkspaceNavigationTarget } from "./prefetch-workspace-surface";
 
-export type CloudNavigationLink = CloudWorkspaceLink | OrganizationWorkspaceLink;
+export type CloudNavigationLink = CloudWorkspaceNavigationLink | OrganizationWorkspaceLink;
 
 const WORKSPACE_UNAVAILABLE = "You don't have access to that cloud workspace.";
 const CHAT_UNAVAILABLE = "You don't have access to that chat.";
@@ -47,7 +47,7 @@ export async function navigateCloudWorkspaceLink(
   },
 ): Promise<void> {
   const { current } = options;
-  const session = link.kind === "chat" ? link.id : null;
+  const session = link.kind === "cloud-workspace" ? link.chatId : link.kind === "chat" ? link.id : undefined;
   const unavailable = session ? CHAT_UNAVAILABLE : WORKSPACE_UNAVAILABLE;
   if (!isFeatureEnabled("cloud-workspaces")) {
     toast.info("Cloud workspaces aren't available in this version of Zeros.");

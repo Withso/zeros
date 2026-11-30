@@ -1,9 +1,11 @@
 import { NOTIFY_USER_LIMITS } from "@zeros/protocol/notify-user";
+import { notifyUserViewKey, type NotifyUserChat } from "../../shared/notify-user";
 
 /** One NotifyUser, from the device channel or an attached app's bridge. */
 export interface NotifyUserArrival {
   notificationId: string;
   workspaceId: string;
+  organizationId?: string;
   /** The worker's chat id (not the renderer's scoped id). */
   chatId: string;
   chatTitle: string;
@@ -12,7 +14,7 @@ export interface NotifyUserArrival {
   /** Device events carry it; a stale one is dropped. */
   createdAt?: number;
 }
-export type NotifyUserTarget = Pick<NotifyUserArrival, "workspaceId" | "chatId">;
+export type NotifyUserTarget = Pick<NotifyUserArrival, "workspaceId" | "organizationId" | "chatId">;
 
 const SEEN_LIMIT = 256;
 
@@ -31,8 +33,11 @@ export class NotifyUserCenter {
     attention(arrival: NotifyUserArrival): void;
   }) {}
 
-  /** Worker chat keys (`<workspaceId>/<chatId>`) on screen in the app window. */
   setChatsInView(keys: readonly string[]): void { this.inView = new Set(keys); }
+
+  isInFocusedView(target: NotifyUserChat): boolean {
+    return this.deps.focused() && this.inView.has(notifyUserViewKey(target));
+  }
 
   receive(source: "device" | "app", arrival: NotifyUserArrival): boolean {
     const now = this.deps.now();
@@ -42,10 +47,12 @@ export class NotifyUserCenter {
     this.seen.set(arrival.notificationId, now + NOTIFY_USER_LIMITS.lifetimeMs);
     if (this.seen.size > SEEN_LIMIT) this.seen.delete(this.seen.keys().next().value!);
     if (source === "device") this.deps.attention(arrival);
-    if (this.deps.focused() && this.inView.has(`${arrival.workspaceId}/${arrival.chatId}`)) return true;
+    if (this.isInFocusedView(arrival)) return true;
     // A lock screen can show this: the chat's title and the agent's title only.
+    const { organizationId, workspaceId, chatId } = arrival;
+    const target = { workspaceId, chatId, ...(organizationId ? { organizationId } : {}) };
     this.deps.show({ title: `${arrival.chatTitle.trim() || "A chat"} · needs you`.slice(0, 200), body: arrival.title,
-      onClick: () => this.deps.open({ workspaceId: arrival.workspaceId, chatId: arrival.chatId }) });
+      onClick: () => this.deps.open(target) });
     return true;
   }
 }

@@ -1,14 +1,13 @@
 import { isAttentionUpdate } from "@zeros/protocol/agent-events";
-import { formatCloudWorkspaceLink } from "@zeros/protocol/cloud-workspace-link";
-import { formatWorkspaceLink } from "@zeros/protocol/local-orchestration";
-import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, type NotifyUserChat } from "../../../shared/notify-user";
-import { noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
-import { getTeamStoreState } from "../features/team/team-store";
+import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey,
+  type AgentNotificationKind, type NotifyUserChat } from "../../../shared/notify-user";
+import { finishedChats, noteChatsFinished, subscribeChatsInView } from "../features/agent/chat-unread";
+import { useSessionsStore } from "../features/agent/sessions-store";
 import { toast } from "../shared/ui/primitives/elements";
 import { cloudWorkspaceDocumentById, refreshCloudWorkspaceCatalog } from "../state/cloud-workspace-catalog";
 import { useWorkspaceStore } from "../state/workspace-store";
 import { cloudScopedId, parseCloudScopedId } from "./bridge/cloud-workspace-key";
-import { openLocalLink, resolveLocalLinkScheme } from "./local-links";
+import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./local-links";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
 
 /** The renderer marks the chat unread; main decides whether the attached worker update merits an OS notification. */
@@ -19,7 +18,7 @@ export function noteAttention(scopedChatId: string, update: unknown): boolean {
   noteChatsFinished([scopedChatId]);
   if (isElectron()) {
     const chatTitle = useWorkspaceStore.getState().chats.find(thread => thread.id === scopedChatId)?.title ?? "";
-    void nativeInvoke("notify_user_attention", { notificationId: update.notificationId, workspaceId: chat.workspaceId, chatId: chat.id,
+    void nativeInvoke("notify_user_attention", { notificationId: update.notificationId, organizationId: chat.organizationId, workspaceId: chat.workspaceId, chatId: chat.id,
       chatTitle, title: update.title }).catch(() => {});
   }
   return true;
@@ -34,41 +33,94 @@ async function documentFor(workspaceId: string) {
 
 /** A clicked notification opens its chat through the app's own link route,
  * with that route's access checks and organization switch. */
-export async function openNotifiedChat(target: NotifyUserChat, open: (href: string) => void = openLocalLink): Promise<void> {
-  const doc = await documentFor(target.workspaceId);
-  if (!doc) { toast.error("You don't have access to that chat."); return; }
+export async function openNotifiedChat(target: NotifyUserChat, open: (link: NavigationLink) => void = openLocalLink): Promise<void> {
   const scheme = await resolveLocalLinkScheme();
-  const organizations = getTeamStoreState().me?.organizations ?? [];
-  const slug = organizations.find(organization => organization.id === doc.organizationId)?.slug?.toLowerCase();
-  try {
-    if (slug && doc.number) { open(formatWorkspaceLink(scheme, { owner: slug, number: doc.number }, target.chatId)); return; }
-  } catch { /* A chat id a link cannot carry opens its workspace. */ }
-  open(formatCloudWorkspaceLink(scheme, { organizationId: doc.organizationId, workspaceId: doc.id }));
+  if (!target.workspaceId) {
+    open({ scheme, kind: "chat", id: target.chatId });
+    return;
+  }
+  const organizationId = target.organizationId ?? (await documentFor(target.workspaceId))?.organizationId;
+  if (!organizationId) { toast.error("You don't have access to that chat."); return; }
+  open({ scheme, kind: "cloud-workspace", organizationId, workspaceId: target.workspaceId, chatId: target.chatId });
+}
+
+function notificationTarget(chatId: string): NotifyUserChat {
+  const cloud = parseCloudScopedId(chatId);
+  return cloud ? { organizationId: cloud.organizationId, workspaceId: cloud.workspaceId, chatId: cloud.id } : { chatId };
+}
+
+function notifyAgent(chatId: string, kind: AgentNotificationKind): void {
+  const chatTitle = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId)?.title ?? "";
+  void nativeInvoke("notify_user_agent", { ...notificationTarget(chatId), chatTitle: chatTitle.slice(0, 175), kind }).catch(() => {});
+}
+
+function subscribeAgentNotifications(): () => void {
+  return useSessionsStore.subscribe((next, previous) => {
+    if (next.sessions !== previous.sessions) {
+      for (const [id, slot] of Object.entries(next.sessions)) {
+        const before = previous.sessions[id];
+        if (!before || before === slot) continue;
+        const permission = slot.pendingPermission;
+        const priorPermission = before.pendingPermission;
+        if (permission && permission.permissionId !== priorPermission?.permissionId &&
+            (permission.request.nativeRequestId === undefined ||
+              permission.request.nativeRequestId !== priorPermission?.request.nativeRequestId) &&
+            !before.pendingPermissions.some(entry => entry.permissionId === permission.permissionId)) {
+          notifyAgent(id, "approval");
+        }
+        if (slot.pendingQuestions !== before.pendingQuestions &&
+            slot.pendingQuestions.some(question => question.request.blocking &&
+              !before.pendingQuestions.some(prior => prior.request.blocking &&
+                (prior.questionId === question.questionId ||
+                  (question.request.nativeRequestId !== undefined &&
+                    prior.request.nativeRequestId === question.request.nativeRequestId))))) {
+          notifyAgent(id, "answer");
+        }
+      }
+    }
+    if (next.sessions !== previous.sessions || next.pendingLocalTurns !== previous.pendingLocalTurns) {
+      for (const id of finishedChats(previous, next)) {
+        const slot = next.sessions[id];
+        if (!slot.pendingPermission && !slot.pendingQuestions.some(question => question.request.blocking)) {
+          notifyAgent(id, "finished");
+        }
+      }
+    }
+  });
 }
 
 export function startNotifyUser(): () => void {
   if (!isElectron()) return () => {};
-  let stopped = false, lastView = "";
+  let stopped = false, lastView = "", clickRevision = 0;
   const stops: Array<() => void> = [];
   const markUnread = async ({ workspaceId, chatId }: NotifyUserChat) => {
+    if (!workspaceId) return;
     const doc = await documentFor(workspaceId);
     if (doc && !stopped) noteChatsFinished([cloudScopedId({ organizationId: doc.organizationId, workspaceId }, chatId)]);
   };
+  const takeOpen = () => {
+    void nativeInvoke<NotifyUserChat | null>("notify_user_take_open").then(target => {
+      if (!target || stopped) return;
+      const revision = ++clickRevision;
+      void openNotifiedChat(target, link => { if (!stopped && revision === clickRevision) openLocalLink(link); });
+    }, () => {});
+  };
   stops.push(subscribeChatsInView(chats => {
-    const keys = [...chats].flatMap(id => { const chat = parseCloudScopedId(id); return chat ? [`${chat.workspaceId}/${chat.id}`] : []; }).slice(0, 64);
+    const keys = [...chats].slice(0, 64).map(id => notifyUserViewKey(notificationTarget(id)));
     const view = JSON.stringify(keys);
     if (view === lastView) return;
     lastView = view;
     void nativeInvoke("notify_user_view", { chats: keys }).catch(() => {});
   }));
+  stops.push(subscribeAgentNotifications());
   void Promise.all([
     nativeListen<NotifyUserChat>(NOTIFY_USER_ATTENTION_EVENT, target => { void markUnread(target); }),
-    nativeListen<NotifyUserChat>(NOTIFY_USER_OPEN_EVENT, target => { void openNotifiedChat(target); }),
+    nativeListen(NOTIFY_USER_OPEN_EVENT, takeOpen),
   ]).then(offs => {
     if (stopped) { for (const off of offs) off(); return; }
     stops.push(...offs);
     // Consume any notification click saved while no window existed, after subscribing to live clicks.
-    void nativeInvoke<NotifyUserChat | null>("notify_user_take_open").then(target => { if (target && !stopped) void openNotifiedChat(target); }, () => {});
+    takeOpen();
   }, () => {});
   return () => { stopped = true; for (const stop of stops.splice(0)) stop(); };
 }
