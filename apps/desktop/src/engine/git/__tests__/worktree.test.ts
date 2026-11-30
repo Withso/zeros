@@ -215,6 +215,7 @@ describe("worktree lifecycle (integration)", () => {
     const git = (args: string[]) => execFileAsync("git", args, { cwd: repoRoot });
     const targetBranch = "topic/pr-source";
     const origin = path.join(workdir, "remote");
+    await git(["config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main"]);
     await git(["switch", "-qc", targetBranch]);
     try {
       await writeFile(path.join(repoRoot, "pr-only.txt"), "Already in the PR\n");
