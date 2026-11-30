@@ -119,6 +119,22 @@ export async function runCloudEnvironmentSmoke({ page, check }) {
     await page.getByRole("button", { name: "Show settings", exact: true }).click();
     await expect(page.getByLabel("New value", { exact: true })).toHaveValue("");
 
+    const filePath = page.getByLabel("Destination path", { exact: true });
+    const fileInput = page.getByLabel("Choose file", { exact: true });
+    const saveFile = page.getByRole("button", { name: "Save file", exact: true });
+    await filePath.fill("config/.env.local");
+    await fileInput.setInputFiles({ name: ".env.local", mimeType: "text/plain", buffer: Buffer.from("VALUE=synthetic replacement\n") });
+    const beforeReplace = writes.length;
+    await saveFile.click();
+    const replacement = page.getByRole("dialog", { name: "Replace saved environment file?" });
+    await expect(replacement).toBeVisible();
+    expect(writes.length).toBe(beforeReplace);
+    await replacement.getByRole("button", { name: "Replace file", exact: true }).click();
+    await expect.poll(() => writes.length).toBe(beforeReplace + 1);
+    expect(writes.at(-1)?.paths).toEqual(["config/.env.local"]);
+    await expect(replacement).toHaveCount(0);
+    check("Uploaded environment files require confirmation before replacing saved defaults", true);
+
     await page.evaluate(() => {
       const original = File.prototype.text;
       File.prototype.text = function () { const file = this; return new Promise(resolve => { window.releaseEnvironmentFile = () => { File.prototype.text = original; void original.call(file).then(resolve); }; }); };

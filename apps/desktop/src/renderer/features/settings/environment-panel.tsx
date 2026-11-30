@@ -94,7 +94,7 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
   const shownValue = textareaValue(value);
   const lines = shownValue.split("\n").length;
   const pastedFile = typeof file === "string";
-  const pastedFileConflict = pastedFile && snapshot.data?.files.some(saved => saved.path === path);
+  const fileConflict = snapshot.data?.files.some(saved => saved.path === path);
   const saveFile = (destination: string, expectedRevision: number) => {
     if (file === null) return;
     const selected = typeof file === "string" ? { size: new TextEncoder().encode(file).byteLength, text: async () => file } : file;
@@ -156,10 +156,10 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
         <div className="flex gap-2"><Button variant="ghost" disabled={disabled} onClick={() => { setPath(saved.path); setFile(null); setFileGeneration(g => g + 1); }} aria-label={`Replace ${saved.path}`}>Replace</Button>
           <Button variant="ghost" disabled={disabled} onClick={() => void run(s => saveCloudEnvironment(key, { expectedRevision: revision, files: [{ path: saved.path, content: null }] }, s))} aria-label={`Remove ${saved.path}`}>Remove</Button></div>
       </SettingsRow>)}
-      <SettingsField label="Destination path" htmlFor="cloud-environment-path" hint={pastedFileConflict ? "A saved environment file already uses this path." : undefined}><Input id="cloud-environment-path" ref={pathInput} placeholder="config/.env.local" autoComplete="off" spellCheck={false} value={path} disabled={busy} onChange={event => setPath(event.target.value)} /></SettingsField>
+      <SettingsField label="Destination path" htmlFor="cloud-environment-path" hint={fileConflict ? "A saved environment file already uses this path." : undefined}><Input id="cloud-environment-path" ref={pathInput} placeholder="config/.env.local" autoComplete="off" spellCheck={false} value={path} disabled={busy} onChange={event => setPath(event.target.value)} /></SettingsField>
       <SettingsField label="Choose file" htmlFor="cloud-environment-file" hint={pastedFile ? "Pasted contents ready to save." : undefined}><Input key={fileGeneration} id="cloud-environment-file" type="file" disabled={busy} onChange={event => setFile(event.target.files?.[0] ?? null)} /></SettingsField>
       <SettingsActions><Button disabled={disabled || file === null || !path} onClick={() => {
-        if (pastedFileConflict) setReplacement({ path, revision });
+        if (fileConflict) setReplacement({ path, revision });
         else saveFile(path, revision);
       }}>Save file</Button></SettingsActions>
     </SettingsGroup>
@@ -167,7 +167,7 @@ export function CloudEnvironmentEditor({ organizationId, repository, signal }: {
       <Button variant="ghost" disabled={disabled || !snapshot.data?.versionId} onClick={() => setClearing(true)}>Clear cloud defaults</Button></SettingsActions>
     <Dialog open={replacement !== null} onOpenChange={open => { if (!open) setReplacement(null); }}>
       <DialogContent><DialogHeader><DialogTitle>Replace saved environment file?</DialogTitle>
-        <DialogDescription>The pasted contents will replace the saved defaults for {replacement?.path}.</DialogDescription></DialogHeader><DialogBody />
+        <DialogDescription>The new contents will replace the saved defaults for {replacement?.path}.</DialogDescription></DialogHeader><DialogBody />
         <DialogFooter><Button variant="secondary" onClick={() => setReplacement(null)}>Cancel</Button>
           <Button disabled={disabled} onClick={() => {
             if (replacement) saveFile(replacement.path, replacement.revision);
