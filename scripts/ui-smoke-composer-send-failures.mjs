@@ -34,6 +34,14 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   const { checkStreamingRenderScope } = await import("./ui-smoke-transcript-render-scope.mjs");
   await checkStreamingRenderScope({ page, check });
   await runFollowUpBehaviorSmoke({ page, check, harnessBase });
+  await page.goto(`${harnessBase}/harness-composer-send-failures.html?scheduled-wakeup`);
+  for (const placement of ["Local", "Organization local"]) {
+    await page.getByRole("button", { name: placement, exact: true }).click();
+    await page.locator('[data-slot="prompt-input"]:visible').locator("..").locator('[contenteditable="true"]').fill(`Follow up from ${placement}`);
+    await page.getByRole("button", { name: "Send message", exact: true }).click({ timeout: 3000 });
+    await expect(page.getByText(`Follow up from ${placement}`, { exact: true })).toBeVisible();
+  }
+  check("A queued wake-up keeps the visible Local composer Send action available", true);
   await checkComposerDockFade({ page, check, harnessBase });
   await checkPromptFold({ page, check, harnessBase });
   await open();
