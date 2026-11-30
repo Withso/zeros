@@ -194,17 +194,17 @@ export function SourceEditor({
   );
 
   const restoreDraft = useCallback(
-    (text: string) => {
+    (text: string, originalBase = baselineRef.current) => {
       if (!mountedRef.current) return;
       currentDraft.current = text;
-      conflictingDraftBase.current = null;
+      conflictingDraftBase.current = guardEnvironmentFile && originalBase !== baselineRef.current ? originalBase : null;
       setDraft(text);
-      setError(null);
+      setError(conflictingDraftBase.current === null ? null : DISK_CHANGED);
       setRetryAttempt(0);
       setEditRevision(version => version + 1);
       setWorkbenchEditorDirty(editorId, text !== baselineRef.current);
     },
-    [editorId],
+    [editorId, guardEnvironmentFile],
   );
 
   // Reopening a file brings back what was typed but never saved. It is applied
@@ -228,7 +228,7 @@ export function SourceEditor({
         toast.info(`Unsaved changes to ${fileName(path)} weren't restored because the file changed.`, {
           id: `editor-draft:${journalKey}`,
           duration: 20_000,
-          action: { label: "Restore", onClick: () => restoreDraft(entry.draft) },
+          action: { label: "Restore", onClick: () => restoreDraft(entry.draft, entry.base) },
         });
       }
     }).catch(() => {});

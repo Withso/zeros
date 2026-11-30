@@ -274,6 +274,16 @@ it("keeps a Cloud env draft when Settings refreshes the file during a save", asy
   await settle(1_000);
   expect(mocks.save).toHaveBeenCalledTimes(1);
   expect(mocks.save).toHaveBeenCalledWith(cwd, path, "base edit", { expectedContent: "base" });
+
+  act(() => root.render(createElement("div")));
+  const reopened = await render("new from Settings");
+  expect(reopened.state.doc.toString()).toBe("new from Settings");
+  const [, options] = mocks.toast.info.mock.calls.at(-1)!;
+  act(() => options.action.onClick());
+  await settle(1_000);
+  expect(reopened.state.doc.toString()).toBe("base edit while saving and after");
+  expect(mocks.save).toHaveBeenCalledTimes(1);
+
   await act(async () => controls!.save());
   expect(mocks.save).toHaveBeenLastCalledWith(cwd, path, "base edit while saving and after", { expectedContent: "new from Settings" });
   expect(controls!.dirty).toBe(false);
