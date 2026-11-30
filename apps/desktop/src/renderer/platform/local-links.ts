@@ -12,7 +12,8 @@ import { CHANNEL } from "../config/release-channel";
 import { isNativeRuntime, nativeInvoke, nativeListen } from "./runtime";
 
 export type CloudWorkspaceNavigationLink = CloudWorkspaceLink & { chatId?: string };
-export type NavigationLink = LocalLink | CloudWorkspaceNavigationLink;
+export type LocalNotificationLink = LocalLink & { kind: "chat"; source: "notification" };
+export type NavigationLink = LocalLink | LocalNotificationLink | CloudWorkspaceNavigationLink;
 
 let scheme: Promise<LocalLinkScheme> | null = null;
 let navigationSubscription: object | null = null;

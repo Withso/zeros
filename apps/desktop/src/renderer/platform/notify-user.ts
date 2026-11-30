@@ -36,7 +36,7 @@ async function documentFor(workspaceId: string) {
 export async function openNotifiedChat(target: NotifyUserChat, open: (link: NavigationLink) => void = openLocalLink): Promise<void> {
   const scheme = await resolveLocalLinkScheme();
   if (!target.workspaceId) {
-    open({ scheme, kind: "chat", id: target.chatId });
+    open({ scheme, kind: "chat", id: target.chatId, source: "notification" });
     return;
   }
   const organizationId = target.organizationId ?? (await documentFor(target.workspaceId))?.organizationId;

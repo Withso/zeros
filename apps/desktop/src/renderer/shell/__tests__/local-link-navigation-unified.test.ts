@@ -43,6 +43,7 @@ vi.mock("../../features/team/active-team", () => ({
   },
 }));
 vi.mock("../../features/team/team-store", () => ({
+  getTeamStoreState: () => ({ me: { organizations: [{ id: "org-one" }] } }),
   getActiveOrganizationIdSnapshot: () => state.owner,
   getOrganizationStoreGeneration: () => state.generation,
   useTeams: vi.fn(),
@@ -133,6 +134,25 @@ beforeEach(() => {
 });
 
 describe("Local link navigation with unified-workspaces", () => {
+  it("opens an organization-owned Local chat from its notification only for a current member", async () => {
+    state.owner = "org-two";
+    state.enabled = false;
+    state.selectOwner.mockImplementation((owner: string) => { state.owner = owner; });
+    const workspace = { ...snapshot.workspaces[0]!, organizationId: "org-one", placement: "local" };
+    state.read.mockResolvedValue({ ...snapshot, workspaces: [workspace] });
+    const notification = { ...link, source: "notification" } as const;
+    await navigateLocalLink(notification, options());
+    expect(state.selectOwner).toHaveBeenCalledWith("org-one", false);
+    expect(state.dispatch).toHaveBeenCalledWith({
+      type: "OPEN_LOCAL_LINK", workspace, folder: "/tree", chat: snapshot.chats[0],
+    });
+
+    state.dispatch.mockClear();
+    state.read.mockResolvedValue({ ...snapshot, workspaces: [{ ...workspace, organizationId: "revoked" }] });
+    await navigateLocalLink(notification, options());
+    expect(state.dispatch).not.toHaveBeenCalled();
+  });
+
   it.each(["org-one", null])("opens a Local link without switching the selected owner (%s)", async (owner) => {
     state.owner = owner;
     await navigateLocalLink(link, options());
