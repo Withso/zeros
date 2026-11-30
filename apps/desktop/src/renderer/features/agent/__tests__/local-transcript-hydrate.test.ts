@@ -91,6 +91,7 @@ function harness(connected = true) {
     refs,
     rereads: (context.transcriptRereadsRef as { current: TranscriptRereads }).current,
     rerun: (context.reconcileChatMessagesRef as { current: ReturnType<typeof vi.fn> }).current,
+    reconcileNow: context.reconcileChatMessages as ReturnType<typeof vi.fn>,
   };
 }
 
@@ -479,6 +480,19 @@ describe("transcript refreshes during an in-flight read", () => {
     h.resolve({ messages: [user("a")], source: "local" });
     await refresh;
     expect(h.rerun).toHaveBeenCalledWith("chat-r");
+  });
+
+  it("does not let a resident hydrate (tab hover, focus, reopen) bypass a waiting retry", async () => {
+    vi.useFakeTimers();
+    try {
+      useSessionsStore.getState().setSession("chat-p", { ...BLANK, cwd: "/repo", transcriptState: "resident", messages: [user("a")] });
+      const h = harness();
+      await h.hydrate("chat-p");
+      expect(h.reconcileNow).toHaveBeenCalledTimes(1); // control: with nothing waiting, a resident hydrate reconciles
+      h.rereads.failed("chat-p", () => {});
+      for (let intent = 0; intent < 6; intent++) await h.hydrate("chat-p");
+      expect(h.reconcileNow).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
   });
 
   it("hands a failed read's next attempt to the timer, still owing a change noticed during it", async () => {

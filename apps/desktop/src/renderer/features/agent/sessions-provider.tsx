@@ -5572,7 +5572,8 @@ export function AgentSessionsProvider({
         // slot bound to a cloud workspace.
         const localChat = !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd);
         if (slot?.transcriptState === "resident") {
-          void reconcileChatMessages(chatId);
+          // A paced retry already owns this transcript's next read; hover, focus and reopen wait for it.
+          if (!transcriptRereadsRef.current.waiting(chatId)) void reconcileChatMessages(chatId);
           if (localChat) void restoreLocalQueueRef.current(chatId);
           return;
         }
