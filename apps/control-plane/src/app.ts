@@ -63,6 +63,7 @@ import { createCloudApiRoutes, type CloudApiDependencies } from "./cloud/api/rou
 import { createCloudApiManagementRoutes } from "./cloud/api/management-routes.js";
 import { isLocalCommandResultPath } from "./cloud/local-commands/routes.js";
 import { AgentLoginRequired } from "./cloud/execution/errors.js";
+import { PREVIEW_LEASE_HEADER, previewLeaseAccepted } from "./development-environment.js";
 
 export type CreateAppDependencies = {
   cloudApi?: CloudApiDependencies;
@@ -117,6 +118,14 @@ export function createApp(
   // Tracing wraps request timing so database spans join the request's trace.
   app.use("*", tracingMiddleware);
   app.use("*", timing);
+  if (config.development && "kind" in config.development) {
+    const identity = config.development;
+    app.use("*", async (c, next) => {
+      if (previewLeaseAccepted(identity, c.req.path, c.req.header(PREVIEW_LEASE_HEADER))) return next();
+      c.header("Cache-Control", "no-store");
+      return c.json({ error: "preview_lease_ended" }, 410);
+    });
+  }
   if (dependencies.requestCostObserver) {
     Object.defineProperty(app, "requestCostObserverStatus", { value: timing.costObserverStatus });
   }

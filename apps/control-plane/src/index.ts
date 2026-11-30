@@ -7,7 +7,7 @@ import { startWorkerNotifications } from "./worker-notifications.js";
 import { loadConfig } from "./config.js";
 import { createMigrationPool } from "./db.js";
 import { createServerPools } from "./server-pools.js";
-import { assertHostedDatabaseOwnership } from "./development-environment.js";
+import { assertHostedDatabaseOwnership, PREVIEW_LEASE_HEADER, previewLeaseAccepted } from "./development-environment.js";
 import { runServiceBootMigrations, verifyMigrations, type ServiceBootMigrationResult } from "./migrate.js";
 import { loadEmailConfig } from "./email.js";
 import { startGithubOauthCleanup } from "./github.js";
@@ -119,6 +119,8 @@ const server = serve({ fetch: app.fetch, port: config.port, ...(config.host ? { 
 });
 server.on("upgrade", (request, socket, head) => {
   if (!servesApi || shuttingDown || !runtimeReady) { socket.destroy(); return; }
+  const lease = request.headers[PREVIEW_LEASE_HEADER];
+  if (!previewLeaseAccepted(config.development, new URL(request.url ?? "/", "http://upgrade").pathname, typeof lease === "string" ? lease : null)) { socket.destroy(); return; }
   if (!cloudV2?.relay?.handleUpgrade(request, socket, head)) socket.destroy();
 });
 
