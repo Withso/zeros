@@ -122,6 +122,7 @@ export function PrStatusRow({
           {firstPush.data ? (
             <Button
               size="compact"
+              loading={firstPush.publishing}
               disabled={!active || !canPush || firstPush.busy || (!hasChanges && !firstPush.data.committed)}
               onClick={() => void firstPush.push()}
             >

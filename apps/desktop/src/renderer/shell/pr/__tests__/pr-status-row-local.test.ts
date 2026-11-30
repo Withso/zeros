@@ -6,8 +6,8 @@ import { createBranchCatalogCache } from "../../../state/read-caches";
 import { PrStatusRow } from "../pr-status-row";
 
 const fixture = vi.hoisted(() => ({ ready: true, changes: true, notice: vi.fn(() => null), document: undefined as { status: string; capabilities: { githubPullRequests?: number }; githubUnavailableReason?: string } | undefined, changesProbe: vi.fn() }));
-const empty = vi.hoisted(() => ({ data: null as { branch: string; committed: boolean } | null }));
-vi.mock("../use-first-push", () => ({ useFirstPush: () => ({ ...empty, push: vi.fn(), busy: false }) }));
+const empty = vi.hoisted(() => ({ data: null as { branch: string; committed: boolean } | null, busy: false, publishing: false }));
+vi.mock("../use-first-push", () => ({ useFirstPush: () => ({ ...empty, push: vi.fn() }) }));
 vi.mock("../../../platform/runtime", () => ({ useNativeRuntime: () => ({ ready: fixture.ready }) }));
 vi.mock("../use-workspace-has-changes", () => ({ useWorkspaceHasChanges: (...args: unknown[]) => { fixture.changesProbe(...args); return fixture.changes; } }));
 vi.mock("../../../platform/use-cloud-github-pr", () => ({ useCloudGithubPrDocument: () => fixture.document }));
@@ -16,7 +16,7 @@ vi.mock("../pr-status-island", () => ({ PrStatusIsland: ({ workspace }: { worksp
 vi.mock("../target-branch-select", () => ({ TargetBranchButton: ({ disabled, emptyBranch }: { disabled: boolean; emptyBranch?: string }) => React.createElement("button", { disabled }, emptyBranch ? `${emptyBranch} · empty` : "Target") }));
 vi.mock("../create-pr-button", () => ({ CreatePrButton: ({ disabled }: { disabled: boolean }) => React.createElement("button", { disabled }, "Create PR") }));
 
-beforeEach(() => { vi.clearAllMocks(); createBranchCatalogCache.clear(); fixture.ready = true; fixture.changes = true; fixture.document = undefined; empty.data = null; });
+beforeEach(() => { vi.clearAllMocks(); createBranchCatalogCache.clear(); fixture.ready = true; fixture.changes = true; fixture.document = undefined; empty.data = null; empty.busy = false; empty.publishing = false; });
 const workspace = { id: "local-worktree", path: "/worktree", placement: "local", prNumber: null } as Workspace;
 const render = (overrides: Partial<Workspace> = {}, originUrl: string | null = "https://github.com/example/repo.git") => renderToStaticMarkup(
   React.createElement(PrStatusRow, { workspace: { ...workspace, ...overrides }, originUrl, active: true }),
@@ -57,6 +57,13 @@ it("shows the empty default target and replaces Create PR until the remote has a
   expect(render()).not.toContain("Create PR");
   empty.data = null;
   expect(render()).toContain("Create PR");
+});
+
+it("marks the first-push action busy while publishing", () => {
+  empty.data = { branch: "trunk", committed: true };
+  empty.busy = true;
+  empty.publishing = true;
+  expect(render()).toContain('aria-busy="true"');
 });
 
 it("keeps the Local PR island exclusive and never mounts the cloud history reader", () => {
