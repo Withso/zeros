@@ -75,11 +75,6 @@ export class CodeReviewStoreCore {
       .get(threadId, through) as { count: number }).count;
   }
 
-  private latestSequence(db: CodeReviewDatabase, threadId: string): number {
-    return (db.prepare("SELECT MAX(seq) AS seq FROM code_review_comments WHERE thread_id = ?")
-      .get(threadId) as { seq: number }).seq;
-  }
-
   private comment(row: CommentRow, sequence: number): CodeReviewComment {
     return {
       id: row.id, author: parseCodeReviewInput(codeReviewActorSchema, JSON.parse(row.author_json)),
@@ -225,8 +220,9 @@ export class CodeReviewStoreCore {
       const now = Math.max(Date.now(), current.updatedAt);
       db.prepare("UPDATE code_review_threads SET version = version + 1, updated_at = ? WHERE workspace_id = ? AND id = ?")
         .run(now, input.workspaceId, input.threadId);
+      // The version never reuses a cursor position after the last reply is deleted.
       db.prepare("INSERT INTO code_review_comments (id, thread_id, seq, author_json, body, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .run(this.runtime.uuid(), input.threadId, this.latestSequence(db, input.threadId) + 1, JSON.stringify(author), input.body, now);
+        .run(this.runtime.uuid(), input.threadId, current.version + 1, JSON.stringify(author), input.body, now);
       return this.thread(db, input.workspaceId, input.threadId);
     });
   }

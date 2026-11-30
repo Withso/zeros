@@ -122,6 +122,22 @@ describe("workspace code review routes and trusted attribution", () => {
     await expect(service.handle("codeReview.list", { workspaceId: "sibling" }, { remote: true })).rejects.toMatchObject({ code: "REMOTE_RESTRICTED" });
   });
 
+  it("keeps an existing list cursor usable after deleting and replacing a tail reply", async () => {
+    const workspaceId = LOCAL_MAIN_WORKSPACE_ID;
+    await service.handle("codeReview.create", create());
+    await service.handle("codeReview.create", create());
+    const listing = await service.handle("codeReview.list", { workspaceId }) as CodeReviewListResult;
+    const threadId = listing.threads[0]!.id;
+    const withTail = await service.handle("codeReview.reply", { workspaceId, threadId, body: "Old tail" }) as CodeReviewThread;
+    const firstPage = await service.handle("codeReview.list", { workspaceId, limit: 1 }) as CodeReviewListResult;
+    expect(firstPage.threads[0]?.id).toBe(threadId);
+    expect(firstPage.nextCursor).toBeTypeOf("string");
+    await service.handle("codeReview.deleteComment", { workspaceId, threadId, commentId: withTail.comments[1]!.id });
+    const withReplacement = await service.handle("codeReview.reply", { workspaceId, threadId, body: "Replacement" }) as CodeReviewThread;
+    const continuation = await service.handle("codeReview.list", { workspaceId, cursor: firstPage.nextCursor }) as CodeReviewListResult;
+    expect(continuation.threads[0]).toMatchObject({ id: threadId, comments: [withReplacement.comments[1]] });
+  });
+
   it("rejects escape paths, symlinks, directories, private metadata and nested owners", async () => {
     fs.symlinkSync(directory, path.join(root, "outside"));
     fs.mkdirSync(path.join(root, "nested"));
