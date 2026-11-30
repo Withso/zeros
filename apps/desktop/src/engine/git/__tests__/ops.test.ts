@@ -709,6 +709,7 @@ describe("write ops", () => {
     const run = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
     await run(workdir, "init", "--bare", "--initial-branch=trunk", bare);
     await run(repoRoot, "remote", "set-url", "origin", bare);
+    await run(repoRoot, "update-ref", "-d", "refs/remotes/origin/main");
     const ws = getWorkspace(workspaceId), originalMain = await run(repoRoot, "rev-parse", "main");
     await writeFile(path.join(ws.path, "first.txt"), "first\n");
     await stagePaths({ workspaceId, paths: ["first.txt"] });
@@ -716,13 +717,41 @@ describe("write ops", () => {
     await run(ws.path, "config", "push.followTags", "true");
     await run(ws.path, "tag", "-a", "v1", "-m", "First local tag");
     expect(await status(workspaceId, { includeFirstPush: true })).toMatchObject({ firstPush: { branch: "trunk", committed: true } });
+    await expect(push({ workspaceId })).rejects.toThrow("Push the first commit to trunk first");
     await expect(push({ workspaceId, firstCommitTo: "main" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
     await expect(push({ workspaceId, firstCommitTo: "trunk" })).resolves.toMatchObject({ remoteRef: "origin/trunk" });
     expect(await run(bare, "for-each-ref", "--format=%(refname)")).toBe("refs/heads/trunk");
     expect(await run(bare, "rev-parse", "trunk")).toBe(await run(ws.path, "rev-parse", "HEAD"));
     expect(await run(ws.path, "status", "--short")).toBe("");
     expect(await run(repoRoot, "rev-parse", "main")).toBe(originalMain);
-    await expect(push({ workspaceId, firstCommitTo: "trunk" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(await run(repoRoot, "symbolic-ref", "refs/remotes/origin/HEAD")).toBe("refs/remotes/origin/trunk");
+    await expect(push({ workspaceId, firstCommitTo: "trunk" })).rejects.toMatchObject({ code: "FIRST_PUSH_RACE" });
+  });
+
+  it("fetches the winning default branch when a first push races", async () => {
+    const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+    const remote = path.join(workdir, "race.git"), winner = path.join(workdir, "winner");
+    const ws = getWorkspace(workspaceId);
+    await git(workdir, "init", "--bare", "--initial-branch=trunk", remote);
+    await git(repoRoot, "remote", "set-url", "origin", remote);
+    await git(workdir, "init", "--initial-branch=trunk", winner);
+    await writeFile(path.join(winner, "winner.txt"), "won\n");
+    await git(winner, "add", "winner.txt");
+    await git(winner, "-c", "user.name=Winner", "-c", "user.email=winner@example.test", "commit", "-m", "winner");
+    const winningHead = await git(winner, "rev-parse", "HEAD");
+    await git(remote, "fetch", winner, "trunk");
+    await writeFile(path.join(remote, "hooks", "pre-receive"),
+      `#!/bin/sh\nunset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES\ngit update-ref refs/heads/trunk ${winningHead}\n`, { mode: 0o755 });
+    const original = await git(ws.path, "rev-parse", "HEAD");
+    await expect(push({ workspaceId, firstCommitTo: "trunk" })).rejects.toThrow("Rebase onto origin/trunk");
+    expect(await git(ws.path, "rev-parse", "origin/trunk")).toBe(winningHead);
+    expect(await git(ws.path, "rev-parse", "HEAD")).toBe(original);
+  });
+
+  it("refuses an ordinary push when its destination cannot be verified", async () => {
+    const missing = path.join(workdir, "missing.git");
+    await execFileAsync("git", ["remote", "set-url", "origin", missing], { cwd: repoRoot });
+    await expect(push({ workspaceId })).rejects.toThrow("Couldn't verify the push destination.");
   });
 
   it("pushes the branch actually checked out by an unrestricted native Git command", async () => {

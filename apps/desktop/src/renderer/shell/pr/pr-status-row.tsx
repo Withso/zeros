@@ -20,8 +20,8 @@ import type { ReactNode } from "react";
 // Not rendered for Local main (the merge target — it never has a PR).
 // ──────────────────────────────────────────────────────────
 
-import React from "react";
-import { GitPullRequest } from "lucide-react";
+import React, { useState } from "react";
+import { Upload } from "lucide-react";
 
 import { useNativeRuntime } from "@/renderer/platform/runtime";
 import { type Workspace } from "@/renderer/platform/git";
@@ -33,6 +33,8 @@ import { isGithubDotComRemote } from "./github-url";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { PanelHeader } from "@/renderer/shared/ui/primitives/panel-header";
 import { Button } from "@/renderer/shared/ui/primitives/button";
+import { Tooltip } from "@/renderer/shared/ui/primitives";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/renderer/shared/ui/primitives/dialog";
 import { useRepositoryRemote } from "../../features/repositories/use-repository-remote";
 import { useCloudGithubPrDocument } from "../../platform/use-cloud-github-pr";
 import type { CloudGithubUnavailableReason } from "@zeros/protocol/cloud-github-connection";
@@ -78,6 +80,9 @@ export function PrStatusRow({
   const { remoteUrl } = useRepositoryRemote(prWorkspace?.repoRoot, originUrl, active && !cloud);
   const canPush = cloud ? cloudReady && supported : nativeReady;
   const firstPush = useFirstPush(prWorkspace?.prNumber == null ? prWorkspace : null, active && canPush);
+  const [confirmation, setConfirmation] = useState<{ id: string; branch: string; count: number } | null>(null);
+  const pending = active && canPush && confirmation?.id === prWorkspace?.id &&
+    confirmation?.branch === firstPush.data?.branch ? confirmation : null;
 
   if (prWorkspace && cloud && !supported) {
     // Only a reason the person can act on earns a line; otherwise the row
@@ -120,15 +125,45 @@ export function PrStatusRow({
           {/* Project capability refresh discovers added/removed remotes. A
               missing remote must not advertise a GitHub-only action. */}
           {firstPush.data ? (
-            <Button
-              size="compact"
-              loading={firstPush.publishing}
-              disabled={!active || !canPush || firstPush.busy || (!hasChanges && !firstPush.data.committed)}
-              onClick={() => void firstPush.push()}
-            >
-              <GitPullRequest />
-              Push first commit to {firstPush.data.branch}
-            </Button>
+            <>
+              <Tooltip label={firstPush.disabledReason}>
+                <span className="inline-flex">
+                  <Button
+                    loading={firstPush.publishing}
+                    disabled={!active || !canPush || Boolean(firstPush.disabledReason)}
+                    onClick={() => {
+                      const branch = firstPush.data?.branch, count = firstPush.fileCount;
+                      if (!branch || count === null) return;
+                      if (count > 0) setConfirmation({ id: prWorkspace.id, branch, count });
+                      else void firstPush.push();
+                    }}
+                  >
+                    <Upload />
+                    {firstPush.fileCount
+                      ? `Commit ${firstPush.fileCount} ${firstPush.fileCount === 1 ? "file" : "files"} and push to ${firstPush.data.branch}`
+                      : `Push first commit to ${firstPush.data.branch}`}
+                  </Button>
+                </span>
+              </Tooltip>
+              <Dialog open={Boolean(pending)} onOpenChange={(open) => { if (!open) setConfirmation(null); }}>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Commit and push to {pending?.branch}?</DialogTitle>
+                    <DialogDescription>
+                      This commits {pending?.count} {pending?.count === 1 ? "pending file" : "pending files"} and publishes the commit to the repository’s default branch.
+                    </DialogDescription>
+                  </DialogHeader>
+                  <DialogFooter>
+                    <Button onClick={() => setConfirmation(null)}>Cancel</Button>
+                    <Button disabled={Boolean(firstPush.disabledReason) || pending?.count !== firstPush.fileCount} onClick={() => {
+                      if (!pending) return;
+                      setConfirmation(null);
+                      void firstPush.push(pending.count);
+                    }}>Commit and push</Button>
+                  </DialogFooter>
+                </DialogContent>
+              </Dialog>
+            </>
           ) : (cloud ? supported : nativeReady) && isGithubDotComRemote(cloud ? originUrl : remoteUrl) && (
             <CreatePrButton
               workspace={prWorkspace}

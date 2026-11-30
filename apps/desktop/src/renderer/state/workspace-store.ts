@@ -1327,6 +1327,10 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         pendingAutoSend: removeRecordKeysMatching(next.pendingAutoSend, removedChat),
         pendingComposerAppend: next.pendingComposerAppend?.chatId && removedChat(next.pendingComposerAppend.chatId)
           ? null : next.pendingComposerAppend,
+        pendingWorkspaceValidationFolder:
+          state.pendingWorkspaceValidationFolder !== selectActiveFolder(state) &&
+          state.pendingWorkspaceValidationFolder !== state.lastWorkspaceFolder
+            ? state.pendingWorkspaceValidationFolder : next.pendingWorkspaceValidationFolder,
         pendingChatHydrationFolder: next.pendingChatHydrationFolder && removed(next.pendingChatHydrationFolder) ? null : next.pendingChatHydrationFolder,
         lastWorkspaceByRepoRoot: removeRecordKeysMatching(next.lastWorkspaceByRepoRoot, removed),
         ...(activeRemoved ? {

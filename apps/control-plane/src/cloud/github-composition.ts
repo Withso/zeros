@@ -285,6 +285,13 @@ export function createCloudGithubServices(
     await access.assertCurrent();
     return head;
   }
+
+  async function defaultBranch(organizationId: string, userId: string, target: { repository: string; repositoryId: string }): Promise<string> {
+    const access = await connections.access({ organizationId, userId });
+    const identity = await access.api.repository(target);
+    await access.assertCurrent();
+    return identity.defaultBranch;
+  }
   /** A project create's GitHub checks, as its creator: every repository's
    * access through the verification cache (a check from the last ten minutes,
    * such as the Create page's warm, is reused; a denial or revocation is not),
@@ -330,5 +337,6 @@ export function createCloudGithubServices(
     resolveRecentRepository,
     workspaceSetup,
     remoteHead,
+    defaultBranch,
   };
 }

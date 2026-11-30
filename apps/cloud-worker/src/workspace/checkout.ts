@@ -171,7 +171,7 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
     const current = await run(["symbolic-ref", "-q", "HEAD"]).then(value => value.trim(), () => "");
     const unborn = !exists && current && !await run(["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
     if (unborn) {
-      if (current === branchRef && baseCommit === undefined) {
+      if (current === branchRef) {
         // A resumed empty workspace owns its index and worktree even if origin now has commits.
         return { createdBranch: false, unborn: true, refresh: new BackgroundRefresh(false, run, branch, baseBranch, undefined, timing) };
       }
@@ -179,13 +179,24 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
         await measureStartup("worker_checkout_switch", () => run(["symbolic-ref", "HEAD", branchRef]), timing);
         return { createdBranch: true, unborn: true };
       }
-      // A Cloud Computer snapshot can still be empty when its origin now has a base.
-      await measureStartup("worker_checkout_fetch", () => run(["fetch", "--no-auto-maintenance", "--no-tags", "origin",
-        `+refs/heads/${baseBranch}:refs/remotes/origin/${baseBranch}`]), timing);
     }
-    const pinned = !exists && baseCommit !== undefined && await run(["cat-file", "-e", `${baseCommit}^{commit}`]).then(() => true, () => false);
-    const startCommit = exists ? undefined : pinned ? baseCommit
-      : (await run(["rev-parse", "--verify", `refs/remotes/origin/${baseBranch}^{commit}`])).trim();
+    let pinned = false, startCommit: string | undefined;
+    if (!exists) {
+      const baseRef = `refs/remotes/origin/${baseBranch}`;
+      const hasPinned = () => baseCommit !== undefined
+        ? run(["cat-file", "-e", `${baseCommit}^{commit}`]).then(() => true, () => false)
+        : Promise.resolve(false);
+      const readBase = () => run(["rev-parse", "--verify", `${baseRef}^{commit}`]).then(value => value.trim(), () => undefined);
+      pinned = await hasPinned();
+      startCommit = pinned ? baseCommit : await readBase();
+      if (!startCommit) {
+        await measureStartup("worker_checkout_fetch", () => run(["fetch", "--no-auto-maintenance", "--no-tags", "origin",
+          `+refs/heads/${baseBranch}:${baseRef}`]), timing);
+        pinned = await hasPinned();
+        startCommit = pinned ? baseCommit : await readBase();
+      }
+      if (!startCommit) throw new Error("Missing workspace base.");
+    }
     // A resumed disk already has its branch checked out. A no-op switch would
     // still refresh the whole index, which is slow on a freshly restored disk.
     await measureStartup("worker_checkout_switch", () => !exists

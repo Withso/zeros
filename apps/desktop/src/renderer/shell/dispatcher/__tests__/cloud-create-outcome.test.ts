@@ -133,6 +133,19 @@ it("saves the original project's draft and removes only its failed workspace whi
   expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
 });
 
+it("points to the prepared chat if an empty-prompt Create cannot restore its edits", async () => {
+  const edits = { ...original, text: "Typed in the prepared chat" };
+  mocks.getLiveDraft.mockReturnValue(edits);
+  mocks.getDraft.mockReturnValue({ revision: 2, draft: original });
+  outcome.watchCloudCreateOutcome({ target, repository: "example/repository", chatId, emptyDraftKey: "empty-create" });
+  await Promise.resolve();
+  expect(mocks.manage).not.toHaveBeenCalled();
+  expect(mocks.toast).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+    description: "Your edits are still in the failed chat.",
+    action: expect.objectContaining({ label: "Open failed chat" }),
+  }));
+});
+
 it("lets an already mounted Create composer reload the recovered revision before removing the workspace", async () => {
   mocks.page.mockReturnValue("create");
   const restored = vi.fn();

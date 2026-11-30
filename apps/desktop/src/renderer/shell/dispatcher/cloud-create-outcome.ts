@@ -152,11 +152,13 @@ export function watchCloudCreateOutcome({
         const existing = createComposerDrafts.get(draftKey);
         const pendingKey = pendingCreateComposerDraftKey(draftKey);
         if ((existing && existing.revision !== submitted?.revision) || (pendingKey && createComposerDrafts.get(pendingKey))) {
-          retained("Another Create draft is open for this project. Your prompt is still in the failed chat.");
+          retained(submitted
+            ? "Another Create draft is open for this project. Your prompt is still in the failed chat."
+            : "Your edits are still in the failed chat.");
           return;
         }
         if (!activeOwner || (!showingFailedWorkspace && state.activePage !== "create")) {
-          retained("Your prompt is still in the failed chat.");
+          retained(submitted ? "Your prompt is still in the failed chat." : "Your edits are still in the failed chat.");
           return;
         }
         try {

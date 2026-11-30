@@ -49,6 +49,7 @@ import {
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import {
   createPullRequestForWorkspace,
+  firstPushReason,
   AutoCommitBlockedError,
   AutoCommitError,
   GithubAccessError,
@@ -233,13 +234,18 @@ function GithubCreatePrButton({
         let conflictedCount = 0;
         let operationInProgress: StatusResult["conflictState"] = null;
         const [status, counts, catalog] = await Promise.allSettled([
-          gitStatus(workspace.id),
+          gitStatus(workspace.id, { includeFirstPush: true }),
           gitChangeCounts(workspace.id),
           cloud
             ? Promise.resolve(null)
             : gitRepoBranchCatalog({ repoRoot: workspace.repoRoot }),
         ]);
         if (status.status === "fulfilled") {
+          const reason = firstPushReason(status.value);
+          if (reason) {
+            toast.error("Couldn't create the pull request", { description: reason });
+            return;
+          }
           statusKnown = true;
           hasUpstream = Boolean(status.value.upstream);
           conflictedCount = status.value.conflicted.length;
@@ -329,7 +335,7 @@ function GithubCreatePrButton({
       try {
         await createPullRequestForWorkspace(
           {
-            status: (id) => gitStatus(id),
+            status: (id) => gitStatus(id, { includeFirstPush: true }),
             diff: (args) => gitDiff(args),
             commit: async (args) => {
               const result = await gitCommit(args);

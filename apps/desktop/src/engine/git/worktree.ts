@@ -469,7 +469,7 @@ async function resolveWorktreeBase(
   const unborn = !(await refExists(input.repoRoot, "HEAD"));
   const remote = resolveRepoGit(input.repoRoot).remote;
   if (unborn && !input.baseBranch) {
-    const empty = await emptyPushDestination(input.repoRoot, remote, "fetch");
+    const empty = await emptyPushDestination(input.repoRoot, remote, { direction: "fetch" });
     if (empty) return { baseRef: null, baseBranch: empty.branch };
   }
   // The picker uses full refs to distinguish local and remote branches. Store the plain branch name.

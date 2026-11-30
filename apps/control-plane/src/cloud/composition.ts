@@ -532,6 +532,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     config: workerConfig,
     workerRoute,
     waitReady: (workspace, signal, ms) => readySignals.wait(workspace.id, Date.parse(workspace.updatedAt), workspace.state !== "running", signal, ms),
+    ...(readyCopies ? { firstCommitPublished: async (workspace: CloudV2Workspace) => { await readyCopies.markStale(workspace.organizationId); } } : {}),
     workerActivity: async (binding, idle) => {
       const current = await store.relayActivity(binding, idle);
       if (!current) return null;
@@ -765,7 +766,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         () => authorizeSourceTargets(organizationId, userId, [target]))).token;
     },
     ...(remoteHeads ? { remoteHead: (org: string, user: string, target: CloudSourceTarget, branch: string) =>
-      remoteHeads(org, user, target.repository, branch, target.repositoryId) } : {}),
+      remoteHeads(org, user, target.repository, branch, target.repositoryId, true) } : {}),
+    defaultBranch: github.defaultBranch,
     ...(readyCopies ? { onActivated: async ({ organizationId, reason }: { organizationId: string; reason: string }) => {
       if (readyCopyBuilder) await readyCopyBuilder.baseActivated(organizationId, reason);
       else await readyCopies.markStale(organizationId);

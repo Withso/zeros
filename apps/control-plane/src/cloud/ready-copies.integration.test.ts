@@ -39,15 +39,16 @@ it("builds and refreshes an empty source checkout until its first default-branch
     GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test" };
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-  const build = (ref: string) => spawnSync("bash", ["-c", checkoutScript({ repository, ref }, checkout).join("\n")],
+  const build = (ref?: string) => spawnSync("bash", ["-c", checkoutScript({ repository, ref }, checkout, repository, "trunk").join("\n")],
     { env, encoding: "utf8", input: "Authorization: Basic synthetic\n" });
   try {
-    git(root, "init", "-q", "--bare", "-b", "trunk", source);
+    git(root, "init", "-q", "--bare", "-b", "master", source);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const result = build("trunk");
+      const result = build();
       expect(result.status, result.stderr).toBe(0);
       expect(result.stdout).toContain("zeros-build-branch=trunk");
       expect(readdirSync(checkout)).toEqual([".git"]);
+      expect(git(checkout, "symbolic-ref", "HEAD")).toBe("refs/heads/trunk");
       const probe = execFileSync("bash", ["-c", readyCopyCheckoutsCommand([checkout]).join("\n")], { env, encoding: "utf8" });
       expect(checkoutsMatch(probe, [{ commit: null }])).toBe(true);
     }

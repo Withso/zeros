@@ -36,6 +36,8 @@ it("publishes only the verified default branch for an empty GitHub origin", asyn
   } });
   expect(await service.handle("git.status", { includeFirstPush: true })).toMatchObject({ firstPush: { branch: "trunk", committed: true } });
   await expect(service.handle("git.push", {})).rejects.toThrow("Push the first commit to trunk first");
+  await expect(service.handle("git.prepareGithub", { branch: await git("branch", "--show-current"),
+    baseBranch: scope.workspace.baseBranch })).rejects.toThrow("Push the first commit to trunk first");
   await expect(service.handle("git.push", { firstCommitTo: "main" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
   await writeFile(join(root, "staged-only.txt"), "keep this staged\n");
   await git("add", "--", "staged-only.txt");

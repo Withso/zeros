@@ -480,10 +480,11 @@ export async function runCloudCreateOwnerSmoke({ page, check, harnessBase }) {
 }
 
 export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
-  const initial = workspaceFixture({ name: "Missing branch fixture", repository: "example/missing-branch",
+  const initial = workspaceFixture({ name: "Missing branch fixture", repository: "example/empty-repo",
     branch: "workspace/missing-branch", state: "creating" });
   const failed = { ...initial, state: "failed", errorCode: "repository_branch_not_found", updatedAt: "2026-10-21T10:00:01Z" };
-  const successful = { ...initial, id: "44444444-4444-4444-8444-444444444444", name: "Successful retry" };
+  const successful = { ...initial, id: "44444444-4444-4444-8444-444444444444", name: "Empty repository workspace",
+    branch: "workspace/empty-repository" };
   const createKeys = [];
   let deletes = 0;
   let workspace;
@@ -503,7 +504,7 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     if (path === "/v1/cloud-v2/workspaces" && method === "POST") {
       createKeys.push(request.headers()["idempotency-key"]);
       if (createKeys.length === 1) return route.fulfill({ status: 404, json: { error: { code: "repository_branch_not_found",
-        message: "Branch main does not exist in example/missing-branch." } } });
+        message: "Branch main does not exist in example/empty-repo." } } });
       workspace = createKeys.length === 2 ? initial : successful;
       return route.fulfill({ status: 201, json: { workspace } });
     }
@@ -647,12 +648,17 @@ export async function runCloudCreateFailureSmoke({ page, check, harnessBase }) {
     await expect(card).toHaveCount(0);
     expect(new Set(createKeys).size).toBe(3);
     await publish({ ...successful, state: "running", updatedAt: "2026-10-21T10:00:02Z" });
+    await expect.poll(() => page.evaluate(async id => {
+      const { useWorkspaceStore } = await import("/apps/desktop/src/renderer/state/workspace-store.ts");
+      const { activeChatId, chats } = useWorkspaceStore.getState();
+      return chats.find(chat => chat.id === activeChatId)?.folder.includes(id) ?? false;
+    }, successful.id)).toBe(true);
     await publish({ ...successful, state: "failed", errorCode: "worker_boot_timeout", updatedAt: "2026-10-21T10:00:03Z" });
     await expect(card).toHaveCount(0);
     expect(deletes).toBe(1);
     await page.getByRole("button", { name: "Show Create", exact: true }).click();
     await expect(editor).toBeEmpty();
-    check("Cloud Create retains drafts across immediate and late missing-branch failures. Confirmed workspaces keep their chat.", true);
+    check("Cloud Create opens an empty repository and retains drafts across missing-branch failures.", true);
   } finally {
     await page.unrouteAll({ behavior: "wait" });
   }

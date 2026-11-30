@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveRepoForGitOp } from "./worktree";
 import { runGit, runGitRead, assertSafeGitRef } from "./git-exec";
-import { emptyPushDestination } from "./first-push";
+import { probePushDestination } from "./first-push";
 import { resolveRepoGit } from "../settings/repo-git";
 import { isConflictEntry, parsePorcelainZ, type PorcelainEntry } from "./porcelain";
 import { getInProgressState } from "./repo";
@@ -62,6 +62,8 @@ export type ConflictState =
 
 export interface StatusResult {
   firstPush?: { branch: string; committed: boolean } | null;
+  firstPushRequired?: boolean;
+  firstPushProbeUnavailable?: boolean;
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
@@ -388,8 +390,10 @@ export async function status(
       const summary = options.includeSummary
         ? { branch: observed.branch, base: await summaryBaseComparison(ws, remote, observed.head) }
         : undefined;
-      const destination = options.includeFirstPush ? await emptyPushDestination(ws.path, remote) : undefined;
-      const committed = destination && observed.head
+      const destination = options.includeFirstPush
+        ? await probePushDestination(ws.path, remote, { localRefsFirst: Boolean(observed.head) })
+        : undefined;
+      const committed = destination?.empty && destination.branch && observed.head
         ? Boolean((await runGitRead(ws.path, ["ls-tree", "--name-only", observed.head])).stdout.trim()) : false;
       return {
         staged: observed.parsed.staged.filter((entry) => !isInternal(entry.path)),
@@ -398,7 +402,11 @@ export async function status(
         conflicted: observed.parsed.conflicted.filter((entry) => !isInternal(entry.path)),
         conflictState, ...tracking,
         ...(summary === undefined ? {} : { summary }),
-        ...(destination === undefined ? {} : { firstPush: destination ? { branch: destination.branch, committed } : null }),
+        ...(destination === undefined ? {} : {
+          firstPush: destination?.branch ? { branch: destination.branch, committed } : null,
+          firstPushRequired: destination?.empty === true,
+          firstPushProbeUnavailable: destination === null,
+        }),
       };
     });
   }

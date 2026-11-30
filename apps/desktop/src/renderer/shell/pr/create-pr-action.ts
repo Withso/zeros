@@ -1,5 +1,8 @@
 // Direct PR creation commits pending Code + Design, then publishes the branch.
 import { buildAutoCommitMessage, describeAutoCommitBlock, summarizePendingWork, type AutoCommitBlocker, type NetTrackedChange, type WorktreeFacts } from "./pr-auto-commit";
+import type { StatusResult } from "../../platform/git";
+
+type FirstPushFacts = Pick<StatusResult, "firstPush" | "firstPushRequired" | "firstPushProbeUnavailable">;
 
 /** Structural mirror of the engine's GithubRepoAccess. `unknown` means the
  *  probe could not complete and is NEVER a refusal. */
@@ -55,7 +58,7 @@ export interface CreatePullRequestOutcome<TResult> {
 }
 
 interface CreatePullRequestDependencies<TResult> {
-  status(workspaceId: string): Promise<WorktreeFacts>;
+  status(workspaceId: string): Promise<WorktreeFacts & FirstPushFacts>;
   diff(args: { workspaceId: string; mode: "worktree-vs-head"; rawPatch: false; summaryLimit: 0 }): Promise<{ files?: readonly NetTrackedChange[]; hunks?: readonly unknown[] }>;
   commit(args: { workspaceId: string; message: string; files: string[] }): Promise<{ sha: string; branch: string }>;
   log(args: {
@@ -133,6 +136,8 @@ export async function createPullRequestForWorkspace<TResult>(
   const access = deps.access ? await deps.access().catch(() => null) : null;
   if (isPrAccessBlocked(access)) throw new GithubAccessError(access);
   const status = await deps.status(workspaceId);
+  const firstPush = firstPushReason(status);
+  if (firstPush) throw new Error(firstPush);
   let pending = summarizePendingWork(status);
   if (pending.blocker) throw new AutoCommitBlockedError(pending.blocker);
   let committed: CreatePullRequestOutcome<TResult>["committed"] = null;
@@ -160,4 +165,12 @@ export async function createPullRequestForWorkspace<TResult>(
     draft: requestedDraft,
   });
   return { result, committed };
+}
+
+export function firstPushReason(status: FirstPushFacts): string | null {
+  if (status.firstPushProbeUnavailable) return "Couldn't verify the push destination. Check the remote and try again.";
+  const branch = status.firstPush?.branch;
+  return branch || status.firstPushRequired
+    ? `Push the first commit to ${branch ?? "the repository's default branch"} first`
+    : null;
 }

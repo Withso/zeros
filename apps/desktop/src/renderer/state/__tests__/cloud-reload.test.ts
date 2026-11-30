@@ -68,6 +68,17 @@ it("a late cloud hydrate preserves a newer Local selection", async () => {
   expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(local.folder);
 });
 
+it("pruning a background workspace preserves validation unless it owns the active or last folder", async () => {
+  const { useWorkspaceStore } = await import("../workspace-store");
+  useWorkspaceStore.setState({ activeChatId: local.id, lastWorkspaceFolder: local.folder });
+  const { dispatch } = useWorkspaceStore.getState();
+  dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBe(folder);
+  useWorkspaceStore.setState({ lastWorkspaceFolder: folder });
+  dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders: [folder] });
+  expect(useWorkspaceStore.getState().pendingWorkspaceValidationFolder).toBeNull();
+});
+
 it("revalidates mounted cloud history without losing its destination during a renderer refresh", async () => {
   const { useWorkspaceStore, selectActiveFolder } = await import("../workspace-store");
   const { dispatch } = useWorkspaceStore.getState();

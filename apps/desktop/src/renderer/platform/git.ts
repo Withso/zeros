@@ -44,6 +44,7 @@ import {
   bridgeGitClean,
   bridgeGitCommit,
   bridgeGitPush,
+  bridgeGitRebase,
   bridgeGitPull,
   bridgeGitFetch,
   bridgeGitRenameBranch,
@@ -1325,6 +1326,8 @@ export async function dialogPickFolder(
 
 export interface StatusResult {
   firstPush?: { branch: string; committed: boolean } | null;
+  firstPushRequired?: boolean;
+  firstPushProbeUnavailable?: boolean;
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
@@ -1706,6 +1709,14 @@ export async function gitPull(args: {
   remote?: string;
 }): Promise<{ applied: number; conflicts: string[] }> {
   return bridgeGitPull(requireBridge("pull Git changes"), args);
+}
+
+export async function gitRebase(args: {
+  workspaceId: string;
+  ontoBranch: string;
+  autoStash?: boolean;
+}): Promise<{ applied: number; conflicts: string[] }> {
+  return bridgeGitRebase(requireBridge("rebase Git changes"), args);
 }
 
 export async function gitChangeTargetBranch(args: {
