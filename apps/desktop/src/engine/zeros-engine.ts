@@ -252,7 +252,7 @@ import {
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
 import type { LocalCapabilityRefreshDeferred, LocalCapabilityRefreshRequest, LocalPromptDeferred, LocalPromptOverride } from "../renderer/features/agent/local-prompt-admission";
 import { scrubError } from "@zeros/protocol/scrub";
-import { authoredPathsFromShellCommand } from "@zeros/protocol/turn-attribution";
+import { backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
 import {
   PROTOCOL_VERSION,
   MIN_SUPPORTED_PROTOCOL,
@@ -1931,7 +1931,7 @@ export class ZerosEngine {
               const paths = checkpoint.backgroundPaths ??= new Set();
               for (const task of ended) {
                 if (task.taskType !== "local_bash" || !task.command) continue;
-                for (const file of authoredPathsFromShellCommand(task.command, checkpoint.folder, checkpoint.root)) {
+                for (const file of backgroundWritePathsFromShellCommand(task.command, checkpoint.folder, checkpoint.root)) {
                   paths.add(file.path);
                 }
               }
@@ -7610,13 +7610,12 @@ export class ZerosEngine {
       }
       const files = await turnFileDiffs(ctx.root, ctx.pre, post, [...paths]);
       const settled = getTurnRow(ctx.chatId, ctx.turnId);
-      if (!settled || settled.endedAt !== turn.endedAt || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
+      if (!reset || !settled || settled.endedAt !== turn.endedAt || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       finishTurnRow(ctx.chatId, ctx.turnId, {
         endedAt: turn.endedAt, status: settled.status, stopReason: settled.stopReason,
         // Late captures can include edits made after this turn settled.
         postSnapshot: post, files,
-        resettablePaths: new Set(reset?.files.map(file => file.path)),
-        resetPostSnapshot: reset?.postSnapshot ?? undefined, commits: settled.commits,
+        resetBaseline: reset, commits: settled.commits,
       });
       const workspaceIds = dbChangedWorkspaceIds({ workspaceId: ctx.workspaceId }, null);
       this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"],

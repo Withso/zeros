@@ -5624,7 +5624,7 @@ export class WorkspaceService {
             .slice(2, 8)}`;
           let truncated = 0;
           let turnIds: string[] = [];
-          openZerosDb().transaction(() => {
+          const expiredTurns = openZerosDb().transaction(() => {
             if (willTruncate) {
               truncated = truncateChatMessagesFrom(chatId, turnId);
               turnIds = deleteTurnsFrom(chatId, turnId).turnIds;
@@ -5642,9 +5642,18 @@ export class WorkspaceService {
               turns: capturedTurns,
               createdAt: Date.now(),
             });
-            pruneResetUndo(chatId, RESET_UNDO_KEEP);
+            return pruneResetUndo(chatId, RESET_UNDO_KEEP);
           })();
-          if (folder && turnIds.length) await deleteSnapshotRefs(folder, chatId, turnIds);
+          // Keep both checkpoints reachable while Undo can restore an observed turn.
+          const retained = new Set(capturedTurns.filter(row => row.observation).map(row => row.turn_id));
+          if (folder && turnIds.length) {
+            await deleteSnapshotRefs(folder, chatId, turnIds.filter(id => !retained.has(id)));
+          }
+          for (const expired of expiredTurns) {
+            if (expired.folder && !getTurn(chatId, expired.turn_id)) {
+              await deleteSnapshotRefs(expired.folder, chatId, [expired.turn_id]);
+            }
+          }
           return {
             applied: fileResult.applied,
             conflicts: fileResult.conflicts,
@@ -5710,6 +5719,13 @@ export class WorkspaceService {
             messagesRestored = rec.messages.length;
           }
           deleteResetUndo(resetId);
+          if (!transcriptRestored) {
+            for (const turn of rec.turns) {
+              if (turn.observation && turn.folder && !getTurn(rec.chatId, turn.turn_id)) {
+                await deleteSnapshotRefs(turn.folder, rec.chatId, [turn.turn_id]);
+              }
+            }
+          }
           // `chatId` lets the engine target the cross-device transcript re-window
           // nudge (params here carry only resetId); the renderer ignores it.
           return {

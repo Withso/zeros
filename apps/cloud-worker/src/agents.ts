@@ -15,7 +15,7 @@ import type { DriverMcpServers } from "./mcp/gateway";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
 import { TurnService } from "./workspace/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
-import { authoredPathsFromMessages, authoredPathsFromShellCommand } from "@zeros/protocol/turn-attribution";
+import { authoredPathsFromMessages, backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
 import { providerAvailability, providerFailure } from "./provider-failure";
 import { ApplicationEnvironment } from "./credentials/application-environment";
 import { parseEnv } from "node:util";
@@ -851,7 +851,7 @@ export class Agents {
             const paths = route.backgroundPaths ??= new Set();
             for (const task of ended) {
               if (task.taskType !== "local_bash" || !task.command) continue;
-              for (const file of authoredPathsFromShellCommand(task.command, this.scope.root, this.scope.root)) paths.add(file.path);
+              for (const file of backgroundWritePathsFromShellCommand(task.command, this.scope.root, this.scope.root)) paths.add(file.path);
             }
           }
           if ((ended.length || hadBackground && !hasBackground) && !route.nativeRunning &&

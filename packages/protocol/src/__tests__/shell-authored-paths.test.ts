@@ -1,6 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { authoredPathsFromShellCommand } from "../shell-authored-paths";
+import { authoredPathsFromShellCommand, backgroundWritePathsFromShellCommand } from "../shell-authored-paths";
+
+it("only takes unambiguous background copy destinations as write evidence", () => {
+  expect(backgroundWritePathsFromShellCommand("cp source.txt result.txt", "/repo", "/repo"))
+    .toEqual([{ path: "result.txt", kind: "edit" }]);
+  expect(backgroundWritePathsFromShellCommand("cp -t output source.txt; touch result.txt", "/repo", "/repo"))
+    .toEqual([{ path: "result.txt", kind: "edit" }]);
+});
 
 describe("shell command-name normalization", () => {
   it.each(["touch", "(((touch)))", "(((/usr/bin/touch)))", "touch)))"])(

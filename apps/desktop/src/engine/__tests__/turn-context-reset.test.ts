@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ZerosEngine } from "../zeros-engine";
 import { closeZerosDb, setZerosDbPathForTesting } from "../db";
 import { getChat, upsertChat, updateChatProviderIdentity, type ChatRow } from "../db/chats";
-import { startTurn, finishTurn, getTurn } from "../db/turns";
+import { startTurn, finishTurn, getTurn, getRawTurnsFrom } from "../db/turns";
 import { upsertChatMessagesBulk, windowChatMessages } from "../db/messages";
 import { getConversationContext } from "../db/conversation-context";
 import { providerBindingForResume } from "@zeros/protocol/identities";
@@ -112,6 +112,8 @@ describe("Local background file history", () => {
     const agentEdit = original.replace("before agent", "after agent");
     if (when === "after") {
       writeFileSync(path.join(root, "follow-up.txt"), original);
+    }
+    if (when === "after" || when === "during") {
       writeFileSync(path.join(root, "manual-at-completion.txt"), "read-only copy source\n");
     }
     upsertChat({ ...chat("a", "claude"), folder: realpathSync(root) });
@@ -125,13 +127,13 @@ describe("Local background file history", () => {
     }, client);
     const task = (taskId: string) => ({
       taskId, taskType: "local_bash" as const, name: taskId, startedAt: 1, updatedAt: 1,
-      ...(when === "after" && taskId === "finite-task" ? { command: "cp manual-at-completion.txt generated.txt" } : {}),
+      ...((when === "after" || when === "during") && taskId === "finite-task" ? { command: "cp manual-at-completion.txt generated.txt" } : {}),
     });
     const tasks = (ids: string[]) => emit({ sessionUpdate: "background_tasks_update",
       tasks: ids.map(task), waiting: true, activity: { state: "idle", startedAt: 1 } });
     const finishTask = () => {
       writeFileSync(path.join(root, "generated.txt"), "late output\n");
-      if (when === "after") writeFileSync(path.join(root, "manual-at-completion.txt"), "manual edit while the task was live\n");
+      if (when === "after" || when === "during") writeFileSync(path.join(root, "manual-at-completion.txt"), "manual edit while the task was live\n");
       tasks(["other-live-task"]);
     };
     const prompt = vi.spyOn(state.agents, "prompt");
@@ -209,10 +211,21 @@ describe("Local background file history", () => {
     if (when !== "during" && !takingCheckpoint) finishTask();
     await expect.poll(() => getTurn("a", "follow-up")?.files.map(file => file.path).sort())
       .toEqual(takingCheckpoint ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt",
-        ...(when === "after" ? ["manual-at-completion.txt"] : [])]);
+        ...(when === "after" || when === "during" ? ["manual-at-completion.txt"] : [])]);
     expect(getTurn("a", "follow-up")).toMatchObject({ endedAt: terminal?.endedAt, status: "completed", stopReason: "end_turn" });
     expect(getTurn("a", "opening")?.files.map(file => file.path)).toEqual(takingCheckpoint ? ["generated.txt"] : []);
+    if (when === "during") {
+      await request("turns.reset", { chatId: "a", turnId: "follow-up", mode: "filesOnly" });
+      expect(readFileSync(path.join(root, "manual-at-completion.txt"), "utf8")).toBe("manual edit while the task was live\n");
+      expect(existsSync(path.join(root, "generated.txt"))).toBe(false);
+    }
     if (when === "after") {
+      const observation = getTurn("a", "follow-up");
+      const [legacy] = getRawTurnsFrom("a", "follow-up");
+      expect(legacy?.post_snapshot).toBe(terminal?.postSnapshot);
+      expect(JSON.parse(legacy?.files ?? "[]").map((file: { path: string }) => file.path)).toEqual(["follow-up.txt"]);
+      closeZerosDb();
+      expect(getTurn("a", "follow-up")).toEqual(observation);
       expect(getTurn("a", "follow-up", { resettableOnly: true })).toMatchObject({
         postSnapshot: terminal?.postSnapshot, files: [{ path: "follow-up.txt" }],
       });
@@ -221,6 +234,13 @@ describe("Local background file history", () => {
         .toBe(original.replace("before manual", "after manual"));
       expect(existsSync(path.join(root, "generated.txt"))).toBe(true);
       expect(readFileSync(path.join(root, "manual-at-completion.txt"), "utf8")).toBe("manual edit while the task was live\n");
+      const cut = await request("turns.reset", { chatId: "a", turnId: "follow-up", mode: "transcriptOnly" }) as { resetId: string };
+      execFileSync("git", ["gc", "--prune=now"], { cwd: root });
+      expect(await request("turns.undoReset", { resetId: cut.resetId })).toMatchObject({ transcriptRestored: true });
+      expect(getTurn("a", "follow-up")).toEqual(observation);
+      const refs = execFileSync("git", ["for-each-ref", "--format=%(objectname)", "refs/zeros/turns"], { cwd: root, encoding: "utf8" });
+      expect(refs).toContain(terminal?.postSnapshot);
+      expect(refs).toContain(observation?.postSnapshot);
     }
     windowChatMessages("a", 20);
   });
