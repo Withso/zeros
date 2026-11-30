@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { RuntimeClient } from "@/renderer/platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "@/renderer/platform/bridge/workspace-runtime-client";
 import { cloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { ChatSyncMetrics, CHAT_SYNC_PENDING_EXPIRY_MS, type ChatSyncWindow } from "@/renderer/state/chat-sync-metrics";
+import { subscribeChatSnapshots } from "@/renderer/state/chat-snapshot-subscription";
 
 const scope = {
   organizationId: "11111111-1111-4111-8111-111111111111",
@@ -92,10 +94,10 @@ it("shows the chat row a change notification carries before any list read comple
   await settle();
   expect(titles(await client.chatSnapshot([folder]))).toEqual(["From the delta"]);
   // Clients see scoped identities only, never the worker's native rows.
-  const change = emitted.find(message => "chatDeltaAt" in message)!;
+  const change = emitted.find(message => message.chatChangeSource === "delta")!;
   expect(change).toMatchObject({ kinds: ["chats"], cloudWorkspace: folder });
   expect(change).not.toHaveProperty("chats");
-  expect(typeof change.chatDeltaAt).toBe("number");
+  expect(typeof change.chatChangeAt).toBe("number");
 
   handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats", "workspaces"], chatDeletions: ["chat"] });
   const snapshot = await client.chatSnapshot([folder]);
@@ -157,4 +159,96 @@ it("reads again instead of applying a reply older than a delta it can no longer 
   // "retained" reads the copy without starting another read of its own.
   expect(titlesById(await client.chatSnapshot("retained")).chat).toBe("Delta 0");
   expect(fixture.held).toHaveLength(2);
+});
+
+it("times a change notification without rows by the read it starts, and does not count that read's publication as a change", async () => {
+  // Every clock read moves time on, as a real clock does between the read start and the subscription's handler.
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => ++now);
+  vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+  const fixture = peerWithHeldReads();
+  const handlers = new Map<string, (message: unknown) => void>();
+  (fixture.peer.client as unknown as { on: unknown }).on = (type: string, handler: (message: unknown) => void) => { handlers.set(type, handler); return () => handlers.delete(type); };
+  const readHistory = vi.fn(async () => ({ chats: [], chatDeletions: [] }));
+  const client = new WorkspaceRuntimeClient({ open: async () => fixture.peer, workspaces: () => [], readHistory });
+  clients.push(client);
+  const windows: ChatSyncWindow[] = [];
+  const metrics = new ChatSyncMetrics(window => windows.push(window), () => now);
+  const off = subscribeChatSnapshots({ bridge: client, onSnapshot: () => {}, onError: () => {}, onLocalReadinessChange: () => {}, metrics });
+  await client.warmWorkspace(scope);
+  await settle();
+  fixture.hold();
+  // A message-only change: the notification carries no chat rows, so only the read it starts can show it.
+  handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats", "messages"] });
+  await vi.waitFor(() => expect(fixture.held).toHaveLength(1));
+  now += 50;
+  fixture.held[0]!("After the change");
+  await vi.waitFor(async () => expect(titles(await client.chatSnapshot("retained"))).toEqual(["After the change"]));
+  await settle();
+  metrics.flush();
+  off();
+  const window = windows.find(entry => entry.changes > 0)!;
+  expect(window).toMatchObject({ changes: 1, deltaChanges: 0, expiredChanges: 0 });
+  expect(window.rereads).toBeGreaterThan(0);
+  // Closed by that read's reply, about 50 ms later, not left open until some later change.
+  expect(window.changeToApplyMsMax).toBeGreaterThanOrEqual(50);
+  expect(window.changeToApplyMsMax).toBeLessThan(80);
+});
+
+it("a re-read publication after a delta opens no change of its own", async () => {
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => ++now);
+  vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+  const fixture = peerWithHeldReads();
+  const handlers = new Map<string, (message: unknown) => void>();
+  (fixture.peer.client as unknown as { on: unknown }).on = (type: string, handler: (message: unknown) => void) => { handlers.set(type, handler); return () => handlers.delete(type); };
+  const readHistory = vi.fn(async () => ({ chats: [], chatDeletions: [] }));
+  const client = new WorkspaceRuntimeClient({ open: async () => fixture.peer, workspaces: () => [], readHistory });
+  clients.push(client);
+  const windows: ChatSyncWindow[] = [];
+  const metrics = new ChatSyncMetrics(window => windows.push(window), () => now);
+  const off = subscribeChatSnapshots({ bridge: client, onSnapshot: () => {}, onError: () => {}, onLocalReadinessChange: () => {}, metrics });
+  await client.warmWorkspace(scope);
+  await settle();
+  fixture.hold();
+  handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats"], chats: [{ id: "chat", folder: scope.root, title: "From the delta", updatedAt: 2 }] });
+  await vi.waitFor(() => expect(fixture.held).toHaveLength(1));
+  await settle();
+  // The repair read lands long after the delta painted.
+  now += 30_000;
+  fixture.held[0]!("From the delta");
+  await settle();
+  await settle();
+  metrics.flush();
+  const window = windows.find(entry => entry.changes > 0)!;
+  expect(window).toMatchObject({ changes: 1, deltaChanges: 1, expiredChanges: 0 });
+  expect(window.changeToApplyMsMax).toBeLessThan(100);
+  // Nothing is left open for a later window to report; ending the subscription would forget it, so check first.
+  now += 60_000;
+  const later = metrics.pullStarted();
+  metrics.pullSettled(later, "applied", new Map([[folder, later]]));
+  metrics.flush();
+  expect(windows.at(-1)?.changeToApplyMsMax).toBe(0);
+  off();
+});
+
+it("counts a teammate-view event for a mirror-only workspace without timing it", async () => {
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => ++now);
+  vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+  const readHistory = vi.fn(async () => ({ chats: [{ id: "chat", folder: scope.root, title: "Mirror", updatedAt: 1 }], chatDeletions: [] }));
+  const client = new WorkspaceRuntimeClient({ open: vi.fn(), readHistory, historyRoot: () => scope.root, workspaces: () => [] });
+  clients.push(client);
+  await client.warmHistoryWorkspace(scope);
+  const windows: ChatSyncWindow[] = [];
+  const metrics = new ChatSyncMetrics(window => windows.push(window), () => now);
+  const off = subscribeChatSnapshots({ bridge: client, onSnapshot: () => {}, onError: () => {}, onLocalReadinessChange: () => {}, metrics });
+  await settle();
+  // The reader event invalidates the mirror; no read tied to it will publish, so nothing must wait open for one.
+  client.refreshHistoryWorkspace(scope);
+  await settle();
+  now += CHAT_SYNC_PENDING_EXPIRY_MS;
+  metrics.flush();
+  expect(windows.find(entry => entry.mirrorChanges > 0)).toMatchObject({ mirrorChanges: 1, changes: 0, expiredChanges: 0, changeToApplyMsMax: 0 });
+  off();
 });
