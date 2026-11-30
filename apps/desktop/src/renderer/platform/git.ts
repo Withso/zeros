@@ -2039,7 +2039,10 @@ export async function ghPrMergeDefault(
     throw new Error("Your GitHub connection needs write access to merge this pull request.");
   if (!pr.allowedMergeMethods)
     throw new Error("Could not verify which merge methods this repository allows. Refresh and try again.");
-  const method = pr.allowedMergeMethods[0];
+  const { allowedMergeMethods } = pr;
+  const method = (["squash", "rebase", "merge"] as const).find((candidate) =>
+    allowedMergeMethods.includes(candidate),
+  );
   if (!method)
     throw new Error("This repository has no merge method enabled.");
   return ghPrMerge({ ...args, method });

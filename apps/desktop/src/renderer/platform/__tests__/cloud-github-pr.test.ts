@@ -86,8 +86,8 @@ describe("idle is quiet: a read-only PR sync re-reads the workspace only when th
 });
 
 describe("cloud PR transport", () => {
-  it("sends the method advertised by the exact cloud repository when squash is disabled", async () => {
-    f.request.mockResolvedValueOnce({ authority, result: { ...pr, canMerge: true, allowedMergeMethods: ["rebase"] } });
+  it("prefers the allowed rebase method over a merge commit when squash is disabled", async () => {
+    f.request.mockResolvedValueOnce({ authority, result: { ...pr, canMerge: true, allowedMergeMethods: ["merge", "rebase"] } });
     f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
     await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 });
     expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
