@@ -87,7 +87,8 @@ function peerClient(relay: TwoClientRelay, clientId: string, pushes: { count: nu
   };
 }
 
-async function twoDevices() {
+/** `readHistory`: the production router, which repairs from numbered notices; without it, every change reads the list. */
+async function twoDevices(readHistory = false) {
   const directory = await mkdtemp(join(tmpdir(), "two-device-chat-sync-")), root = join(directory, "checkout");
   await mkdir(root);
   const relay = new TwoClientRelay();
@@ -104,7 +105,8 @@ async function twoDevices() {
   function device(clientId: string) {
     const pushes = { count: 0 };
     const peer = { client: peerClient(relay, clientId, pushes), scope, release: () => {} } as unknown as CloudPeer;
-    const client = new WorkspaceRuntimeClient({ open: async () => peer, workspaces: () => [] });
+    const client = new WorkspaceRuntimeClient({ open: async () => peer, workspaces: () => [],
+      ...(readHistory ? { readHistory: async () => ({ chats: [], chatDeletions: [] }), historyRoot: () => root } : {}) });
     cleanups.push(() => client.dispose());
     let chats: ChatThread[] = [];
     const mirror = new ChatEngineMirror({
@@ -145,8 +147,8 @@ async function twoDevices() {
   return { relay, worker, root, folder, chatId: cloudScopedId(scope, "chat"), a: device(CLIENT_A), b: device(CLIENT_B) };
 }
 
-it("converges two desktops that edit one cloud chat at once, within a bounded write budget", async () => {
-  const { relay, worker, root, folder, chatId, a, b } = await twoDevices();
+it.each([["the whole-list path", false], ["the production history path", true]])("converges two desktops that edit one cloud chat at once, within a bounded write budget, on %s", async (_path, readHistory) => {
+  const { relay, worker, root, folder, chatId, a, b } = await twoDevices(readHistory);
   await relay.request(CLIENT_A, browserFrame("WORKSPACE_REQUEST", { op: "chats.upsert", params: {
     chat: { id: "chat", folder: root, agentId: "codex", title: "Start", effort: "high", createdAt: 100, updatedAt: 100 },
   } }));

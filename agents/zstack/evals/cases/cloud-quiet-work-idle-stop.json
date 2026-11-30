@@ -1,0 +1,9 @@
+{
+  "id": "cloud-quiet-work-idle-stop",
+  "kind": "replay",
+  "area": "cloud-worker",
+  "fixedBy": "pr:1427",
+  "symptom": "A cloud machine stopped after 20 minutes while a quiet job was still running.",
+  "rule": "Principles 9 and 13 and zeros-workspaces: keep a cloud workspace active while a terminal command is live. Verify the worker's activity reports past the idle window and return to idle when work ends.",
+  "check": "pnpm --dir apps/cloud-worker test src/terminals/__tests__/idle-activity.test.ts"
+}

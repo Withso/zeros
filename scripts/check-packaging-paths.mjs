@@ -61,6 +61,7 @@ const CODEX_STAGED = [
   "binaries/codex-cli-version.txt",
 ];
 const RIPGREP_STAGED = ["binaries/rg"];
+const NOTIFICATION_PERMISSION_ADDON = "binaries/notification-permission.node";
 // The Cua computer-use driver is staged at pack time by
 // scripts/stage-cua-driver.mjs (downloaded + signature-verified, gitignored).
 const CUA_STAGED = ["binaries/cua-driver"];
@@ -255,6 +256,7 @@ for (const from of froms) {
     CLAUDE_STAGED.includes(from) ||
     CODEX_STAGED.includes(from) ||
     RIPGREP_STAGED.includes(from) ||
+    from === NOTIFICATION_PERMISSION_ADDON ||
     CUA_STAGED.includes(from) ||
     AXE_STAGED.includes(from)
   )
@@ -348,6 +350,10 @@ if (!/stage-codex-cli\.mjs/.test(beforePackSource)) {
 }
 if (!/stage-ripgrep\.mjs/.test(beforePackSource)) {
   errs.push("beforePack must stage pinned ripgrep before packaging");
+}
+if (!froms.includes(NOTIFICATION_PERMISSION_ADDON) ||
+    !/build-notification-permission\.cjs/.test(beforePackSource)) {
+  errs.push("beforePack must build the macOS notification permission addon and extraResources must include it");
 }
 if (!/stage-cua-driver\.mjs/.test(beforePackSource)) {
   errs.push(

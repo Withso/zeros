@@ -40,12 +40,12 @@ describe("team sharing slice B shapes", () => {
     expect(CloudV2RetiredRequestSchema.safeParse({ retirementId: A, reason: "outcome", processes: -1 }).success).toBe(false);
   });
 
-  it("carries revoke-context and the CP-authored open identity, and lists the real client mutations", () => {
+  it("carries revoke-context and the CP-authored open identity, and lists credentialed client operations", () => {
     expect(CloudV2ControlFrameSchema.safeParse({ t: "revoke-context", contextId: A, reason: "access_revoked" }).success).toBe(true);
     expect(CloudV2ControlFrameSchema.safeParse({ t: "open", clientId: A, userId: B, contextId: A }).success).toBe(true);
     expect(CloudV2ControlFrameSchema.safeParse({ t: "open", clientId: A }).success).toBe(true);
     expect(CLOUD_V2_CLIENT_OPERATIONS).toContain("git.push");
-    expect(CLOUD_V2_CLIENT_OPERATIONS).not.toContain("git.status");
+    expect(CLOUD_V2_CLIENT_OPERATIONS).toContain("git.status");
   });
 
   it("lets an activated pull name the sender, as an optional uuid", () => {

@@ -2140,6 +2140,10 @@ export async function getPr(
 }
 
 export interface GithubBranch { name: string; isDefault: boolean }
+
+export async function repositoryDefaultBranch(repository: { owner: string; repo: string }): Promise<string> {
+  return (await withAuthRetry(oct => oct.repos.get(repository))).data.default_branch;
+}
 /** Desktop GitHub access, without a checkout. One bounded page; pickers search
  * these rows and obtain the default independently from create-options. */
 export async function listRepositoryBranches(opts: { owner: string; repo: string }): Promise<GithubBranch[]> {

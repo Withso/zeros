@@ -695,11 +695,12 @@ export function readyCopySetupCommand(dir: string, setup: string, withSecrets: b
 export const READY_COPY_BASELINE_SECONDS = 60;
 export const READY_COPY_SCRUB_COMMAND = "rm -rf /tmp/zeros-command-input-* /tmp/zeros-job-* 2>/dev/null; sync";
 
-/** Reads each checkout's HEAD (in order), or "missing", after a sync. Read-only. */
+/** Reads each checkout's HEAD (in order), after a sync. */
 export function readyCopyCheckoutsCommand(dirs: readonly string[]): string[] {
   return ["sync", ...dirs.map((dir, index) => {
     const at = `zeros-checkout-at ${shellQuote(dir)}`;
-    return `if [ -d ${shellQuote(`${dir}/.git`)} ] && h=$(git -C ${shellQuote(dir)} rev-parse --verify -q HEAD); then echo "zeros-checkout ${index} $h"; else echo "zeros-checkout ${index} missing"; fi # ${at}`;
+    const git = `git -C ${shellQuote(dir)}`;
+    return `h=missing; if [ -d ${shellQuote(`${dir}/.git`)} ]; then if sha=$(${git} rev-parse --verify -q HEAD); then h=$sha; elif ${git} symbolic-ref --quiet HEAD >/dev/null; then h=unborn; fi; fi; echo "zeros-checkout ${index} $h" # ${at}`;
   }), "echo zeros-checkouts-read"];
 }
 
@@ -709,7 +710,8 @@ export function checkoutsMatch(stdout: string, result: readonly Pick<ReadyCopyRe
   if (!lines.includes("zeros-checkouts-read")) return false;
   return result.every((entry, index) => {
     const head = lines.find(line => line.startsWith(`zeros-checkout ${index} `))?.slice(`zeros-checkout ${index} `.length).trim();
-    return !!head && head !== "missing" && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head) && (!entry.commit || head === entry.commit);
+    if (head === "unborn") return entry.commit === null;
+    return !!head && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head) && (!entry.commit || head === entry.commit);
   });
 }
 /** A setup can write a secret anywhere it may write. Before stop the disk is
@@ -1051,13 +1053,13 @@ export class CloudV2ReadyCopyBuilder {
       }
     // Then each repository's setup in its own folder, in position order, with the project's build secrets.
     let values: string[] = [];
-    if (project.repositories.some(entry => entry.setup)) {
+    if (project.repositories.some((entry, index) => entry.setup && result[index]!.commit)) {
       at.step = "setup";
       const secrets = await this.deps.secrets?.(job.organizationId, job.projectId) ?? {};
       const names = Object.keys(secrets);
       const input = names.length ? names.map(name => `${name}=${Buffer.from(secrets[name]!, "utf8").toString("base64")}`).join("\n") + "\n" : undefined;
       for (const [index, entry] of project.repositories.entries()) {
-        if (!entry.setup) continue;
+        if (!entry.setup || !result[index]!.commit) continue;
         at.repository = entry.repository;
         const dir = homePath(layout[index]!);
         const setup = await compute.execLong(machineId, readyCopySetupCommand(dir, entry.setup, input !== undefined), 3600, input);

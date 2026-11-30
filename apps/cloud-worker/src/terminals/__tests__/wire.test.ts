@@ -33,7 +33,7 @@ it("keeps one native shell across relay reconnect and reports terminal activity"
   expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: false });
   const beforeHeartbeat = relay.frames.filter(frame => frame.t === "idle").length;
   await vi.advanceTimersByTimeAsync(55_000);
-  expect(relay.frames.filter(frame => frame.t === "idle")).toHaveLength(beforeHeartbeat + 1);
+  await expect.poll(() => relay.frames.filter(frame => frame.t === "idle")).toHaveLength(beforeHeartbeat + 1);
   expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: false });
   relay.disconnect(); await relay.reconnect(); await relay.receive({ ...config, workspace: scope.workspace });
   await relay.receive({ t: "open", clientId: CLIENT_B });
@@ -42,8 +42,9 @@ it("keeps one native shell across relay reconnect and reports terminal activity"
   await relay.request(CLIENT_B, browserFrame("PTY_CREATE", { sessionId: "wire" }));
   if (original.type !== "PTY_CREATED") throw new Error("Missing terminal create reply.");
   expect(relay.bridge("PTY_CREATED").at(-1)?.frame).toMatchObject({ reattached: true, pid: original.pid });
-  await relay.request(CLIENT_B, browserFrame("PTY_KILL", { sessionId: "wire" })); await worker.flush();
-  expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: true });
+  await relay.request(CLIENT_B, browserFrame("PTY_KILL", { sessionId: "wire" }));
+  await expect.poll(() => relay.frames.filter(frame => frame.t === "idle").at(-1), { timeout: 5_000 })
+    .toEqual({ t: "idle", idle: true });
   await relay.request(CLIENT_B, browserFrame("PTY_LIST"));
   expect(relay.bridge("PTY_LIST_RESULT").at(-1)?.frame).toMatchObject({ terminals: [] });
 });

@@ -175,7 +175,7 @@ d("cloud v2 retention", () => {
     sandboxName: () => `zeros-ws-${id.slice(0, 8)}`, sleep: async () => {},
     repositories: async () => REPOS.slice(1).map(repo => ({ repository: repo.repository, checkoutFolder: `proj/${repo.folder}`, baseBranch: "main" })),
     githubToken: async () => ({ token: "synthetic-github-token" }),
-    restoreSource: async () => readyCopy,
+    restoreSource: async () => readyCopy ? { machineId: readyCopy, emptyRepositoryIds: [] } : null,
     logger: { warn: line => { warnings.push(line); }, error: line => { errors.push(line); } },
     timing: record => { timings.push(record); },
     ...extra,

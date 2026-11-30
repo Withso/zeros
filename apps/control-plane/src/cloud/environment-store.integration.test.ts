@@ -70,6 +70,36 @@ d("creator cloud environments", () => {
     expect((await pool.query("SELECT 1 FROM cloud_environment_versions")).rowCount).toBe(0);
   });
 
+  it("keeps API override workspaces pinned across oversized defaults and clears", async () => {
+    await patch(0, { APP_OVERRIDE: "synthetic-default", APP_INHERITED: "synthetic-before" });
+    const overrideStore = new CloudV2Store(pool, keys);
+    const workspace = await overrideStore.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: owner,
+      name: "override", repository: "fixture/repo", sourceRepositoryId: "42", branch: "workspace/one", baseBranch: "main",
+      computerBuildId: null, env: { APP_OVERRIDE: "synthetic-override", APP_WORKSPACE: "synthetic-only" } });
+    const ordinary = await create();
+    const defaults = Object.fromEntries(Array.from({ length: 126 }, (_, i) => [`APP_${i}`, "synthetic"]));
+    const saved = await patch(1, { ...defaults, APP_OVERRIDE: "synthetic-updated", APP_INHERITED: "synthetic-after" });
+    const pinned = { APP_OVERRIDE: "synthetic-override", APP_INHERITED: "synthetic-before", APP_WORKSPACE: "synthetic-only" };
+    expect(await environments.reload(workspace, [])).toEqual([]);
+    expect((await environments.resolve(workspace))?.variables).toEqual(pinned);
+    expect((await environments.reload(ordinary, []))[0]?.environment?.versionId).toBe(saved.versionId);
+    await environments.patch(org, owner, "42", "fixture/repo", { expectedRevision: 2, clear: true });
+    expect(await environments.reload(workspace, [])).toEqual([]);
+    expect((await environments.resolve(workspace))?.variables).toEqual(pinned);
+    expect((await environments.reload(ordinary, [saved.versionId!]))[0]?.environment).toBeUndefined();
+  });
+
+  it("retains older explicit pins whose original override keys were never recorded", async () => {
+    await patch(0, { APP_VALUE: "synthetic-default" });
+    const workspace = await create();
+    await pool.query("DELETE FROM cloud_workspace_environment_pins WHERE workspace_id=$1", [workspace.id]);
+    await withSystemTx(pool, tx => pinCloudEnvironment(tx, workspace, "42", { variables: { APP_VALUE: "synthetic-override" }, keys }));
+    await pool.query("UPDATE cloud_workspace_environment_pins SET has_overrides=NULL WHERE workspace_id=$1", [workspace.id]);
+    await patch(1, { APP_VALUE: "synthetic-updated" });
+    expect(await environments.reload(workspace, [])).toEqual([]);
+    expect((await environments.resolve(workspace))?.variables).toEqual({ APP_VALUE: "synthetic-override" });
+  });
+
   it("fails closed on unreadable material instead of replacing unknown saved values", async () => {
     await patch();
     const wrongKeys = new CloudEnvironments(pool, { currentKeyVersion: 2, keys: { 2: randomBytes(32).toString("base64url") } }, admit);
@@ -100,6 +130,23 @@ d("creator cloud environments", () => {
     await store.transition(workspace.id, ["creating"], "deleted");
     expect((await pool.query("SELECT 1 FROM cloud_environment_versions")).rowCount).toBe(1);
     expect((await pool.query("SELECT 1 FROM cloud_workspace_environment_pins")).rowCount).toBe(0);
+  });
+
+  it("lets the previous release prune a version referenced only by a current pin", async () => {
+    const boot = await patch(), workspace = await create();
+    const current = await patch(1, { APP_SECRET: "synthetic-saved" });
+    expect((await environments.reload(workspace, []))[0]?.environment?.versionId).toBe(current.versionId);
+    await withSystemTx(pool, async tx => {
+      await tx.query("UPDATE cloud_environment_heads SET version_id=NULL, revision=revision+1 WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3", [org, owner, "42"]);
+      // This is the previous release's prune, which has no knowledge of current pins.
+      await tx.query(`DELETE FROM cloud_environment_versions v WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3
+        AND NOT EXISTS (SELECT 1 FROM cloud_environment_heads h WHERE h.version_id=v.id)
+        AND NOT EXISTS (SELECT 1 FROM cloud_workspace_environment_pins p WHERE p.version_id=v.id)
+        AND NOT EXISTS (SELECT 1 FROM cloud_workspace_environment_repository_pins p WHERE p.version_id=v.id)
+        AND NOT EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.environment_version_id=v.id)`, [org, owner, "42"]);
+    });
+    expect(await environments.reload(workspace, [])).toEqual([]);
+    expect((await environments.resolve(workspace))?.versionId).toBe(boot.versionId);
   });
 
   it.each(["logical", "physical"])("prunes an older writer's %s deletion without releasing a live pin or head", async kind => {
@@ -179,7 +226,8 @@ d("creator cloud environments", () => {
     const pinned = await environments.resolve(workspace);
     expect(pinned?.versionId).toBe(saved.versionId);
     expect(pinned?.variables.APP_SECRET === "synthetic-new" && pinned.variables.APP_SECOND === "synthetic-second").toBe(true);
-    await patch(2, { APP_SECRET: "synthetic-later" });
+    const next = await patch(2, { APP_SECRET: "synthetic-later" });
+    expect((await environments.reload(workspace, []))[0]?.environment?.versionId).toBe(next.versionId);
     expect(await store.createWorkspaceOnce({ ...input, id: randomUUID() }, key, hash, row => ({ id: row.id }))).toEqual(receipt);
     expect((await environments.resolve(workspace))?.versionId).toBe(saved.versionId);
     expect((await pool.query("SELECT 1 FROM cloud_workspace_environment_pins")).rowCount).toBe(1);

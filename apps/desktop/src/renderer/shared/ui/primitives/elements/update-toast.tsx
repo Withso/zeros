@@ -5,7 +5,7 @@
 // A dedicated variant of the bottom-right toast for the auto-updater's
 // "New update available" prompt. Unlike the transient `toast()` helpers it is
 // PERSISTENT (duration: Infinity) and carries a ROW of actions — See changes,
-// an optional "Restart when idle" (only while an agent is mid-turn), and
+// an optional "Restart when idle" while work is active, and
 // Restart — instead of a single action button below the text.
 //
 // Driven imperatively by <UpdateNotifications/> (apps/desktop/src/renderer/features/update), which
@@ -30,13 +30,12 @@ export const UPDATE_TOAST_ID = "zeros-update-available";
 export interface UpdateToastProps {
   title: string;
   description?: React.ReactNode;
+  activity?: string;
   /** Open the changelog. */
   onSeeChanges: () => void;
   /** Restart + install now. */
   onRestart: () => void;
-  /** Defer the restart until agents are idle. Provided ONLY when an agent is
-   *  currently running — when omitted the button is hidden (matches the
-   *  reference: an idle app shows just "See changes" + "Restart"). */
+  /** Defer the restart until active work finishes. */
   onRestartWhenIdle?: () => void;
   /** User clicked × — the caller suppresses + arms the re-show timer. */
   onDismiss: () => void;
@@ -46,6 +45,7 @@ function UpdateToastCard({
   id,
   title,
   description,
+  activity,
   onSeeChanges,
   onRestart,
   onRestartWhenIdle,
@@ -58,7 +58,12 @@ function UpdateToastCard({
       id={id}
       variant="default"
       message={title}
-      description={description}
+      description={
+        <>
+          {description}
+          {activity && <span className="block text-accent-text">{activity}</span>}
+        </>
+      }
       onDismiss={onDismiss}
       actions={
         <>

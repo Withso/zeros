@@ -161,7 +161,8 @@ function pickRepointTarget(leaving: Workspace): {
   // grouping's order and hidden groups, from the same projection it renders.
   // The departing row stays as the anchor even when the filters drop it.
   const chatIds = sidebarChatIdsByWorkspace(state.chats, cached);
-  const lookup = readSidebarWorkspaceSignals(chatIds, draftChatIdsByWorkspace(state.chats, cached));
+  const activityIds = sidebarChatIdsByWorkspace(state.chats, cached, { includeClosedSideChats: true });
+  const lookup = readSidebarWorkspaceSignals(activityIds, chatIds, draftChatIdsByWorkspace(state.chats, cached));
   const signalOf = (workspace: Workspace): SidebarWorkspaceSignal => ({
     ...lookup(workspace.id),
     setupFailed: setupFailureShown(workspace, setupFailureAcknowledged(workspace.id)),

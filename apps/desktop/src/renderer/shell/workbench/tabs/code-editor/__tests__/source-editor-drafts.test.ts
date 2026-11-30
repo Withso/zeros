@@ -244,3 +244,47 @@ it("keeps cloud drafts with the account that wrote them through A -> B -> A", as
   mocks.account = "account-a";
   expect((await render()).state.doc.toString()).toBe("base from A");
 });
+
+it("keeps a Cloud env draft when Settings refreshes the file during a save", async () => {
+  const cwd = "cloud://organization/a", path = "nested/.env.local";
+  const render = async (content: string) => {
+    await act(async () => root.render(createElement(SourceEditor, {
+      editorId: "tab-a", cwd, path, content, review: {} as never,
+      autoSave: true, onControlsChange: value => { controls = value; },
+    })));
+    await settle(0);
+    return EditorView.findFromDOM(host.querySelector(".cm-content")!)!;
+  };
+  let refuseSave!: () => void;
+  mocks.save.mockImplementationOnce(() => new Promise(resolve => {
+    refuseSave = () => resolve({ kind: "error", path, bytes: 0, error: "The file changed." } as never);
+  }));
+  const view = await render("base");
+  insert(view, " edit");
+  act(() => controls!.save());
+  insert(view, " while saving");
+  await render("new from Settings");
+  await act(async () => refuseSave());
+  await settle(1_000);
+
+  expect(view.state.doc.toString()).toBe("base edit while saving");
+  expect(controls!.dirty).toBe(true);
+  expect(await journal.read(editorDraftKey(cwd, path)!)).toMatchObject({ base: "base", draft: "base edit while saving" });
+  insert(view, " and after");
+  await settle(1_000);
+  expect(mocks.save).toHaveBeenCalledTimes(1);
+  expect(mocks.save).toHaveBeenCalledWith(cwd, path, "base edit", { expectedContent: "base" });
+
+  act(() => root.render(createElement("div")));
+  const reopened = await render("new from Settings");
+  expect(reopened.state.doc.toString()).toBe("new from Settings");
+  const [, options] = mocks.toast.info.mock.calls.at(-1)!;
+  act(() => options.action.onClick());
+  await settle(1_000);
+  expect(reopened.state.doc.toString()).toBe("base edit while saving and after");
+  expect(mocks.save).toHaveBeenCalledTimes(1);
+
+  await act(async () => controls!.save());
+  expect(mocks.save).toHaveBeenLastCalledWith(cwd, path, "base edit while saving and after", { expectedContent: "new from Settings" });
+  expect(controls!.dirty).toBe(false);
+});

@@ -159,12 +159,14 @@ export interface SessionsActions {
   respondToPermission(
     chatId: string,
     response: RequestPermissionResponse,
+    onAccepted?: () => void,
   ): void;
   respondToQuestion(
     chatId: string,
     response: QuestionResponse,
     options?: { deliveryWatchdog?: boolean },
   ): void;
+  resolveCloudPlanReview(chatId: string, id: string, decision: "approve" | "reject"): void;
   setMode(chatId: string, modeId: string): Promise<void>;
   /** Change a live session's model without rebuilding it. Fire-and-forget:
    *  the chat's persisted model is already updated via the store; this just
@@ -269,7 +271,7 @@ export interface SessionsActions {
    * been published: the conversation id invalidates an in-flight bind. */
   // agent-switch retires only an untouched cloud view. It must never Stop a
   // turn, and preserves the confirmed empty transcript during rebinding.
-  closeSession(chatId: string, options?: { reason: "agent-switch" }): void | Promise<boolean>;
+  closeSession(chatId: string, options?: { reason: "agent-switch" | "idle-tab" }): void | Promise<boolean>;
   disposeAll(): void;
 }
 

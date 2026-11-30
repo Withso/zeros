@@ -840,6 +840,12 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
     expect(KNOWN_MESSAGE_TYPES).toContain("AGENT_BINARY_RESOLVED");
   });
 
+  it("accepts a configured-only binary request when the option is boolean", () => {
+    const b = { ...base, source: "browser" as const, type: "RESOLVE_AGENT_BINARY", agentId: "codex" };
+    expect(parseBridgeMessage({ ...b, configuredOnly: true })).toMatchObject({ configuredOnly: true });
+    expect(() => parseBridgeMessage({ ...b, configuredOnly: "true" })).toThrow(/configuredOnly/);
+  });
+
   it("accepts restore only as true on a shared, non-sign-in PTY_CREATE", () => {
     const b = { ...base, source: "browser" as const, type: "PTY_CREATE", sessionId: "s" };
     expect(parseBridgeMessage({ ...b, restore: true }).type).toBe("PTY_CREATE");

@@ -1,11 +1,15 @@
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { HttpError } from "../authz.js";
 import { grantTestPro } from "../test-pro.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
-import { CloudV2ComputerBuilder, CloudV2Computers, type CloudV2ComputerOptions } from "./computer.js";
+import { checkoutScript, CloudV2ComputerBuilder, CloudV2Computers, type CloudV2ComputerOptions } from "./computer.js";
 import type { CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import { CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks, readyCopyBaselineCommand, readyCopyLayout, READY_COPY_HISTORY_LIMIT, READY_COPY_REFRESH_STARTS, READY_COPY_RETRY_LIMIT,
@@ -24,6 +28,44 @@ import { insertWorkspaceSubmodules, lifecycleSubmoduleToken, resolveWorkspaceSub
 import { submoduleGitDirName } from "./submodules.js";
 import { CloudGithubPrStore } from "./github-pr-store.js";
 import { hashCloudV2Token } from "./tokens.js";
+import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
+
+it.each(["trunk", null])("builds and refreshes an empty source with project defaultBranch=%s", defaultBranch => {
+  const root = mkdtempSync(join(tmpdir(), "ready-copy-empty-"));
+  const source = join(root, "source"), checkout = join(root, "checkout"), seed = join(root, "seed");
+  const repository = "example/empty";
+  const env = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${source}.insteadOf`, GIT_CONFIG_VALUE_0: `https://github.com/${repository}.git`,
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test",
+    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test" };
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+  const build = (ref?: string) => spawnSync("bash", ["-c", checkoutScript({ repository, ref }, checkout, repository, defaultBranch ?? undefined).join("\n")],
+    { env, encoding: "utf8", input: "Authorization: Basic synthetic\n" });
+  try {
+    git(root, "init", "-q", "--bare", "-b", defaultBranch ? "master" : "trunk", source);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = build();
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("zeros-build-branch=trunk");
+      expect(readdirSync(checkout)).toEqual([".git"]);
+      expect(git(checkout, "symbolic-ref", "HEAD")).toBe("refs/heads/trunk");
+      const probe = execFileSync("bash", ["-c", readyCopyCheckoutsCommand([checkout]).join("\n")], { env, encoding: "utf8" });
+      expect(checkoutsMatch(probe, [{ commit: null }])).toBe(true);
+    }
+    git(root, "clone", "-q", source, seed);
+    writeFileSync(join(seed, "README.md"), "First file\n");
+    git(seed, "add", "README.md");
+    git(seed, "commit", "-qm", "Initial source");
+    git(seed, "push", "-q", "origin", "HEAD:refs/heads/trunk");
+    expect(build("missing").status).not.toBe(0);
+    const result = build("trunk");
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(git(seed, "rev-parse", "HEAD"));
+    expect(readdirSync(checkout)).toContain("README.md");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const DAY = 24 * 60 * 60_000;
@@ -1298,6 +1340,129 @@ d("cloud v2 ready copies", () => {
     expect(boat.calls.filter(call => call.op === "inspect" && call.args[0] === forked)).toEqual([]);
   });
 
+  it.each([true, false])("keeps the correct setup configuration on a clean replacement (empty copy: %s)", async empty => {
+    await liveBase();
+    if (empty) {
+      boat.script = (machine, command) => {
+        if (!command.includes(" clone ")) return;
+        machine.files.set("/home/user/zeros/zeros/.git/HEAD", "unborn");
+        return { exitCode: 0, stdout: "zeros-build-branch=main\n", timedOut: false };
+      };
+    }
+    await copyBuilder().tick();
+    const copy = await row(1);
+    expect(copy).toMatchObject({ state: "ready", result: [{ commit: empty ? null : "c".repeat(40) }] });
+    const store = new CloudV2Store(pool);
+    const made = await workspace();
+    const lost = boat.stopped("lost-workspace", {});
+    boat.machine(lost)!.state = "deleted";
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='starting', boat_sandbox_id=$2,
+      backup_probe='clean', backup_probe_generation=stop_generation WHERE id=$1`, [made.id, lost]);
+
+    const prepareRepository = vi.fn(async () => {});
+    await new CloudV2Lifecycle({
+      store, compute: boat, readyCopies: forks(), runtime, prepareRepository, retention: true,
+      restoreSource: readyCopyRestoreSource(copies, () => new Date(clock)),
+      checkpoints: {
+        storage: { uploadUrl: vi.fn(), downloadUrl: vi.fn(), size: vi.fn(), delete: vi.fn(), prune: vi.fn() },
+        seal: vi.fn(), open: vi.fn(),
+      },
+      publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
+      sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
+      sandboxName: () => `zeros-fixture-${made.id}`, sleep: async () => {}, now: () => clock, logger,
+    }).tick();
+
+    const current = await store.get(made.id, member);
+    expect(current.state).toBe("starting");
+    expect(current.boatSandboxId).not.toBe(lost);
+    expect(await copies.forkOf(made.id)).toBeNull();
+    const forked = await copies.isForkSandbox(current);
+    const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked }));
+    expect(config.firstSetup).toEqual(empty ? { setup: "pnpm install" } : {});
+    expect(forked).toBe(true);
+    expect(boat.machine(current.boatSandboxId!)!.source).toBe(copy.machineId);
+    expect(prepareRepository).not.toHaveBeenCalled();
+  });
+
+  it("keeps built packages and configures setup only for unborn repositories on mixed ready-copy recovery", async () => {
+    const repositories = [
+      { repository: "withso/api", setup: "make api" },
+      { repository: "withso/web", setup: "make web" },
+      { repository: "withso/docs", setup: "make docs" },
+    ];
+    const app = await project(repositories, { name: "app" });
+    await liveBase();
+    await pool.query("DELETE FROM cloud_v2_ready_copies WHERE project_id=$1", [zeros]);
+    const installed = "/home/user/app/web/node_modules/fixture-private-package";
+    const keys = { keys: { 1: randomBytes(32).toString("base64url") }, currentKeyVersion: 1 };
+    const secrets = new CloudV2ReadyCopySecrets(pool, keys), value = "fixture-secret-only-for-ready-copy";
+    await secrets.save(org, app, admin, { NPM_TOKEN: value });
+    boat.script = (machine, command, input) => {
+      if (command.includes("make web")) {
+        expect(input).toContain(`NPM_TOKEN=${Buffer.from(value).toString("base64")}`);
+        boat.write(machine.id, installed, "installed");
+        return { exitCode: 0, stdout: "", timedOut: false };
+      }
+      if (!command.includes(" clone ")) return;
+      const empty = ["api", "docs"].find(name => command.includes(`https://github.com/withso/${name}.git`));
+      if (!empty) return;
+      machine.files.set(`/home/user/app/${empty}/.git/HEAD`, "unborn");
+      return { exitCode: 0, stdout: "zeros-build-branch=main\n", timedOut: false };
+    };
+    await copyBuilder({ secrets: (orgId, projectId) => secrets.open(orgId, projectId) }).tick();
+    const copy = await row(1, app);
+    expect(copy).toMatchObject({ state: "ready", result: [{ commit: null }, { commit: "c".repeat(40) }, { commit: null }] });
+    expect(boat.machine(copy.machineId!)!.files.has(installed)).toBe(true);
+    const store = new CloudV2Store(pool), base = (await copies.base(org))!, branch = "zeros/empty-fork";
+    const made = await store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: member, name: "app",
+      repository: "withso/api", branch, baseBranch: "main", computerBuildId: base.buildId, projectId: app,
+      checkoutFolder: "app/api", folder: "app", repositories: repositories.map(({ repository }) => ({
+        repository, repositoryId: repositoryId(repository), folder: repository.split("/")[1]!, branch, baseBranch: "main",
+      })) });
+    const lost = boat.stopped("lost-workspace", {});
+    boat.machine(lost)!.state = "deleted";
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='starting', boat_sandbox_id=$2,
+      backup_probe='clean', backup_probe_generation=stop_generation WHERE id=$1`, [made.id, lost]);
+    const prepareRepository = vi.fn(async () => {});
+    await new CloudV2Lifecycle({
+      store, compute: boat, readyCopies: forks(), runtime, prepareRepository, retention: true,
+      restoreSource: readyCopyRestoreSource(copies, () => new Date(clock)),
+      repositories: async () => repositories.slice(1).map(({ repository }) => ({
+        repository, checkoutFolder: `app/${repository.split("/")[1]}`, baseBranch: "main",
+      })),
+      checkpoints: { storage: { uploadUrl: vi.fn(), downloadUrl: vi.fn(), size: vi.fn(), delete: vi.fn(), prune: vi.fn() },
+        seal: vi.fn(), open: vi.fn() },
+      publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
+      sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
+      sandboxName: () => `zeros-fixture-${made.id}`, sleep: async () => {}, now: () => clock, logger,
+    }).tick();
+    const current = await store.get(made.id, member);
+    expect(current.state).toBe("starting");
+    expect(current.boatSandboxId).not.toBe(lost);
+    expect(await copies.forkOf(made.id)).toBeNull();
+    const forked = await copies.isForkSandbox(current);
+    const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked }));
+    const replacement = boat.machine(current.boatSandboxId!)!;
+    expect({
+      forked, source: replacement.source, clones: prepareRepository.mock.calls.length,
+      installed: replacement.files.get(installed),
+      setup: config.repositories?.map(repo => repo.setup ?? null),
+    }).toEqual({
+      forked: true, source: copy.machineId, clones: 0, installed: "installed",
+      setup: ["make api", null, "make docs"],
+    });
+    expect(config.firstSetup).toEqual({ setup: "make api" });
+    expect(replacement.env).not.toHaveProperty("NPM_TOKEN");
+    expect(JSON.stringify(config)).not.toContain(value);
+    const { rows: [provenance] } = await pool.query(`
+      SELECT ready_copy_restore_sandbox_id, ready_copy_restore_empty_repository_ids
+      FROM cloud_v2_workspaces WHERE id=$1`, [made.id]);
+    expect(provenance).toEqual({
+      ready_copy_restore_sandbox_id: current.boatSandboxId,
+      ready_copy_restore_empty_repository_ids: [repositoryId("withso/api"), repositoryId("withso/docs")],
+    });
+  });
+
   it("keeps a removed project's workspaces working, private ones private, with nothing left on project_id", async () => {
     await liveBase();
     const mine = await project([{ repository: "withso/notes" }], { level: "personal", owner: member, name: "notes" });
@@ -1326,10 +1491,10 @@ d("cloud v2 ready copies", () => {
     await stageCheckpoint(restoring.id, original.sandboxId);
     const restoreSource = readyCopyRestoreSource(copies, () => new Date(clock));
     const selectedFork = await restoreSource(restoring);
-    expect(selectedFork).toBe(readyBuild);
+    expect(selectedFork?.machineId).toBe(readyBuild);
     const journaledAttempt = randomUUID();
     expect(await store.beginRestore(restoring.id, original.sandboxId, {
-      attempt: journaledAttempt, name: "fixture-restore", env: {}, fork: selectedFork!,
+      attempt: journaledAttempt, name: "fixture-restore", env: {}, fork: selectedFork!.machineId,
     })).toMatchObject({ create: { fork: readyBuild } });
 
     await projects.remove(org, admin, zeros);
@@ -1368,9 +1533,9 @@ d("cloud v2 ready copies", () => {
     expect(await store.replaceSandbox(shared.id, attempt, "bx_cloud_computer", new Date(clock))).toBe("starting");
     expect(await store.finishRestore(shared.id, "bx_cloud_computer")).toBe(true);
     expect(await setupForCurrentSandbox()).toEqual({ setup: "pnpm install" });
-    expect(await store.replaceLostSandbox(shared.id, "bx_cloud_computer", "bx_ready_clean", new Date(clock), true)).toBe(true);
+    expect(await store.replaceLostSandbox(shared.id, "bx_cloud_computer", "bx_ready_clean", new Date(clock), [])).toBe(true);
     expect(await setupForCurrentSandbox()).toEqual({});
-    expect(await store.replaceLostSandbox(shared.id, "bx_ready_clean", "bx_fresh_clean", new Date(clock), false)).toBe(true);
+    expect(await store.replaceLostSandbox(shared.id, "bx_ready_clean", "bx_fresh_clean", new Date(clock), null)).toBe(true);
     expect(await setupForCurrentSandbox()).toEqual({ setup: "pnpm install" });
     // The copies are retired and their machines deleted; the workspaces' forks are untouched.
     await copyBuilder().tick();
@@ -1460,6 +1625,46 @@ d("cloud v2 ready copies", () => {
     expect(await withSystemTx(pool, tx => workerRepositories(tx, single, { forked: false }))).toEqual({ firstSetup: { setup: "pnpm install" } });
     // A workspace made before projects: nothing changes.
     expect(await withSystemTx(pool, tx => workerRepositories(tx, { ...single, projectId: undefined, checkoutFolder: undefined }, { forked: false }))).toEqual({});
+  });
+
+  it("keeps setup for empty repositories of a ready-copy fork and skips setup already run by the build", async () => {
+    const repositories = [
+      { repository: "withso/api", setup: "make api" },
+      { repository: "withso/web", setup: "make web" },
+      { repository: "withso/docs", setup: "make docs" },
+    ];
+    const app = await project(repositories, { name: "app" });
+    await liveBase();
+    await pool.query("DELETE FROM cloud_v2_ready_copies WHERE project_id=$1", [zeros]);
+    boat.script = (machine, command) => {
+      if (!command.includes(" clone ")) return;
+      const empty = ["api", "docs"].find(name => command.includes(`https://github.com/withso/${name}.git`));
+      if (!empty) return;
+      machine.files.set(`/home/user/app/${empty}/.git/HEAD`, "unborn");
+      return { exitCode: 0, stdout: "zeros-build-branch=main\n", timedOut: false };
+    };
+    await copyBuilder().tick();
+    const copy = await row(1, app);
+    expect(copy).toMatchObject({ state: "ready", result: [{ commit: null }, { commit: "c".repeat(40) }, { commit: null }] });
+    const buildCommands = boat.commands.filter(command => command.machineId === copy.machineId).map(command => command.command);
+    expect(buildCommands.some(command => command.includes("make web"))).toBe(true);
+    expect(buildCommands.some(command => command.includes("make api") || command.includes("make docs"))).toBe(false);
+
+    const store = new CloudV2Store(pool), base = (await copies.base(org))!, branch = "zeros/empty-fork";
+    const made = await store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: member, name: "app",
+      repository: "withso/api", branch, baseBranch: "main", computerBuildId: base.buildId, projectId: app,
+      checkoutFolder: "app/api", folder: "app", repositories: repositories.map(({ repository }) => ({
+        repository, repositoryId: repositoryId(repository), folder: repository.split("/")[1]!, branch, baseBranch: "main",
+        baseCommit: "e".repeat(40),
+      })) });
+    const fork = await forks().prepare({ ...made, boatSandboxId: null });
+    if (!fork || !("sandboxId" in fork)) throw new Error("Expected a ready-copy fork");
+    await pool.query("UPDATE cloud_v2_workspaces SET boat_sandbox_id=$2 WHERE id=$1", [made.id, fork.sandboxId]);
+    const current = await store.get(made.id, member);
+    expect(await copies.isForkSandbox(current)).toBe(true);
+    const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked: true }));
+    expect(config.firstSetup).toEqual({ setup: "make api" });
+    expect(config.repositories?.map(repository => repository.setup)).toEqual(["make api", undefined, "make docs"]);
   });
 
   it("updates every repository of a fork to its base branch with its own token, one failing fetch stopping no other, and never forks a copy laid out otherwise", async () => {

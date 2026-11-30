@@ -465,6 +465,8 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
   );
 
   const chatIdsByWorkspace = useMemo(() => sidebarChatIdsByWorkspace(chats, realWorkspaces), [chats, realWorkspaces]);
+  const activityIdsByWorkspace = useMemo(() =>
+    sidebarChatIdsByWorkspace(chats, realWorkspaces, { includeClosedSideChats: true }), [chats, realWorkspaces]);
   const draftIdsByWorkspace = useMemo(
     () => draftChatIdsByWorkspace(chats, realWorkspaces),
     [chats, realWorkspaces],
@@ -486,7 +488,7 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     return next;
   }), []);
   const view = preferences.view;
-  const signalLookup = useSidebarWorkspaceSignals(chatIdsByWorkspace, draftIdsByWorkspace, !hidden);
+  const signalLookup = useSidebarWorkspaceSignals(activityIdsByWorkspace, chatIdsByWorkspace, draftIdsByWorkspace, !hidden);
   const setupAcknowledgements = useSetupFailureAcknowledgements();
   const cloudErrorIds = useCloudErrorWorkspaceIds(realWorkspaces);
   // The row's own status inputs, so Group and Filter › Status agree with it.
@@ -1056,6 +1058,9 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
         activeAt={activeAtByWorkspaceId.get(item.workspace.id)}
         chatIds={
           chatIdsByWorkspace.get(item.workspace.id) ?? EMPTY_WORKSPACE_CHAT_IDS
+        }
+        activityChatIds={
+          activityIdsByWorkspace.get(item.workspace.id) ?? EMPTY_WORKSPACE_CHAT_IDS
         }
         draftChatIds={
           draftIdsByWorkspace.get(item.workspace.id) ?? EMPTY_WORKSPACE_CHAT_IDS

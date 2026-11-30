@@ -349,6 +349,8 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
   const { projects } = useProjects();
   const chats = useChats();
   const focusedId = useActiveChatId();
+  const awaitingChat = useWorkspaceStore(state =>
+    state.pendingLinkedChatId !== null && state.pendingChatHydrationFolder === folder);
   // A focused side chat is a Workbench tab, not a session: the crumbs keep
   // the chat column's own session.
   const activeId = sessionViewChatId(chats, focusedId, folder);
@@ -365,9 +367,10 @@ export function SessionSwitcher({ folder, placement, showPlacement = true, fallb
     ? treeHistorySessionId(tree, folder, (candidate) => folderIsOwnedByWorkspace(historyOwner, candidate, projects), activeId)
     : activeId, [tree, activeId, historyOwner, folder, projects]);
   const lineage = useMemo(() => {
+    if (awaitingChat) return [];
     const path = shownId ? sessionLineage(tree, shownId) : [];
     return path.length ? path : tree.roots[0] ? [tree.roots[0].chat] : [];
-  }, [tree, shownId]);
+  }, [awaitingChat, tree, shownId]);
   if (lineage.length === 0) return <>{fallback}</>;
   const select = (id: string) => readOnly ? dispatch({ type: "SET_ACTIVE_CHAT", id }) : openSession(dispatch, id);
   const newParent = readOnly || !sessions ? undefined : () => {

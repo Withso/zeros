@@ -51,9 +51,17 @@ afterEach(() => {
 
 describe("landing a cloud chat link on its chat", () => {
   it("waits for the workspace's chats, then selects the linked one", () => {
+    const { dispatch } = useWorkspaceStore.getState();
+    dispatch({ type: "OPEN_WORKSPACE", folder: KEY, repoRoot: KEY, chatId: null, linkedChatId: CHAT, chatHydrationPending: true });
+    const selections: Array<string | null> = [];
+    const stop = useWorkspaceStore.subscribe(state => selections.push(state.activeChatId));
     selectCloudChatWhenLoaded(KEY, CHAT);
     expect(useWorkspaceStore.getState().activeChatId).toBeNull();
-    useWorkspaceStore.setState({ chats: [chat("other"), chat(CHAT)], activeChatId: "other", pendingChatHydrationFolder: null });
+    const hydrate = { type: "HYDRATE_CHATS" as const, chats: [chat("other"), chat(CHAT)], activeChatId: "other" };
+    dispatch({ ...hydrate, confirmedCloudWorkspaces: [] });
+    dispatch({ ...hydrate, confirmedCloudWorkspaces: [KEY] });
+    stop();
+    expect(selections).toEqual([null, CHAT]);
     expect(useWorkspaceStore.getState().activeChatId).toBe(CHAT);
     expect(toast.error).not.toHaveBeenCalled();
     // Done: a later choice is the user's.
@@ -67,6 +75,20 @@ describe("landing a cloud chat link on its chat", () => {
     useWorkspaceStore.setState({ chats: [chat(CHAT)], pendingChatHydrationFolder: null });
     selectCloudChatWhenLoaded(KEY, CHAT);
     expect(useWorkspaceStore.getState().activeChatId).toBe(CHAT);
+  });
+
+  it("brings the linked side chat's Workbench tab forward even when the chat ID is already active", () => {
+    const side = chat(CHAT);
+    const { dispatch } = useWorkspaceStore.getState();
+    dispatch({ type: "OPEN_SIDE_CHAT", chat: side });
+    const current = useWorkspaceStore.getState().workbenchByScope[KEY]!;
+    const host = current.tabs.find(tab => tab.type === "chat")!;
+    useWorkspaceStore.setState({
+      pendingChatHydrationFolder: null,
+      workbenchByScope: { [KEY]: { ...current, activeId: "another-tab" } },
+    });
+    dispatch({ type: "OPEN_WORKSPACE", folder: KEY, repoRoot: KEY, chatId: CHAT, linkedChatId: CHAT });
+    expect(useWorkspaceStore.getState().workbenchByScope[KEY]?.activeId).toBe(host.id);
   });
 
   it.each([

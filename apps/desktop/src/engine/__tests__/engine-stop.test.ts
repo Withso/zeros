@@ -28,6 +28,7 @@ describe("ZerosEngine.stop", () => {
     // Keep real lifecycle helpers while injecting only the owned services.
     const engine = Object.setPrototypeOf({
       running: true,
+      pendingPermissionRequests: new Map(),
       bindingSweep: null,
       parentWatchTimer: null,
       agents: {

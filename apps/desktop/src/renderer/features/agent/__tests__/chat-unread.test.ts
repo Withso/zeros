@@ -8,8 +8,10 @@ import {
   forgetChatUnread,
   newestUnreadChatInFolder,
   noteChatsFinished,
+  registerChatInView,
   resetChatUnreadForTests,
   setChatsInView,
+  subscribeChatsInView,
 } from "../chat-unread";
 import { BLANK } from "../sessions-store";
 import type { AgentSessionState } from "../use-agent-session";
@@ -105,6 +107,21 @@ describe("finishedChats", () => {
 });
 
 describe("chat unread state", () => {
+  it("publishes the active Workbench side chat alongside the conversation pane", () => {
+    const views: string[][] = [];
+    const stop = subscribeChatsInView(ids => views.push([...ids]));
+    setChatsInView(["main-chat"]);
+    const hide = registerChatInView("side-chat");
+    expect(views.at(-1)).toEqual(["main-chat", "side-chat"]);
+    noteChatsFinished(["side-chat"]);
+    expect(chatUnread("side-chat")).toBe(false);
+    hide();
+    expect(views.at(-1)).toEqual(["main-chat"]);
+    noteChatsFinished(["side-chat"]);
+    expect(chatUnread("side-chat")).toBe(true);
+    stop();
+  });
+
   it("marks a finished chat that isn't on screen, and only that one", () => {
     setChatsInView(["seen"]);
     noteChatsFinished(["seen", "elsewhere"]);

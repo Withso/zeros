@@ -36,6 +36,7 @@ import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import {
   sanitizeProbedPath,
   SCRUBBED_COMMAND_ENV_NAMES,
+  withLoopbackProxyBypass,
   stripLauncherBinFromPath,
 } from "../env/launcher-env";
 import { randomUUID } from "node:crypto";
@@ -315,7 +316,7 @@ function buildSetupEnv(extra: Record<string, string>): Record<string, string> {
   if (typeof env.PATH === "string") {
     env.PATH = stripLauncherBinFromPath(env.PATH);
   }
-  return { ...env, ...extra };
+  return withLoopbackProxyBypass({ ...env, ...extra });
 }
 
 /** The env for the BACKGROUND setup PTY. Same scrubbed allowlist + ZEROS_*
