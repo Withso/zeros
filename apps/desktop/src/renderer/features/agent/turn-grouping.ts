@@ -80,7 +80,7 @@ function uniqueDurableMessages(messages: AgentMessage[]): AgentMessage[] {
   return unique;
 }
 
-function recordedMetadata(current: Turn | null, prompt: AgentTextMessage): Pick<Turn, "recordedStartedAt" | "recordedSummary"> {
+function recordedMetadata(current: Turn | null, prompt: Pick<AgentTextMessage, "createdAt" | "steeredTurnId" | "turnSummary">): Pick<Turn, "recordedStartedAt" | "recordedSummary"> {
   const providerTurn = prompt.steeredTurnId && current?.recordedTurnId === prompt.steeredTurnId ? current : null;
   const summary = providerTurn ? providerTurn.recordedSummary : prompt.turnSummary;
   return { recordedStartedAt: providerTurn?.recordedStartedAt ?? prompt.createdAt,
@@ -106,7 +106,21 @@ export function groupMessagesIntoTurns(messages: AgentMessage[]): Turn[] {
       // emit them; this skip hides the ones persisted by older builds.
       continue;
     }
-    if (m.kind === "text" && m.role === "user") {
+    if (m.kind === "unknown" && m.userTurn) {
+      const { steeredTurnId } = m.userTurn;
+      const metadata = recordedMetadata(current, { steeredTurnId, createdAt: m.createdAt });
+      const switches: AgentMessage[] = current ? takeTrailingSwitches(current.events, moved) : [];
+      if (current && !isEmptyTurn(current) && !isSleepOnlySystemTurn(current)) turns.push(current);
+      const events: AgentMessage[] = [m, ...switches];
+      current = {
+        userPrompt: null,
+        recordedTurnId: steeredTurnId ?? m.id,
+        ...metadata,
+        isSteer: steeredTurnId != null,
+        events,
+        providerEvents: events,
+      };
+    } else if (m.kind === "text" && m.role === "user") {
       const steeredTurnId = m.steeredTurnId;
       if (m.localNote && steeredTurnId && current?.recordedTurnId === steeredTurnId) {
         current.events.push(m);

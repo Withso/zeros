@@ -4757,7 +4757,7 @@ function AgentChatBody({
             )}
             {transcriptHistoryStatus === "unavailable" && (
               <div role="status" aria-label="Chat history unavailable" className={TRANSCRIPT_STATUS_ROW_CLS}>
-                <span>Chat history isn’t available yet.</span>
+                <span>{session.transcriptReadError ?? "Chat history isn’t available yet."}</span>
                 <Button variant="ghost" size="compact" onClick={() => { void session.hydrateChat().catch(() => {}); }}>
                   Retry
                 </Button>

@@ -117,7 +117,7 @@ export class HistoryMirror {
     // Explicit deletions survive checkpoint rollback; absence alone never deletes a live local chat.
     const guarded = new Set(tombstones);
     if (deleted) for (const chatId of deleted) {
-      if (!guarded.has(chatId)) await this.store.delete(chatId);
+      if (!guarded.has(chatId) && !this.store.isUnreadable(chatId)) await this.store.delete(chatId);
       if (epoch !== this.epoch || !this.online) return;
       this.pending.delete(chatId);
     }

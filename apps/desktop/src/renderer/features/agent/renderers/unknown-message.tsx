@@ -39,6 +39,7 @@ export const UnknownMessage = memo(function UnknownMessage({
   ctx,
 }: Props) {
   const preview = previewFor(message);
+  const payload = message.kind === "unknown" && "rawPayload" in message ? message.rawPayload : message;
   return (
     <EventRow
       message={message}
@@ -52,7 +53,7 @@ export const UnknownMessage = memo(function UnknownMessage({
       }}
       detail={
         <HighlightedCode
-          code={safeStringify(message)}
+          code={safeStringify(payload)}
           lang="json"
           className={DETAIL_CLASS}
         />

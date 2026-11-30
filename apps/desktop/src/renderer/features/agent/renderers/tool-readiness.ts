@@ -150,6 +150,19 @@ export function toolPresentationReady(tool: AgentToolMessage): boolean {
   return toolDescribed(tool);
 }
 
+/** An orphaned saved call has no identity to match when its description arrives. */
+export function inspectOrphanedLocalTool(message: AgentMessage, rawPayload: () => unknown): AgentMessage {
+  if (message.kind !== "tool" || message.toolCallId ||
+      (message.status !== "pending" && message.status !== "in_progress") || toolDescribed(message)) return message;
+  return {
+    kind: "unknown",
+    id: message.id,
+    createdAt: message.createdAt,
+    rawPayload: rawPayload(),
+    ...(message.parentToolId ? { parentToolId: message.parentToolId } : {}),
+  };
+}
+
 /** When the oldest live call still waiting for its description started, or
  * null when none waits. */
 export function provisionalCallSince(messages: readonly AgentMessage[]): number | null {

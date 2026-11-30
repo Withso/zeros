@@ -1,4 +1,5 @@
-import { cp, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,6 +55,18 @@ async function setup(directory?: string) {
 }
 
 describe("history-digest-deletions-v1 (worker half)", () => {
+  it("mirrors healthy chats even if a remote deletion names an unreadable local file", async () => {
+    const f = await setup(); cleanups.push(f.close);
+    const path = join(f.dir, `${createHash("sha256").update("gone").digest("hex")}.json`);
+    await writeFile(path, "{damaged");
+    const reopened = await setup(f.dir); cleanups.push(reopened.close);
+    reopened.relay.softDeleted.add("gone");
+    reopened.mirror.connect();
+    await reopened.mirror.flush();
+    expect(reopened.relay.resent()).toEqual(["keep", "other"]);
+    expect(await readFile(path, "utf8")).toBe("{damaged");
+  });
+
   it("is advertised, and the reply schema is bounded and disjoint", () => {
     expect(CLOUD_WORKER_FEATURES.split(",")).toContain(HISTORY_DIGEST_DELETIONS_FEATURE);
     expect(CloudV2HistoryDigestsReplySchema.safeParse({ chats: [{ chatId: "a", digest: null }], deleted: ["b"] }).success).toBe(true);
