@@ -33,6 +33,11 @@ export type AutoActionKind =
   /** Design's "Ask agent to sync" and "Ask agent to fix" style sources. */
   | "design-sync";
 
+export function isPrAutoAction(kind: string | undefined): boolean {
+  return kind === "create-pr" || kind === "create-draft-pr" || kind === "resolve" ||
+    kind === "commit-and-push" || kind === "update-branch";
+}
+
 interface IconProps {
   className?: string;
   /** number | string mirrors lucide's own prop so lucide components satisfy

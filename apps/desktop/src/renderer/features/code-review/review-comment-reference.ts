@@ -289,8 +289,15 @@ function quote(text: string): string {
 export function reviewCommentDocument(item: ReviewCommentItem): string {
   const ref = item.reference;
   const where = reviewCommentLocation(ref, true);
+  const heading = {
+    conversation: `GitHub PR #${ref.prNumber} conversation comment`,
+    review: `GitHub PR #${ref.prNumber} review`,
+    github: `GitHub PR #${ref.prNumber} thread comment`,
+    workspace: "Private workspace note",
+    check: `GitHub check result for PR #${ref.prNumber}`,
+  }[item.source];
   const lines = [
-    `# PR #${ref.prNumber} comment by ${ref.author.name}${ref.author.bot ? " (bot)" : ""}`,
+    `# ${heading} by ${ref.author.name}${ref.author.bot ? " (bot)" : ""}`,
     "",
     ...(where
       ? [`File: \`${where}\`${ref.side === "old" ? " (removed side)" : ""}`]

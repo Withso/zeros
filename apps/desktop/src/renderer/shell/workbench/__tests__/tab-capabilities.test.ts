@@ -41,6 +41,14 @@ describe("Review tab availability", () => {
     },
   );
 
+  it("enables Review for an SSH alias when the repository resolves to GitHub", () => {
+    const { tabs } = defaultTabs();
+    const project = { isGitRepository: true, originUrl: "git@github_work:example/project.git", repoRoot: "/Users/me/project" };
+    const review = tabs.find(tab => tab.type === "review");
+    expect(availableWorkspaceTabs(tabs, project)).not.toContain(review);
+    expect(availableWorkspaceTabs(tabs, project, "https://github.com/example/project")).toContain(review);
+  });
+
   it("preserves stored Review identity and choices through capability changes without exposing docked terminals", () => {
     const { tabs } = defaultTabs();
     const review = tabs.find((tab) => tab.type === "review")!;

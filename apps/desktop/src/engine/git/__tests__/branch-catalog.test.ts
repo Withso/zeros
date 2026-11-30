@@ -4,11 +4,11 @@
 // the configured remote, listRemoteBranches reading the configured remote's
 // refs, and the agent-facing target ref (ZEROS_TARGET_BRANCH source).
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 import {
@@ -23,6 +23,10 @@ import {
 import { resolveWorkspaceTargetRef } from "../target-branch";
 
 const execFileAsync = promisify(execFile);
+vi.mock("node:os", async (importOriginal) => {
+  const os = await importOriginal<typeof import("node:os")>();
+  return { ...os, homedir: vi.fn(os.homedir) };
+});
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", args, { cwd });
@@ -67,12 +71,97 @@ describe("repoBranchCatalog + configured-remote honoring", () => {
   });
 
   afterEach(async () => {
+    vi.mocked(homedir).mockReset();
     closeState();
     setStateRootForTesting(null);
     try {
       await rm(workdir, { recursive: true, force: true });
     } catch {
       /* best effort */
+    }
+  });
+
+  it("recognizes an SSH alias for PR metadata without rewriting the actual remote", async () => {
+    vi.mocked(homedir).mockReturnValue(workdir);
+    await mkdir(path.join(workdir, ".ssh"));
+    await writeFile(path.join(workdir, ".ssh", "config"), [
+      "Host github-work",
+      "  HostName ssh.github.com",
+      "  Port 443",
+      "Host git-other",
+      "  HostName git.example.test",
+    ].join("\n"));
+    const alias = "git@github-work:Example/Repo.git";
+    await git(repoRoot, "remote", "add", "origin", alias);
+    await git(repoRoot, "remote", "add", "elsewhere", "git@git-other:Example/Repo.git");
+    const { remotes } = await repoBranchCatalog({ repoRoot, fetch: false });
+    expect(remotes).toContainEqual({
+      name: "origin", url: alias, isGitHub: true, githubUrl: "https://github.com/Example/Repo",
+    });
+    expect(remotes).toContainEqual({
+      name: "elsewhere", url: "git@git-other:Example/Repo.git", isGitHub: false,
+    });
+    expect(await git(repoRoot, "remote", "get-url", "origin")).toBe(alias);
+  });
+
+  it.each([
+    ["literal Include", "github-work", "Include config.d/work.conf", "config.d/work.conf"],
+    ["glob Include", "github-work", "Include config.d/*.conf", "config.d/work.conf"],
+    ["wildcard Include before a local alias", "github-work", "Include config.d/*.conf", null],
+    ["symlinked config", "github-work", null, null],
+    ["underscore alias", "github_work", null, null],
+  ])("recognizes GitHub with %s", async (setup, alias, include, includedFile) => {
+    vi.mocked(homedir).mockReturnValue(workdir);
+    const sshDir = path.join(workdir, ".ssh");
+    await mkdir(path.join(sshDir, "config.d"), { recursive: true });
+    const host = `Host ${alias}\n  HostName ssh.github.com\n`;
+    const config = path.join(sshDir, "config");
+    if (includedFile) {
+      await writeFile(path.join(sshDir, includedFile), host);
+      await writeFile(path.join(sshDir, "config.d", "zzz.conf"), `Host ${alias}\n  HostName git.example.test\n`);
+      await writeFile(config, `${include}\nHost ${alias}\n  HostName git.example.test\n`);
+    } else if (setup === "symlinked config") {
+      const dotfile = path.join(workdir, "dotfiles-config");
+      await writeFile(dotfile, host);
+      await symlink(dotfile, config);
+    } else {
+      await writeFile(config, include ? `${include}\n${host}` : host);
+    }
+    const url = `git@${alias}:Example/Repo.git`;
+    await git(repoRoot, "remote", "add", "origin", url);
+    const { remotes } = await repoBranchCatalog({ repoRoot, fetch: false });
+    expect(remotes).toEqual([
+      { name: "origin", url, isGitHub: true, githubUrl: "https://github.com/Example/Repo" },
+    ]);
+  });
+
+  it("refuses a config symlink to a directory", async () => {
+    vi.mocked(homedir).mockReturnValue(workdir);
+    const sshDir = path.join(workdir, ".ssh");
+    await mkdir(sshDir);
+    await symlink(workdir, path.join(sshDir, "config"));
+    const url = "git@github-work:Example/Repo.git";
+    await git(repoRoot, "remote", "add", "origin", url);
+    const { remotes } = await repoBranchCatalog({ repoRoot, fetch: false });
+    expect(remotes).toEqual([{ name: "origin", url, isGitHub: false }]);
+  });
+
+  it.skipIf(!process.getuid)("refuses a symlinked config whose file owner is different", async () => {
+    vi.mocked(homedir).mockReturnValue(workdir);
+    const sshDir = path.join(workdir, ".ssh");
+    const dotfile = path.join(workdir, "dotfiles-config");
+    await mkdir(sshDir);
+    await writeFile(dotfile, "Host github-work\n  HostName ssh.github.com\n");
+    await symlink(dotfile, path.join(sshDir, "config"));
+    const url = "git@github-work:Example/Repo.git";
+    await git(repoRoot, "remote", "add", "origin", url);
+    const otherUid = process.getuid?.() === 0 ? 1 : 0;
+    const uid = vi.spyOn(process as NodeJS.Process & { getuid: () => number }, "getuid").mockReturnValue(otherUid);
+    try {
+      const { remotes } = await repoBranchCatalog({ repoRoot, fetch: false });
+      expect(remotes).toEqual([{ name: "origin", url, isGitHub: false }]);
+    } finally {
+      uid.mockRestore();
     }
   });
 

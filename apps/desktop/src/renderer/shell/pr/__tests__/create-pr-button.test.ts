@@ -199,6 +199,19 @@ it.each(["personal-local", "organization-local"])("uses the configured compare r
   expect(fixture.authority).not.toHaveBeenCalled();
 });
 
+it.each(["personal-local", "organization-local"])("opens the configured GitHub SSH alias compare page for %s", async id => {
+  fixture.catalog.mockResolvedValue({
+    effectiveRemote: "upstream",
+    remotes: [{ name: "upstream", url: "git@github_work:project/upstream.git", isGitHub: true, githubUrl: "https://github.com/project/upstream" }],
+  });
+  render(id);
+  fixture.menu.get("Create PR manually")!();
+  await vi.waitFor(() => expect(fixture.open).toHaveBeenCalledExactlyOnceWith(
+    "https://github.com/project/upstream/compare/main...feature?expand=1",
+  ));
+  expect(fixture.toast).not.toHaveBeenCalled();
+});
+
 it.each(["personal-local", "organization-local", cloudId])("refreshes cloud PR discovery when an accepted Create PR turn settles (%s)", async id => {
   fixture.send.mockReturnValue(true);
   render(id);

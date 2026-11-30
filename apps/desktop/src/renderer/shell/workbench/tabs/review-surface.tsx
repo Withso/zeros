@@ -35,6 +35,7 @@ import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/c
 import { WorkbenchEmptyState, useWorkbenchStatusSource } from "../tab-status";
 import { PrStatusIsland } from "../../pr/pr-status-island";
 import { useNativeRuntime } from "@/renderer/platform/runtime";
+import { useRepositoryRemote } from "../../../features/repositories/use-repository-remote";
 
 interface TabBodyProps {
   tab: WorkbenchTab;
@@ -54,12 +55,13 @@ export const ReviewSurface = React.memo(function ReviewSurface({
   const { workspace, isLocalMain, changesTarget } = useSourceTarget();
   // The owning project supplies the provider host for the review connection.
   const { project } = useActiveWorkspace();
+  const { remoteUrl } = useRepositoryRemote(project?.repoRoot, project?.originUrl ?? null, active);
   // `project.originUrl` is a boot cache that is blank for folders registered
   // without one, so a missing host is "unknown", not "not GitHub". A workspace
   // only carries a prNumber because a GitHub engine path stamped it, so falling
   // back to github.com keeps that PR reviewable instead of claiming the repo
   // lives on another forge. A known host Zeros can't review says so.
-  const remoteHost = parseRemote(project?.originUrl)?.host ?? null;
+  const remoteHost = parseRemote(remoteUrl)?.host ?? null;
   const provider = resolveReviewProvider(remoteHost ?? "github.com");
   // Agent turn-end / git & gh writes / editor saves → re-pull the PR surface.
   const refreshKey = useGitRefreshKey(workspace?.path, changesTarget, active);
@@ -96,7 +98,7 @@ export const ReviewSurface = React.memo(function ReviewSurface({
     state === "discovering" ? (
       <WorkbenchEmptyState type="review" />
     ) : state === "other-host" && remoteHost ? (
-      <ReviewHostUnavailable host={remoteHost} url={remoteWebUrl(project?.originUrl)?.url ?? null} />
+      <ReviewHostUnavailable host={remoteHost} url={remoteWebUrl(remoteUrl)?.url ?? null} />
     ) : state !== "review" || !workspace || workspace.prNumber == null || !provider ? (
       <EmptyState
         title="No pull request"

@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkspaceRuntimeClient } from "../../../platform/bridge/workspace-runtime-client";
 import { useSendToActiveChat } from "../use-send-to-active-chat";
+import { getLiveChatDraft, setLiveChatDraft } from "../../../features/agent/composer-live-drafts";
+import { registerPrActionDraftOwner } from "../../../features/agent/pr-action-draft";
+import { textToDoc } from "../../../features/agent/composer-editor/serialize";
 
 const folder =
   "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
@@ -9,7 +12,8 @@ const fixture = vi.hoisted(() => ({
   prepareForSend: vi.fn<() => Promise<void> | null>(() => null),
   bridge: null as unknown as WorkspaceRuntimeClient,
   chats: [] as unknown[],
-  sendPrompt: vi.fn(async () => {}),
+  sendPrompt: vi.fn(async (..._args: unknown[]) => {}),
+  dispatch: vi.fn(),
   error: vi.fn(),
 }));
 vi.mock("../../../features/team/cloud-workspace-account-access", () => ({ useCloudWorkspaceAccountAccess: () => fixture.cloudComputerV2 }));
@@ -34,7 +38,7 @@ vi.mock("../../../features/agent/sessions-hooks", () => {
 });
 vi.mock("../../../state/store", () => ({
   useActiveChatId: () => "chat",
-  useWorkspaceStore: { getState: () => ({ chats: fixture.chats }) },
+  useWorkspaceStore: { getState: () => ({ chats: fixture.chats, chatComposerDrafts: {}, dispatch: fixture.dispatch }) },
   recordWorkspaceActivity: () => {},
 }));
 vi.mock("../../../shared/ui/primitives/elements", () => ({
@@ -43,6 +47,9 @@ vi.mock("../../../shared/ui/primitives/elements", () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fixture.sendPrompt.mockReset();
+  setLiveChatDraft("chat", null);
+  setLiveChatDraft("preview-chat", null);
   fixture.cloudComputerV2 = false;
   fixture.prepareForSend.mockReturnValue(null);
   fixture.chats = [{ id: "chat", folder, agentId: "codex", kind: "chat" }];
@@ -52,6 +59,137 @@ beforeEach(() => {
   });
 });
 describe("PR action connection ownership", () => {
+  it.each(["/local/personal", "/local/organization", folder])("forwards one draft from the exact %s chat only after acceptance", async target => {
+    fixture.cloudComputerV2 = target === folder;
+    fixture.chats = [
+      { id: "chat", folder: "/selected-workspace", agentId: "codex", kind: "chat" },
+      { id: "preview-chat", folder: target, agentId: "codex", kind: "chat" },
+    ];
+    const draft = { text: "PR title\n\nPR description", attachments: [] };
+    const selected = { text: "Different chat", attachments: [] };
+    setLiveChatDraft("preview-chat", draft);
+    setLiveChatDraft("chat", selected);
+    fixture.sendPrompt.mockImplementationOnce(async (...args) => {
+      expect(getLiveChatDraft("preview-chat")).toBe(draft);
+      const accept = args[7] as (() => void) | undefined;
+      accept?.();
+    });
+    const finished = vi.fn();
+    expect(useSendToActiveChat(target, "preview-chat")({
+      text: "Create a pull request", displayText: "Create a PR", autoAction: "create-pr", onSettled: finished,
+    })).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledOnce());
+    expect(fixture.sendPrompt).toHaveBeenCalledOnce();
+    expect(fixture.sendPrompt.mock.calls[0]?.slice(0, 7)).toEqual([
+      "preview-chat", expect.stringContaining(draft.text), "Create a PR", undefined, undefined,
+      [{ type: "text", text: draft.text }], "create-pr",
+    ]);
+    expect(getLiveChatDraft("preview-chat")).toBeNull();
+    expect(getLiveChatDraft("chat")).toBe(selected);
+  });
+
+  it("keeps the draft on rejection and preserves text edited before a later acceptance", async () => {
+    const draft = { text: "Original", attachments: [] };
+    const edited = { text: "Newer draft", attachments: [] };
+    setLiveChatDraft("chat", draft);
+    fixture.sendPrompt.mockRejectedValueOnce(new Error("refused"));
+    const onSettled = vi.fn();
+    const send = useSendToActiveChat(folder);
+    const action = { text: "Action instructions", autoAction: "create-pr", onSettled } as const;
+    send(action);
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+    expect(getLiveChatDraft("chat")).toBe(draft);
+    fixture.sendPrompt.mockImplementationOnce(async (...args) => {
+      setLiveChatDraft("chat", edited);
+      (args[7] as () => void)();
+    });
+    send(action);
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledTimes(2));
+    expect(getLiveChatDraft("chat")).toBe(edited);
+    expect(fixture.dispatch).not.toHaveBeenCalled();
+  });
+
+  describe.each(["/local/personal", "/local/organization", folder])("pending PR send from %s", target => {
+    it.each(["submitted", "cleared", "edited"] as const)("sends only the action when the draft was %s during preparation", async change => {
+      fixture.cloudComputerV2 = target === folder;
+      fixture.chats = [{ id: "chat", folder: target, agentId: "codex", kind: "chat" }];
+      let finishPreparation!: () => void;
+      fixture.prepareForSend.mockReturnValue(new Promise<void>(resolve => { finishPreparation = resolve; }));
+      const draft = { text: "Draft before click", attachments: [] };
+      const edited = { text: "Edited during preparation", attachments: [] };
+      setLiveChatDraft("chat", draft);
+      const onSettled = vi.fn();
+      expect(useSendToActiveChat(target)({ text: "Action text", autoAction: "create-pr", onSettled })).toBe(true);
+      expect(fixture.prepareForSend).toHaveBeenCalledOnce();
+      expect(fixture.sendPrompt).not.toHaveBeenCalled();
+
+      if (change === "submitted") await fixture.sendPrompt("chat", draft.text);
+      const live = change === "edited" ? edited : { text: "", attachments: [] };
+      setLiveChatDraft("chat", live);
+      finishPreparation();
+
+      await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+      expect(fixture.sendPrompt.mock.calls.map(args => args[1])).toEqual(
+        change === "submitted" ? [draft.text, "Action text"] : ["Action text"],
+      );
+      expect(fixture.sendPrompt.mock.lastCall?.[7]).toBeUndefined();
+      expect(getLiveChatDraft("chat")).toBe(live);
+    });
+  });
+
+  it("forwards the draft text and retains only the pinned Design frame after acceptance", async () => {
+    const target = "/local/personal";
+    fixture.chats = [{ id: "chat", folder: target, agentId: "codex", kind: "chat" }];
+    const designFrame = { workspaceId: "ws", directoryId: "design", frame: "home.html", intent: "code" as const };
+    const draft = { text: "Describe the changes", attachments: [], designFrame };
+    const snapshot = { isEmpty: false, json: textToDoc(draft.text), displayText: draft.text, segments: [{ type: "text" as const, text: draft.text }], attachments: [] };
+    const clear = vi.fn(() => true);
+    const unregister = registerPrActionDraftOwner("chat", { read: () => snapshot, clear });
+    setLiveChatDraft("chat", draft);
+    try {
+      fixture.sendPrompt.mockImplementationOnce(async (...args) => {
+        expect(getLiveChatDraft("chat")).toBe(draft);
+        (args[7] as () => void)();
+      });
+      const onSettled = vi.fn();
+      expect(useSendToActiveChat(target)({ text: "Action text", autoAction: "create-pr", onSettled })).toBe(true);
+      await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+      expect(fixture.sendPrompt.mock.lastCall?.slice(1, 7)).toEqual([
+        expect.stringContaining(draft.text), "Action text", undefined, undefined,
+        [{ type: "text", text: draft.text }], "create-pr",
+      ]);
+      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot);
+      expect(getLiveChatDraft("chat")).toMatchObject({ text: "", attachments: [], designFrame });
+      expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        type: "SET_CHAT_DRAFT", chatId: "chat",
+        draft: expect.objectContaining({ text: "", attachments: [], designFrame }),
+      }));
+    } finally {
+      unregister();
+    }
+  });
+
+  it("clears the mounted editor through its registered owner after acceptance", async () => {
+    const draft = { text: "Original", attachments: [] };
+    const snapshot = { isEmpty: false, json: {}, displayText: draft.text, segments: [{ type: "text", text: draft.text }] as const, attachments: [] };
+    setLiveChatDraft("chat", draft);
+    const clear = vi.fn(() => true);
+    const unregister = registerPrActionDraftOwner("chat", { read: () => ({ ...snapshot, segments: [...snapshot.segments] }), clear });
+    try {
+      fixture.sendPrompt.mockImplementationOnce(async (...args) => {
+        expect(clear).not.toHaveBeenCalled();
+        (args[7] as () => void)();
+      });
+      const onSettled = vi.fn();
+      useSendToActiveChat(folder)({ text: "Action text", autoAction: "create-pr", onSettled });
+      await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot);
+      expect(getLiveChatDraft("chat")).toBeNull();
+    } finally {
+      unregister();
+    }
+  });
+
   it.each(["/local/personal", "/local/organization", folder])("pins a preview action to its %s chat while another workspace is selected", async target => {
     fixture.chats = [
       { id: "chat", folder: "/selected-workspace", agentId: "codex", kind: "chat" },

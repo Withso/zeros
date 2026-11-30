@@ -25,6 +25,7 @@
 // configs also externalize it so it's never bundled.
 
 import type { Octokit as OctokitClass } from "@octokit/rest";
+import { githubSshAliasUrl } from "./github-ssh-alias";
 import { createGithubInlineReviewService } from "./github-inline-review";
 import { createHash } from "node:crypto";
 import { ensureLocalSettingsIgnored } from "../settings/personal-repo";
@@ -119,12 +120,32 @@ let tokenStore: TokenStore = NOT_CONFIGURED_STORE;
 /** Factory is async so it can dynamic-import @octokit/rest (ESM-only).
  *  Default implementation lazily constructs a real Octokit; tests can
  *  swap in a sync mock by returning Promise.resolve(mock). */
-let octokitFactory: (token: string, baseUrl?: string) => Promise<OctokitClass> = async (
-  token, baseUrl,
-) => {
+async function createOctokit(token: string, baseUrl?: string): Promise<OctokitClass> {
   const { Octokit } = await loadOctokit();
-  return new Octokit(token ? { auth: token, ...(baseUrl ? { baseUrl } : {}) } : undefined);
-};
+  const octokit = new Octokit(token ? { auth: token, ...(baseUrl ? { baseUrl } : {}) } : undefined);
+  octokit.hook.wrap("request", async (request, options) => {
+    if (options.method !== "GET" && options.method !== "HEAD") return request(options);
+    const requestOptions = options.request;
+    const caller = requestOptions?.signal;
+    for (let attempt = 0; ; attempt++) {
+      const deadline = AbortSignal.timeout(8_000);
+      const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
+      try {
+        // Octokit's inner hooks close over this request's options object.
+        options.request = { ...requestOptions, signal };
+        const response = await request(options);
+        signal.throwIfAborted();
+        return response;
+      } catch (error) {
+        if (attempt > 0 || !deadline.aborted || caller?.aborted) throw error;
+      } finally {
+        options.request = requestOptions;
+      }
+    }
+  });
+  return octokit;
+}
+let octokitFactory: (token: string, baseUrl?: string) => Promise<OctokitClass> = createOctokit;
 let cachedOctokit: OctokitClass | null = null;
 /** The token `cachedOctokit` was built with. The cached client is reused ONLY
  *  while the current store token still equals this — so a sign-out or token swap
@@ -283,10 +304,7 @@ export function setOctokitFactoryForTesting(
   factory: ((token: string, baseUrl?: string) => OctokitClass | Promise<OctokitClass>) | null,
 ): void {
   if (!factory) {
-    octokitFactory = async (token, baseUrl) => {
-      const { Octokit } = await loadOctokit();
-      return new Octokit(token ? { auth: token, ...(baseUrl ? { baseUrl } : {}) } : undefined);
-    };
+    octokitFactory = createOctokit;
   } else {
     octokitFactory = async (token, baseUrl) => factory(token, baseUrl);
   }
@@ -1245,8 +1263,16 @@ async function workspaceRemote(workspaceId: string): Promise<{
       cause: err,
     });
   }
-  return { ...parseGitHubRemote(stdout.trim()), remote,
-    identity: githubRemoteIdentity(ws.repoRoot, remote, stdout.trim()) };
+  const url = stdout.trim();
+  let repository: ReturnType<typeof parseGitHubRemote>;
+  try {
+    repository = parseGitHubRemote(url);
+  } catch (error) {
+    const alias = await githubSshAliasUrl(url, ws.repoRoot);
+    if (!alias) throw error;
+    repository = parseGitHubRemote(alias);
+  }
+  return { ...repository, remote, identity: githubRemoteIdentity(ws.repoRoot, remote, url) };
 }
 
 /** Resolve GitHub's current identity, including transfers, renames and casing.

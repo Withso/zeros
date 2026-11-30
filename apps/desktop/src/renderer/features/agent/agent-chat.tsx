@@ -126,6 +126,7 @@ import {
 } from "./encode-attachments";
 import type { ComposerAttachment } from "./composer-attachments";
 import { isSubmittedComposerDocument, sendClearsChatDraft } from "./composer-submission";
+import { registerPrActionDraftOwner } from "./pr-action-draft";
 import { useCloudWorkspaceAccountAccess } from "../team/cloud-workspace-account-access";
 import {
   COMPOSER_DRAG_CLS,
@@ -3030,6 +3031,24 @@ function AgentChatBody({
       return true;
     });
   }, [chatId, serializeComposerState, setComposerContent, readOnly, pinDesignFrame]);
+  useEffect(() => {
+    if (readOnly || !chatId) return;
+    return registerPrActionDraftOwner(chatId, {
+      read: () => {
+        if (sendInFlightRef.current) return null;
+        if (editingQueuedRef.current) throw new Error("Finish editing the queued message before sending a PR action.");
+        if (composerAttachmentsReading()) throw new Error("Wait for the draft attachments to finish loading.");
+        return serializeComposerState();
+      },
+      clear: (snapshot) => {
+        if (editingQueuedRef.current ||
+            !isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json)) return false;
+        clearComposerEditor();
+        composerLiveRef.current = { text: "", attachments: [], json: null, designFrame: composerLiveRef.current.designFrame };
+        return true;
+      },
+    });
+  }, [chatId, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
   useEffect(() => {
     return () => {
       if (readOnly || !chatId) return;

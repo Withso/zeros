@@ -8,11 +8,12 @@ import { visibleWorkbenchTabs } from "./terminal-tabs";
 /** Older cloud APIs keep Review unavailable until they advertise the service. */
 export function isWorkspaceReviewAvailable(
   project: (Pick<Project, "isGitRepository" | "originUrl"> & { repoRoot?: string }) | null,
+  remoteUrl = project?.originUrl,
 ): boolean {
   return (
     project?.isGitRepository !== false &&
     githubReviewAvailable({ cwd: project?.repoRoot }) &&
-    isGithubDotComRemote(project?.originUrl)
+    isGithubDotComRemote(remoteUrl)
   );
 }
 
@@ -21,8 +22,9 @@ export function isWorkspaceReviewAvailable(
 export function availableWorkspaceTabs(
   tabs: WorkbenchTab[],
   project: (Pick<Project, "isGitRepository" | "originUrl"> & { repoRoot?: string }) | null,
+  remoteUrl = project?.originUrl,
 ): WorkbenchTab[] {
-  const reviewAvailable = isWorkspaceReviewAvailable(project);
+  const reviewAvailable = isWorkspaceReviewAvailable(project, remoteUrl);
   // Cloud workspaces have no Design authoring yet, so their Design home stays
   // hidden while its persisted identity is kept for when cloud Design ships.
   const designAvailable = !isCloudWorkspace(project?.repoRoot);

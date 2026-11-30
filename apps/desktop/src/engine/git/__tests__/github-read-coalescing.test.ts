@@ -65,6 +65,41 @@ beforeEach(() => {
 afterEach(() => { setTokenStoreForTesting(null); setOctokitFactoryForTesting(null); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("Local GitHub observation sharing", () => {
+  it("aborts a stalled GitHub read and lets the next observation recover", async () => {
+    setOctokitFactoryForTesting(null);
+    const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const request = new AbortController();
+      setTimeout(() => request.abort(), 10);
+      return request.signal;
+    });
+    let attempts = 0;
+    let aborted = false;
+    const responses = vi.fn<typeof fetch>(async (url, init) => {
+      // Reading a PR also reads its repository settings in parallel.
+      if (!String(url).endsWith("/pulls/1")) return Response.json({ private: true });
+      if (++attempts > 1) return Response.json(pr());
+      return new Promise((resolve, reject) => {
+        const fallback = setTimeout(() => resolve(Response.json(pr())), 60);
+        init?.signal?.addEventListener("abort", () => {
+          aborted = true;
+          clearTimeout(fallback);
+          reject(init.signal?.reason);
+        }, { once: true });
+      });
+    });
+    vi.stubGlobal("fetch", responses);
+    try {
+      await expect(getPr({ workspaceId: "one", prNumber: 1 },
+        { owner: "fixture", repo: "repository" })).resolves.toMatchObject({ number: 1 });
+      expect(aborted).toBe(true);
+      expect(deadline).toHaveBeenCalledWith(8000);
+      expect(attempts).toBe(2);
+      expect(token).toBe("fixture-a");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shares one refresh generation without retaining results across explicit refreshes", async () => {
     vi.useFakeTimers();
     oct.pulls.get.mockImplementation(async ({ pull_number }) => {

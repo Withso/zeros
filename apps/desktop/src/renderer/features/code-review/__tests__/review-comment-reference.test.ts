@@ -137,7 +137,7 @@ describe("review comment references", () => {
     expect(reviewCommentLocation(item!.reference)).toBe("login.ts:14–18");
     expect(reviewCommentLocation(item!.reference, true)).toBe("src/auth/login.ts:14–18");
     const doc = reviewCommentDocument(item!);
-    expect(doc).toContain("# PR #42 comment by devin-ai-integration (bot)");
+    expect(doc).toContain("# GitHub PR #42 thread comment by devin-ai-integration (bot)");
     expect(doc).toContain("File: `src/auth/login.ts:14–18`");
     expect(doc).toContain("Status: unresolved");
     expect(doc).toContain("## Replies");
@@ -145,6 +145,15 @@ describe("review comment references", () => {
     expect(reviewCommentFileName(item!.reference)).toBe("pr42-login.ts-L18.md");
     // A person's private workspace note is not a bot, whatever its kind says.
     expect(threadCommentItems([thread({ source: "workspace" })], 42)[0]!.reference.author.bot).toBe(false);
+  });
+
+  it("distinguishes private workspace notes from GitHub check results in agent attachments", () => {
+    const [note, result] = threadCommentItems([
+      thread({ id: "note", source: "workspace" }),
+      thread({ id: "result", source: "check" }),
+    ], 42);
+    expect(reviewCommentDocument(note!)).toMatch(/^# Private workspace note by /);
+    expect(reviewCommentDocument(result!)).toMatch(/^# GitHub check result for PR #42 by /);
   });
 
   it("puts unresolved comments first, each group oldest first", () => {

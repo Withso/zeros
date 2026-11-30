@@ -206,6 +206,68 @@ export async function runPrActionsSmoke({ page, check }) {
   }
 
   const createButton = () => page.getByRole("button", { name: /Create PR$/ });
+  const composer = () => page.locator('[data-slot="prompt-input"]:visible').locator("..").locator('[contenteditable="true"]');
+  const draft = "Draft for the PR description";
+  await page.goto(`${base}?composer=1&holdAdmission=1`);
+  await composer().fill(draft);
+  await createButton().click();
+  await expect.poll(() => requests("AGENT_NEW_SESSION")).toHaveLength(1);
+  await expect(composer()).toHaveText(draft);
+  await page.evaluate(() => window.prActionsFixture.releaseAdmission());
+  await expect(page.locator("[data-user-bubble]")).toHaveText(["Create a PR", draft]);
+  await expect(composer()).toHaveText("");
+  const [forwarded] = await requests("AGENT_PROMPT");
+  expect(await requests("AGENT_PROMPT")).toHaveLength(1);
+  expect(forwarded.prompt[0].text).toContain(draft);
+  check("Create PR forwards one prompt and shows the draft in its own bubble", true);
+
+  await page.goto(`${base}?composer=1&holdAdmission=1`);
+  await composer().fill(draft);
+  await createButton().click();
+  await expect.poll(() => requests("AGENT_NEW_SESSION")).toHaveLength(1);
+  await composer().fill("");
+  await page.evaluate(() => window.prActionsFixture.releaseAdmission());
+  await expect(page.locator("[data-user-bubble]")).toHaveText(["Create a PR"]);
+  await expect.poll(() => requests("AGENT_PROMPT")).toHaveLength(1);
+  const [plain] = await requests("AGENT_PROMPT");
+  expect(plain.prompt[0].text).not.toContain(draft);
+  check("Clearing the live composer during admission sends only the PR action", true);
+
+  const raceDraft = "Draft held during send preparation";
+  const draftForwards = {};
+  for (const draftRace of ["frame", "image"]) {
+    await page.goto(`${base}?composer=1&draftRace=${draftRace}`);
+    await createButton().waitFor();
+    await page.evaluate(() => window.prActionsFixture.prepareSession());
+    await expect(composer()).toContainText(raceDraft);
+    const waitForPreparation = (op) => expect.poll(() => page.evaluate(
+      (op) => window.prActionsFixture.requests.some(request => request.op === op),
+      op,
+    )).toBe(true);
+    if (draftRace === "frame") {
+      await composer().press("Enter");
+      await waitForPreparation("design.context.capture");
+      await createButton().click();
+      await expect.poll(() => requests("AGENT_PROMPT")).toHaveLength(1);
+    } else {
+      await createButton().click();
+      await waitForPreparation("attachment.write");
+      await composer().press("Enter");
+      await expect(page.getByRole("button", { name: "Submitting", exact: true })).toBeDisabled();
+    }
+    await page.evaluate(() => window.prActionsFixture.releaseDraftPreparation());
+    await expect.poll(() => requests("AGENT_PROMPT")).toHaveLength(2);
+    const prompts = await requests("AGENT_PROMPT");
+    const action = prompts.find(prompt => prompt.bubble?.autoAction === "create-pr");
+    expect(action?.prompt[0].text).toContain("The user requested a PR.");
+    const normal = prompts.find(prompt => !prompt.bubble?.autoAction);
+    expect(normal?.prompt[0].text).toContain(raceDraft);
+    draftForwards[draftRace] = action.prompt.some(block => block.text?.includes(raceDraft));
+  }
+  expect(draftForwards).toEqual({ frame: false, image: false });
+  check("Enter before Create PR sends the draft once during Design frame capture", true);
+  check("Create PR before Enter sends the draft once during image encoding", true);
+
   await page.goto(`${base}?holdAccess=1`);
   await createButton().click();
   await page.evaluate(() => window.prActionsFixture.selectOtherChat());
