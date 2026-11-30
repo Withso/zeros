@@ -162,6 +162,19 @@ describe("expanded tool details", () => {
     expect(metaForEvent(remote)).toMatchObject({ label: "Generate", target: undefined, targetFile: false });
     expect(render(remote)).toContain('href="https://example.com/scene.png"');
   });
+
+  it("keeps a home-relative tool resource as text", () => {
+    const html = render(tool({ toolKind: "other", content: [
+      { type: "content", content: { type: "resource_link", uri: "~/Desktop/out.png", name: "Image" } },
+    ] }));
+    expect(html).toContain("~/Desktop/out.png");
+    expect(html).not.toContain('data-file-path="~/Desktop/out.png"');
+  });
+
+  it("does not treat a home-relative generated image as a workspace artifact", () => {
+    const value = tool({ toolKind: "other", title: "Generate image", rawOutput: { savedPath: "~/Desktop/out.png" } });
+    expect(generatedImagePath(value)).toBeUndefined();
+  });
   it("renders a generated file URI once with its native resource name", () => {
     const html = render(tool({ toolKind: "other", title: "Generating image", content: [
       { type: "content", content: { type: "resource_link", uri: "file:///workspace/scene.png", name: "Generated scene" } },

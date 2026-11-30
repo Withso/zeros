@@ -74,6 +74,8 @@ export async function runFileMediaSmoke({ page, check, screenshots }) {
     await settle();
   };
   await render();
+  await expect(page.locator("[data-file-media-preview] img"))
+    .toHaveAttribute("src", /^data:image\/png;base64,.*#zeros-filename=sample\.png$/);
   await page.evaluate(() =>
     window.__zerosFileMediaHarness.prime("personal", "hidden.png"),
   );
@@ -276,6 +278,8 @@ export async function runFileMediaSmoke({ page, check, screenshots }) {
   );
 
   await render("personal", "vector.svg");
+  await expect(page.locator("[data-file-media-preview] img"))
+    .toHaveAttribute("src", /^data:image\/svg\+xml;base64,.*#zeros-filename=vector\.svg$/);
   await button("Copy image").click();
   await page.waitForFunction(
     () => !document.querySelector('button[aria-label="Copy image"]')?.disabled,

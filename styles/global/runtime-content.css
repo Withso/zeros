@@ -282,13 +282,20 @@
   overflow-wrap: normal;
   text-decoration: none;
 }
-[data-Zeros-root] .zeros-agent-md a:hover {
+[data-Zeros-root] .zeros-message-link {
+  color: var(--accent-text);
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+[data-Zeros-root] .zeros-agent-md a:hover,
+[data-Zeros-root] .zeros-message-link:hover {
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-decoration-color: currentColor;
   text-underline-offset: 3px;
 }
-[data-Zeros-root] .zeros-agent-md a::after {
+[data-Zeros-root] .zeros-agent-md a:not([href^="#"])::after,
+[data-Zeros-root] .zeros-message-link::after {
   content: "";
   display: inline-block;
   width: 0.7em;

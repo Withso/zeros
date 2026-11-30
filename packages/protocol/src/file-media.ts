@@ -25,6 +25,13 @@ export function fileMediaType(path: string): { kind: "image" | "video" | "docume
   if (Object.hasOwn(DOCUMENT_TYPES, ext)) return { kind: "document", mimeType: DOCUMENT_TYPES[ext] };
   return null;
 }
+
+export function withImageDownloadFilename(source: string, path: string): string {
+  const filename = path.split("/").pop();
+  if (!filename || !/^data:image\/[a-z0-9.+-]+;base64,/i.test(source)) return source;
+  // A MIME parameter changes how Chromium decodes SVG images.
+  return `${source.split("#", 1)[0]}#zeros-filename=${encodeURIComponent(filename)}`;
+}
 export const fileMediaDescriptorSchema = z.object({
   mimeType: z.string().refine(value => [...Object.values(IMAGE_TYPES), ...Object.values(VIDEO_TYPES), ...Object.values(DOCUMENT_TYPES)].includes(value)),
   version: z.string().min(1).max(192).regex(/^[0-9.:-]+$/),
