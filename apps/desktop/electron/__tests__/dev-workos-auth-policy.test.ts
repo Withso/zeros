@@ -91,3 +91,63 @@ describe("Zeros Dev WorkOS policy", () => {
     ).toBe(issue);
   });
 });
+
+describe("Zeros Dev preview WorkOS policy", () => {
+  const devWeb = "client_01M8NWEJ557JGCGSVPW0PBSCK5";
+  const devDesktop = "client_01M8NWR2XZFAHM8P6GFB08D96C";
+  const auth: DesktopAuthConfig = {
+    provider: "workos",
+    desktopClientId: devDesktop,
+    issuer: `https://api.workos.com/user_management/${devWeb}`,
+    jwksUrl: `https://api.workos.com/sso/jwks/${devWeb}`,
+    audience: "https://dev-api.zeros.build",
+  };
+  const preview = {
+    auth,
+    appOrigin: "https://dev-app.zeros.build",
+    controlPlaneOrigin: "https://dev-api.zeros.build/p/zd-2/0123456789ab",
+  };
+
+  it.each([
+    "https://dev-api.zeros.build/p/zd-1/0123456789ab",
+    "https://dev-api.zeros.build/p/zd-99/0123456789ab",
+    "https://dev-api.zeros.build/p/zd-ab12cd34/ffffffffffff",
+  ])("accepts the pinned Dev clients behind preview base %s", (controlPlaneOrigin) => {
+    expect(devWorkOSConfigurationIssue({ ...preview, controlPlaneOrigin })).toBeNull();
+  });
+
+  it.each([
+    ["the bare preview router", { controlPlaneOrigin: "https://dev-api.zeros.build" }, "control_plane_origin"],
+    ["a trailing slash", { controlPlaneOrigin: `${preview.controlPlaneOrigin}/` }, "control_plane_origin"],
+    ["an extra path segment", { controlPlaneOrigin: `${preview.controlPlaneOrigin}/v1` }, "control_plane_origin"],
+    ["a query", { controlPlaneOrigin: `${preview.controlPlaneOrigin}?lease=1` }, "control_plane_origin"],
+    ["a slot numbered from zero", { controlPlaneOrigin: "https://dev-api.zeros.build/p/zd-0/0123456789ab" }, "control_plane_origin"],
+    ["an upper-case lease", { controlPlaneOrigin: "https://dev-api.zeros.build/p/zd-2/0123456789AB" }, "control_plane_origin"],
+    ["a short lease", { controlPlaneOrigin: "https://dev-api.zeros.build/p/zd-2/0123456789a" }, "control_plane_origin"],
+    ["another host", { controlPlaneOrigin: "https://dev-api.example.test/p/zd-2/0123456789ab" }, "control_plane_origin"],
+    ["a look-alike host", { controlPlaneOrigin: "https://dev-api.zeros.build.example.test/p/zd-2/0123456789ab" }, "control_plane_origin"],
+    ["plain HTTP", { controlPlaneOrigin: "http://dev-api.zeros.build/p/zd-2/0123456789ab" }, "control_plane_origin"],
+    ["credentials", { controlPlaneOrigin: "https://user@dev-api.zeros.build/p/zd-2/0123456789ab" }, "control_plane_origin"],
+    ["the Alpha API", { controlPlaneOrigin: "https://api-alpha.zeros.build" }, "control_plane_origin"],
+    ["a preview base with the Alpha app", { appOrigin: "https://app-alpha.zeros.build" }, "control_plane_origin"],
+    ["another app host", { appOrigin: "https://dev-app.example.test" }, "app_origin"],
+    ["the Alpha audience", { auth: { ...auth, audience: "https://api-alpha.zeros.build" } }, "audience"],
+    ["a preview-base audience", { auth: { ...auth, audience: preview.controlPlaneOrigin } }, "audience"],
+    ["Alpha's WorkOS clients with the Dev origins", { auth: { ...auth, desktopClientId: "client_desktop_example", issuer: "https://api.workos.com/user_management/client_web_example", jwksUrl: "https://api.workos.com/sso/jwks/client_web_example" } }, "token_contract"],
+    ["another desktop client", { auth: { ...auth, desktopClientId: "client_desktop_example" } }, "token_contract"],
+    ["another web client", { auth: { ...auth, issuer: "https://api.workos.com/user_management/client_web_example", jwksUrl: "https://api.workos.com/sso/jwks/client_web_example" } }, "token_contract"],
+    ["a mismatched JWKS client", { auth: { ...auth, jwksUrl: "https://api.workos.com/sso/jwks/client_web_example" } }, "token_contract"],
+    ["swapped Dev clients", { auth: { ...auth, desktopClientId: devWeb, issuer: `https://api.workos.com/user_management/${devDesktop}`, jwksUrl: `https://api.workos.com/sso/jwks/${devDesktop}` } }, "token_contract"],
+    ["an issuer outside WorkOS", { auth: { ...auth, issuer: `https://identity.example.test/user_management/${devWeb}` } }, "token_contract"],
+  ])("rejects %s", (_label, overrides, issue) => {
+    expect(devWorkOSConfigurationIssue({ ...preview, ...overrides })).toBe(issue);
+  });
+
+  it("keeps the Alpha boundary when the Dev clients arrive with Alpha origins", () => {
+    expect(devWorkOSConfigurationIssue({
+      auth: { ...auth, audience: "https://api-alpha.zeros.build" },
+      appOrigin: "https://app-alpha.zeros.build",
+      controlPlaneOrigin: "https://dev-api.zeros.build/p/zd-2/0123456789ab",
+    })).toBe("control_plane_origin");
+  });
+});

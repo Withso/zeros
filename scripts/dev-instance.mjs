@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { ensureDevAuthEnvironment } from "./dev-auth-profile.mjs";
+import { previewInstanceAuthEnvironment } from "./dev-preview-profile.mjs";
 import { portFree } from "./dev-ports.mjs";
 
 const require = createRequire(import.meta.url);
@@ -22,17 +23,24 @@ const RUN_ONLY =
   process.env.ZEROS_RUN_ONLY === "1" || process.argv.includes("--run-only");
 const REPO_ROOT = process.cwd();
 
+// `--preview <slot>/<lease>` comes only from `pnpm electron:dev --env`, which
+// fetched and validated that preview's public values; they are checked again
+// here and the shared Alpha profile is not read.
+const previewIndex = process.argv.indexOf("--preview");
 // Read only the shared profile's public Alpha client fields; shell overrides
 // remain explicit. Never admit WorkOS management credentials through it.
 // Electron independently repeats validation at the browser boundary.
-const devAuth = await ensureDevAuthEnvironment();
-if (devAuth.source !== "none" && devAuth.issue) {
+const devAuth = previewIndex === -1
+  ? await ensureDevAuthEnvironment()
+  : previewInstanceAuthEnvironment(process.argv[previewIndex + 1], process.env);
+if (devAuth.source === "preview") {
+  console.log(`[dev-instance] Zeros Dev preview ${devAuth.target.value} WorkOS auth configuration validated`);
+} else if (devAuth.source !== "none" && devAuth.issue) {
   throw new Error(
     `Unsafe Zeros Dev auth configuration (${devAuth.issue}). ` +
       `Use the complete Alpha public-client profile at ${devAuth.sharedProfilePath}.`,
   );
-}
-if (devAuth.source === "none") {
+} else if (devAuth.source === "none") {
   console.warn(
     `[dev-instance] Alpha WorkOS profile is missing at ${devAuth.sharedProfilePath}; sign-in will remain disabled`,
   );
@@ -111,9 +119,12 @@ const { slug: SLUG, human: HUMAN } = resolveInstance();
 // by its own path, while the primary keeps the pinned pair.
 const PORT_KEY = SLUG || (isLinkedWorktree() ? `checkout-${shortPathHash(REPO_ROOT)}` : "");
 // Drop a leading zeros from the branch to avoid a doubled display prefix.
-const NAME = SLUG
-  ? ("zeros-" + HUMAN.replace(/^zeros[-_]?/, "")).replace(/-+$/, "")
-  : "";
+// Sibling preview copies share a branch, so each is named by its own slug.
+const NAME = devAuth.source === "preview"
+  ? `zeros-${SLUG}`
+  : SLUG
+    ? ("zeros-" + HUMAN.replace(/^zeros[-_]?/, "")).replace(/-+$/, "")
+    : "";
 
 // Port probes must cover both loopback stacks and wildcard listeners; see dev-ports.mjs.
 

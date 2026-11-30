@@ -79,7 +79,9 @@ select the matching private profile with `ZEROS_DEV_PROFILE_PATH`, and run
 next generation uses a fresh worktree. Zeros Dev is headless on macOS and Linux; use
 `pnpm electron:alpha` for the Mac app against Alpha, `pnpm alpha:probe` to
 measure Alpha, and `pnpm electron:local` for an account-free app without a
-backend. `pnpm storage:inventory` lists, read-only, the folders left by retired
+backend. `pnpm electron:dev --env <slot>/<lease> [--instances N]` instead opens
+1–4 isolated Dev desktops against one hosted Zeros Dev preview, using only the
+public sign-in values that preview publishes; no local stack starts. `pnpm storage:inventory` lists, read-only, the folders left by retired
 and development identities and what each holds.
 
 Useful checks:

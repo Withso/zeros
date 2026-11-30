@@ -96,3 +96,60 @@ describe("Zeros Dev preview lease", () => {
     expect(previewLeaseAccepted(identity as never, "/v2/cloud/realtime", null)).toBe(false);
   });
 });
+
+describe("Zeros Dev preview desktop discovery", () => {
+  const pool = { query: async () => { throw new Error("discovery must not read the database"); } } as unknown as pg.Pool;
+  const emailConfig = { from: null, token: null, apiUrl: "", inviteLinkBase: "" };
+  const lease = { "x-zeros-preview-lease": identity.lease };
+  const discover = (config: Config, headers: Record<string, string> = lease) =>
+    createApp(config, pool, emailConfig as never).request("/auth/desktop/dev-config", { headers });
+
+  it("serves only the public preview contract, addressed through this preview's router base", async () => {
+    const response = await discover(loadConfig({ ...preview }, quiet));
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      version: 1,
+      environment: "preview",
+      env: {
+        AUTH_PROVIDER: "workos",
+        AUTH_DESKTOP_CLIENT_ID: "client_devdesktop",
+        AUTH_ISSUER: "https://api.workos.com/user_management/client_devweb",
+        AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_devweb",
+        AUTH_AUDIENCE: "https://dev-api.zeros.build",
+        VITE_APP_BASE_URL: "https://dev-app.zeros.build",
+        VITE_CONTROL_PLANE_URL: "https://dev-api.zeros.build/p/zd-2/0123456789ab",
+      },
+    });
+  });
+
+  it("names a per-preview environment's own slot", async () => {
+    const response = await discover(loadConfig({ ...preview, RAILWAY_ENVIRONMENT_NAME: "zd-ab12cd34" }, quiet));
+    expect((await response.json()).env.VITE_CONTROL_PLANE_URL).toBe("https://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab");
+  });
+
+  it("stays behind the lease fence", async () => {
+    expect((await discover(loadConfig({ ...preview }, quiet), {})).status).toBe(410);
+  });
+
+  it.each([
+    ["a mismatched JWKS application", (c: Config) => { c.auth.jwksUrl = "https://api.workos.com/sso/jwks/client_other"; }],
+    ["an issuer outside WorkOS", (c: Config) => { c.auth.issuer = "https://identity.example.test/user_management/client_devweb"; }],
+    ["a malformed desktop client", (c: Config) => { c.auth.desktopClientId = "desktop"; }],
+    ["the Alpha audience", (c: Config) => { c.auth.audience = "https://api-alpha.zeros.build"; }],
+    ["the Alpha app origin", (c: Config) => { c.workos!.appOrigin = "https://app-alpha.zeros.build"; }],
+    ["no WorkOS backend", (c: Config) => { c.workos = null; }],
+  ])("fails closed with %s", async (_name, change) => {
+    const config = loadConfig({ ...preview }, quiet);
+    change(config);
+    const response = await discover(config);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "dev_auth_unavailable" });
+  });
+
+  it("is absent from Local and hosted Dev stacks", async () => {
+    const config = loadConfig({ ...preview }, quiet);
+    config.development = { owner: "a".repeat(24), runId: "fb87f8dd-6161-463b-981c-d039c675e0ca" };
+    expect((await discover(config)).status).toBe(404);
+  });
+});

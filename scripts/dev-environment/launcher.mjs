@@ -12,8 +12,10 @@ import { loadProfile, profileIssues, publicDevProfile, backendEnvironment, webEn
 import { ensureTunnel, configureTunnel, deleteTunnel } from "./cloudflare.mjs";
 import { ensureWorkosWebhook, enableWorkosWebhook, pauseWorkosWebhook, deleteWorkosWebhook } from "./workos.mjs";
 import { startPostgres, pickServicePorts, migratePostgres, databaseCommand } from "./postgres.mjs";
-import { DevelopmentProcesses, run, waitForHttp, waitForDevSignIn } from "./processes.mjs";
+import { DevelopmentProcesses, run, waitForHttp, waitForDevSignIn, withDevPortRetry } from "./processes.mjs";
 import { ensureDevAuthEnvironment } from "../dev-auth-profile.mjs";
+import { fetchPreviewAuthEnvironment, parsePreviewTarget, previewInstanceSlugs } from "../dev-preview-profile.mjs";
+import { acquireCheckoutLauncherLock } from "../exclusive-file-lock.mjs";
 import { cloudSeedMessage, cloudSeedNeeded, readLocalSeed, recordCloudSeed, saveLocalSeed } from "./cloud-local-seed-state.mjs";
 import { REBOOT_RECOVERED, currentBoot, recoverLaunchAfterReboot } from "./reboot-recovery.mjs";
 import { maintainLocalRuntimes, maintainLocalWebhooks, markLocalRuntime, removeLocalRuntimeUses, resolveLocalRuntime, runtimeRetentionSummary,
@@ -234,6 +236,37 @@ async function start(workspace, profile) {
   }
 }
 
+/** `pnpm electron:dev --env <slot>/<lease> [--instances N]`: N Dev desktops,
+ * each its own isolated instance, against one hosted preview. Only the
+ * preview's validated public values reach them; the shared Alpha profile and
+ * its lock are not involved. The checkout lock covers the build and every copy
+ * that runs from it. */
+async function launchPreviewDesktops() {
+  const target = parsePreviewTarget(process.argv[3]);
+  const slugs = previewInstanceSlugs(target, process.argv[4] === "--instances" ? Number(process.argv[5]) : 1);
+  const release = acquireCheckoutLauncherLock(root, { launcher: "electron:dev --env" });
+  const controller = new AbortController();
+  const stop = () => controller.abort(new Error("Development shutdown requested"));
+  for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(sig, stop);
+  try {
+    const auth = await fetchPreviewAuthEnvironment(target);
+    const env = { ...systemEnvironment(), ...auth, ZEROS_DEV: "1", ZEROS_CLOUD_WORKSPACES_ENABLED: "true" };
+    await run("pnpm", ["electron:dev:prep"], { cwd: root, env, inherit: true, timeout: 300_000, signal: controller.signal });
+    console.log(`[zeros-dev] Opening ${slugs.length} Dev desktop${slugs.length === 1 ? "" : "s"} against preview ${target.value}`);
+    // One copy quitting leaves its siblings running; a failed copy stops them all.
+    const copies = slugs.map(slug => withDevPortRetry(attempt => run(process.execPath,
+      [path.join(root, "scripts/dev-instance.mjs"), "--run-only", "--preview", target.value], {
+        cwd: root, inherit: true, timeout: 12 * 3600_000, signal: controller.signal,
+        env: { ...env, ZEROS_INSTANCE: slug, ZEROS_ISOLATE: "1", ...(attempt ? { ZEROS_DEV_PORT_ATTEMPT: String(attempt) } : {}) },
+      }), { signal: controller.signal }).catch(error => { controller.abort(error); throw error; }));
+    const failed = (await Promise.allSettled(copies)).find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+  } finally {
+    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) process.off(sig, stop);
+    release();
+  }
+}
+
 async function main() {
   if (action === "alpha") {
     // One hosted Dev profile serves every checkout, and Local shares this
@@ -257,7 +290,8 @@ async function main() {
     }
     return;
   }
-  if (!["start", "doctor", "stop", "seed", "archive"].includes(action)) throw new Error("Use start, doctor, stop, seed, archive or alpha");
+  if (action === "preview") return launchPreviewDesktops();
+  if (!["start", "doctor", "stop", "seed", "archive"].includes(action)) throw new Error("Use start, doctor, stop, seed, archive, alpha or preview");
   const workspace = ensureWorkspace({ repositoryRoot: root });
   if (action === "stop") return stop(workspace);
   const profile = loadProfile(undefined, { root });
