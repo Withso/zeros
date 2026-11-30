@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RuntimeClient } from "@/renderer/platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "@/renderer/platform/bridge/workspace-runtime-client";
 import { cloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
@@ -251,4 +251,176 @@ it("counts a teammate-view event for a mirror-only workspace without timing it",
   metrics.flush();
   expect(windows.find(entry => entry.mirrorChanges > 0)).toMatchObject({ mirrorChanges: 1, changes: 0, expiredChanges: 0, changeToApplyMsMax: 0 });
   off();
+});
+
+it("shows a refreshed mirror rather than a retired worker's older copy", async () => {
+  vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+  const fixture = peerWithHeldReads();
+  let identity = "first-generation";
+  const readHistory = vi.fn(async () => ({ chats: [{ id: "chat", folder: scope.root, title: "Mirror after", updatedAt: 2 }], chatDeletions: [] }));
+  const client = new WorkspaceRuntimeClient({ open: async () => fixture.peer, workspaces: () => [], readHistory,
+    historyRoot: () => scope.root, identity: () => identity });
+  clients.push(client);
+  await client.warmWorkspace(scope);
+  expect(titles(await client.chatSnapshot("retained"))).toEqual(["Opened"]);
+  // The placement changes while access remains: the worker connection retires and the mirror is read again.
+  identity = "second-generation";
+  client.pruneCloudConnections();
+  await client.warmHistoryWorkspace(scope);
+  expect(readHistory).toHaveBeenCalled();
+  expect(titles(await client.chatSnapshot("retained"))).toEqual(["Mirror after"]);
+});
+
+describe("worker copy versus mirror", () => {
+  /** A worker whose chats.list replies the test sets, and a mirror the test sets, over one workspace. */
+  async function fixture() {
+    vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+    const state = { worker: [{ id: "chat", folder: scope.root, title: "Worker", updatedAt: 1 }] as unknown[], workerDeleted: [] as string[],
+      mirror: [] as unknown[], mirrorDeleted: [] as string[], hold: undefined as Promise<void> | undefined };
+    const request = vi.fn(async (message: Record<string, unknown>) => {
+      if (message.op !== "chats.list") return { type: "WORKSPACE_RESPONSE", op: message.op, result: {} };
+      const reply = { type: "WORKSPACE_RESPONSE", op: "chats.list", result: { chats: structuredClone(state.worker), chatDeletions: [...state.workerDeleted] } };
+      await state.hold;
+      return reply;
+    });
+    const peer = () => ({ client: { request, status: "connected", on: () => () => {}, onStatusChange: () => () => {} }, scope, release: () => {} } as unknown as CloudPeer);
+    let identity = "first";
+    const readHistory = vi.fn(async () => ({ chats: structuredClone(state.mirror), chatDeletions: [...state.mirrorDeleted] }));
+    const client = new WorkspaceRuntimeClient({ open: async () => peer(), workspaces: () => [], readHistory, historyRoot: () => scope.root, identity: () => identity });
+    clients.push(client);
+    const shown = async () => titles(await client.chatSnapshot("retained"));
+    const entry = () => (client as unknown as { peers: Map<string, unknown> }).peers.get(folder);
+    const retire = () => (client as unknown as { retirePeer(entry: unknown): void }).retirePeer(entry());
+    return { state, client, shown, retire, setIdentity: (next: string) => { identity = next; } };
+  }
+
+  it("keeps a mirror that replaced a retired worker through later invalidations", async () => {
+    const f = await fixture();
+    f.state.worker = [{ id: "chat", folder: scope.root, title: "Worker", updatedAt: 1 }, { id: "gone", folder: scope.root, title: "Gone", updatedAt: 1 }];
+    await f.client.warmWorkspace(scope);
+    f.setIdentity("second");
+    f.client.pruneCloudConnections();
+    f.state.mirror = [{ id: "chat", folder: scope.root, title: "Mirror", updatedAt: 2 }];
+    f.state.mirrorDeleted = ["gone"];
+    await f.client.warmHistoryWorkspace(scope);
+    expect(await f.shown()).toEqual(["Mirror"]);
+    // An invalidation (a reader event here; any other workspace's activity too) must not bring the retired rows back.
+    f.client.refreshHistoryWorkspace(scope);
+    expect(await f.shown()).toEqual(["Mirror"]);
+  });
+
+  it("keeps a worker copy newer than an earlier mirror read when that worker retires", async () => {
+    const f = await fixture();
+    f.state.mirror = [{ id: "chat", folder: scope.root, title: "Older mirror", updatedAt: 1 }];
+    await f.client.warmHistoryWorkspace(scope);
+    f.state.worker = [{ id: "chat", folder: scope.root, title: "Newer worker", updatedAt: 2 }];
+    await f.client.warmWorkspace(scope);
+    expect(await f.shown()).toEqual(["Newer worker"]);
+    f.retire();
+    expect(await f.shown()).toEqual(["Newer worker"]);
+  });
+
+  it("does not show a retired copy again while a new worker's first read is pending", async () => {
+    const f = await fixture();
+    await f.client.warmWorkspace(scope);
+    f.setIdentity("second");
+    f.client.pruneCloudConnections();
+    f.state.mirror = [{ id: "chat", folder: scope.root, title: "Mirror", updatedAt: 2 }];
+    await f.client.warmHistoryWorkspace(scope);
+    let release!: () => void;
+    f.state.hold = new Promise(resolve => { release = resolve; });
+    f.state.worker = [{ id: "chat", folder: scope.root, title: "New worker", updatedAt: 3 }];
+    const opening = f.client.warmWorkspace(scope);
+    await settle();
+    expect(await f.shown()).toEqual(["Mirror"]);
+    release();
+    await opening;
+    expect(await f.shown()).toEqual(["New worker"]);
+  });
+});
+
+describe("worker copy versus mirror, under concurrency", () => {
+  it("does not let a discarded mirror read make an older cached list the newest", async () => {
+    vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+    let mirror = [{ id: "chat", folder: scope.root, title: "Older mirror", updatedAt: 1 }];
+    let hold: Promise<void> | undefined = undefined;
+    const readHistory = vi.fn(async () => { const reply = { chats: structuredClone(mirror), chatDeletions: [] }; await hold; return reply; });
+    const fixtureWorker = peerWithHeldReads();
+    const client = new WorkspaceRuntimeClient({ open: async () => fixtureWorker.peer, workspaces: () => [], readHistory, historyRoot: () => scope.root });
+    clients.push(client);
+    await client.warmHistoryWorkspace(scope);
+    await client.warmWorkspace(scope); // the worker confirms "Opened", newer than the mirror
+    (client as unknown as { retirePeer(entry: unknown): void }).retirePeer((client as unknown as { peers: Map<string, unknown> }).peers.get(folder));
+    expect(titles(await client.chatSnapshot("retained"))).toEqual(["Opened"]);
+    // A mirror refresh is superseded by an invalidation of the same workspace before its reply lands.
+    let release!: () => void;
+    hold = new Promise(resolve => { release = resolve; });
+    mirror = [{ id: "chat", folder: scope.root, title: "Newest mirror", updatedAt: 3 }];
+    client.refreshHistoryWorkspace(scope);
+    const refreshing = client.warmHistoryWorkspace(scope).catch(() => {});
+    await vi.waitFor(() => expect(readHistory).toHaveBeenCalledTimes(2));
+    client.refreshHistoryWorkspace(scope);
+    release();
+    await refreshing;
+    await settle();
+    expect(titles(await client.chatSnapshot("retained"))).not.toEqual(["Older mirror"]);
+  });
+
+  it("does not let a discarded mirror reply identical to the cached list win either", async () => {
+    vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+    const mirror = [{ id: "chat", folder: scope.root, title: "Older mirror", updatedAt: 1 }];
+    let hold: Promise<void> | undefined = undefined;
+    const readHistory = vi.fn(async () => { const reply = { chats: structuredClone(mirror), chatDeletions: [] }; await hold; return reply; });
+    const fixtureWorker = peerWithHeldReads();
+    const client = new WorkspaceRuntimeClient({ open: async () => fixtureWorker.peer, workspaces: () => [], readHistory, historyRoot: () => scope.root });
+    clients.push(client);
+    await client.warmHistoryWorkspace(scope);
+    await client.warmWorkspace(scope);
+    (client as unknown as { retirePeer(entry: unknown): void }).retirePeer((client as unknown as { peers: Map<string, unknown> }).peers.get(folder));
+    let release!: () => void;
+    hold = new Promise(resolve => { release = resolve; });
+    client.refreshHistoryWorkspace(scope);
+    const refreshing = client.warmHistoryWorkspace(scope).catch(() => {});
+    await vi.waitFor(() => expect(readHistory).toHaveBeenCalledTimes(2));
+    client.refreshHistoryWorkspace(scope); // the same content comes back, but this read is superseded
+    release();
+    await refreshing;
+    await settle();
+    expect(titles(await client.chatSnapshot("retained"))).toEqual(["Opened"]);
+  });
+
+  it("keeps a mirror's deletions while an early push lands on a new worker that has not read yet", async () => {
+    vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+    const handlers = new Map<string, (message: unknown) => void>();
+    let worker = [{ id: "chat", folder: scope.root, title: "First", updatedAt: 1 }, { id: "retired", folder: scope.root, title: "Retired", updatedAt: 1 }];
+    let hold: Promise<void> | undefined = undefined;
+    const request = vi.fn(async (message: Record<string, unknown>) => {
+      if (message.op !== "chats.list") return { type: "WORKSPACE_RESPONSE", op: message.op, result: {} };
+      const reply = { type: "WORKSPACE_RESPONSE", op: "chats.list", result: { chats: structuredClone(worker), chatDeletions: [], chatFeed: { epoch: "run", sequence: 1 } } };
+      await hold;
+      return reply;
+    });
+    const peer = () => ({ client: { request, status: "connected", onStatusChange: () => () => {},
+      on: (type: string, handler: (message: unknown) => void) => { handlers.set(type, handler); return () => handlers.delete(type); } }, scope, release: () => {} } as unknown as CloudPeer);
+    let identity = "first";
+    const readHistory = vi.fn(async () => ({ chats: [{ id: "chat", folder: scope.root, title: "Second", updatedAt: 2 }], chatDeletions: ["retired"] }));
+    const client = new WorkspaceRuntimeClient({ open: async () => peer(), workspaces: () => [], readHistory, historyRoot: () => scope.root, identity: () => identity });
+    clients.push(client);
+    client.on("DB_CHANGED", () => {});
+    await client.warmWorkspace(scope);
+    identity = "second";
+    client.pruneCloudConnections();
+    await client.warmHistoryWorkspace(scope);
+    expect(titles(await client.chatSnapshot("retained"))).toEqual(["Second"]);
+    let release!: () => void;
+    hold = new Promise(resolve => { release = resolve; });
+    worker = [{ id: "chat", folder: scope.root, title: "Third", updatedAt: 3 }];
+    const opening = client.warmWorkspace(scope);
+    await vi.waitFor(() => expect(handlers.has("DB_CHANGED")).toBe(true));
+    handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats"], chats: [{ id: "new", folder: scope.root, title: "New row", updatedAt: 4 }], chatFeed: { epoch: "run", sequence: 2 } });
+    expect(titles(await client.chatSnapshot("retained"))).not.toContain("Retired");
+    release();
+    await opening;
+    expect(titles(await client.chatSnapshot("retained")).sort()).toEqual(["New row", "Third"]);
+  });
 });

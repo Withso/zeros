@@ -68,6 +68,7 @@ import { CloudSendPreparation } from "./cloud-send-preparation";
 import { CloudSendWait, CloudSendWaitError, type CloudSendWaitBudget } from "./cloud-send-wait";
 import { ControlPlaneError } from "../team/control-plane";
 import { chatChangeTargets } from "../../state/chat-change-targets";
+import { TranscriptRereads } from "./transcript-rereads";
 import { BackgroundTaskSnapshots, backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "./background-task-state";
 import { cloudSessionMetadata } from "./cloud-session-metadata";
 import {
@@ -511,11 +512,14 @@ export function AgentSessionsProvider({
   useEffect(() => {
     const pending = pendingHydratesRef.current;
     const inFlight = hydrateInFlightRef.current;
-    return () => { pending.clear(); inFlight.clear(); };
+    const rereads = transcriptRereadsRef.current, reconciling = reconcileInFlightRef.current;
+    // Retiring the provider: in-flight reads stop counting as current, so a late failure cannot schedule a retry.
+    return () => { pending.clear(); inFlight.clear(); reconciling.clear(); rereads.dispose(); };
   }, []);
   // Warm retained chats reconcile against durable history in the background.
   // Hover intent followed by selection must share that same window read.
   const reconcileInFlightRef = useRef(new Map<string, Promise<void>>());
+  const transcriptRereadsRef = useRef(new TranscriptRereads());
   const conversationResetFlightsRef = useRef(new Map<string, Promise<void>>());
   const promptAbortRef = useRef(new Map<string, AbortController>());
   // Exact chat ids owned by the committed 12-view renderer deck. This is
@@ -1561,6 +1565,7 @@ export function AgentSessionsProvider({
         pendingHydratesRef.current.delete(chatId);
         invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
         invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+        transcriptRereadsRef.current.forget(chatId);
         store.detachSession(chatId);
         continue;
       }
@@ -1590,6 +1595,7 @@ export function AgentSessionsProvider({
       pendingHydratesRef.current.delete(chatId);
       invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
       invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+      transcriptRereadsRef.current.forget(chatId);
 
       if (
         slot.transcriptState === "cold" &&
@@ -5485,6 +5491,7 @@ export function AgentSessionsProvider({
       pendingHydratesRef.current.delete(chatId);
       invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
       invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+      transcriptRereadsRef.current.forget(chatId);
       sendQueueRef.current.delete(chatId);
       discardLocalQueueRef.current(chatId);
       queueHeldRef.current.delete(chatId);
@@ -5517,7 +5524,9 @@ export function AgentSessionsProvider({
       if (cloud && !canBackgroundSyncCloudWorkspace(cloud)) return Promise.resolve();
       const existingRequest = reconcileInFlightRef.current.get(chatId);
       if (existingRequest) return existingRequest;
-      let retryAfterChange = false;
+      let retryAfterChange = false, readFailed = false;
+      // The change notices this read can show: those counted before it starts.
+      const generation = transcriptRereadsRef.current.started(chatId);
       // Assigned immediately after declaration; `let` is required because the
       // request's post-await race guard compares against its own identity.
       let request!: Promise<void>;
@@ -5612,15 +5621,22 @@ export function AgentSessionsProvider({
             ...(page.source === "worker" || page.source === "control-plane" ? { transcriptSource: page.source } : {}),
           });
         } catch (err) {
+          readFailed = true;
           console.warn("[Zeros agent-history] message reconcile failed:", err);
         }
       })().finally(() => {
         const current = isCurrentTranscriptRequest(reconcileInFlightRef.current, chatId, request);
         releaseTranscriptRequest(reconcileInFlightRef.current, chatId, request);
+        if (current) {
+          // A failure hands the next attempt to the paced timer; a success clears only what it could have shown.
+          if (readFailed) transcriptRereadsRef.current.failed(chatId, () => void Promise.resolve().then(() => reconcileChatMessagesRef.current(chatId)).catch(() => {}));
+          else transcriptRereadsRef.current.succeeded(chatId, generation);
+        }
+        if (current && readFailed) return;
         // A DB nudge during the stale read shared that in-flight request. Keep
         // its waiters attached to the fresh read, so reconnect recovery cannot
         // release queued work before the missing transcript is applied.
-        if (current && retryAfterChange) return reconcileChatMessagesRef.current(chatId);
+        if (current && (retryAfterChange || transcriptRereadsRef.current.take(chatId))) return reconcileChatMessagesRef.current(chatId);
       });
       reconcileInFlightRef.current.set(chatId, request);
       return request;
@@ -5651,7 +5667,8 @@ export function AgentSessionsProvider({
         // slot bound to a cloud workspace.
         const localChat = !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd);
         if (slot?.transcriptState === "resident") {
-          void reconcileChatMessages(chatId);
+          // A paced retry already owns this transcript's next read; hover, focus and reopen wait for it.
+          if (!transcriptRereadsRef.current.waiting(chatId)) void reconcileChatMessages(chatId);
           if (localChat) void restoreLocalQueueRef.current(chatId);
           return;
         }
@@ -5835,6 +5852,7 @@ export function AgentSessionsProvider({
     pendingHydratesRef.current.delete(chatId);
     invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
     invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+    transcriptRereadsRef.current.forget(chatId);
     sendQueueRef.current.delete(chatId);
     discardLocalQueueRef.current(chatId);
     queueHeldRef.current.delete(chatId);
@@ -5905,6 +5923,10 @@ export function AgentSessionsProvider({
           continue;
         }
         if (parseCloudScopedId(id)) pendingHydratesRef.current.nudge(id);
+        // Count the change. A paced retry already owns the next read; a read in flight may predate this change (or
+        // belong to a dropped connection), so its completion reads again; otherwise read now.
+        transcriptRereadsRef.current.noticed(id);
+        if (transcriptRereadsRef.current.waiting(id) || reconcileInFlightRef.current.has(id)) continue;
         void reconcileChatMessages(id);
       }
     });
@@ -6571,6 +6593,7 @@ export function AgentSessionsProvider({
     pendingHydratesRef.current.clear();
     hydrateInFlightRef.current.clear();
     reconcileInFlightRef.current.clear();
+    transcriptRereadsRef.current.clear();
     capabilityRefreshInFlightRef.current.clear();
     loadFlightAdoptOnlyRef.current.clear();
     authPromptsRef.current.clear();
@@ -6610,6 +6633,7 @@ export function AgentSessionsProvider({
         pendingHydratesRef.current.delete(chatId);
         invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
         invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+        transcriptRereadsRef.current.forget(chatId);
         // Release the dedupe owner immediately. Its promise still settles behind
         // identity checks, while a fast History reopen may start a fresh bind.
         ensureInFlightRef.current.delete(chatId);
@@ -6907,6 +6931,7 @@ export function AgentSessionsProvider({
           settled.delete(chatId);
           invalidateTranscriptRequest(hydrateInFlightRef.current, chatId);
           invalidateTranscriptRequest(reconcileInFlightRef.current, chatId);
+          transcriptRereadsRef.current.forget(chatId);
           pendingHydratesRef.current.delete(chatId);
           // Closed, reset or deleted: the engine's list is the only truth now.
           forgetLocalChatPrompt(chatId);
