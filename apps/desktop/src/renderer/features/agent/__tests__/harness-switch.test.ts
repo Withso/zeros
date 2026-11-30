@@ -130,7 +130,7 @@ describe("pending handoff", () => {
 });
 
 describe("staged pick on send", () => {
-  const base = { harnessChanged: true, hasDraft: true, queuedCount: 0, running: false, behavior: "queue" as const };
+  const base = { harnessChanged: true, hasDraft: true, queuedCount: 0, running: false };
   it("changes the model with the message, even mid-turn", () => {
     expect(stagedPickOnSend({ ...base, harnessChanged: false, running: true })).toBe("model");
   });
@@ -140,8 +140,7 @@ describe("staged pick on send", () => {
   it("waits for the running turn instead of stopping it", () => {
     expect(stagedPickOnSend({ ...base, running: true })).toBe("hold");
   });
-  it("restarts in the new harness only on an explicit steer", () => {
-    expect(stagedPickOnSend({ ...base, running: true, behavior: "steer" })).toBe("restart");
+  it("switches after the turn settles", () => {
     expect(stagedPickOnSend(base)).toBe("switch");
   });
   it("refuses a harness change while follow-ups are queued", () => {
@@ -160,7 +159,7 @@ describe("commit harness switch", () => {
         return outcome;
       },
       recordRow: async () => { calls.push(cloud ? "show row" : "save row"); },
-      closeSession: () => { calls.push("close session"); return Promise.reject(new Error("closed already")); },
+      closeSession: () => { calls.push("close session"); },
       stillCurrent: () => current,
       updateSettings: () => { calls.push("update settings"); },
     });
@@ -170,7 +169,7 @@ describe("commit harness switch", () => {
   it("switches the cloud worker before the renderer's settings upsert", async () => {
     const { calls, run } = steps(true);
     await expect(run).resolves.toBe("switched");
-    expect(calls).toEqual(["worker switch", "show row", "close session", "update settings"]);
+    expect(calls).toEqual(["worker switch", "close session", "update settings", "show row"]);
   });
 
   it("leaves the chat untouched when an older cloud worker lacks the switch", async () => {
@@ -194,7 +193,7 @@ describe("commit harness switch", () => {
   it("saves the Local row and never calls the cloud worker", async () => {
     const { calls, run } = steps(false);
     await expect(run).resolves.toBe("switched");
-    expect(calls).toEqual(["save row", "close session", "update settings"]);
+    expect(calls).toEqual(["close session", "update settings", "save row"]);
   });
 
   it("skips the settings change when the chat moved on meanwhile", async () => {

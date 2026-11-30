@@ -5,6 +5,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
 import { chatUnread, subscribeChatUnread } from "../features/agent/chat-unread";
+import { isSideChat } from "../features/agent/side-chat-seeds";
 import { awaitingKindOfSlot, useSessionsStore } from "../features/agent/sessions-store";
 import { useComposerDraftPresence } from "../state/composer-draft-presence";
 import type { Workspace } from "../platform/git";
@@ -15,14 +16,15 @@ type ChatIds = ReadonlyMap<string, readonly string[]>;
 const EMPTY: readonly string[] = [];
 
 export function useSidebarWorkspaceSignals(
-  chatIdsByWorkspace: ChatIds,
+  activityIdsByWorkspace: ChatIds,
+  unreadIdsByWorkspace: ChatIds,
   draftIdsByWorkspace: ChatIds,
   enabled: boolean,
 ): (workspaceId: string) => SidebarWorkspaceSignal {
   const agents = useSessionsStore((state) => {
     if (!enabled) return "";
     let out = "";
-    for (const [id, chats] of chatIdsByWorkspace) {
+    for (const [id, chats] of activityIdsByWorkspace) {
       const { awaiting, working } = agentSignalOfChats(chats, state);
       if (awaiting || working) out += `${id}\u0000${awaiting ?? ""}\u0000${working ? 1 : 0}\u0001`;
     }
@@ -31,7 +33,7 @@ export function useSidebarWorkspaceSignals(
   const unread = useSyncExternalStore(subscribeChatUnread, () => {
     if (!enabled) return "";
     let out = "";
-    for (const [id, chats] of chatIdsByWorkspace) if (chats.some(chatUnread)) out += `${id}\u0001`;
+    for (const [id, chats] of unreadIdsByWorkspace) if (chats.some(chatUnread)) out += `${id}\u0001`;
     return out;
   }, () => "");
   const drafts = useComposerDraftPresence((ids) => {
@@ -78,33 +80,35 @@ export function agentSignalOfChats(
 /** The same signals as useSidebarWorkspaceSignals, read once from the stores,
  *  for code outside React (removal navigation). */
 export function readSidebarWorkspaceSignals(
-  chatIdsByWorkspace: ChatIds,
+  activityIdsByWorkspace: ChatIds,
+  unreadIdsByWorkspace: ChatIds,
   draftIdsByWorkspace: ChatIds,
 ): (workspaceId: string) => SidebarWorkspaceSignal {
   const sessions = useSessionsStore.getState();
   const drafts = useComposerDraftPresence.getState();
   return (id) => {
-    const chats = chatIdsByWorkspace.get(id) ?? EMPTY;
+    const chats = activityIdsByWorkspace.get(id) ?? EMPTY;
     const { awaiting, working } = agentSignalOfChats(chats, sessions);
     return {
       ...NO_SIGNAL,
       awaiting,
       working,
-      unread: chats.some(chatUnread),
+      unread: (unreadIdsByWorkspace.get(id) ?? EMPTY).some(chatUnread),
       draft: (draftIdsByWorkspace.get(id) ?? EMPTY).some((chat) => drafts.has(chat)),
     };
   };
 }
 
-/** Each workspace's live (unarchived) chats, by the folder they belong to. */
+/** Closed side chats can still be working, and have no row in Sessions. */
 export function sidebarChatIdsByWorkspace(
-  chats: readonly { id: string; folder: string; archived?: boolean }[],
+  chats: readonly { id: string; folder: string; archived?: boolean; kind?: string | null; title?: string | null }[],
   workspaces: readonly Workspace[],
+  { includeClosedSideChats = false } = {},
 ): Map<string, string[]> {
   const ids = new Map<string, string[]>();
   for (const workspace of workspaces) ids.set(workspace.id, []);
   for (const chat of chats) {
-    if (chat.archived) continue;
+    if (chat.archived && !(includeClosedSideChats && isSideChat(chat))) continue;
     const workspace = findWorkspaceForFolder(chat.folder, workspaces);
     if (workspace) ids.get(workspace.id)?.push(chat.id);
   }

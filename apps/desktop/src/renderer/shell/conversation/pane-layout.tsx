@@ -5,7 +5,6 @@
 // a pane makes its chat the global active chat, and a workspace in view always
 // has an active chat.
 
-import { toast } from "../../shared/ui/primitives/elements";
 import { editChat } from "../../state/cloud-chat-edits";
 import { openSession } from "../../state/open-session";
 import React, {
@@ -56,6 +55,7 @@ import {
 import type { Workspace } from "../../platform/git";
 import { workspaceOwnsFolder } from "../../state/archive-actions";
 import { ptyKill } from "../../platform/pty";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { useSessionsStore } from "../../features/agent/sessions-store";
 import { getLiveChatDraft } from "../../features/agent/composer-live-drafts";
@@ -82,12 +82,9 @@ import {
   CHAT_STRIP_TRAILING_CLS,
 } from "./chat-tabs";
 import {
-  chatCloseConfirmation,
   isChatDiscardableOnClose,
   messageCountForChatClose,
-  tabCloseResourceAction,
 } from "./chat-close";
-import { ChatCloseDialog } from "./chat-close-dialog";
 import {
   captureScrollWithin,
   preserveScrollGeometryWithin,
@@ -235,12 +232,6 @@ export function ConversationPaneLayout({
   const newAgentFolder = useNewAgentFolder();
   const dispatch = useWorkspaceDispatch();
   const sessions = useAgentSessions();
-  const { closeSession } = sessions;
-  const [pendingChatClose, setPendingChatClose] = useState<{
-    paneId: string;
-    chat: ChatThread;
-    copy: NonNullable<ReturnType<typeof chatCloseConfirmation>>;
-  } | null>(null);
 
   const activeFolder = useWorkspaceStore(selectActiveFolder);
   const pendingWorkspaceValidationFolder = useWorkspaceStore(
@@ -506,13 +497,15 @@ export function ConversationPaneLayout({
       // A chat whose agent was working at close is archived, never discarded,
       // even when its first message has not reached the local transcript yet.
       const closeActivity = chat.kind === "terminal" ? null : sessions.getCloseActivity(chat.id);
-      const wasRunning = !!closeActivity && (closeActivity.running || closeActivity.queuedCount > 0);
-      const discard = !wasRunning && isChatDiscardableOnClose({
+      const draftState = useWorkspaceStore.getState();
+      const busy = !!closeActivity && (closeActivity.running || closeActivity.queuedCount > 0 ||
+        draftState.pendingAutoSend[chat.id] !== undefined);
+      const discard = !busy && isChatDiscardableOnClose({
         kind: chat.kind,
         title: chat.title,
         messageCount,
         liveDraft: getLiveChatDraft(chat.id),
-        storedDraft: useWorkspaceStore.getState().chatComposerDrafts[chat.id],
+        storedDraft: draftState.chatComposerDrafts[chat.id],
       });
 
       const finish = () => {
@@ -522,7 +515,7 @@ export function ConversationPaneLayout({
         const next = replacement, hasSibling = visibleChats.length > 1;
         const currentPaneChats = paneChats;
         if (discard) dispatch({ type: "DELETE_CHAT", id: chat.id });
-        else editChat(dispatch, chat.id, { archived: true }, { busy: wasRunning });
+        else editChat(dispatch, chat.id, { archived: true }, { busy });
 
         if (wasActive) {
           if (next) {
@@ -558,38 +551,15 @@ export function ConversationPaneLayout({
           }
         }
       };
-      switch (tabCloseResourceAction({ kind: chat.kind, discard })) {
-        case "kill-terminal":
-          void ptyKill({ sessionId: chat.id });
-          break;
-        case "close-session": {
-          // The tab closes now. A cloud close finishes its durable Stop and
-          // detach in the background; only an unconfirmed Stop of a chat that
-          // was working is surfaced, with a way back to it.
-          const closing = closeSession(chat.id);
-          if (closing && wasRunning) {
-            const agentName = chat.agentName?.trim() || chat.agentId?.trim() || "The agent";
-            void closing.then((confirmed) => {
-              if (confirmed) return;
-              toast.error(`Couldn't confirm ${agentName} stopped`, {
-                description: "It may still be running in the cloud workspace.",
-                action: { label: "Reopen chat", onClick: () => {
-                  editChat(dispatch, chat.id, { archived: false });
-                  dispatch({ type: "SET_ACTIVE_CHAT", id: chat.id });
-                } },
-              });
-            }).catch(() => {});
-          }
-          break;
-        }
-      }
+      if (chat.kind === "terminal") void ptyKill({ sessionId: chat.id });
+      else if (!busy && isCloudWorkspace(chat.folder)) void sessions.closeSession(chat.id, { reason: "idle-tab" });
+      else if (!busy) void sessions.closeSession(chat.id);
       finish();
     },
     [
       readOnly,
       chatsByPane,
       visibleChats,
-      closeSession,
       dispatch,
       sessions,
       activeWorkspacePath,
@@ -601,37 +571,10 @@ export function ConversationPaneLayout({
   const handleCloseTab = useCallback(
     (paneId: string, chat: ChatThread, e?: React.MouseEvent) => {
       e?.stopPropagation();
-      if (readOnly) return;
-      if (chat.kind !== "terminal") {
-        const activity = sessions.getCloseActivity(chat.id);
-        const agentName =
-          chat.agentName?.trim() || chat.agentId?.trim() || "the agent";
-        const copy = chatCloseConfirmation({ agentName, ...activity });
-        if (copy) {
-          setPendingChatClose({ paneId, chat, copy });
-          return;
-        }
-      }
       closeTabNow(paneId, chat);
     },
-    [closeTabNow, sessions, readOnly],
+    [closeTabNow],
   );
-
-  const cancelPendingChatClose = useCallback(() => {
-    setPendingChatClose(null);
-  }, []);
-
-  const confirmPendingChatClose = useCallback(() => {
-    const pending = pendingChatClose;
-    if (!pending) return;
-    setPendingChatClose(null);
-    // The chat can disappear through remote sync while the modal is open.
-    // Revalidate before mutating so Confirm on a stale dialog is inert.
-    const live = useWorkspaceStore
-      .getState()
-      .chats.find((chat) => chat.id === pending.chat.id && !chat.archived);
-    if (live) closeTabNow(pending.paneId, live);
-  }, [closeTabNow, pendingChatClose]);
 
   const handleSplit = useCallback(
     (paneId: string, dir: "right" | "down") => {
@@ -836,13 +779,6 @@ export function ConversationPaneLayout({
           </div>
           <div className="min-h-0 flex-1" />
         </div>
-        {pendingChatClose && (
-          <ChatCloseDialog
-            copy={pendingChatClose.copy}
-            onCancel={cancelPendingChatClose}
-            onConfirm={confirmPendingChatClose}
-          />
-        )}
       </>
     );
   }
@@ -858,13 +794,6 @@ export function ConversationPaneLayout({
       >
         <PaneNodeView node={layout.root} ctx={ctx} />
       </div>
-      {pendingChatClose && (
-        <ChatCloseDialog
-          copy={pendingChatClose.copy}
-          onCancel={cancelPendingChatClose}
-          onConfirm={confirmPendingChatClose}
-        />
-      )}
     </>
   );
 }

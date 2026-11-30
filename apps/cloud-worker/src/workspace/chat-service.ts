@@ -16,6 +16,7 @@ export const UNSUPPORTED_CHAT_OPS = [
 export interface ChatMutationOptions {
   historyReplacement?: () => boolean;
   mutate?: <T>(chatId: string, resetContext: boolean, action: () => Promise<T>) => Promise<T>;
+  switchIdleAgent?: (chatId: string, action: () => Promise<boolean>) => Promise<boolean>;
   files?: <T>(action: () => Promise<T>) => Promise<T>;
 }
 
@@ -173,9 +174,9 @@ export class ChatService {
         if (!chat || chat.archived || chat.kind === "terminal") throw new WorkspaceError("WORKSPACE_NOT_FOUND", "Unknown chat.");
         if (chat.agentId !== fromAgentId) return { ok: false };
         if (this.store.hasPendingInput(id)) throw new WorkspaceError("VALIDATION_FAILED", "Send or remove queued messages before switching agent.");
-        // Stops a running turn and retires the old provider's route first.
-        await this.closeChat(id);
-        return { ok: await this.store.switchAgent(id, { fromAgentId, agentId, agentName, model, effort, fast: params.fast === true, row: row?.data }) };
+        if (this.store.running(id)) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before switching agent.");
+        const commit = () => this.store.switchAgent(id, { fromAgentId, agentId, agentName, model, effort, fast: params.fast === true, row: row?.data });
+        return { ok: await (this.mutations.switchIdleAgent ? this.mutations.switchIdleAgent(id, commit) : commit()) };
       }
       default: return unsupported();
     }

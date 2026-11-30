@@ -169,6 +169,29 @@ it.each(["turn", "history", "binding"])("refuses a different agent once the chat
   expect(await f.open("claude")).toMatchObject({ type: "AGENT_ERROR", code: "session-expired" });
 });
 
+it("refuses an in-place switch while a turn from another client is running, then switches after it finishes", async () => {
+  const f = await setup();
+  const current = session(await f.open("cursor"));
+  const send = browserFrame("AGENT_PROMPT", { agentId: "cursor", sessionId: current.sessionId, chatId: "chat",
+    prompt: [{ type: "text", text: "fixture" }] });
+  await f.relay.request(CLIENT_B, send);
+  const { driver } = f.drivers[0];
+  await expect.poll(() => driver.prompts.length).toBe(1);
+  const params = { chatId: "chat", fromAgentId: "cursor", agentId: "claude" };
+  try {
+    expect(await f.request("WORKSPACE_REQUEST", { op: "chats.switchAgent", params }))
+      .toMatchObject({ type: "WORKSPACE_ERROR", code: "VALIDATION_FAILED" });
+    expect(driver.disposed).toBe(false);
+    expect(await f.chat()).toMatchObject({ agentId: "cursor" });
+  } finally {
+    driver.complete();
+    await f.worker.flush();
+  }
+  expect(await f.op("chats.switchAgent", params)).toEqual({ ok: true });
+  expect(driver.disposed).toBe(true);
+  expect(await f.chat()).toMatchObject({ id: "chat", agentId: "claude" });
+});
+
 it("lets the latest concurrent open win without a late driver restoring the previous selection", async () => {
   const held = gate();
   let first = true;
