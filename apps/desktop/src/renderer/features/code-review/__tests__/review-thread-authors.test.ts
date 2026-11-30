@@ -28,6 +28,7 @@ let root: Root;
 let host: HTMLDivElement;
 
 beforeEach(() => {
+  vi.clearAllMocks();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -37,13 +38,18 @@ afterEach(async () => {
   host.remove();
 });
 
-async function render(thread: CodeReviewThreadItem, viewerActorId?: string, localViewerActorId?: string) {
+async function render(
+  thread: CodeReviewThreadItem,
+  viewerActorId?: string,
+  localViewerActorId?: string,
+  settings?: { operations?: CodeReviewOperations; drafts?: ReviewDraftStore },
+) {
   await act(async () =>
     root.render(
       createElement(InlineReviewThread, {
         thread,
-        operations,
-        drafts: new ReviewDraftStore(),
+        operations: settings?.operations ?? operations,
+        drafts: settings?.drafts ?? new ReviewDraftStore(),
         active: true,
         viewerActorId,
         localViewerActorId,
@@ -52,6 +58,11 @@ async function render(thread: CodeReviewThreadItem, viewerActorId?: string, loca
   );
   return host.querySelector("[data-review-thread]") as HTMLElement;
 }
+
+const deleteButton = (scope: ParentNode) =>
+  scope.querySelector<HTMLButtonElement>('button[aria-label="Delete comment"]');
+const dialogButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+  .find(button => button.textContent === label)!;
 
 function thread(
   source: CodeReviewThreadItem["source"],
@@ -80,17 +91,68 @@ describe("comment authors", () => {
     expect(mine!.textContent).toContain("You");
     expect(mine!.textContent).not.toContain(localAuthor.name);
     expect(mine!.querySelector("[data-slot=avatar]")?.textContent).toBe("LR");
+    expect(mine!.querySelector('[title="Local reviewer 1A2B3C4D"]')?.textContent).toBe("You");
     expect(other!.textContent).toContain(localAuthor.name);
   });
 
   it("places Delete comment immediately after Resolve for the viewer's workspace comment", async () => {
     const author = { id: "human:viewer", name: "Viewer", kind: "human" as const };
-    const item = thread("workspace", author, { canResolve: true });
+    const item = thread("workspace", author, { canResolve: true, commentCount: 2 });
     const section = await render(item, author.id);
-    const button = section.querySelector<HTMLButtonElement>('button[aria-label="Delete comment"]');
+    const button = deleteButton(section);
     expect(button?.previousElementSibling?.textContent).toBe("Resolve");
+    button!.focus();
     await act(async () => button!.click());
+    expect(operations.deleteComment).not.toHaveBeenCalled();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain("Delete comment?");
+    expect(dialog.textContent).toContain("This removes it for everyone.");
+    expect(dialog.textContent).toContain("Replies stay.");
+    expect(document.activeElement).toBe(dialogButton("Cancel"));
+    await act(async () => dialogButton("Cancel").click());
+    await vi.waitFor(() => expect(document.activeElement).toBe(button));
+    await act(async () => button!.click());
+    await act(async () => dialogButton("Delete").click());
     expect(operations.deleteComment).toHaveBeenCalledWith(item, item.comments[0]!.id);
+    await vi.waitFor(() => expect(document.activeElement).toBe(section));
+  });
+
+  it("uses the inline action to delete your own reply written while signed out", async () => {
+    const author = { id: "human:other", name: "Other reviewer", kind: "human" as const };
+    const item = thread("workspace", author, { canResolve: true });
+    const offline = { ...item.comments[0]!, id: "offline", author: { ...author, id: "human:offline", name: "Local reviewer ABC12345" } };
+    item.comments = [...item.comments, offline];
+    const section = await render(item, "human:signed-in", offline.author.id);
+    const replyDelete = deleteButton(section.querySelectorAll("article")[1]!);
+    expect(section.querySelectorAll('button[aria-label="Delete comment"]')).toHaveLength(1);
+    expect(replyDelete?.classList.contains("size-5")).toBe(true);
+    await act(async () => replyDelete!.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("Replies stay.");
+    await act(async () => dialogButton("Delete").click());
+    expect(operations.deleteComment).toHaveBeenCalledWith(item, offline.id);
+  });
+
+  it("hides delete without the capability and on every GitHub discussion", async () => {
+    const author = { id: "human:viewer", name: "Viewer", kind: "human" as const };
+    expect(deleteButton(await render(
+      thread("workspace", author, { canResolve: true }), author.id, undefined,
+      { operations: { ...operations, deleteComment: undefined } },
+    ))).toBeNull();
+    expect(deleteButton(await render(thread("github", author, { canResolve: true }), author.id))).toBeNull();
+  });
+
+  it("keeps a peer draft selectable in the deleted discussion and clears it on Cancel", async () => {
+    const drafts = new ReviewDraftStore();
+    drafts.setBody("reply:workspace:workspace-thread", "Keep this text");
+    const section = await render(thread("workspace", { id: "human:other", name: "Other", kind: "human" }, {
+      deleted: true, canReply: false, comments: [],
+    }), "human:viewer", undefined, { drafts });
+    expect(section.textContent).toContain("Discussion deleted");
+    expect(section.querySelector("textarea")?.value).toBe("Keep this text");
+    expect(section.querySelector("button[type=submit]")).toBeNull();
+    const cancel = [...section.querySelectorAll("button")].find(button => button.textContent === "Cancel")!;
+    await act(async () => cancel.click());
+    expect(drafts.getSnapshot("reply:workspace:workspace-thread").body).toBe("");
   });
 
   it.each(["human", "agent", "integration"] as const)("keeps Resolve alone for a different %s author", async (kind) => {

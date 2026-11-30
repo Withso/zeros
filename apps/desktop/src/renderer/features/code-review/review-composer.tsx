@@ -23,6 +23,7 @@ export function ReviewComposer({
   showLabel = true,
   submitLabel = "Comment",
   active,
+  readOnly = false,
   onSubmit,
   onCancel,
   onSubmitted,
@@ -37,6 +38,7 @@ export function ReviewComposer({
   showLabel?: boolean;
   submitLabel?: string;
   active: boolean;
+  readOnly?: boolean;
   onSubmit: (body: string, requestId: string) => Promise<void>;
   onCancel: () => void;
   onSubmitted?: () => void;
@@ -66,11 +68,11 @@ export function ReviewComposer({
     if (active && store.takeFocus(draftKey)) textarea.current?.focus();
   }, [active, draftKey, store]);
   const submit = useCallback(() => {
-    if (!active) return;
+    if (!active || readOnly) return;
     void store.submit(draftKey, onSubmit).then((result) => {
       if (result === "submitted") onSubmitted?.();
     });
-  }, [active, store, draftKey, onSubmit, onSubmitted]);
+  }, [active, readOnly, store, draftKey, onSubmit, onSubmitted]);
 
   return (
     <form
@@ -126,6 +128,7 @@ export function ReviewComposer({
           draft.busy && "text-fg3",
         )}
         disabled={!active}
+        readOnly={readOnly}
         onChange={(event) => store.setBody(draftKey, event.target.value)}
       />
       {draft.error && (
@@ -155,7 +158,7 @@ export function ReviewComposer({
         >
           Cancel
         </Button>
-        <Button
+        {!readOnly && <Button
           type="submit"
           variant="primary"
           loading={draft.busy}
@@ -165,7 +168,7 @@ export function ReviewComposer({
         >
           {draft.busy ? "Sending…" : submitLabel}
           {draft.busy ? null : <ButtonShortcut keys="⌘↵" />}
-        </Button>
+        </Button>}
       </div>
     </form>
   );
