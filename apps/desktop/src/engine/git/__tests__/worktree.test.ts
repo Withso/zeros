@@ -211,7 +211,7 @@ describe("worktree lifecycle (integration)", () => {
     expect(listWorkspaces()).toHaveLength(0);
   });
 
-  it("does not show the source PR's changes when its target branch was not tracked", async () => {
+  it.each([false, true])("opens an untracked PR source with a stale tracking ref: %s", async (staleTrackingRef) => {
     const git = (args: string[]) => execFileAsync("git", args, { cwd: repoRoot });
     const targetBranch = "topic/pr-source";
     const origin = path.join(workdir, "remote");
@@ -226,6 +226,9 @@ describe("worktree lifecycle (integration)", () => {
       await git(["branch", "-D", targetBranch]);
     }
     await expect(git(["show-ref", "--verify", `refs/remotes/origin/${targetBranch}`])).rejects.toThrow();
+    if (staleTrackingRef) {
+      await git(["update-ref", "refs/remotes/origin/topic", "HEAD"]);
+    }
     const { stdout } = await git(["ls-remote", origin, `refs/heads/${targetBranch}`]);
     const headSha = stdout.split("\t")[0];
 
@@ -235,8 +238,12 @@ describe("worktree lifecycle (integration)", () => {
     });
     expect(await readFile(path.join(result.path, "pr-only.txt"), "utf8")).toBe("Already in the PR\n");
     expect(getWorkspace(result.workspaceId)?.baseBranch).toBe(targetBranch);
-    const changes = await diff({ workspaceId: result.workspaceId, mode: "worktree-vs-base" });
-    expect(changes.hunks).toEqual([]);
+    if (staleTrackingRef) {
+      await expect(git(["show-ref", "--verify", "refs/remotes/origin/topic"])).resolves.toBeDefined();
+    } else {
+      const changes = await diff({ workspaceId: result.workspaceId, mode: "worktree-vs-base" });
+      expect(changes.hunks).toEqual([]);
+    }
   });
 
   it("creates a design-at-birth workspace as a full territorial checkout with the code pipeline", async () => {

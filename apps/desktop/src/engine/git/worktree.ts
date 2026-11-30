@@ -401,27 +401,27 @@ async function resolvePullRequestBase(
     const targetRef = `refs/heads/${target}`;
     const trackingRef = `refs/remotes/${remote}/${target}`;
     await runGit(repoRoot, ["check-ref-format", targetRef]);
-    const refspecs = [`${ref}:${fetchedRef}`];
-    // Single-branch clones may lack the PR's comparison branch. Fetch that
-    // named branch explicitly so workspace diffs can resolve the saved target.
-    if (!(await refExists(repoRoot, targetRef)) && !(await refExists(repoRoot, trackingRef))) {
-      refspecs.push(`${targetRef}:${trackingRef}`);
-    }
-    // An isolated ref keeps simultaneous creates and ordinary fetches from
-    // replacing the selected commit while this request verifies it.
-    await runGit(
+    const fetchRef = (refspec: string) => runGit(
       repoRoot,
       [
-        "fetch", "--atomic", "--no-tags", "--no-prune", "--no-write-fetch-head",
-        "--no-recurse-submodules", "--refmap=", "--", remote, ...refspecs,
+        "fetch", "--no-tags", "--no-prune", "--no-write-fetch-head",
+        "--no-recurse-submodules", "--refmap=", "--", remote, refspec,
       ],
       { timeoutMs: 15_000 },
     );
+    // An isolated ref keeps simultaneous creates and ordinary fetches from
+    // replacing the selected commit while this request verifies it.
+    await fetchRef(`${ref}:${fetchedRef}`);
     const { stdout } = await runGit(repoRoot, [
       "rev-parse", "--verify", `${fetchedRef}^{commit}`,
     ]);
     const commit = stdout.trim();
     if (commit !== headSha.toLowerCase()) throw new Error("Pull request head changed");
+    // A comparison ref helps single-branch clones, but stale tracking refs
+    // can prevent writing it. The verified checkout remains valid either way.
+    if (!(await refExists(repoRoot, targetRef)) && !(await refExists(repoRoot, trackingRef))) {
+      await fetchRef(`${targetRef}:${trackingRef}`).catch(() => {});
+    }
     return { baseRef: commit, baseBranch: targetBranch };
   } catch {
     throw new GitError({
