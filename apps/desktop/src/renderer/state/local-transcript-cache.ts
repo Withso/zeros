@@ -217,6 +217,19 @@ function encodeTranscriptWindow(
       : null;
     if (leadingPrompt) leadingPrompt = stored(leadingPrompt);
   }
+  const dropOldest = () => {
+    const removed = kept.shift()!;
+    leadingPrompt = settleLeadingPrompt([removed, kept[0]], leadingPrompt, kept, undefined);
+    return removed;
+  };
+  if (namespace === "local" && leading !== leadingPrompt) {
+    // The row-only cut may have found an opening that was not reserved above.
+    if (leading) bytes -= estimateJsonSize(leading);
+    while (bytes + (leadingPrompt ? estimateJsonSize(leadingPrompt) : 0) > budget) {
+      if (kept.length <= 1) return null;
+      bytes -= estimateJsonSize(dropOldest()) + 1;
+    }
+  }
   const serialize = () => {
     if (namespace === "local") return JSON.stringify({ version: RECORD_VERSION, messages: kept, leadingPrompt });
     const ids = new Set([...kept.map(message => message.id), ...(leadingPrompt ? [leadingPrompt.id] : [])]);
@@ -233,8 +246,7 @@ function encodeTranscriptWindow(
     // Cloud also bounds escaping and provenance overhead, in the same
     // character units. Local retains its original estimate and record format.
     while (namespace === "cloud" && json.length > budget && kept.length > 1) {
-      const removed = kept.shift()!;
-      leadingPrompt = settleLeadingPrompt([removed, kept[0]], leadingPrompt, kept, undefined);
+      dropOldest();
       json = serialize();
     }
   } catch {

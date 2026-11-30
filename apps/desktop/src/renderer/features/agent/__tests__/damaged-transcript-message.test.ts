@@ -85,6 +85,24 @@ it("retains a damaged opening outside the transcript page in Local and Cloud", a
 });
 
 it.each([
+  ["Local", encodeLocalTranscriptWindow, decodeLocalTranscriptWindow],
+  ["Cloud", encodeCloudTranscriptWindow, decodeCloudTranscriptWindow],
+] as const)("preserves the opening when the %s byte cut crosses a damaged steer", (_placement, encode, decode) => {
+  const opening = message("u1", "user", "x".repeat(700));
+  const olderOutput = message("a1", "agent", "y".repeat(2500));
+  const steer = { ...message("s1", "user", {}), steeredTurnId: opening.id };
+  const reply = message("a2", "agent", "Recent reply");
+  const messages = [opening, olderOutput, steer, reply].map(value => fromPersistedMessage(wire(value))!);
+  const window = { messages, leadingPrompt: null };
+
+  const roomy = encode(window, 1400)!;
+  expect(decode(roomy.json)).toEqual({ leadingPrompt: opening, messages: [messages[2], reply] });
+  const tight = encode(window, 1000)!;
+  expect(tight.bytes).toBeLessThanOrEqual(1000);
+  expect(decode(tight.json)).toEqual({ leadingPrompt: opening, messages: [reply] });
+});
+
+it.each([
   message("a2", "agent", { synthetic: "Damaged text body" }),
   { ...message("a2", "agent", "Fallback"), modelFallback: {
     provider: "codex", fromModel: "gpt-5", toModel: {}, scope: "session", reason: "unknown",
