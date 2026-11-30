@@ -20,6 +20,8 @@ export interface ChatSyncWindow {
   deltaChanges: number;
   /** A finished read this client published; it asks for a snapshot but opens no change. */
   rereads: number;
+  /** Teammate-view events for a workspace read only from the control plane's copy: counted, not timed. */
+  mirrorChanges: number;
   pulls: number;
   applied: number;
   /** Replies dropped because a newer pull had started. */
@@ -50,6 +52,7 @@ export class ChatSyncMetrics {
   private changes = 0;
   private deltaChanges = 0;
   private rereads = 0;
+  private mirrorChanges = 0;
   private pulls = 0;
   private applied = 0;
   private superseded = 0;
@@ -88,6 +91,8 @@ export class ChatSyncMetrics {
   }
 
   reread(): void { this.tick(); this.rereads++; }
+
+  mirrorChange(): void { this.tick(); this.mirrorChanges++; }
 
   /** Returns the pull's start time for `pullSettled`. */
   pullStarted(): number { this.tick(); this.pulls++; return this.now(); }
@@ -135,7 +140,7 @@ export class ChatSyncMetrics {
     const sorted = [...this.pullMs].sort((a, b) => a - b);
     const window: ChatSyncWindow = {
       windowMs: Math.round(this.now() - this.start),
-      changes: this.changes, deltaChanges: this.deltaChanges, rereads: this.rereads, pulls: this.pulls, applied: this.applied, superseded: this.superseded, failed: this.failed,
+      changes: this.changes, deltaChanges: this.deltaChanges, rereads: this.rereads, mirrorChanges: this.mirrorChanges, pulls: this.pulls, applied: this.applied, superseded: this.superseded, failed: this.failed,
       pullMsP50: Math.round(sorted[Math.floor(sorted.length / 2)] ?? 0), pullMsMax: Math.round(this.pullMsMax),
       changeToApplyMsMax: Math.round(this.changeToApplyMsMax),
       expiredChanges: this.expiredChanges, untrackedChanges: this.untrackedChanges,
@@ -170,7 +175,7 @@ export class ChatSyncMetrics {
 
   private reset(): void {
     this.start = null;
-    this.changes = this.deltaChanges = this.rereads = this.pulls = this.applied = this.superseded = this.failed = 0;
+    this.changes = this.deltaChanges = this.rereads = this.mirrorChanges = this.pulls = this.applied = this.superseded = this.failed = 0;
     this.pullMs = []; this.pullMsSeen = 0; this.pullMsMax = 0; this.changeToApplyMsMax = 0;
     this.expiredChanges = this.untrackedChanges = 0;
     this.pushes = this.pushedRows = this.repushedRows = 0; this.repushSaturated = false;

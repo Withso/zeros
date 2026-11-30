@@ -72,6 +72,8 @@ export function subscribeChatSnapshots(options: {
     if (!owners.length) options.onLocalReadinessChange();
     // A published read is not a new change: its notification already opened one, and opening another would wait for a later read.
     if (chatChangeSource === "read") metrics.reread();
+    // A teammate-view event starts no read that could show it, so it is counted but not timed.
+    else if (chatChangeSource === "mirror") metrics.mirrorChange();
     else metrics.change(owners.length ? owners : [LOCAL_CHAT_OWNER], typeof chatChangeAt === "number" ? chatChangeAt : undefined, chatChangeSource === "delta");
     void reconcile(owners.length ? owners : "local");
   });

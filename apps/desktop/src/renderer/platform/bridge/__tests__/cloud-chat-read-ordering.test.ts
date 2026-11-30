@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { RuntimeClient } from "@/renderer/platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "@/renderer/platform/bridge/workspace-runtime-client";
 import { cloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
-import { ChatSyncMetrics, type ChatSyncWindow } from "@/renderer/state/chat-sync-metrics";
+import { ChatSyncMetrics, CHAT_SYNC_PENDING_EXPIRY_MS, type ChatSyncWindow } from "@/renderer/state/chat-sync-metrics";
 import { subscribeChatSnapshots } from "@/renderer/state/chat-snapshot-subscription";
 
 const scope = {
@@ -220,26 +220,23 @@ it("a re-read publication after a delta opens no change of its own", async () =>
   await settle();
   await settle();
   metrics.flush();
-  off();
   const window = windows.find(entry => entry.changes > 0)!;
   expect(window).toMatchObject({ changes: 1, deltaChanges: 1, expiredChanges: 0 });
   expect(window.changeToApplyMsMax).toBeLessThan(100);
-  // Nothing is left open for a later window to report.
+  // Nothing is left open for a later window to report; ending the subscription would forget it, so check first.
   now += 60_000;
   const later = metrics.pullStarted();
   metrics.pullSettled(later, "applied", new Map([[folder, later]]));
   metrics.flush();
   expect(windows.at(-1)?.changeToApplyMsMax).toBe(0);
+  off();
 });
 
-it("closes a mirror-only workspace's change when its list is read again", async () => {
-  let now = 1000, title = "Before";
+it("counts a teammate-view event for a mirror-only workspace without timing it", async () => {
+  let now = 1000;
   vi.spyOn(performance, "now").mockImplementation(() => ++now);
   vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
-  const readHistory = vi.fn(async () => {
-    now += 40;
-    return { chats: [{ id: "chat", folder: scope.root, title, updatedAt: 1 }], chatDeletions: [] };
-  });
+  const readHistory = vi.fn(async () => ({ chats: [{ id: "chat", folder: scope.root, title: "Mirror", updatedAt: 1 }], chatDeletions: [] }));
   const client = new WorkspaceRuntimeClient({ open: vi.fn(), readHistory, historyRoot: () => scope.root, workspaces: () => [] });
   clients.push(client);
   await client.warmHistoryWorkspace(scope);
@@ -247,15 +244,11 @@ it("closes a mirror-only workspace's change when its list is read again", async 
   const metrics = new ChatSyncMetrics(window => windows.push(window), () => now);
   const off = subscribeChatSnapshots({ bridge: client, onSnapshot: () => {}, onError: () => {}, onLocalReadinessChange: () => {}, metrics });
   await settle();
-  // A teammate's view: the reader event invalidates the mirror and a later list read shows the change.
-  title = "After";
+  // The reader event invalidates the mirror; no read tied to it will publish, so nothing must wait open for one.
   client.refreshHistoryWorkspace(scope);
-  await client.warmHistoryWorkspace(scope);
   await settle();
+  now += CHAT_SYNC_PENDING_EXPIRY_MS;
   metrics.flush();
+  expect(windows.find(entry => entry.mirrorChanges > 0)).toMatchObject({ mirrorChanges: 1, changes: 0, expiredChanges: 0, changeToApplyMsMax: 0 });
   off();
-  const window = windows.find(entry => entry.changes > 0)!;
-  expect(window).toMatchObject({ changes: 1, expiredChanges: 0 });
-  expect(window.changeToApplyMsMax).toBeGreaterThanOrEqual(40);
-  expect(window.changeToApplyMsMax).toBeLessThan(80);
 });
