@@ -23,7 +23,7 @@ function reset(startedAt: number) {
     messages: applyUpdate([], { sessionId: EXECUTION, update: initial }),
     ...loadedBackgroundTaskState({
       sessionUpdate: "background_tasks_update", waiting: true, activity: { state: "idle", startedAt },
-      tasks: [{ taskId: "scheduled-wakeup:deployment", name: "Check deployment", startedAt, updatedAt: startedAt }],
+      tasks: [{ taskId: "scheduled-wakeup:deployment", taskType: "scheduled_wakeup", name: "Check deployment", startedAt, updatedAt: startedAt }],
     }),
   });
 }

@@ -8,6 +8,7 @@ import {
   parkedOnUser,
   workingActivity,
 } from "../agent-activity";
+import { backgroundBlocksPrompt } from "../background-task-state";
 import { awaitingKindOfSlot, BLANK } from "../sessions-store";
 import type { AgentSessionState } from "../use-agent-session";
 
@@ -30,6 +31,15 @@ describe("shared transcript and tab activity", () => {
 
     expect(agentActivity(slot)).toBeNull();
     expect(agentExecutionActivity(slot)).toBe("waiting");
+  });
+
+  it("keeps a scheduled wake-up visible while ordinary Local follow-ups can run", () => {
+    const slot = { ...waiting, cwd: "/personal/project", backgroundTasks: [
+      { ...waiting.backgroundTasks[0]!, taskType: "scheduled_wakeup", name: "Check deployment" },
+    ] };
+
+    expect(agentActivity(slot)).toBe("waiting");
+    expect(backgroundBlocksPrompt(slot)).toBe(false);
   });
 
   it.each(["codex", "claude", "cursor"])("does not call an unaccepted cloud %s send a running turn", agentId => {

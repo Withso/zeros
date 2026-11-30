@@ -42,7 +42,12 @@ export function agentActivity(
   const presented = slot && cloudPresentationRunning(slot, pendingLocalTurnId);
   if (presented !== undefined) return presented ? "running" : null;
   if (!pendingLocalTurnId && slot?.status === "ready" && slot.backgroundTasks.length > 0 &&
-      !slot.cloudStop && !backgroundBlocksPrompt(slot)) return null;
+      !slot.cloudStop && !backgroundBlocksPrompt(slot)) {
+    // One-shot wake-ups still have a waiting card after the turn settles.
+    return slot.waitingForBackgroundTasks &&
+      slot.backgroundTasks.some(task => task.taskType === "scheduled_wakeup")
+      ? "waiting" : null;
+  }
   return agentExecutionActivity(slot, pendingLocalTurnId);
 }
 
