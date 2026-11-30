@@ -166,6 +166,24 @@ it("does not allocate draft records for deleted discussions without drafts", asy
   expect(review.drafts.size).toBe(1);
 });
 
+it("retains an unmounted deleted discussion draft while other empty composers are mounted", async () => {
+  f.available = true;
+  const { useCodeReview } = await import("../use-code-review");
+  const { codeReviewCache, codeReviewCacheKey } = await import("../review-cache");
+  const input = { cwd: folder, workspaceId: folder, active: true };
+  const key = "reply:workspace:thread";
+  useCodeReview(input).drafts.setBody(key, "Unsent reply");
+  f.subscriptions.length = 0;
+  codeReviewCache.setData(codeReviewCacheKey(folder, folder), {
+    workspaceId: folder, threads: [], partial: false, removedThreads: [thread],
+  });
+  const review = useCodeReview(input);
+  for (const subscribe of f.subscriptions.splice(0)) cleanups.push(subscribe(() => {}));
+  for (let index = 0; index < 128; index++)
+    cleanups.push(review.drafts.subscribe(`reply:workspace:other-${index}`, () => {}));
+  expect(review.drafts.getSnapshot(key).body).toBe("Unsent reply");
+});
+
 it("publishes a new Cloud discussion after the worker's earlier DB_CHANGED", async () => {
   f.available = true;
   const { loadCodeReview, useCodeReview } = await import("../use-code-review");

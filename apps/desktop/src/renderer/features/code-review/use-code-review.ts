@@ -381,16 +381,20 @@ export function useCodeReview({
     [snapshot.data?.threads, workspaceCommentsAvailable],
   );
   const removedThreads = snapshot.data?.removedThreads;
-  const hasRemovedThreads = !!removedThreads?.length;
-  const subscribeRemovedDrafts = useCallback(
-    (listener: () => void) => hasRemovedThreads ? drafts.subscribeChanges(listener) : () => {},
-    [drafts, hasRemovedThreads],
-  );
+  const subscribeRemovedDrafts = useCallback((listener: () => void) => {
+    const stops = removedThreads?.flatMap(({ id }) => {
+      const draftKey = `reply:workspace:${id}`;
+      if (!drafts.hasDraft(draftKey)) return [];
+      const stop = drafts.subscribe(draftKey, () => {
+        if (!drafts.hasDraft(draftKey)) stop();
+        listener();
+      });
+      return [stop];
+    });
+    return () => stops?.forEach(stop => stop());
+  }, [drafts, removedThreads]);
   const getRemovedDrafts = useCallback(() => JSON.stringify(
-    removedThreads?.filter(({ id }) => {
-      const draft = drafts.getSnapshot(`reply:workspace:${id}`);
-      return !!draft.body || draft.busy || !!draft.error;
-    }).map(({ id }) => id) ?? [],
+    removedThreads?.filter(({ id }) => drafts.hasDraft(`reply:workspace:${id}`)).map(({ id }) => id) ?? [],
   ), [drafts, removedThreads]);
   const removedDrafts = useSyncExternalStore(subscribeRemovedDrafts, getRemovedDrafts, getRemovedDrafts);
   const threads = useMemo(() => {
