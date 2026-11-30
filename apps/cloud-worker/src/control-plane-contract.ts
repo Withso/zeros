@@ -10,9 +10,8 @@
 // helpers. Bodies take {runtimeSha256} and {bootId} placeholders that the replay
 // fills from its fixture; it supplies the bearer token and boot header itself.
 import { z } from "zod";
-import { CLOUD_V2_RELAY_PROTOCOL, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_V2_RELAY_PROTOCOL, CloudV2ControlFrameSchema, CloudV2WorkerActivityReplySchema, EnvironmentReloadReplySchema } from "@zeros/protocol/cloud-v2-relay";
 import { CLOUD_WORKER_FEATURES } from "./worker-features";
-import { EnvironmentReloadReplySchema } from "@zeros/protocol/cloud-v2-relay";
 
 export const WORKER_CONTRACT_PLACEHOLDERS = ["runtimeSha256", "bootId"] as const;
 export const WORKER_FEATURES_HEADER = { "X-Zeros-Worker-Features": CLOUD_WORKER_FEATURES } as const;
