@@ -825,3 +825,22 @@ it("R1 push-signals-v1: an accepted pushSignals config long-polls 60 s; without 
   await until(() => relay.calls.filter(call => call.op === "pull" && call.body.waitMs === 60_000).length).toBeGreaterThan(0);
   expect(f.worker).toBeDefined();
 });
+
+it("announces streamed transcript changes at most every 250 ms per chat, ending with the latest", async () => {
+  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const notices = () => f.relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[]; chatIds?: string[] })
+    .filter(frame => frame.kinds.length === 1 && frame.kinds[0] === "messages");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const before = notices().length;
+  for (let i = 0; i < 50; i++) f.driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } });
+  // One at once for the first chunk; the rest of the burst waits for the window.
+  await until(() => notices().length - before).toBe(1);
+  // The burst still ends with a notice after its last chunk.
+  await until(() => notices().length - before).toBe(2);
+  await new Promise(resolve => setTimeout(resolve, 400));
+  expect(notices().length - before).toBe(2);
+  expect(notices().at(-1)!.chatIds).toEqual(["chat"]);
+  f.driver.complete();
+});

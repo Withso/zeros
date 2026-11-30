@@ -19,6 +19,7 @@ import { CursorDriver } from "./drivers/cursor/driver";
 import { SessionStore } from "./sessions/session-store";
 import { HistoryMirror } from "./sessions/history-mirror";
 import { HistoryMirrorMetrics } from "./sessions/history-mirror-metrics";
+import { MessageChangeNotices } from "./sessions/message-change-notices";
 import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
 import { cloneMissingCheckout, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
@@ -906,9 +907,14 @@ export class CloudWorker {
         () => this.historyBatchEnabled && !this.options.transport.historyBatchRefused,
         new HistoryMirrorMetrics(line => this.options.log?.(line)));
       const chatEpoch = store.chatFeed().epoch;
-      unsubscribers.push(store.onChange((change) => {
+      const messageNotices = new MessageChangeNotices(chatId => void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine",
+        kinds: ["messages"], chatIds: [chatId] })));
+      unsubscribers.push(() => messageNotices.dispose(), store.onChange((change) => {
         this.runtimeGate.activity();
         if (!change.chat && !change.deleted && !change.rows.length && !change.replace) return;
+        // A streamed transcript edit is paced; chat rows, replacements and durable boundaries go out at once.
+        if (!change.chat && !change.deleted && !change.replace && !change.flush) { messageNotices.changed(change.chatId); return; }
+        if (change.rows.length) messageNotices.announced(change.chatId);
         void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: [...(change.chat || change.deleted ? ["chats"] : []), ...(change.rows.length || change.replace ? ["messages"] : []), ...(change.replace ? ["conversationContext"] : []), ...(change.deleted ? ["workspaces"] : [])],
           ...(change.deleted ? { workspaceIds: [scope.workspace.id] } : {}),
           ...(change.rows.length || change.replace ? { chatIds: [change.chatId] } : {}),
