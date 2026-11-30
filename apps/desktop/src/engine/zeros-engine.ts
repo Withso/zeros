@@ -133,6 +133,7 @@ import {
 } from "./browser/browser-tool-client";
 import { CodeReviewAgentTools } from "./agents/code-review-tools";
 import { codeReviewAgentActor, codeReviewProfileName } from "./code-review/actors";
+import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewDeleteCommentResult } from "@zeros/protocol/code-review";
 import { CodeReviewError } from "./code-review/errors";
 import {
   DESIGN_CANVAS_FILE,
@@ -8072,11 +8073,18 @@ export class ZerosEngine {
       // EVERYONE (a refetch is idempotent + cheap on the happy path). See that
       // predicate for why each family is there.
       if (changed) {
+        const deleted = op === "codeReview.deleteComment" ? result as CodeReviewDeleteCommentResult : undefined;
         const dbChangedMsg = createMessage({
           type: "DB_CHANGED",
           source: "engine",
           kinds: changed,
           ...(workspaceIds ? { workspaceIds } : {}),
+          ...(deleted ? {
+            reviewDeletion: {
+              threadId: deleted.threadId,
+              commentId: deleted.commentId,
+            },
+          } : {}),
         });
         if (dbChangedIncludesOriginator(op, result)) {
           this.router.broadcast(dbChangedMsg);
@@ -9373,7 +9381,9 @@ export class ZerosEngine {
           ...(resolveDesignCaptureConfig() ? [DESIGN_THUMBNAILS_CAPABILITY, DESIGN_THUMBNAILS_PREPARE_CAPABILITY] : []),
           // Recordings need a host that can record, which it names at launch.
           ...(resolveDesignCaptureConfig()?.recorder ? [DESIGN_RECORDINGS_CAPABILITY,
-            DESIGN_RECORDINGS_READ_FAILURES_CAPABILITY, DESIGN_RECORDINGS_COLOR_SCHEME_CAPABILITY] : [])] : [])],
+            DESIGN_RECORDINGS_READ_FAILURES_CAPABILITY, DESIGN_RECORDINGS_COLOR_SCHEME_CAPABILITY] : [])] : []),
+          CODE_REVIEW_DELETE_CAPABILITY,
+        ],
       }),
     );
   }

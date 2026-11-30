@@ -5,9 +5,10 @@ import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import {
-  CODE_REVIEW_SCHEMA, CodeReviewAgentToolsCore, CodeReviewError, CodeReviewStoreCore,
+  CODE_REVIEW_SCHEMA, CODE_REVIEW_DELETION_SCHEMA, CodeReviewAgentToolsCore, CodeReviewError, CodeReviewStoreCore,
   assertCodeReviewPathCore, codeReviewAgentActor, codeReviewHumanActorCore, handleCodeReviewRouteCore,
-  type CodeReviewActor, type CodeReviewDatabase, type CodeReviewOperation, type CodeReviewStoreRuntime,
+  isCodeReviewOperation, type CodeReviewActor, type CodeReviewDatabase, type CodeReviewOperation, type CodeReviewStoreRuntime,
+  type CodeReviewDeleteCommentResult, type CodeReviewDeletion,
 } from "@zeros/protocol/code-review";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
 import { unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
@@ -59,7 +60,7 @@ export class WorkerCodeReview {
   private closed = false;
 
   constructor(readonly scope: WorkspaceScope, private readonly directory: string,
-    private readonly changed: () => void, private readonly limits = CLOUD_REVIEW_LIMITS) {}
+    private readonly changed: (deletion?: CodeReviewDeletion) => void, private readonly limits = CLOUD_REVIEW_LIMITS) {}
 
   /** Activated team sharing: no workspace-wide reviewer; each mutation is authored by its requester. */
   private perRequester = false;
@@ -120,10 +121,19 @@ export class WorkerCodeReview {
         const owner = db.prepare("SELECT workspace_key FROM review_owner WHERE id=1").get() as { workspace_key: string } | undefined;
         if (owner?.workspace_key !== this.scope.key)
           throw new CodeReviewError("CODE_REVIEW_AUTHORITY_REJECTED", "The review store belongs to another workspace.");
+        let reviewMetadataDeferred = false;
+        try {
+          db.exec(CODE_REVIEW_DELETION_SCHEMA);
+        } catch (error) {
+          if ((error as { errcode?: number } | null)?.errcode !== 13) throw error;
+          // A legacy store can already be at its page cap. Keep workspace startup
+          // and review reads available, and retry the DDL when a write needs it.
+          reviewMetadataDeferred = true;
+        }
         fs.fchmodSync(descriptor, 0o600);
         const database = sqliteAdapter(db);
         this.store = new CodeReviewStoreCore(() => database, {
-          hash, uuid: randomUUID, encode: value => Buffer.from(value).toString("base64url"),
+          hash, uuid: randomUUID, reviewMetadataDeferred, encode: value => Buffer.from(value).toString("base64url"),
           decode: value => Buffer.from(value, "base64url").toString("utf8"), beforeWrite: (...args) => this.checkBudget(...args),
         });
         this.db = db;
@@ -172,10 +182,15 @@ export class WorkerCodeReview {
   handle(operation: string, params: Record<string, unknown>): unknown {
     if (!this.enabled) return unsupported();
     this.scope.assertId(params.workspaceId);
-    if (!["codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved"].includes(operation)) return unsupported();
-    const result = this.execute(operation as CodeReviewOperation, { ...params, ...(params.workspaceId !== undefined ? { workspaceId: this.scope.key } : {}) }, this.author(operation)) as Record<string, unknown>;
-    if (operation !== "codeReview.list") this.changed();
+    if (!isCodeReviewOperation(operation)) return unsupported();
+    const result = this.execute(operation, { ...params, ...(params.workspaceId !== undefined ? { workspaceId: this.scope.key } : {}) }, this.author(operation)) as Record<string, unknown>;
     const native = (value: Record<string, unknown>) => ({ ...value, workspaceId: this.scope.workspace.id });
+    if (operation === "codeReview.deleteComment") {
+      const { threadId, commentId, thread } = result as unknown as CodeReviewDeleteCommentResult;
+      this.changed({ threadId, commentId });
+      return { ...native(result), thread: thread && native(thread) };
+    }
+    if (operation !== "codeReview.list") this.changed();
     return { ...native(result), ...(Array.isArray(result.threads) ? { threads: result.threads.map(thread => native(thread)) } : {}) };
   }
 

@@ -8,7 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
-import type { CodeReviewListResult, CodeReviewThread } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY, type CodeReviewListResult, type CodeReviewThread } from "@zeros/protocol/code-review";
 import { CloudWorker } from "../worker";
 import { commandRunner } from "../workspace/commands";
 import { CLIENT_A, CLIENT_B, WORKSPACE_ID, FakeDriver, FakeRelay, browserFrame, config } from "./worker-fixtures";
@@ -64,6 +64,18 @@ const result = <T>(response: Awaited<ReturnType<Awaited<ReturnType<typeof fixtur
 };
 
 describe("cloud private review comments", () => {
+  it("removes a deleted comment from both clients' durable listing", async () => {
+    const f = await fixture();
+    const created = result<CodeReviewThread>(await f.op("codeReview.create", input));
+    const params = { workspaceId: WORKSPACE_ID, threadId: created.id, commentId: created.comments[0]!.id };
+    expect(result<CodeReviewListResult>(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID }, CLIENT_B)).threads).toEqual([created]);
+    expect(await f.op("codeReview.deleteComment", params)).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    expect(result<CodeReviewListResult>(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID }, CLIENT_B)).threads).toEqual([]);
+    expect(f.relay.bridge("DB_CHANGED").at(-1)?.frame).toMatchObject({ kinds: ["codeReview"], workspaceIds: [WORKSPACE_ID] });
+    await f.worker.dispose();
+    const restarted = await f.boot();
+    expect(result<CodeReviewListResult>(await restarted.op("codeReview.list", { workspaceId: WORKSPACE_ID })).threads).toEqual([]);
+  });
   it("keeps an older control plane unavailable without pretending comments are empty", async () => {
     const f = await fixture(false);
     expect(f.relay.bridge("ENGINE_READY")[0].frame).not.toHaveProperty("capabilities", expect.arrayContaining(["code-review-v1"]));
@@ -89,13 +101,16 @@ describe("cloud private review comments", () => {
 
   it("updates the connected capability on negotiated config changes while retaining private data", async () => {
     const f = await fixture(false);
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).not.toHaveProperty("capabilities", expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]));
     await f.relay.receive({ ...f.configuration, codeReview: author, loginRevision: "1" });
-    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).toMatchObject({ capabilities: expect.arrayContaining(["code-review-v1"]) });
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).toMatchObject({ capabilities: expect.arrayContaining(["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY]) });
     const thread = result<CodeReviewThread>(await f.op("codeReview.create", input));
     await f.relay.receive({ ...f.configuration, loginRevision: "2" });
     expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).not.toHaveProperty("capabilities", expect.arrayContaining(["code-review-v1"]));
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).not.toHaveProperty("capabilities", expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]));
     expect(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID })).toMatchObject({ code: "CLOUD_V2_UNSUPPORTED" });
     await f.relay.receive({ ...f.configuration, codeReview: author, loginRevision: "3" });
+    expect(f.relay.bridge("ENGINE_READY").at(-1)?.frame).toMatchObject({ capabilities: expect.arrayContaining([CODE_REVIEW_DELETE_CAPABILITY]) });
     expect(result<CodeReviewListResult>(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID })).threads).toEqual([thread]);
   });
 

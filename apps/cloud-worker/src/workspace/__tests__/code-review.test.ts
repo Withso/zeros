@@ -45,11 +45,43 @@ describe("bounded private VM review storage", () => {
     expect(f.list().threads).toEqual([first]);
   });
 
+  it("counts empty review threads against the thread budget and accepts repeated deletion", async () => {
+    const f = await fixture({ ...CLOUD_REVIEW_LIMITS, threads: 1 });
+    const first = f.create("first", "create-once");
+    const params = { workspaceId: f.scope.key, threadId: first.id, commentId: first.comments[0]!.id };
+    const deleted = f.store.handle("codeReview.deleteComment", params);
+    expect(deleted).toMatchObject({ thread: null });
+    expect(f.store.handle("codeReview.deleteComment", params)).toEqual(deleted);
+    expect(f.list().threads).toEqual([]);
+    expect(() => f.create("second")).toThrow(expect.objectContaining({ code: "CODE_REVIEW_CAPACITY" }));
+    expect(() => f.create("first", "create-once")).toThrow(expect.objectContaining({ code: "CODE_REVIEW_NOT_FOUND" }));
+  });
+
   it("checks UTF-8 bytes independently of the Local character limit", async () => {
     const f = await fixture({ ...CLOUD_REVIEW_LIMITS, bodyBytes: 8 });
     const first = f.create("🙂🙂");
     expect(() => f.create("🙂🙂x")).toThrow(expect.objectContaining({ code: "CODE_REVIEW_CAPACITY" }));
     expect(f.list().threads).toEqual([first]);
+  });
+
+  it("opens a legacy store at its page limit and keeps its existing discussions readable", async () => {
+    const f = await fixture();
+    const first = f.create();
+    f.store.close();
+    const { DatabaseSync } = require("node:sqlite");
+    const filename = join(f.state, "review.sqlite");
+    const db = new DatabaseSync(filename);
+    db.exec("DROP TABLE code_review_deletion_state; VACUUM");
+    db.close();
+    const reopened = new WorkerCodeReview(f.scope, f.state, vi.fn(), {
+      ...CLOUD_REVIEW_LIMITS, bytes: (await stat(filename)).size,
+    });
+    cleanups.push(() => reopened.close());
+    await reopened.configure(user);
+    expect(reopened.handle("codeReview.list", { workspaceId: f.scope.key })).toMatchObject({ threads: [first] });
+    expect(() => reopened.handle("codeReview.create", { workspaceId: f.scope.key, anchor, body: "Second" }))
+      .toThrow(expect.objectContaining({ code: "CODE_REVIEW_CAPACITY" }));
+    expect(reopened.handle("codeReview.list", { workspaceId: f.scope.key })).toMatchObject({ threads: [first] });
   });
 
   it("enforces the byte budget on an existing database with a different SQLite page size", async () => {

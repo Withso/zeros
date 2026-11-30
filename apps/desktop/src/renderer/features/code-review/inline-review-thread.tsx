@@ -16,6 +16,7 @@ import {
   Info,
   MessageSquare,
   RotateCcw,
+  Trash2,
   TriangleAlert,
 } from "lucide-react";
 import { shellOpenUrl } from "@/renderer/platform/app";
@@ -25,6 +26,12 @@ import {
   AvatarImage,
   Badge,
   Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
@@ -191,6 +198,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   drafts,
   active,
   viewerActorId,
+  localViewerActorId,
 }: {
   thread: CodeReviewThreadItem;
   state?: ReviewAnchorState;
@@ -198,6 +206,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   drafts: ReviewDraftStore;
   active: boolean;
   viewerActorId?: string;
+  localViewerActorId?: string;
 }) {
   const [expandedResolved, setExpandedResolved] = useState(false);
   const draftKey = `reply:${reviewThreadKey(thread)}`;
@@ -205,36 +214,68 @@ export const InlineReviewThread = memo(function InlineReviewThread({
     const draft = drafts.getSnapshot(draftKey);
     return !!draft.body || draft.busy || !!draft.error;
   });
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"resolve" | "delete" | null>(null);
   const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  const cancelDeleteRef = useRef<HTMLButtonElement>(null);
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null);
+  const surroundingCode = useRef<HTMLElement | null>(null);
+  const deletionConfirmed = useRef(false);
   const [historyBusy, setHistoryBusy] = useState(false);
   const historyFlight = useRef(false);
   const viewer = useViewerIdentity();
   const replyAs = thread.replyAs === undefined ? viewer : thread.replyAs;
   const open = !thread.resolved || expandedResolved || replying;
   const first = thread.comments[0];
+  const isViewer = (comment: CodeReviewThreadComment) =>
+    thread.source === "workspace" &&
+    comment.author.kind === "human" &&
+    (comment.author.id === viewerActorId || comment.author.id === localViewerActorId);
+  const authorName = (comment: CodeReviewThreadComment) => isViewer(comment) ? "You" : comment.author.name;
   const range = thread.anchorMissing
     ? "File discussion"
     : reviewRangeLabel(thread.anchor);
-  const setResolved = () => {
+  const runMutation = (kind: "resolve" | "delete", action: () => Promise<void>) => {
     if (!active || busyRef.current) return;
     busyRef.current = true;
-    setBusy(true);
+    setBusy(kind);
     setError(null);
-    void operations
-      .setResolved(thread, !thread.resolved)
-      .then(() => {
-        setExpandedResolved(false);
-        setReplying(false);
-      })
+    void action()
       .catch((failure) =>
         setError(failure instanceof Error ? failure.message : String(failure)),
       )
       .finally(() => {
         busyRef.current = false;
-        setBusy(false);
+        setBusy(null);
       });
+  };
+  const setResolved = () => runMutation("resolve", async () => {
+    await operations.setResolved(thread, !thread.resolved);
+    setExpandedResolved(false);
+    setReplying(false);
+  });
+  const deleteButton = (comment: CodeReviewThreadComment, size: "inline" | "compact") => {
+    if (!operations.deleteComment || !thread.canResolve || !isViewer(comment)) return null;
+    return (
+      <Tooltip label="Delete comment">
+        <IconButton
+          size={size}
+          label="Delete comment"
+          disabled={!active || busy !== null}
+          onClick={(event) => {
+            deleteTrigger.current = event.currentTarget;
+            surroundingCode.current = event.currentTarget.closest<HTMLElement>("[tabindex='0']");
+            deletionConfirmed.current = false;
+            setError(null);
+            setDeleteTarget(comment.id);
+          }}
+        >
+          <Trash2 />
+        </IconButton>
+      </Tooltip>
+    );
   };
   const headIcon =
     thread.source === "github" ? (
@@ -278,11 +319,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   const meta = (comment: CodeReviewThreadComment) => (
     <>
       <span className="text-fg1 truncate font-medium" title={comment.author.name}>
-        {thread.source === "workspace" &&
-        comment.author.kind === "human" &&
-        comment.author.id === viewerActorId
-          ? "You"
-          : comment.author.name}
+        {authorName(comment)}
       </span>
       {actorKind(thread, comment.author.kind) && (
         <Badge className="bg-selected-bg h-4.5 px-1.5 text-2xxs">
@@ -361,6 +398,8 @@ export const InlineReviewThread = memo(function InlineReviewThread({
 
   return (
     <section
+      ref={sectionRef}
+      tabIndex={-1}
       data-review-thread={reviewThreadKey(thread)}
       data-review-anchor-state={state}
       aria-label={`Discussion on ${range}`}
@@ -394,8 +433,8 @@ export const InlineReviewThread = memo(function InlineReviewThread({
               <span className="text-fg3 min-w-0 truncate">{range}</span>
             ) : (
               <>
-                <span className="text-fg2 min-w-0 truncate">
-                  {first.author.name}
+                <span className="text-fg2 min-w-0 truncate" title={first.author.name}>
+                  {authorName(first)}
                 </span>
                 <span className="text-fg3 min-w-0 truncate">
                   {commentCount === 1 ? "1 comment" : `${commentCount} comments`}
@@ -406,7 +445,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
         ) : (
           <>
             {headIcon}
-            <span className="text-fg2 min-w-0 truncate">{range}</span>
+            <span className="text-fg2 min-w-0 truncate">{thread.deleted ? "Discussion deleted" : range}</span>
           </>
         )}
         {open && state !== "current" && (
@@ -424,16 +463,17 @@ export const InlineReviewThread = memo(function InlineReviewThread({
         {thread.canResolve && (
           <Button
             size="compact"
-            loading={busy}
-            disabled={!active}
+            loading={busy === "resolve"}
+            disabled={!active || busy === "delete"}
             onClick={setResolved}
           >
-            {!busy && (thread.resolved ? <RotateCcw /> : <Check />)}
-            {busy ? "Updating…" : thread.resolved ? "Reopen" : "Resolve"}
+            {busy !== "resolve" && (thread.resolved ? <RotateCcw /> : <Check />)}
+            {busy === "resolve" ? "Updating…" : thread.resolved ? "Reopen" : "Resolve"}
           </Button>
         )}
+        {first && deleteButton(first, "compact")}
       </div>
-      {open && (
+      {open && !thread.deleted && (
         <div className="flex min-w-0 flex-col gap-4 px-3 py-3.5">
           {state !== "current" && thread.anchor.context && (
             <details className="group min-w-0">
@@ -467,9 +507,10 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                 avatarUrl={comment.author.avatarUrl}
               />
               <div className="min-w-0">
-                <div className="flex h-5 min-w-0 items-center gap-1.5">
+                <div className="flex min-h-5 min-w-0 items-center gap-1.5">
                   {meta(comment)}
                   {time(comment)}
+                  {comment !== first && deleteButton(comment, "inline")}
                 </div>
                 <ReviewCommentBody body={comment.body} />
               </div>
@@ -517,14 +558,14 @@ export const InlineReviewThread = memo(function InlineReviewThread({
             )}
         </div>
       )}
-      {open && (replying || thread.canReply) && (
+      {open && (replying || thread.canReply || thread.deleted) && (
         // Reply is a field in the composer look beside the avatar of whoever
         // it posts as; focusing it opens the reply box in place.
-        <div className="grid min-w-0 grid-cols-[20px_minmax(0,1fr)] items-start gap-x-2.5 px-3 pb-3">
+        <div className={cn("grid min-w-0 grid-cols-[20px_minmax(0,1fr)] items-start gap-x-2.5 px-3 pb-3", thread.deleted && "pt-3")}>
           <span className="mt-1.5">
             {replyAs ? <AuthorAvatar name={replyAs.name} avatarUrl={replyAs.avatarUrl} /> : null}
           </span>
-          {replying ? (
+          {replying || thread.deleted ? (
             <ReviewComposer
               store={drafts}
               draftKey={draftKey}
@@ -535,10 +576,14 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                 thread.source === "github" ? "Post reply to PR" : "Reply"
               }
               active={active}
+              readOnly={thread.deleted}
               onSubmit={(body, requestId) =>
                 operations.reply(thread, body, requestId)
               }
-              onCancel={() => setReplying(false)}
+              onCancel={() => {
+                if (thread.deleted) drafts.setBody(draftKey, "");
+                setReplying(false);
+              }}
               onSubmitted={() => setReplying(false)}
             />
           ) : (
@@ -556,7 +601,54 @@ export const InlineReviewThread = memo(function InlineReviewThread({
           )}
         </div>
       )}
-      {errorLine}
+      {deleteTarget === null && errorLine}
+      <Dialog open={active && deleteTarget !== null} onOpenChange={(open) => {
+        if (!open && !busyRef.current) setDeleteTarget(null);
+      }}>
+        <DialogContent
+          size="sm"
+          showCloseButton={false}
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            cancelDeleteRef.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (!active) return;
+            const target = !deletionConfirmed.current && deleteTrigger.current?.isConnected
+              ? deleteTrigger.current
+              : sectionRef.current ?? surroundingCode.current;
+            if (target?.isConnected) target.focus();
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle>Delete comment?</DialogTitle>
+            <DialogDescription>
+              This removes it for everyone.{deleteTarget === first?.id && commentCount > 1 ? " Replies stay." : ""}
+            </DialogDescription>
+          </DialogHeader>
+          {errorLine}
+          <DialogFooter>
+            <Button ref={cancelDeleteRef} variant="ghost" disabled={busy === "delete"} onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            <Button variant="destructive" loading={busy === "delete"}
+              disabled={!operations.deleteComment || !deleteTarget ||
+                !thread.comments.some(comment => comment.id === deleteTarget && isViewer(comment))}
+              onClick={() => {
+                const remove = operations.deleteComment;
+                if (!remove || !deleteTarget) return;
+                runMutation("delete", async () => {
+                  await remove(thread, deleteTarget);
+                  deletionConfirmed.current = true;
+                  setDeleteTarget(null);
+                });
+              }}>
+              Delete
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 });

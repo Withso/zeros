@@ -17,6 +17,21 @@ const scope: CloudRuntimeScope = {
 const key = cloudWorkspaceKey(scope);
 
 describe("cloud private review identities", () => {
+  it("maps deletion owner paths in both directions and preserves the exact deletion IDs", () => {
+    const op = "codeReview.deleteComment";
+    const ids = { threadId: "thread", commentId: "comment" };
+    const result = { ...ids, workspaceId: scope.engineWorkspaceId, path: "src/a.ts" };
+    const thread = { id: ids.threadId, workspaceId: scope.engineWorkspaceId };
+    expect(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params: { ...ids, workspaceId: key } }).params)
+      .toEqual({ ...ids, workspaceId: scope.engineWorkspaceId });
+    for (const value of [thread, null]) {
+      expect(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: { ...result, thread: value } }).result)
+        .toEqual({ ...result, workspaceId: key, thread: value && { ...value, workspaceId: key } });
+    }
+    expect(() => cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op,
+      result: { ...result, thread: { ...thread, workspaceId: "another-owner" } } })).toThrow(/review.*owner/);
+    expect(cloudIncoming(scope, { type: "DB_CHANGED", workspaceIds: [scope.engineWorkspaceId], reviewDeletion: ids }).reviewDeletion).toEqual(ids);
+  });
   it("maps only the exact worker owner, leaving comment ids and content opaque", () => {
     const thread = { workspaceId: scope.engineWorkspaceId, id: "thread", comments: [{ id: "comment", body: "cloud://not-a-route" }] };
     expect(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op: "codeReview.list", result: { workspaceId: scope.engineWorkspaceId, threads: [thread] } }).result)

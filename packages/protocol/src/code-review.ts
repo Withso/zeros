@@ -5,4 +5,4 @@ export * from "./code-review-paths";
 export * from "./code-review-routes";
 export * from "./code-review-actors";
 export * from "./code-review-tools";
-export { CODE_REVIEW_SCHEMA } from "./code-review-schema";
+export { CODE_REVIEW_SCHEMA, CODE_REVIEW_DELETION_SCHEMA } from "./code-review-schema";

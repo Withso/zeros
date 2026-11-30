@@ -16,6 +16,7 @@ export interface CodeReviewThreadItem {
   anchor: CodeReviewAnchor;
   comments: readonly CodeReviewThreadComment[];
   resolved: boolean;
+  deleted?: boolean;
   version: number | string;
   outdated?: boolean;
   anchorMissing?: boolean;
@@ -82,6 +83,7 @@ export interface CodeReviewOperations {
     thread: CodeReviewThreadItem,
     resolved: boolean,
   ) => Promise<void>;
+  deleteComment?: (thread: CodeReviewThreadItem, commentId: string) => Promise<void>;
   loadMoreComments?: (thread: CodeReviewThreadItem) => Promise<void>;
 }
 
@@ -104,6 +106,7 @@ export function reviewThreadRenderVersion(
     version = JSON.stringify([
       thread.version,
       thread.resolved,
+      thread.deleted,
       thread.outdated,
       thread.anchorMissing,
       thread.truncated,

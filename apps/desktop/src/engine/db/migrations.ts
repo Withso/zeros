@@ -1754,6 +1754,18 @@ export const MIGRATIONS: Migration[] = [
   },
 ];
 
+MIGRATIONS.push({
+  version: 48,
+  name: "review comment deletion state",
+  up: `
+    CREATE TABLE IF NOT EXISTS code_review_deletion_state (
+      thread_id TEXT PRIMARY KEY REFERENCES code_review_threads(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL,
+      last_sequence INTEGER NOT NULL
+    );
+  `,
+});
+
 /** Run all pending migrations in order, each in its own transaction. Idempotent
  *  across process restarts (tracked in `schema_migrations`). */
 /** Migration 7 drops the idealized v1 `workspaces`/`messages`/`sessions`/
