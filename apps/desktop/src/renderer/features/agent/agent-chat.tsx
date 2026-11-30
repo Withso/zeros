@@ -3065,6 +3065,7 @@ function AgentChatBody({
     if (readOnly || !chatId) return;
     return registerPrActionDraftOwner(chatId, {
       read: () => {
+        if (sendInFlightRef.current) return null;
         if (editingQueuedRef.current) throw new Error("Finish editing the queued message before sending a PR action.");
         if (composerAttachmentsReading()) throw new Error("Wait for the draft attachments to finish loading.");
         return serializeComposerState();
