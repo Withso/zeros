@@ -1023,7 +1023,11 @@ describe("github", () => {
 
     it("reports the base repository's allowed merge method and the connected user's permission", async () => {
       const pr = await createPr({ workspaceId, title: "t", body: "b" });
-      mock.getPr(pr.number)!.draft = false;
+      Object.assign(mock.getPr(pr.number)!, {
+        draft: false,
+        mergeable: true,
+        mergeable_state: "clean",
+      });
       mock.setRepoGetResponse(() => ({ data: {
         allow_squash_merge: false,
         allow_merge_commit: false,

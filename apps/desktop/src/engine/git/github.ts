@@ -2060,7 +2060,8 @@ export async function getPr(
     ["pulls.get", owner, repo, opts.prNumber],
   );
   const parsed = octoPrToPr(pr.data);
-  if (parsed.state === "ready") {
+  if (parsed.state === "ready" && parsed.isMergeable !== false &&
+      ["clean", "unstable", "has_hooks"].includes(parsed.mergeableState)) {
     const settings = await withAuthRetry(
       (oct) => oct.repos.get({ owner, repo }),
       ["repos.get", owner, repo],
