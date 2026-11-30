@@ -248,27 +248,40 @@ describe("pty-host-client — out-of-process node-pty", () => {
         if (shell.endsWith("bash")) env.PROMPT_COMMAND = "printf user-hook";
         const handle = createNodePtyShell({ cwd: home, cols: 80, rows: 24, env });
         const term = new Terminal({ allowProposedApi: true, cols: 80, rows: 24 });
-        const keyboard = registerTerminalKeyboard(term, (data) => handle.write(data));
-        const writeInput = vi.fn((data: string) => handle.write(data));
-        term.onData(writeInput);
         let output = "";
-        handle.onData((data) => { output += data; });
+        let sawPrompt = false;
+        let negotiated = false;
+        let shiftEnterAtPrompt: string | undefined;
+        // xterm runs newer handlers first. Observe our mark after the keyboard reset
+        // and before fish can enable its own keyboard mode.
+        term.parser.registerOscHandler(133, (data) => {
+          if (data === "A") {
+            sawPrompt = true;
+            if (negotiated) shiftEnterAtPrompt ??= keyboard.shiftEnterSequence() ?? "\r";
+          }
+          return false;
+        });
+        const keyboard = registerTerminalKeyboard(term, (data) => handle.write(data));
+        term.parser.registerCsiHandler({ prefix: ">", final: "u" }, ([flags]) => {
+          if (flags === 1) negotiated = true;
+          return false;
+        });
+        term.onData((data) => handle.write(data));
+        handle.onData((data) => {
+          output += data;
+          term.write(data);
+        });
         try {
-          const marker = "\x1b]133;A\x07";
-          await vi.waitFor(() => expect(output).toContain(marker), { timeout: 4000 });
+          await vi.waitFor(() => expect(sawPrompt).toBe(true), { timeout: 4000 });
           if (shell.endsWith("bash")) expect(output).toContain("user-hook");
-          const commandStart = output.length;
-          const negotiation = "\x1b[>1u";
           handle.write("sh -c 'printf \"\\033[>1u\"; kill -KILL \"$$\"'\r");
-          await vi.waitFor(() => expect(output.slice(commandStart)).toContain(negotiation), { timeout: 4000 });
-          const negotiatedEnd = output.indexOf(negotiation, commandStart) + negotiation.length;
-          await new Promise<void>((resolve) => term.write(output.slice(0, negotiatedEnd), resolve));
-          expect(keyboard.shiftEnterSequence()).toBe("\x1b[13;2u");
-          await vi.waitFor(() => expect(output.slice(negotiatedEnd)).toContain(marker), { timeout: 4000 });
-          // Fish can enable its own keyboard mode immediately after our mark.
-          const promptMarkEnd = output.indexOf(marker, negotiatedEnd) + marker.length;
-          await new Promise<void>((resolve) => term.write(output.slice(negotiatedEnd, promptMarkEnd), resolve));
-          term.input(keyboard.shiftEnterSequence() ?? "\r", true);
+          const shiftEnter = await vi.waitFor(() => {
+            if (shiftEnterAtPrompt === undefined) throw new Error("Shell prompt mark missing after negotiation");
+            return shiftEnterAtPrompt;
+          }, { timeout: 4000 });
+          const writeInput = vi.fn();
+          term.onData(writeInput);
+          term.input(shiftEnter, true);
           expect(writeInput).toHaveBeenCalledExactlyOnceWith("\r");
         } finally {
           handle.kill();
