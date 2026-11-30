@@ -89,7 +89,7 @@ import {
   toast,
 } from "../../shared/ui/primitives";
 import { isEditableHotkeyTarget } from "../../shell/editable-target";
-import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
+import { handleShortcutLetter, matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
 import { beginDesignPointerGesture } from "./design-pointer-gesture";
 import { hasDesignAssetDrag, readDesignAssetDrag } from "./design-assets";
 import {
@@ -6803,15 +6803,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         return;
       }
       if (!editableTarget && designSurfaceFocused && shortcutFrame && shortcutView.selectedNodeId && workspaceId && folder &&
-        (event.metaKey || event.ctrlKey) && matchesShortcutLetter(event, "g") && !(event.shiftKey && event.altKey)) {
-        event.preventDefault();
-        if (event.repeat) return;
+        (event.metaKey || event.ctrlKey) && (event.altKey ? !event.shiftKey : matchesShortcutLetter(event, "g"))) {
         const kind = event.shiftKey ? "ungroup" : event.altKey ? "frame" : "group";
         const owner = captureDesignPageOwner(workspaceId);
         const lifetime = canvasLifetimeRef.current;
         const current = () => lifetime === canvasLifetimeRef.current && isCurrentDesignPageOwner(owner) &&
           designSelectionUnchangedSince(workspaceId, shortcutView);
-        const save = (async () => {
+        const save = async () => {
           if (shortcutView.selectedTargets.some(t => t.frame !== shortcutFrame.file)) throw new Error("Select layers in one frame.");
           const ids = shortcutView.selectedNodeIds;
           if (designCanvasStyleToolsBlocked(shortcutFrame, ids)) throw new Error("Group layers in their main component instead.");
@@ -6856,10 +6854,14 @@ export const DesignCanvas = React.memo(function DesignCanvas({
             { isCurrent: current, movementGuard: { sourceVersion: shortcutFrame.sourceVersion, geometry: frameGeometry(shortcutFrame) } });
           const frame = result.snapshot?.frames.find(f => f.file === shortcutFrame.file);
           if (frame && selectId && current()) void selectDesignNode({ workspaceId, folder, frame, nodeId: selectId, owner }).catch(() => {});
-        })();
-        savedEditingSession?.retain(save);
-        void save.catch(error => { if (current()) toast.error(kind === "ungroup" ? "Couldn't ungroup selection" : "Couldn't group selection", { description: errorMessage(error) }); });
-        return;
+        };
+        handleShortcutLetter(event, "g", () => {
+          if (event.repeat || !current()) return;
+          const pending = save();
+          savedEditingSession?.retain(pending);
+          void pending.catch(error => { if (current()) toast.error(kind === "ungroup" ? "Couldn't ungroup selection" : "Couldn't group selection", { description: errorMessage(error) }); });
+        });
+        if (event.defaultPrevented) return;
       }
       if (!editableTarget && designSurfaceFocused && shortcutFrame && shortcutView.selectedNodeId && workspaceId && folder &&
         event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey && matchesShortcutLetter(event, "a")) {
@@ -6986,12 +6988,13 @@ export const DesignCanvas = React.memo(function DesignCanvas({
       if (
         event.altKey &&
         !event.metaKey &&
-        !event.ctrlKey &&
-        event.key.toLowerCase() === "t"
+        !event.ctrlKey
       ) {
-        event.preventDefault();
-        setThemeEditorOpen((current) => !current);
-        return;
+        const lifetime = canvasLifetimeRef.current;
+        handleShortcutLetter(event, "t", () => {
+          if (lifetime === canvasLifetimeRef.current) setThemeEditorOpen((current) => !current);
+        });
+        if (event.defaultPrevented) return;
       }
       if (
         (event.metaKey || event.ctrlKey) &&

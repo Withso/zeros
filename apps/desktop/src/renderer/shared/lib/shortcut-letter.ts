@@ -1,41 +1,41 @@
 type LayoutMap = Pick<ReadonlyMap<string, string>, "get">;
 type LayoutKeyboard = {
   getLayoutMap(): Promise<LayoutMap>;
-  addEventListener?: EventTarget["addEventListener"];
 };
 
-const keyboard = typeof navigator === "undefined"
-  ? undefined
-  : (navigator as Navigator & { keyboard?: LayoutKeyboard }).keyboard;
-let layout: LayoutMap | undefined;
-let refreshing = false;
-
-function refreshLayout() {
-  if (!keyboard || refreshing) return;
-  refreshing = true;
-  void keyboard.getLayoutMap().then(
-    (next) => { layout = next; },
-    () => { layout = undefined; },
-  ).finally(() => { refreshing = false; });
+export function matchesShortcutLetter(event: Pick<KeyboardEvent, "key">, letter: string): boolean {
+  return event.key.toLowerCase() === letter;
 }
 
-if (keyboard && typeof window !== "undefined") {
-  refreshLayout();
-  // Electron's Keyboard can expose getLayoutMap without being an EventTarget.
-  keyboard.addEventListener?.("layoutchange", refreshLayout);
-  window.addEventListener("focus", refreshLayout);
-  window.addEventListener("keydown", (event) => {
-    if (event.key === "Alt" || (event.key === "Meta" && event.altKey)) refreshLayout();
-  }, true);
-}
+const layoutByEvent = new WeakMap<KeyboardEvent, Promise<LayoutMap>>();
 
-/** Option can emit a symbol or dead key on macOS. Resolve it through the
- * active layout's unmodified mapping, never a QWERTY position. */
-export function matchesShortcutLetter(
-  event: Pick<KeyboardEvent, "key" | "code" | "altKey">,
+export function handleShortcutLetter(
+  event: KeyboardEvent,
   letter: string,
-): boolean {
-  const key = event.key.toLowerCase();
-  if (/^[a-z]$/.test(key)) return key === letter;
-  return event.altKey && layout?.get(event.code)?.toLowerCase() === letter;
+  action: () => void,
+  signal?: AbortSignal,
+): void {
+  if (event.defaultPrevented || event.isComposing || signal?.aborted) return;
+  if (matchesShortcutLetter(event, letter)) {
+    event.preventDefault();
+    action();
+    return;
+  }
+  if (!event.altKey || /^[a-z]$/i.test(event.key) ||
+      (event.key.length !== 1 && event.key !== "Dead" && event.key !== "Unidentified")) return;
+  const keyboard = (navigator as Navigator & { keyboard?: LayoutKeyboard }).keyboard;
+  if (!keyboard?.getLayoutMap) return;
+
+  // Electron can deliver the first Option chord after a layout switch without
+  // a modifier keydown. Read the current layout for this event.
+  let layout = layoutByEvent.get(event);
+  if (!layout) {
+    layout = keyboard.getLayoutMap();
+    layoutByEvent.set(event, layout);
+  }
+  const focused = document.activeElement;
+  void layout.then((map) => {
+    if (signal?.aborted || event.defaultPrevented || focused !== document.activeElement) return;
+    if (map.get(event.code)?.toLowerCase() === letter) action();
+  }, () => {});
 }
