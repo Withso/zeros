@@ -12,9 +12,7 @@
 // `turnId` = the opening user message's msg_id — stable, unique, and already the
 // key truncateChatMessagesFrom() truncates from (the transcript half of reset).
 // `pre_snapshot`/`post_snapshot` are hidden snapshot-commit OIDs (see
-// git/turns-git.ts); null when the chat folder isn't a git work tree. `files` is
-// the AUTHORED change set from this turn's own edit/write/delete tool calls,
-// NOT a whole-tree diff, so a concurrent chat's edits never leak into this turn.
+// git/turns-git.ts); null when the chat folder isn't a git work tree.
 // ──────────────────────────────────────────────────────────
 
 import { openZerosDb } from "./index";
@@ -38,6 +36,9 @@ export interface TurnFile {
   additions: number;
   deletions: number;
 }
+
+/** Observed files are public history but do not authorize Reset. Older rows omit the marker. */
+type StoredTurnFile = TurnFile & { observedOnly?: true };
 
 export type TurnStatus = "running" | "completed" | "failed" | "cancelled";
 
@@ -122,11 +123,13 @@ function parseCommits(raw: string | null | undefined): string[] {
   }
 }
 
-function parseFiles(raw: string | null): TurnFile[] {
+function parseFiles(raw: string | null, resettableOnly = false): TurnFile[] {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as TurnFile[]) : [];
+    return Array.isArray(parsed) ? (parsed as StoredTurnFile[])
+      .filter(file => !resettableOnly || file.observedOnly !== true)
+      .map(({ observedOnly: _observedOnly, ...file }) => file) : [];
   } catch {
     return [];
   }
@@ -361,6 +364,7 @@ export function finishTurn(
     status: TurnStatus;
     postSnapshot: string | null;
     files: TurnFile[];
+    resettablePaths?: ReadonlySet<string>;
     /** Tokens/cost this turn billed; omitted/null when the agent
      *  reported none. Existing newer snapshots survive finalization. */
     usage?: TurnUsageJson | null;
@@ -385,7 +389,8 @@ export function finishTurn(
     patch.stopReason,
     patch.status,
     patch.postSnapshot,
-    JSON.stringify(patch.files ?? []),
+    JSON.stringify((patch.files ?? []).map((file): StoredTurnFile =>
+      !patch.resettablePaths || patch.resettablePaths.has(file.path) ? file : { ...file, observedOnly: true })),
     usage ? JSON.stringify(usage) : null,
     patch.commits?.length ? JSON.stringify(patch.commits) : null,
     nextRev(),
@@ -452,14 +457,16 @@ export function listTurnsForWorkspace(
 }
 
 /** All turns for a single chat, OLDEST first (ord asc) — reset walks these. */
-export function listTurnsForChat(chatId: string): TurnRow[] {
+export function listTurnsForChat(chatId: string, options?: { resettableOnly: boolean }): TurnRow[] {
   if (!chatId) return [];
   const rows = openZerosDb()
     .prepare(
       `SELECT ${SELECT_COLS} FROM turns WHERE chat_id = ? ORDER BY ord ASC`,
     )
     .all(chatId) as TurnDbRow[];
-  return rows.map(toTurnRow);
+  return options?.resettableOnly
+    ? rows.map(row => ({ ...toTurnRow(row), files: parseFiles(row.files, true) }))
+    : rows.map(toTurnRow);
 }
 
 /** Delete a turn and every LATER turn of the same chat (ord >= the target's).

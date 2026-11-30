@@ -252,6 +252,7 @@ import {
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
 import type { LocalPromptDeferred, LocalPromptOverride } from "../renderer/features/agent/local-prompt-admission";
 import { scrubError } from "@zeros/protocol/scrub";
+import { authoredPathsFromShellCommand } from "@zeros/protocol/turn-attribution";
 import {
   PROTOCOL_VERSION,
   MIN_SUPPORTED_PROTOCOL,
@@ -350,7 +351,8 @@ interface TurnSnapshotContext {
   /** Null for non-Git folders or a skipped snapshot. */
   pre: string | null;
   isGit: boolean;
-  observingBackground?: boolean;
+  backgroundPaths?: Set<string>;
+  observeBackgroundChanges?: boolean;
   backgroundRefresh?: Promise<void>;
   finishing?: Promise<void>;
 }
@@ -1920,9 +1922,18 @@ export class ZerosEngine {
               backgroundTasks: notification.update,
             });
             const checkpoint = this.latestTurnCheckpoints.get(executionId);
-            const tasks = notification.update.tasks;
-            if (checkpoint && previous?.tasks.some(task => !tasks.some(next => next.taskId === task.taskId))) {
-              checkpoint.observingBackground = true;
+            const activeTasks = notification.update.tasks;
+            const ended = previous?.tasks.filter(task => !activeTasks.some(next => next.taskId === task.taskId));
+            if (checkpoint && ended?.length) {
+              checkpoint.observeBackgroundChanges =
+                (checkpoint.observeBackgroundChanges ?? true) && this.canObserveBackgroundFiles(checkpoint);
+              const paths = checkpoint.backgroundPaths ??= new Set();
+              for (const task of ended) {
+                if (task.taskType !== "local_bash" || !task.command) continue;
+                for (const file of authoredPathsFromShellCommand(task.command, checkpoint.folder, checkpoint.root)) {
+                  paths.add(file.path);
+                }
+              }
               if (checkpoint.finishing || this.activePromptContexts.get(executionId)?.turnId !== checkpoint.turnId) {
                 const refresh = (checkpoint.backgroundRefresh ?? checkpoint.finishing ?? Promise.resolve())
                   .then(() => this.refreshBackgroundTurn(checkpoint));
@@ -7362,10 +7373,17 @@ export class ZerosEngine {
       // misalign. repoToplevel resolves the top; fall back to `folder` (non-git
       // or resolution failed → behaves as before).
       const root = (isGit ? await repoToplevel(folder) : null) ?? folder;
-      await this.latestTurnCheckpoints.get(sessionId)?.backgroundRefresh;
-      const pre = isGit
-        ? await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"))
-        : null;
+      const previous = this.latestTurnCheckpoints.get(sessionId);
+      let pre: string | null = null;
+      if (isGit) {
+        // A task can finish after the first wait while Git is still capturing.
+        let refresh: Promise<void> | undefined;
+        do {
+          refresh = previous?.backgroundRefresh;
+          if (refresh) await refresh;
+          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"));
+        } while (refresh !== previous?.backgroundRefresh && this.sessionChat.get(sessionId) === chatId);
+      }
       // A reset/close can retire this execution while snapshotting is still in
       // progress. Do not recreate a running turn after its timeline was cut.
       if (this.sessionChat.get(sessionId) !== chatId) {
@@ -7437,7 +7455,6 @@ export class ZerosEngine {
         ctx.root,
       );
       const liveBackground = !!this.sessionLoadResponses.get(ctx.sessionId)?.backgroundTasks?.tasks.length;
-      const observeChanges = ctx.observingBackground && this.canObserveBackgroundFiles(ctx);
       const post = ctx.isGit
         ? await snapshotWorkingTree(
             ctx.root,
@@ -7451,13 +7468,14 @@ export class ZerosEngine {
         ? await resolveTurnCommits(ctx.root, commitCandidates)
         : [];
       let files: TurnFile[];
-      if (ctx.pre && post && (observeChanges || authored.length > 0)) {
-        // Real ±counts/status, restricted to authored paths (concurrency-safe).
+      const paths = new Set([...authored.map(file => file.path), ...ctx.backgroundPaths ?? []]);
+      const inferPaths = ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx);
+      if (ctx.pre && post && (inferPaths || paths.size > 0)) {
         files = (await turnFileDiffs(
           ctx.root,
           ctx.pre,
           post,
-          observeChanges ? undefined : authored.map((a) => a.path),
+          inferPaths ? undefined : [...paths],
         )) as TurnFile[];
       } else {
         // Without BOTH snapshots, a tool event is only an intent: permission
@@ -7472,6 +7490,7 @@ export class ZerosEngine {
         status,
         postSnapshot: post,
         files,
+        resettablePaths: paths,
         usage: usage ?? null,
         commits,
       });
@@ -7534,10 +7553,12 @@ export class ZerosEngine {
   }
 
   private canObserveBackgroundFiles(ctx: TurnSnapshotContext): boolean {
-    // With another writer in the same worktree, keep ordinary authored-path
-    // attribution. A tree diff alone cannot identify the owner of its edits.
     return ![...this.sessionChat].some(([executionId, chatId]) => {
       if (executionId === ctx.sessionId) return false;
+      const background = this.sessionLoadResponses.get(executionId)?.backgroundTasks;
+      if (!this.activePromptContexts.has(executionId) && !background?.tasks.length &&
+          !background?.waiting && background?.activity?.state !== "running" &&
+          background?.activity?.state !== "requires_action") return false;
       const folder = getChatLocation(chatId)?.folder;
       if (!folder) return false;
       const relative = path.relative(ctx.root, folder);
@@ -7552,15 +7573,15 @@ export class ZerosEngine {
       if (!turn || turn.endedAt === null || turn.preSnapshot !== ctx.pre) return;
       this.sessionUpdateBatcher.flush(ctx.sessionId);
       const messages = (this.sessionMessages.get(ctx.sessionId) ?? []).slice(ctx.startIndex);
-      const paths = new Set(authoredPathsFromMessages(messages, ctx.folder, ctx.root).map(file => file.path));
+      const resettablePaths = new Set([...authoredPathsFromMessages(messages, ctx.folder, ctx.root).map(file => file.path), ...ctx.backgroundPaths ?? []]);
+      const paths = new Set(resettablePaths);
       for (const file of turn.files) {
         paths.add(file.path);
         if (file.oldPath) paths.add(file.oldPath);
       }
-      const inferPaths = this.canObserveBackgroundFiles(ctx);
       const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "post"));
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
-      if (inferPaths && this.canObserveBackgroundFiles(ctx)) {
+      if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx)) {
         for (const file of await turnFileDiffs(ctx.root, turn.postSnapshot ?? ctx.pre, post)) {
           paths.add(file.path);
           if (file.oldPath) paths.add(file.oldPath);
@@ -7571,7 +7592,7 @@ export class ZerosEngine {
       if (!settled || settled.endedAt !== turn.endedAt || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
       finishTurnRow(ctx.chatId, ctx.turnId, {
         endedAt: turn.endedAt, status: settled.status, stopReason: settled.stopReason,
-        postSnapshot: post, files, commits: settled.commits,
+        postSnapshot: post, files, resettablePaths, commits: settled.commits,
       });
       const workspaceIds = dbChangedWorkspaceIds({ workspaceId: ctx.workspaceId }, null);
       this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"],

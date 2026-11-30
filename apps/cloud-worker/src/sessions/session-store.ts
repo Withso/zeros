@@ -58,13 +58,16 @@ export interface SteerReceipt extends Omit<PromptInput, "startedAt"> {
   outcome: SteerOutcome | "pending";
   historyRemoved?: true;
 }
+/** Worker-only reset authority. Legacy rows use their authored file list. */
+export type StoredTurn = TurnInfo & { resettablePaths?: string[] };
+
 export interface ResetUndo {
   resetId: string;
   snapshot: string | null;
   postSnapshot: string | null;
   paths: string[];
   rows: CloudV2MessageRow[];
-  turns: TurnInfo[];
+  turns: StoredTurn[];
   cutRevision?: number;
   continuation?: number;
 }
@@ -87,7 +90,7 @@ export interface SessionData {
   inbox: InboxEntry[];
   steers: SteerReceipt[];
   /** Worker-owned Git authority; imported transcript rows cannot replace it. */
-  turns?: TurnInfo[];
+  turns?: StoredTurn[];
   pendingInteractions?: SavedInteraction[];
   resets?: ResetUndo[];
   historyRevision?: number;
@@ -379,14 +382,23 @@ export class SessionStore {
     }
   }
 
-  turnRecords(chatId?: string): TurnInfo[] {
+  turnRecords(chatId?: string, options?: { resettableOnly: boolean }): TurnInfo[] {
     return structuredClone([...this.sessions.values()].filter(session => session.chat && (!chatId || session.chatId === chatId))
-      .flatMap(session => session.turns ?? []));
+      .flatMap(session => (session.turns ?? []).map(turn => this.turnInfo(turn, options?.resettableOnly))));
   }
 
-  turnRecord(chatId: string, turnId: string): TurnInfo | undefined {
+  turnRecord(chatId: string, turnId: string, options?: { resettableOnly: boolean }): TurnInfo | undefined {
     const session = this.sessions.get(chatId);
-    return session?.chat ? structuredClone(session.turns?.find(turn => turn.turnId === turnId)) : undefined;
+    const turn = session?.chat && session.turns?.find(turn => turn.turnId === turnId);
+    return turn ? structuredClone(this.turnInfo(turn, options?.resettableOnly)) : undefined;
+  }
+
+  private turnInfo({ resettablePaths, ...turn }: StoredTurn, resettableOnly = false): TurnInfo {
+    if (resettableOnly && resettablePaths) {
+      const eligible = new Set(resettablePaths);
+      turn.files = turn.files.filter(file => eligible.has(file.path));
+    }
+    return turn;
   }
 
   resetRecord(resetId: string): { chatId: string; record: ResetUndo } | undefined {

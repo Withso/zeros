@@ -1,9 +1,11 @@
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import { Agents } from "../agents";
 import { SessionStore } from "../sessions/session-store";
+import { ChatService } from "../workspace/chat-service";
+import { TurnService } from "../workspace/turns";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 import { FakeDriver, browserFrame, config } from "./worker-fixtures";
 
@@ -130,12 +132,30 @@ it("refreshes the same turn after background edits without attributing the next 
   } finally { await close(); }
 });
 
-it.each(["before", "during", "after", "alongside another chat's edit"] as const)("records dev-server edits that arrive %s the follow-up turn", async timing => {
-  const { root, scope, store, driver, otherDriver, agents, client, sessionId, frames, send, completed, close } = await setup("claude");
-  const afterFollowUp = timing !== "before" && timing !== "during";
+it.each(["before", "during checkpoint capture for", "alongside another writer during checkpoint capture for", "during", "after", "alongside another chat's edit"] as const)("records dev-server edits that arrive %s the follow-up turn", async timing => {
+  const { root, scope, state, store, driver, otherDriver, agents, client, sessionId, frames, send, completed, close } = await setup("claude");
+  const concurrentCheckpoint = timing === "alongside another writer during checkpoint capture for";
+  const takingCheckpoint = concurrentCheckpoint || timing === "during checkpoint capture for";
+  const belongsToOpening = timing === "before" || takingCheckpoint;
+  const afterFollowUp = !belongsToOpening && timing !== "during";
   const paths = (turnId: string) => store.turnRecord("chat", turnId)?.files.map(file => file.path);
+  const startOtherWriter = async () => {
+    await agents.handle(client, browserFrame("AGENT_NEW_SESSION", {
+      agentId: "claude", chatId: "other-chat", cwd: root, workspaceId: scope.workspace.id,
+    }) as BridgeMessage);
+    const created = frames.filter(frame => frame.type === "AGENT_SESSION_CREATED").at(-1)!;
+    await agents.handle(client, browserFrame("AGENT_PROMPT", {
+      agentId: "claude", sessionId: created.session.sessionId, userMessageId: "other",
+      prompt: [{ type: "text", text: "Edit a separate file" }],
+    }) as BridgeMessage);
+    await expect.poll(() => otherDriver.prompts.length).toBe(1);
+    await writeFile(join(root, "other.txt"), "separate chat edit\n");
+    otherDriver.emit({ sessionUpdate: "tool_call", toolCallId: "other-edit", title: "Edit", kind: "edit",
+      status: "completed", rawInput: { path: "other.txt" } });
+  };
   const finishBackground = async () => {
     await writeFile(join(root, "generated.txt"), "server output after the reply\n");
+    if (timing === "after") await writeFile(join(root, "manual-at-completion.txt"), "manual edit while the task was live\n");
     driver.emit({ sessionUpdate: "background_tasks_update",
       tasks: timing === "before" ? [] : [{ taskId: "other-server", taskType: "local_bash", name: "Still running", startedAt: 1, updatedAt: 1 }],
       waiting: timing !== "before", activity: timing === "before" ? null : { state: "idle", startedAt: 1 } });
@@ -152,12 +172,40 @@ it.each(["before", "during", "after", "alongside another chat's edit"] as const)
     expect(paths("opening")).toEqual([]);
     const opening = store.turnRecord("chat", "opening");
     if (timing === "before") await finishBackground();
-    await writeFile(join(root, "manual.txt"), "manual edit before the follow-up checkpoint\n");
+    if (concurrentCheckpoint) await startOtherWriter();
+    if (!takingCheckpoint) await writeFile(join(root, "manual.txt"), "manual edit before the follow-up checkpoint\n");
 
     const next = browserFrame("AGENT_PROMPT", { agentId: "claude", sessionId, userMessageId: "next",
       prompt: [{ type: "text", text: "Change a different file" }] });
+    let ready!: () => void;
+    const capturing = new Promise<void>(resolve => { ready = resolve; });
+    let release!: () => void;
+    const heldSnapshot = new Promise<void>(resolve => { release = resolve; });
+    const snapshots = agents.turns as unknown as { snapshot(chatId: string, turnId: string, phase: "pre" | "post"): Promise<string | null> };
+    const capture = snapshots.snapshot.bind(snapshots);
+    let held = false;
+    const spy = vi.spyOn(snapshots, "snapshot").mockImplementation(async (chatId, turnId, phase) => {
+      if (takingCheckpoint && !held && turnId === "next" && phase === "pre") {
+        held = true;
+        ready();
+        await heldSnapshot;
+      }
+      return capture(chatId, turnId, phase);
+    });
     await agents.handle(client, next as BridgeMessage);
+    if (takingCheckpoint) {
+      try {
+        await capturing;
+        await writeFile(join(root, "generated.txt"), "server output during the pre-snapshot\n");
+        if (concurrentCheckpoint) driver.emit({ sessionUpdate: "tool_call", toolCallId: "background-edit", title: "Edit",
+          kind: "edit", status: "completed", rawInput: { path: "generated.txt" } });
+        driver.emit({ sessionUpdate: "background_tasks_update",
+          tasks: [{ taskId: "other-server", name: "Still running", startedAt: 1, updatedAt: 1 }],
+          waiting: true, activity: { state: "idle", startedAt: 1 } });
+      } finally { release(); }
+    }
     await expect.poll(() => driver.prompts.length).toBe(2);
+    spy.mockRestore();
     await writeFile(join(root, "follow-up.txt"), "follow-up edit\n");
     if (afterFollowUp) await writeFile(join(root, "manual-late.txt"), "manual edit before the terminal checkpoint\n");
     driver.emit({ sessionUpdate: "tool_call", toolCallId: "follow-up-edit", title: "Edit", kind: "edit",
@@ -167,25 +215,15 @@ it.each(["before", "during", "after", "alongside another chat's edit"] as const)
     await expect.poll(() => frames.some(frame => frame.type === "AGENT_PROMPT_COMPLETE" && frame.requestId === next.id)).toBe(true);
     const recordedNext = store.turnRecord("chat", "next");
     if (timing === "alongside another chat's edit") {
-      await agents.handle(client, browserFrame("AGENT_NEW_SESSION", {
-        agentId: "claude", chatId: "other-chat", cwd: root, workspaceId: scope.workspace.id,
-      }) as BridgeMessage);
-      const created = frames.filter(frame => frame.type === "AGENT_SESSION_CREATED").at(-1)!;
-      await agents.handle(client, browserFrame("AGENT_PROMPT", {
-        agentId: "claude", sessionId: created.session.sessionId, userMessageId: "other",
-        prompt: [{ type: "text", text: "Edit a separate file" }],
-      }) as BridgeMessage);
-      await expect.poll(() => otherDriver.prompts.length).toBe(1);
-      await writeFile(join(root, "other.txt"), "separate chat edit\n");
-      otherDriver.emit({ sessionUpdate: "tool_call", toolCallId: "other-edit", title: "Edit", kind: "edit",
-        status: "completed", rawInput: { path: "other.txt" } });
+      await startOtherWriter();
       driver.emit({ sessionUpdate: "tool_call", toolCallId: "background-edit", title: "Edit", kind: "edit",
         status: "completed", rawInput: { path: "generated.txt" } });
     }
     if (afterFollowUp) await finishBackground();
 
     expect(paths("next")?.sort()).toEqual(
-      timing === "before" ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt"],
+      belongsToOpening ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt",
+        ...(timing === "after" ? ["manual-at-completion.txt"] : [])],
     );
     if (afterFollowUp) {
       expect(recordedNext?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
@@ -195,9 +233,24 @@ it.each(["before", "during", "after", "alongside another chat's edit"] as const)
     } else {
       expect(store.turnRecord("chat", "next")).toEqual(recordedNext);
     }
-    expect(paths("opening")).toEqual(timing === "before" ? ["generated.txt"] : []);
-    if (timing !== "before") expect(store.turnRecord("chat", "opening")).toEqual(opening);
-    if (timing === "alongside another chat's edit") {
+    expect(paths("opening")).toEqual(belongsToOpening ? ["generated.txt"] : []);
+    if (!belongsToOpening) expect(store.turnRecord("chat", "opening")).toEqual(opening);
+    if (timing === "after") {
+      await store.flush();
+      const reopened = await SessionStore.open(state, scope.key);
+      const turns = new TurnService(reopened, scope);
+      const chats = new ChatService(reopened, scope, async () => {}, turns);
+      const visible = await chats.handle("turns.get", { chatId: "chat", turnId: "next" }) as { turn: object };
+      expect(visible.turn).toEqual(store.turnRecord("chat", "next"));
+      expect(visible.turn).not.toHaveProperty("resettablePaths");
+      expect(JSON.parse(reopened.history("chat").find(row => row.msgId === "next")!.payload).turnSummary)
+        .not.toHaveProperty("resettablePaths");
+      const reset = await chats.handle("turns.reset", { chatId: "chat", turnId: "next", mode: "filesOnly" });
+      expect(reset).toMatchObject({ resetPaths: ["follow-up.txt"] });
+      await expect(readFile(join(root, "manual-at-completion.txt"), "utf8")).resolves.toBe("manual edit while the task was live\n");
+      await expect(readFile(join(root, "generated.txt"), "utf8")).resolves.toBe("server output after the reply\n");
+    }
+    if (concurrentCheckpoint || timing === "alongside another chat's edit") {
       otherDriver.complete();
       await expect.poll(() => store.turnRecord("other-chat", "other")?.files.map(file => file.path)).toEqual(["other.txt"]);
     }

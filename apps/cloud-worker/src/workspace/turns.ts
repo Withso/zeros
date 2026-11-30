@@ -8,7 +8,7 @@ import { isTurnCommitSha, TURN_COMMIT_LOOKUP_LIMIT, type TurnCommitLink } from "
 import { changesHistorySchema, turnHistoryCursorSchema } from "@zeros/protocol/changes-history";
 import { applyTurnSpanReset, undoTurnReset, type TurnInfo, type TurnResetHost } from "@zeros/protocol/turns";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
-import type { InboxEntry, SessionStore } from "../sessions/session-store";
+import type { InboxEntry, SessionStore, StoredTurn } from "../sessions/session-store";
 import { boundedInteger, commandRunner, type CommandOptions, type CommandRunner } from "./commands";
 import { parseNameStatus, parseNumstat, parseUnifiedDiff, type DiffFileSummary } from "./git-parsers";
 import { reqString, unsupported, WorkspaceError, WorkspaceScope } from "./scope";
@@ -139,9 +139,20 @@ export class TurnService {
     finally { if (directory) await rm(directory, { recursive: true, force: true }); }
   }
 
-  async begin(chatId: string, entry: InboxEntry, agentId: string): Promise<void> {
-    if (this.store.turnRecord(chatId, entry.userMessageId)) return;
-    const preSnapshot = await this.snapshot(chatId, entry.userMessageId, "pre");
+  async begin(chatId: string, entry: InboxEntry, agentId: string, backgroundRefresh?: () => Promise<void> | undefined, onCheckpoint?: () => void): Promise<void> {
+    if (this.store.turnRecord(chatId, entry.userMessageId)) {
+      onCheckpoint?.();
+      return;
+    }
+    let refresh: Promise<void> | undefined, preSnapshot: string | null;
+    // Keep the old checkpoint current while any refresh observed during
+    // capture is settling. Publish the new checkpoint without another await.
+    do {
+      refresh = backgroundRefresh?.();
+      if (refresh) await refresh;
+      preSnapshot = await this.snapshot(chatId, entry.userMessageId, "pre");
+    } while (refresh !== backgroundRefresh?.());
+    onCheckpoint?.();
     if (!preSnapshot) return;
     await this.store.saveTurn({ chatId, turnId: entry.userMessageId, workspaceId: this.scope.workspace.id,
       folder: this.scope.root, agentId, ord: this.store.turnRecords(chatId).length + 1,
@@ -149,39 +160,40 @@ export class TurnService {
       startedAt: entry.startedAt, endedAt: null, status: "running", stopReason: null, preSnapshot, postSnapshot: null, files: [] });
   }
 
-  finish(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage">, observingBackground = false): Promise<AgentTextMessage | undefined> {
+  finish(chatId: string, turnId: string, state?: Pick<TurnInfo, "status" | "stopReason" | "usage">, backgroundPaths?: ReadonlySet<string>, inferPaths = false): Promise<AgentTextMessage | undefined> {
     // A background completion can overlap the first terminal capture. Read the
     // record only after its prior capture commits, so a refresh cannot restore
     // running status or replace a newer comparison with an older tree.
     const key = JSON.stringify([chatId, turnId]);
     const next = (this.finishing.get(key) ?? Promise.resolve()).catch(() => undefined)
-      .then(() => this.finishTurn(chatId, turnId, state, observingBackground));
+      .then(() => this.finishTurn(chatId, turnId, state, backgroundPaths, inferPaths));
     this.finishing.set(key, next);
     const release = () => { if (this.finishing.get(key) === next) this.finishing.delete(key); };
     void next.then(release, release);
     return next;
   }
 
-  private async finishTurn(chatId: string, turnId: string, state: Pick<TurnInfo, "status" | "stopReason" | "usage"> | undefined, observingBackground: boolean): Promise<AgentTextMessage | undefined> {
+  private async finishTurn(chatId: string, turnId: string, state: Pick<TurnInfo, "status" | "stopReason" | "usage"> | undefined, backgroundPaths: ReadonlySet<string> | undefined, inferPaths: boolean): Promise<AgentTextMessage | undefined> {
     const turn = this.store.turnRecord(chatId, turnId);
     if (!turn) return;
     const messages = this.store.messagesForTurn(chatId, turnId);
-    const paths = new Set(authoredPathsFromMessages(messages, this.scope.root)
-      .map(file => file.path).filter(path => { try { this.scope.path(path); return true; } catch { return false; } }));
+    const previousResettable = this.store.turnRecord(chatId, turnId, { resettableOnly: true })?.files.map(file => file.path) ?? [];
+    const authored = new Set([...previousResettable, ...authoredPathsFromMessages(messages, this.scope.root).map(file => file.path),
+      ...backgroundPaths ?? []].filter(path => { try { this.scope.path(path); return true; } catch { return false; } }));
     // Commits this turn's shell tools reported, kept only when they exist here.
     const commits = state ? await this.resolveCommits(commitShasFromMessages(messages)) : turn.commits;
     const postSnapshot = turn.preSnapshot ? await this.snapshot(chatId, turnId, "post") : null;
     let files = turn.files;
+    let resettablePaths = previousResettable;
     let confirmedPost = turn.postSnapshot;
     if (turn.preSnapshot && postSnapshot) {
       try {
+        const paths = new Set(authored);
         for (const file of turn.files) {
           paths.add(file.path);
           if (file.oldPath) paths.add(file.oldPath);
         }
-        // At the task edge, infer paths only from changes since the last
-        // captured tree. Existing unrelated paths stay outside the turn.
-        if (observingBackground) for (const file of await this.metadata(turn.postSnapshot ?? turn.preSnapshot, postSnapshot)) {
+        if (inferPaths) for (const file of await this.metadata(turn.postSnapshot ?? turn.preSnapshot, postSnapshot)) {
           paths.add(file.path);
           if (file.oldPath) paths.add(file.oldPath);
         }
@@ -189,11 +201,13 @@ export class TurnService {
           ({ path, oldPath, status: status as TurnInfo["files"][number]["status"], additions, deletions }));
         await this.pin(ref(chatId, turnId, "post"), postSnapshot);
         files = nextFiles; confirmedPost = postSnapshot;
+        resettablePaths = files.filter(file => authored.has(file.path)).map(file => file.path);
       }
       catch { /* A failed refresh retains the last confirmed comparison. */ }
     }
-    return this.store.saveTurn({ ...turn, ...state, endedAt: state ? Date.now() : turn.endedAt,
-      postSnapshot: confirmedPost, files, ...(commits?.length ? { commits } : {}) });
+    const record: StoredTurn = { ...turn, ...state, endedAt: state ? Date.now() : turn.endedAt,
+      postSnapshot: confirmedPost, files, resettablePaths, ...(commits?.length ? { commits } : {}) };
+    return this.store.saveTurn(record);
   }
 
   private async resolveCommits(candidates: string[]): Promise<string[]> {

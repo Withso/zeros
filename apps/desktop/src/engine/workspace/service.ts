@@ -5578,7 +5578,7 @@ export class WorkspaceService {
           const folder = turn.folder ?? "";
           // Authored union across THIS chat's turns from this one onward (confirmed
           // reset scope: "this turn + all later turns of this chat").
-          const chatTurns = listTurnsForChat(chatId);
+          const chatTurns = listTurnsForChat(chatId, { resettableOnly: true });
           const span = chatTurns.filter((t) => t.ord >= turn.ord);
           const authored = [
             ...new Set(span.flatMap((t) => t.files.map((f) => f.path))),
