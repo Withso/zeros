@@ -18,6 +18,7 @@ import { emitEvent } from "../events";
 import type { CommandHandler } from "../router";
 import { persistWorkOSSession } from "./auth-session";
 import { WorkOSDevCallbackRelay } from "../../workos-dev-callback-relay";
+import { localDevCallbackStore } from "../../local-dev-callback-store";
 
 let flow: WorkOSDesktopAuthorizationFlow | null = null;
 let callbackRelay: WorkOSDevCallbackRelay | null = null;
@@ -41,11 +42,15 @@ function signInAppBase(): string {
   return (preview && previewSignInAppBase(appOrigin, preview)) || appOrigin;
 }
 
-/** Share callback routing only for Dev instances using the shared secret store. */
+/** Share callback routing only among Dev instances: through the shared secret
+ * store, or, for isolated copies of one Zeros Dev preview (which all claim
+ * zeros-dev://), through the callback-only mailbox that holds no session. */
 function sharedDevCallbackRelay(): WorkOSDevCallbackRelay | null {
-  if (channel() !== "dev" || !process.env.ZEROS_SHARED_SECRETS_DIR?.trim())
-    return null;
-  return (callbackRelay ??= new WorkOSDevCallbackRelay());
+  if (channel() !== "dev") return null;
+  if (process.env.ZEROS_SHARED_SECRETS_DIR?.trim())
+    return (callbackRelay ??= new WorkOSDevCallbackRelay());
+  if (!previewControlPlane()) return null;
+  return (callbackRelay ??= new WorkOSDevCallbackRelay(localDevCallbackStore()));
 }
 
 /** Lazily bind the main-process authorization flow to browser, account lookup,
@@ -83,7 +88,12 @@ export function acceptWorkOSDesktopCallback(input: {
   code?: string | null;
   error?: string | null;
 }): boolean {
-  const relay = sharedDevCallbackRelay();
+  let relay: WorkOSDevCallbackRelay | null = null;
+  try {
+    relay = sharedDevCallbackRelay();
+  } catch {
+    // An unusable mailbox must not stop this process finishing its own attempt.
+  }
   return relay?.deliver(input) || (flow?.acceptCallback(input) ?? false);
 }
 
