@@ -397,6 +397,35 @@ describe("migration runner connection boundary", () => {
     expect(migrationFailureDiagnostic({ code: secret, detail: secret })).not.toContain(secret);
     expect(migrationFailureDiagnostic(new Error(secret))).not.toContain(secret);
   });
+  // 2026-11-30: a Zeros Dev preview's migrator crashed with only the generic
+  // line, which could not tell DNS, TLS, timeout and configuration apart.
+  it.each([
+    [Object.assign(new Error("getaddrinfo ENOTFOUND host.example"), { code: "ENOTFOUND" }), "code ENOTFOUND"],
+    [Object.assign(new Error("write EPIPE"), { code: "EPIPE" }), "code EPIPE"],
+    [Object.assign(new Error("self-signed certificate in certificate chain"), { code: "SELF_SIGNED_CERT_IN_CHAIN" }), "code SELF_SIGNED_CERT_IN_CHAIN"],
+    [Object.assign(new Error("Hostname/IP does not match"), { code: "ERR_TLS_CERT_ALTNAME_INVALID" }), "code ERR_TLS_CERT_ALTNAME_INVALID"],
+    [new Error("Connection terminated due to connection timeout"), "connection timeout"],
+    [new Error("Connection terminated unexpectedly"), "connection closed"],
+    [new Error("The server does not support SSL connections"), "server refused TLS"],
+    [new Error("Invalid environment: DATABASE_URL must include a PlanetScale role and branch identifier"), "Invalid environment: DATABASE_URL"],
+    [new Error("Invalid Zeros Dev preview environment; expected the exact preview contract"), "invalid preview contract"],
+  ])("names a safe failure class for %s", (error, reason) => {
+    expect(migrationFailureDiagnostic(error)).toBe(
+      `Migration failed (${reason}). Check database connectivity and the migration configuration.`);
+  });
+
+  it("never reports codes or environment text that could carry a value", () => {
+    const secret = "pscale_pw_SECRETVALUE";
+    for (const error of [
+      Object.assign(new Error(secret), { code: secret }),
+      Object.assign(new Error(secret), { code: "SECRETVALUE" }),
+      new Error(`Invalid environment: ${secret} is wrong`),
+      new Error(`Invalid environment: DATABASE_URL ${secret}`),
+    ]) {
+      expect(migrationFailureDiagnostic(error)).not.toContain("SECRET");
+      expect(migrationFailureDiagnostic(error)).toMatch(/^Migration failed(?: \((?:Invalid environment: DATABASE_URL)\))?\. Check/);
+    }
+  });
 
   it("does not place driver data in a migration failure message", async () => {
     const { pool } = poolWithAppliedMigrations([]);

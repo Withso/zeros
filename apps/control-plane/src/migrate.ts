@@ -46,10 +46,37 @@ function safeSqlState(error: unknown): string {
     : "";
 }
 
+// Connection failures carry no SQLSTATE. These codes and authored messages are
+// constants; driver text and any other code stay out of deployment logs.
+const SAFE_CONNECTION_CODES = new Set([
+  "ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "EPIPE", "EPROTO",
+  "SELF_SIGNED_CERT_IN_CHAIN", "DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "CERT_HAS_EXPIRED", "CERT_NOT_YET_VALID",
+]);
+const SAFE_CONNECTION_MESSAGES: ReadonlyArray<readonly [string, string]> = [
+  ["Connection terminated due to connection timeout", "connection timeout"],
+  ["Connection terminated unexpectedly", "connection closed"],
+  ["The server does not support SSL connections", "server refused TLS"],
+  ["Invalid Zeros Dev preview environment; expected the exact preview contract", "invalid preview contract"],
+];
+
+function safeFailureReason(error: unknown): string {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  if (typeof code === "string" && (SAFE_CONNECTION_CODES.has(code) || /^ERR_[A-Z0-9_]{2,60}$/.test(code)))
+    return ` (code ${code})`;
+  const sqlState = safeSqlState(error);
+  if (sqlState) return sqlState;
+  if (!(error instanceof Error)) return "";
+  const known = SAFE_CONNECTION_MESSAGES.find(([message]) => error.message === message)?.[1];
+  if (known) return ` (${known})`;
+  const variable = /^Invalid environment: ([A-Z][A-Z0-9_]{1,63})(?=[\s:]|$)/.exec(error.message)?.[1];
+  return variable ? ` (Invalid environment: ${variable})` : "";
+}
+
 export function migrationFailureDiagnostic(error: unknown): string {
   return error instanceof MigrationDiagnosticError || error instanceof MigrationPhaseError
     ? error.message
-    : `Migration failed${safeSqlState(error)}. Check database connectivity and the migration configuration.`;
+    : `Migration failed${safeFailureReason(error)}. Check database connectivity and the migration configuration.`;
 }
 
 /**
