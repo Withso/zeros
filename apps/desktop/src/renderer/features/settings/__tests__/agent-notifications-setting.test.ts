@@ -31,18 +31,24 @@ it("renders loading, persisted off, denied and retry states with the last good p
   expect(render()).not.toContain('disabled=""');
   expect(render()).toContain("Retry");
 
-  h.invoke.mockResolvedValueOnce(false).mockResolvedValueOnce("denied");
-  await refreshAgentNotificationSettings();
-  expect(render()).toContain('aria-checked="false"');
+  h.invoke.mockResolvedValueOnce(true);
+  await setAgentNotifications(true);
+  expect(render()).toContain('aria-checked="true"');
+  expect(render()).toContain("Couldn&#x27;t check macOS notification permission.");
+  expect(render()).toContain("Retry");
+
+  h.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce("denied");
+  await getAgentNotificationSettings().error?.retry();
+  expect(render()).toContain('aria-checked="true"');
   expect(render()).toContain("Notifications are off for Zeros in macOS System Settings");
   expect(render()).toContain("Open System Settings");
 
   h.invoke.mockRejectedValueOnce(new Error("write failed"));
-  await setAgentNotifications(true);
+  await setAgentNotifications(false);
   expect(render()).toContain("Couldn&#x27;t update the agent notifications setting.");
   expect(render()).toContain("Retry");
-  expect(render()).toContain('aria-checked="false"');
-  h.invoke.mockResolvedValueOnce(true);
-  await getAgentNotificationSettings().error?.retry();
   expect(render()).toContain('aria-checked="true"');
+  h.invoke.mockResolvedValueOnce(false);
+  await getAgentNotificationSettings().error?.retry();
+  expect(render()).toContain('aria-checked="false"');
 });

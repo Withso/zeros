@@ -2,22 +2,26 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { MacNotificationPermission } from "../../../../shared/notify-user";
 import { nativeInvoke } from "../../platform/runtime";
 
+type SettingsError = { message: string; retry(): Promise<void> };
+
 interface Snapshot {
   enabled: boolean | null;
   permission: MacNotificationPermission;
   saving: boolean;
-  error: { message: string; retry(): Promise<void> } | null;
+  error: SettingsError | null;
 }
 
 let snapshot: Snapshot = { enabled: null, permission: "unknown", saving: false, error: null };
 let reading: Promise<void> | null = null;
 let revision = 0;
+let settingError: SettingsError | null = null;
+let permissionError: SettingsError | null = null;
 const listeners = new Set<() => void>();
 
 export function getAgentNotificationSettings(): Snapshot { return snapshot; }
 
-function publish(patch: Partial<Snapshot>): void {
-  snapshot = { ...snapshot, ...patch };
+function publish(patch: Partial<Omit<Snapshot, "error">>): void {
+  snapshot = { ...snapshot, ...patch, error: settingError ?? permissionError };
   for (const listener of listeners) listener();
 }
 
@@ -29,16 +33,20 @@ export function refreshAgentNotificationSettings(): Promise<void> {
     nativeInvoke<boolean>("notify_user_enabled"),
     nativeInvoke<MacNotificationPermission>("notify_user_permission"),
   ]).then(([enabled, permission]) => {
-    if (revision !== atRevision) return;
-    publish({
-      ...(enabled.status === "fulfilled" ? { enabled: enabled.value } : {}),
-      ...(permission.status === "fulfilled" ? { permission: permission.value } : {}),
-      error: enabled.status === "fulfilled" && permission.status === "fulfilled" ? null : {
-        message: enabled.status === "rejected"
-          ? "Couldn't load the agent notifications setting."
-          : "Couldn't check macOS notification permission.",
+    const preferenceCurrent = revision === atRevision;
+    if (preferenceCurrent) {
+      settingError = enabled.status === "fulfilled" ? null : {
+        message: "Couldn't load the agent notifications setting.",
         retry: refreshAgentNotificationSettings,
-      },
+      };
+    }
+    permissionError = permission.status === "fulfilled" ? null : {
+      message: "Couldn't check macOS notification permission.",
+      retry: refreshAgentNotificationSettings,
+    };
+    publish({
+      ...(preferenceCurrent && enabled.status === "fulfilled" ? { enabled: enabled.value } : {}),
+      ...(permission.status === "fulfilled" ? { permission: permission.value } : {}),
     });
   }).finally(() => { reading = null; });
   return reading;
@@ -47,11 +55,12 @@ export function refreshAgentNotificationSettings(): Promise<void> {
 export async function setAgentNotifications(enabled: boolean): Promise<void> {
   if (snapshot.saving) return;
   ++revision;
-  publish({ saving: true, error: null });
+  settingError = null;
+  publish({ saving: true });
   try {
     publish({ enabled: await nativeInvoke<boolean>("notify_user_enabled", { enabled }) });
   } catch {
-    publish({ error: { message: "Couldn't update the agent notifications setting.", retry: () => setAgentNotifications(enabled) } });
+    settingError = { message: "Couldn't update the agent notifications setting.", retry: () => setAgentNotifications(enabled) };
   } finally {
     publish({ saving: false });
   }
@@ -60,10 +69,11 @@ export async function setAgentNotifications(enabled: boolean): Promise<void> {
 export async function openMacNotificationSettings(): Promise<void> {
   try {
     await nativeInvoke("notify_user_open_settings");
-    publish({ error: null });
+    settingError = null;
   } catch {
-    publish({ error: { message: "Couldn't open macOS System Settings.", retry: openMacNotificationSettings } });
+    settingError = { message: "Couldn't open macOS System Settings.", retry: openMacNotificationSettings };
   }
+  publish({});
 }
 
 function subscribe(listener: () => void): () => void {
