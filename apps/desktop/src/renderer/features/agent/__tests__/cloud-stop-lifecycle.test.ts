@@ -68,7 +68,7 @@ function showsStop(session: AgentSessionState) {
   return vm.runInNewContext(`const continuationBlocksComposer = ${continuationExpression};\n${composerExpression}`, {
     session, isCloudWorkspace, cloudPresentationRunning, backgroundBlocksPrompt, activity: null,
     composerShowsStopControl: lifecycle.composerShowsStopControl,
-    backgroundContinuationActive: false, pendingLocalTurnId: null, planReview: null });
+    backgroundContinuationActive: false, pendingLocalTurnId: null, planReview: null, parkedPlanReview: null });
 }
 const storeFile = new URL("../sessions-store.ts", import.meta.url);
 const storeAst = ts.createSourceFile(storeFile.pathname, readFileSync(storeFile, "utf8"), ts.ScriptTarget.Latest, true);

@@ -3194,7 +3194,10 @@ function AgentChatBody({
     if (!p) return null;
     return isPlanReviewRequest(p.request) ? p : null;
   }, [session.pendingPermission]);
-  const parkedPlanReview = useMemo(() => readParkedCloudPlan(session.cwd, session.messages), [session.cwd, session.messages]);
+  const parkedPlanReview = useMemo(() => {
+    const parked = readParkedCloudPlan(session.cwd, session.messages);
+    return planReview && parked?.id !== planReview.permissionId ? null : parked;
+  }, [planReview, session.cwd, session.messages]);
 
   // Approve the plan → allow the gate, then leave Plan mode (else the Plan pill
   // stays stuck on and the next turn re-plans instead of executing).
@@ -4392,7 +4395,8 @@ function AgentChatBody({
     // this, the user's imported context chips were dropped on the way
     // to the new chat AND the user-bubble's chip row was missing on
     // the seeded message.
-    handleSend(pendingSub.text, {
+    const consume = () => dispatch({ type: "CONSUME_CHAT_SUBMISSION", id: pendingSub.id });
+    const sending = handleSend(pendingSub.text, {
       imports: pendingSub.imports,
       stagedAttachments: pendingSub.composerAttachments as
         | ComposerAttachment[]
@@ -4404,8 +4408,10 @@ function AgentChatBody({
       bubbleSegments: pendingSub.segments as
         | MessageContentSegment[]
         | undefined,
+      ...(cloudWorkspaceExists ? { onCommitted: consume } : {}),
     });
-    dispatch({ type: "CONSUME_CHAT_SUBMISSION", id: pendingSub.id });
+    if (cloudWorkspaceExists) void sending.then(sent => { if (sent) consume(); });
+    else consume();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     pendingSub,

@@ -98,7 +98,8 @@ export interface SessionData {
   steers: SteerReceipt[];
   /** Worker-owned Git authority; imported transcript rows cannot replace it. */
   turns?: StoredTurn[];
-  pendingInteractions?: Array<SavedInteraction & { parked?: true }>;
+  pendingInteractions?: SavedInteraction[];
+  parkedPlan?: Extract<SavedInteraction, { kind: "permission" }>;
   resets?: ResetUndo[];
   historyRevision?: number;
   historyBeforeEpoch?: string;
@@ -267,34 +268,38 @@ function isResumablePlan(value: SavedInteraction): value is Extract<SavedInterac
   if (value.kind !== "permission") return false;
   const { toolCall, requiresExplicitApproval, options } = value.request;
   const plan = (toolCall.rawInput as { plan?: unknown } | null)?.plan;
-  return !requiresExplicitApproval && /^ExitPlanMode$/i.test(toolCall.title) &&
+  return !requiresExplicitApproval && toolCall.kind === "switch_mode" && /^ExitPlanMode$/i.test(toolCall.title) &&
     typeof plan === "string" && !!plan.trim() &&
     options.some(option => option.kind === "allow_once");
 }
 
 function parkPlan(draft: SessionData, value: SavedInteraction): SessionNotification {
   if (!isResumablePlan(value)) throw new Error("This interaction cannot be parked.");
+  if (draft.parkedPlan?.id !== value.id) dismissParkedPlan(draft);
   const notification: SessionNotification = { sessionId: value.request.sessionId, update: {
     sessionUpdate: "tool_call_update", toolCallId: value.request.toolCall.toolCallId,
     status: "pending", rawOutput: { zerosPlanReview: value.id },
   } };
   draft.pendingInteractions = (draft.pendingInteractions ?? []).filter(item => item.id !== value.id);
-  draft.pendingInteractions.push({ ...value, parked: true });
+  // Older workers dismiss native resolvers on startup. Keep parked reviews
+  // outside that list so a rollback can preserve them without executing them.
+  draft.parkedPlan = value;
   recordNotification(draft, notification);
   return notification;
 }
 
-function dismissParkedPlans(draft: SessionData): void {
-  const waiting = draft.pendingInteractions ?? [];
-  for (const item of waiting) {
-    if (item.parked) recordNotification(draft, interactionSettled(item, cancelledInteraction(item), INPUT_CANCELLED));
-  }
-  if (waiting.some(item => item.parked)) draft.pendingInteractions = waiting.filter(item => !item.parked);
+function dismissParkedPlan(draft: SessionData): void {
+  const waiting = draft.parkedPlan;
+  if (!waiting) return;
+  recordNotification(draft, interactionSettled(waiting, cancelledInteraction(waiting), INPUT_CANCELLED));
+  delete draft.parkedPlan;
 }
 
 function currentParkedPlan(draft: SessionData | undefined, id: string) {
-  const waiting = draft?.pendingInteractions?.find(item => item.parked && item.id === id);
-  if (draft?.chat?.agentId !== "claude" || waiting?.id !== id || !isResumablePlan(waiting))
+  const waiting = draft?.parkedPlan;
+  if (draft?.chat?.agentId !== "claude" || draft.chat.lastModeId && draft.chat.lastModeId !== "plan" || waiting?.id !== id ||
+      !isResumablePlan(waiting) || !draft.messages.some(message => message.kind === "tool" && message.status === "pending" &&
+        message.toolCallId === waiting.request.toolCall.toolCallId && parkedReview(message) === id))
     throw new WorkspaceError("session-expired", "This plan is no longer waiting for review.");
   return waiting;
 }
@@ -302,14 +307,14 @@ function currentParkedPlan(draft: SessionData | undefined, id: string) {
 function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unreadable" {
   try {
     value.messages = transcript(value.rows);
-    const interactions = (value.pendingInteractions ?? []).filter(item => !item.parked);
+    const interactions = value.pendingInteractions ?? [];
     const interrupted = value.inbox.some(entry => entry.state === "running" ||
       entry.state === "queued" && (entry.outbox?.acknowledged || !!entry.outbox?.dispatchId)) ||
       value.steers.some(entry => entry.outcome === "pending");
     if (!interactions.length && !interrupted) return "unchanged";
     if (!value.chat) return "unreadable";
 
-    if (interactions.length) value.pendingInteractions = value.pendingInteractions?.filter(item => item.parked);
+    if (interactions.length) value.pendingInteractions = [];
     for (const interaction of interactions) {
       if (value.chat.agentId === "claude" && isResumablePlan(interaction)) parkPlan(value, interaction);
       else recordNotification(value, interactionSettled(interaction, cancelledInteraction(interaction), INPUT_STOPPED));
@@ -367,7 +372,7 @@ export class SessionStore {
   get runtimeBusy(): boolean {
     return this.pending.size > 0 || this.dirty.size > 0 || this.writeFailures.size > 0 || [...this.sessions.values()].some(session =>
       session.inbox.some(entry => entry.state === "queued" || entry.state === "running") ||
-      session.steers.some(entry => entry.outcome === "pending") || session.pendingInteractions?.some(item => !item.parked));
+      session.steers.some(entry => entry.outcome === "pending") || !!session.pendingInteractions?.length);
   }
 
   static async open(directory: string, workspaceKey: string): Promise<SessionStore> {
@@ -849,6 +854,7 @@ export class SessionStore {
     // resurrect a conversation after a deletion races its initial creation.
     await this.change(chatId, (draft) => {
       draft.chat = null; draft.rows = []; draft.messages = []; draft.inbox = []; draft.steers = []; draft.turns = []; draft.pendingInteractions = []; draft.resets = [];
+      delete draft.parkedPlan;
       draft.nativeSessionId = undefined; draft.executionId = undefined; draft.paused = true;
     }, null, true);
   }
@@ -918,7 +924,7 @@ export class SessionStore {
   async finishInteraction(chatId: string, value: SavedInteraction, notification: SessionNotification): Promise<void> {
     await this.update(chatId, draft => {
       if (draft.executionId !== value.request.executionId ||
-          !draft.pendingInteractions?.some(item => item.id === value.id && item.kind === value.kind && !item.parked))
+          !draft.pendingInteractions?.some(item => item.id === value.id && item.kind === value.kind))
         throw new WorkspaceError("session-expired", "This request is no longer pending.");
       draft.pendingInteractions = (draft.pendingInteractions ?? []).filter(item => item.id !== value.id);
       recordNotification(draft, notification);
@@ -929,14 +935,14 @@ export class SessionStore {
     if (!isResumablePlan(value)) return undefined;
     return this.change(chatId, draft => {
       if (draft.executionId !== value.request.executionId ||
-          !draft.pendingInteractions?.some(item => item.id === value.id && item.kind === value.kind && !item.parked))
+          !draft.pendingInteractions?.some(item => item.id === value.id && item.kind === value.kind))
         throw new WorkspaceError("session-expired", "This request is no longer pending.");
       return parkPlan(draft, value);
     });
   }
 
   hasParkedPlan(chatId: string): boolean {
-    return this.sessions.get(chatId)?.pendingInteractions?.some(item => item.parked) ?? false;
+    return !!this.sessions.get(chatId)?.parkedPlan;
   }
 
   parkedPlanText(chatId: string, id: string): string {
@@ -965,7 +971,7 @@ export class SessionStore {
       draft.chat!.permissionMode = approved ? "danger" : "plan";
       draft.chat!.lastModeId = mode;
       recordNotification(draft, notification);
-      draft.pendingInteractions = draft.pendingInteractions?.filter(item => item.id !== waiting.id);
+      delete draft.parkedPlan;
       return notification;
     });
   }
@@ -1139,7 +1145,7 @@ export class SessionStore {
     await this.update(chatId, draft => {
       if (BigInt(epoch) > BigInt(draft.deliveryEpoch ?? "0")) {
         draft.deliveryEpoch = epoch;
-        dismissParkedPlans(draft);
+      dismissParkedPlan(draft);
       }
       for (const entry of draft.inbox) if (entry.outbox && BigInt(entry.outbox.epoch) < BigInt(epoch)) {
         if (entry.state === "queued") entry.state = "cancelled";
@@ -1153,7 +1159,7 @@ export class SessionStore {
   async stop(chatId: string, current: () => boolean = () => true, preservePlan = false): Promise<void> {
     await this.update(chatId, (draft) => {
       if (!current()) return;
-      if (!preservePlan) dismissParkedPlans(draft);
+      if (!preservePlan) dismissParkedPlan(draft);
       draft.paused = true;
       for (const entry of draft.inbox) if (entry.state === "running") entry.cancelRequested = true;
     });

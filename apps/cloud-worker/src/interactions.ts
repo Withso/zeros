@@ -71,14 +71,19 @@ export class AgentInteractions {
     const abort = () => { void this.finish(pending, cancelledInteraction(value), INPUT_CANCELLED).catch(() => {}); };
     signal?.addEventListener("abort", abort, { once: true });
     pending.detach = () => signal?.removeEventListener("abort", abort);
+    this.armTimeout(pending);
+    void pending.ready.then(() => this.owner.activity(), () => {});
+    return response;
+  }
+
+  private armTimeout(pending: Pending): void {
+    const { value } = pending;
     pending.timer = setTimeout(() => {
       if (pending.finishing) return;
       if (value.kind === "question" && !value.request.blocking) void this.finish(pending, cancelledInteraction(value), INPUT_TIMEOUT).catch(() => {});
       else this.owner.timeout(INPUT_TIMEOUT);
     }, Math.max(0, value.expiresAt - Date.now()));
     pending.timer.unref?.();
-    void pending.ready.then(() => this.owner.activity(), () => {});
-    return response;
   }
 
   async replay(send: (message: BridgeMessage) => Promise<void>): Promise<void> {
@@ -94,7 +99,7 @@ export class AgentInteractions {
     const matchesRequest = (native: string | undefined) => nativeRequestId === undefined || nativeRequestId === native;
     if (pending?.value.kind === kind && matchesRequest(pending.value.request.nativeRequestId)) {
       if (!validResponse(pending.value, response)) throw new WorkspaceError("invalid-params", "This answer is not one of the requested choices.");
-      await this.finish(pending, response);
+      await this.finish(pending, response, undefined, false, true);
     }
     const receipt = this.settled.get(key);
     if (!receipt || !matchesRequest(receipt.nativeRequestId) || receipt.answer !== answerDigest(response))
@@ -115,21 +120,35 @@ export class AgentInteractions {
     await Promise.all([...this.pending.values()].map(pending => this.finish(pending, cancelledInteraction(pending.value), reason, parkPlan)));
   }
 
-  private finish(pending: Pending, response: InteractionResponse, reason?: string, parkPlan = false): Promise<void> {
-    if (pending.finishing) return pending.finishing;
-    clearTimeout(pending.timer); pending.detach?.();
+  private finish(pending: Pending, response: InteractionResponse, reason?: string, parkPlan = false, directReply = false): Promise<void> {
+    if (pending.finishing) return reason
+      ? pending.finishing.catch(() => {
+        if (this.pending.get(pending.value.id) === pending) return this.finish(pending, response, reason, parkPlan);
+      })
+      : pending.finishing;
+    clearTimeout(pending.timer);
     const value = pending.value;
     let committed = false;
-    pending.finishing = this.owner.enqueue(async () => {
+    const retry = { error: undefined as unknown };
+    const task = this.owner.enqueue(async () => {
       if (parkPlan) {
         const parked = await this.store.parkInteraction(this.owner.chatId, value);
         if (parked) {
           await this.owner.update(parked);
+          await this.owner.publish(createMessage({ type: "AGENT_PERMISSION_SETTLED", source: "engine",
+            agentId: this.owner.agentId, chatId: this.owner.chatId, permissionId: value.id,
+            sessionId: this.owner.executionId, executionId: this.owner.executionId }));
           return;
         }
       }
       const notification = interactionSettled(value, response, reason);
-      await this.store.finishInteraction(this.owner.chatId, value, notification);
+      try {
+        await this.store.finishInteraction(this.owner.chatId, value, notification);
+      } catch (error) {
+        if (!directReply || !this.owner.current() || this.pending.get(value.id) !== pending) throw error;
+        retry.error = error instanceof Error ? error : new Error("Cannot save the answer.");
+        return;
+      }
       committed = true;
       const frame = value.kind === "question" ? createMessage({ type: "AGENT_QUESTION_SETTLED", source: "engine", agentId: this.owner.agentId,
         chatId: this.owner.chatId, questionId: value.id, outcome: publicQuestionResponse(value.request, response as QuestionResponse).outcome })
@@ -140,7 +159,16 @@ export class AgentInteractions {
       if (this.settled.size > 256) this.settled.delete(this.settled.keys().next().value!);
       await this.owner.update(notification);
       await this.owner.publish(frame);
-    }).catch(error => { this.owner.timeout(INPUT_CANCELLED); throw error; }).finally(() => {
+    }).catch(error => { this.owner.timeout(INPUT_CANCELLED); throw error; });
+    pending.finishing = task.then(() => {
+      if (retry.error) throw retry.error;
+    }).finally(() => {
+      if (retry.error) {
+        pending.finishing = undefined;
+        this.armTimeout(pending);
+        return;
+      }
+      pending.detach?.();
       this.pending.delete(value.id); pending.resolve(committed ? response : cancelledInteraction(value)); this.owner.activity();
     });
     return pending.finishing;

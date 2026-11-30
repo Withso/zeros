@@ -4480,7 +4480,7 @@ export function AgentSessionsProvider({
     const generation = cloudCatalogGeneration();
     const current = () => {
       const slot = getStore().sessions[chatId];
-      return cloudCatalogGeneration() === generation && slot && !slot.cloudStop &&
+      return cloudCatalogGeneration() === generation && slot && (!slot.cloudStop || slot.cloudStop.state === "failed") &&
         slot.transcriptState === "resident" && readParkedCloudPlan(slot.cwd, slot.messages)?.id === id;
     };
     const key = JSON.stringify([generation, chatId, id]);

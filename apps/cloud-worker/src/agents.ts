@@ -108,6 +108,7 @@ export class Agents {
   private readonly chatMutations = new Map<string, Promise<unknown>>();
   private readonly mutationEpochs = new Map<string, number>();
   private readonly outboxOpenings = new Map<string, Promise<void>>();
+  private readonly provisionalPlanModes = new WeakSet<Runtime>();
   private readonly waitingOpens = new Map<string, Set<{ cancelled: boolean }>>();
   private readonly lifetime = new AbortController();
   private disposed = false;
@@ -817,6 +818,7 @@ export class Agents {
       route.mcpExecutionId = randomUUID(); route.mcpFailures = new Set();
       route.unsubscribe = driver.onEvent((event) => {
         if (route.closed || route.driver !== driver) return;
+        if (event.update.sessionUpdate === "current_mode_update" && this.provisionalPlanModes.has(route)) return;
         if (event.update.sessionUpdate === "current_mode_update" &&
             cloudPermissionMode(route.agentId, event.update.currentModeId) !== route.activePermissionMode) route.activePermissionMode = undefined;
         const active = route.active;
@@ -894,8 +896,7 @@ export class Agents {
             const mode = cloudPermissionMode(route.agentId, notification.update.currentModeId);
             if (mode) await this.saveMode(route, mode);
           }
-          if (await this.store.fold(route.chatId, notification) === false) return;
-          await this.update(route, notification);
+          if (await this.store.fold(route.chatId, notification) !== false) await this.update(route, notification);
           if (backgroundTurnId) {
             const paths = new Set(backgroundPaths);
             // The inbox can persist the next user message before its Git
@@ -1239,7 +1240,9 @@ export class Agents {
                     const requested = cloudModeId(route.agentId, mode);
                     const effective = route.driver!.effectiveMode ? route.driver!.effectiveMode(requested) : requested;
                     if (effective === null || review && effective !== requested)
-                      throw new WorkspaceError("invalid-params", "Your organization's policy does not allow this permission mode. Choose another mode.");
+                      throw new WorkspaceError("invalid-params", review
+                        ? "Your organization's policy does not allow this permission mode. Choose another mode."
+                        : "Your organization's Codex policy does not allow this permission mode. Choose another mode.");
                     if (!review) {
                       await route.driver!.setMode(effective);
                       this.assertCurrent(route);
@@ -1247,10 +1250,25 @@ export class Agents {
                     } else {
                       const plan = this.store.parkedPlanText(route.chatId, review.id);
                       const current = () => !route.closed && stopping === route.stopping &&
-                        this.chats.get(route.chatId) === route && (!acting || !!route.context && !route.context.ended);
-                      const settled = await this.store.settleParkedPlan(route.chatId, route.id, requestId, mode, current,
-                        () => route.driver!.setMode!(effective));
+                        this.chats.get(route.chatId) === route && route.active?.requestId === requestId &&
+                        (!acting || !!route.context && !route.context.ended && !!this.contexts?.live(route.context.id));
+                      const driver = route.driver!;
+                      const priorMode = cloudModeId(route.agentId, route.permissionMode ?? "plan");
+                      this.provisionalPlanModes.add(route);
+                      let settled: SessionNotification;
+                      let changingMode = false;
+                      try {
+                        settled = await this.store.settleParkedPlan(route.chatId, route.id, requestId, mode, current, () => {
+                          changingMode = true;
+                          return driver.setMode!(effective);
+                        });
+                      } catch (error) {
+                        if (changingMode && priorMode !== effective && route.driver === driver && !route.closed)
+                          await driver.setMode!(priorMode).catch(() => {});
+                        throw error;
+                      } finally { this.provisionalPlanModes.delete(route); }
                       route.permissionMode = mode;
+                      await this.update(route, { sessionId: route.id, update: { sessionUpdate: "current_mode_update", currentModeId: effective } });
                       await this.update(route, settled);
                       if (!current()) return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                       route.nativeRunning = true; route.activePermissionMode = mode;
