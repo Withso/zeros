@@ -76,7 +76,7 @@ export function workspaceHistoryBanner(
     case "none":
       return {
         message: "Workspace folder missing. No recovery",
-        action: workspace.present === false &&
+        action: recovery.deletable === true && workspace.present === false &&
           !isLocalMainWorkspace(workspace.id) && !isCloudWorkspace(workspace.id)
           ? "Delete workspace…"
           : null,

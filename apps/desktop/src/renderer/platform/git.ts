@@ -999,6 +999,8 @@ export async function workspaceRecover(args: {
 export interface WorkspaceRecoveryInfo {
   action: "restore" | "locate" | "none";
   snapshotAt: number | null;
+  /** Older Local engines omit this; only an explicit true enables deletion. */
+  deletable?: boolean;
 }
 
 export function workspaceRecoveryInfo(

@@ -313,7 +313,7 @@ describe("confirmed workspace deletion review caches", () => {
     const failure = deleteWorkspacePermanently(deleting, dispatch);
     expectReviewCachesRetained([...owned, ...preserved]);
     failed.reject(new Error("worktree is busy"));
-    expect(await failure).toBe("failed");
+    expect(await failure).toEqual({ error: "worktree is busy" });
     expectReviewCachesRetained([...owned, ...preserved]);
 
     const confirmed = deferred<void>();
@@ -347,7 +347,7 @@ describe("missing workspace deletion", () => {
     setFileViewed(target.id, file, true, "hash");
     vi.mocked(workspaceDelete).mockRejectedValueOnce(new Error("The workspace folder is available again."));
     await expect(deleteWorkspacePermanently({ ...target, present: false }, dispatch, { missingOnly: true }))
-      .resolves.toBe("failed");
+      .resolves.toEqual({ error: "The workspace folder is available again." });
     expect(workspaceDelete).toHaveBeenLastCalledWith({ workspaceId: target.id, includeBranch: false, missingOnly: true });
     expect(isFileViewed(target.id, file)).toBe(true);
     expect(peekWorkspacesFor(target.repoSlug)).toContainEqual(target);

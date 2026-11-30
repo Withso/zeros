@@ -150,17 +150,17 @@ export function WorkspaceHistoryBar({
   };
   const confirmDelete = async () => {
     if (!canDelete || isWorkspaceArchiving(workspace.id)) return;
-    setConfirming(false);
     setError(null);
     const result = await deleteWorkspacePermanently(
       workspace,
       useWorkspaceStore.getState().dispatch,
       { missingOnly: true },
     );
+    setConfirming(false);
     if (result === "deleted") toast.success("Workspace deleted");
-    if (result === "failed") {
+    if (typeof result === "object") {
       if (recoveryKey) workspaceRecoveryCache.invalidate(recoveryKey);
-      setError("Couldn't delete workspace.");
+      setError(result.error);
     }
   };
   const Icon = workspace.archivedAt == null ? FolderX : ArchiveIcon;
@@ -187,16 +187,15 @@ export function WorkspaceHistoryBar({
       actions={banner.action && (
         <Button
           variant={banner.action === "Delete workspace…" ? "destructive-secondary" : "secondary"}
-          disabled={busy || (canDelete && deleting)}
+          loading={busy || (canDelete && deleting)}
           onClick={() => void act()}
         >
-          {busy || (canDelete && deleting) ? "Working…" : banner.action}
+          {banner.action}
         </Button>
       )}
     />
-    {canDelete && confirming && (
-      <Dialog open onOpenChange={open => !open && setConfirming(false)}>
-        <DialogContent className="max-w-md">
+      <Dialog open={canDelete && confirming} onOpenChange={open => !open && !deleting && setConfirming(false)}>
+        <DialogContent size="sm">
           <DialogHeader>
             <DialogTitle>Delete workspace?</DialogTitle>
           </DialogHeader>
@@ -206,12 +205,11 @@ export function WorkspaceHistoryBar({
             </DialogDescription>
           </DialogBody>
           <DialogFooter>
-            <Button autoFocus variant="ghost" onClick={() => setConfirming(false)}>Cancel</Button>
-            <Button variant="destructive" onClick={() => void confirmDelete()}>Delete workspace</Button>
+            <Button autoFocus variant="ghost" disabled={deleting} onClick={() => setConfirming(false)}>Cancel</Button>
+            <Button variant="destructive" loading={deleting} onClick={() => void confirmDelete()}>Delete workspace</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    )}
     </>
   );
 }

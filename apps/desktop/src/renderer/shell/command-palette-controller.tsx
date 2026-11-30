@@ -357,7 +357,7 @@ function CommandPaletteSession({
         });
       }
       case "reveal-folder":
-        return folder && revealInFinder(folder);
+        return folder && revealInFinder(folder, { open: true });
       case "toggle-sidebar":
         return toggleSidebarCollapsed();
       case "toggle-workbench":

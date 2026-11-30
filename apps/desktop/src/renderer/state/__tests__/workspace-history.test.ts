@@ -103,6 +103,7 @@ describe("workspace history", () => {
         workspaceHistoryBanner(workspace("missing", { present: false }), {
           action,
           snapshotAt: null,
+          deletable: action === "none",
         }),
       ).toEqual({ message, action: button });
     },

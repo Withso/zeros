@@ -430,8 +430,8 @@ export async function deleteWorkspacePermanently(
   workspace: Workspace,
   dispatch: Dispatch,
   options: { missingOnly?: boolean } = {},
-): Promise<"deleted" | "pending" | "failed"> {
-  if (isLocalMainWorkspace(workspace)) return "failed";
+): Promise<"deleted" | "pending" | { error: string }> {
+  if (isLocalMainWorkspace(workspace)) return { error: "The main workspace cannot be deleted." };
   // Keep the row and active surface in place, visibly busy, until the engine
   // confirms deletion. A concrete failure then has nothing to visually restore.
   markWorkspaceArchiving(workspace.id);
@@ -451,7 +451,7 @@ export async function deleteWorkspacePermanently(
     if (!(isGitErrorShape(err) && err.code === "WORKSPACE_NOT_FOUND")) {
       clearWorkspaceArchiving(workspace.id);
       notifyWorkspacesChanged(workspace.repoSlug);
-      return "failed";
+      return { error: err instanceof Error ? err.message : String(err) };
     }
   }
   // Success (or already-gone): safe to repoint off it + scrub renderer state.

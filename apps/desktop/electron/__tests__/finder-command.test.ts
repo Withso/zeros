@@ -7,23 +7,37 @@ const shell = vi.hoisted(() => ({
   showItemInFolder: vi.fn(),
 }));
 const execFile = vi.hoisted(() => vi.fn((
-  _program: string, _args: string[], _options: unknown, callback: (error: null) => void,
-) => callback(null)));
+  program: string, _args: string[], _options: unknown,
+  callback: (error: null, stdout: string, stderr: string) => void,
+) => callback(null, program === "/usr/bin/osascript" ? "false\n" : "", "")));
 vi.mock("electron", () => ({ shell }));
 vi.mock("node:child_process", () => ({ execFile, spawn: vi.fn() }));
 
 import { revealInFinder } from "../ipc/commands/shell";
 
-it("opens directories in Finder and still reveals individual files", async () => {
+it("reveals files and directories in Finder unless explicitly asked to open", async () => {
   const file = fileURLToPath(import.meta.url);
   await revealInFinder({ path: path.dirname(file) }, {} as never);
-  expect(execFile).toHaveBeenCalledExactlyOnceWith(
+  await revealInFinder({ path: file }, {} as never);
+  expect(execFile).not.toHaveBeenCalled();
+  expect(shell.showItemInFolder.mock.calls).toEqual([[path.dirname(file)], [file]]);
+});
+
+it("opens an explicitly requested directory in system Finder", async () => {
+  const folder = path.dirname(fileURLToPath(import.meta.url));
+  await revealInFinder({ path: folder, open: true }, {} as never);
+  expect(execFile).toHaveBeenLastCalledWith(
     "/usr/bin/open",
-    ["-a", "/System/Library/CoreServices/Finder.app", "--", path.dirname(file)],
+    ["-a", "/System/Library/CoreServices/Finder.app", "--", folder],
     expect.any(Object),
     expect.any(Function),
   );
   expect(shell.openPath).not.toHaveBeenCalled();
-  await revealInFinder({ path: file }, {} as never);
-  expect(shell.showItemInFolder).toHaveBeenCalledExactlyOnceWith(file);
+});
+
+it("refuses package directories and relative paths on the open path", async () => {
+  const folder = path.dirname(fileURLToPath(import.meta.url));
+  execFile.mockImplementationOnce((_program, _args, _options, callback) => callback(null, "true\n", ""));
+  await expect(revealInFinder({ path: folder, open: true }, {} as never)).rejects.toThrow(/package/i);
+  await expect(revealInFinder({ path: ".", open: true }, {} as never)).rejects.toThrow(/absolute/i);
 });

@@ -21,7 +21,6 @@ import path from "node:path";
 import { lstatSync } from "node:fs";
 import { archiveContext } from "../files/archived-contexts";
 import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-temporary";
-import { installWorkspacePushDefault } from "./workspace-push-default";
 
 import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
 import { GitError, isGitError } from "./errors";
@@ -2008,7 +2007,6 @@ async function createWorkspaceInner(
   writeWorktreeSeed(workspace);
   if (!internal?.beforePublish) finishWorkspaceLifecycle(workspaceId, {});
   await clearWorkspaceBranchOwnershipMarker(input.repoRoot, workspaceId);
-  await installWorkspacePushDefault(workspacePath);
 
   const tEnd = Date.now();
   console.log(
@@ -3820,11 +3818,18 @@ function workspacePathIsAbsent(folder: string): boolean {
 export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
   action: "restore" | "locate" | "none";
   snapshotAt: number | null;
+  deletable: boolean;
 }> {
   const ws = getWorkspace(workspaceId);
-  const none = { action: "none" as const, snapshotAt: null };
-  if (isAdoptedWorkspace(ws.id) || !hasManagedWorkspaceLocation(ws))
-    return none;
+  const adopted = isAdoptedWorkspace(ws.id);
+  const managed = hasManagedWorkspaceLocation(ws);
+  const none = {
+    action: "none" as const,
+    snapshotAt: null,
+    deletable: (adopted || managed) && ws.placement !== "cloud" &&
+      ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && workspacePathIsAbsent(ws.path),
+  };
+  if (adopted || !managed) return none;
   if (workspacePathIsAbsent(ws.repoRoot)) return none;
   const hasFolder = !workspacePathIsAbsent(ws.path);
   let snapshotError: unknown;
@@ -3843,6 +3848,7 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
       return {
         action: "restore",
         snapshotAt: Number(date.stdout.trim()) * 1000 || null,
+        deletable: false,
       };
     }
   } catch (error) {
@@ -3851,7 +3857,7 @@ export async function getWorkspaceRecoveryInfo(workspaceId: string): Promise<{
   const registrations = await listWorktreeRegistrations(ws.repoRoot, { strict: true });
   if ([...registrations.values()].includes(ws.branch) ||
     (hasFolder && await revParseCommitOrNull(ws.repoRoot, `refs/heads/${ws.branch}`, true))) {
-    return { action: "locate", snapshotAt: null };
+    return { action: "locate", snapshotAt: null, deletable: false };
   }
   // A failed probe allows another confirmed recovery path, but never "none".
   if (snapshotError !== undefined) throw snapshotError;
@@ -4683,7 +4689,7 @@ async function deleteMissingWorkspaceRecord(workspaceId: string): Promise<void> 
     code: "VALIDATION_FAILED",
     message: "The workspace is available for use or recovery. Refresh before deleting it.",
   });
-  if ((await getWorkspaceRecoveryInfo(workspaceId)).action !== "none") throw changed();
+  if (!(await getWorkspaceRecoveryInfo(workspaceId)).deletable) throw changed();
   const current = getWorkspace(workspaceId);
   if (
     current.path !== workspace.path ||

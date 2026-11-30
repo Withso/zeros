@@ -1,3 +1,4 @@
+import { workspacePushEnvironment } from "../workspace-push-default";
 // Cross-tool interoperability. Tests build fixture repositories with worktrees
 // that mimic other tools' markers, then assert the origin detection.
 
@@ -18,6 +19,7 @@ import {
   createWorkspaceFromBranch,
   deleteWorkspace,
   getCreateWorkspaceFromBranchStatus,
+  getWorkspace,
   listAllBranches,
   listWorkspaces,
   restoreWorkspace,
@@ -204,8 +206,18 @@ describe("cross-tool interop", () => {
       await execFileAsync("git", ["remote", "set-url", "origin", remote], { cwd: repoRoot });
       await execFileAsync("git", ["branch", "--no-track", branchName], { cwd: repoRoot });
       const result = await createWorkspaceFromBranch({ repoRoot, branchName });
-      await execFileAsync("git", ["push"], { cwd: result.path });
-      const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd: result.path });
+      const cwd = result.path;
+      const baseEnv = {
+        PATH: process.env.PATH ?? "",
+        HOME: workdir,
+        GIT_CONFIG_GLOBAL: path.join(workdir, "global-git-config"),
+        GIT_CONFIG_NOSYSTEM: "1",
+      };
+      await expect(execFileAsync("git", ["config", "--local", "--get", "push.autoSetupRemote"], { cwd, env: baseEnv }))
+        .rejects.toMatchObject({ code: 1 });
+      const env = await workspacePushEnvironment(cwd, baseEnv, getWorkspace(result.workspaceId));
+      await execFileAsync("git", ["push"], { cwd, env });
+      const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd, env });
       expect(stdout.trim()).toBe(`origin/${branchName}`);
     });
 

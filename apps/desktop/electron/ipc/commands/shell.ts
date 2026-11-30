@@ -12,7 +12,7 @@
 
 import { shell } from "electron";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
@@ -29,21 +29,37 @@ export const shellOpenUrl: CommandHandler = async (args) => {
   await shell.openExternal(url);
 };
 
-/** Open directories and reveal files in macOS Finder. */
+function runFinderHelper(executable: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(executable, args, {
+      env: withoutLocalDevelopment(process.env),
+      timeout: 3000,
+    }, (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
+  });
+}
+
+/** Reveal an item, or explicitly open a regular workspace folder in Finder. */
 export const revealInFinder: CommandHandler = async (args) => {
   const p = typeof args.path === "string" ? args.path : "";
   if (!p) throw new Error("reveal_in_finder: missing path");
-  if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-  if (statSync(p).isDirectory()) {
-    // Force Finder as the handler so Launch Services cannot run a bundle
-    // passed as a directory, or use a user-configured default application.
-    return new Promise<void>((resolve, reject) => {
-      execFile("/usr/bin/open", ["-a", "/System/Library/CoreServices/Finder.app", "--", path.resolve(p)], {
-        env: withoutLocalDevelopment(process.env),
-      }, error => error ? reject(error) : resolve());
-    });
+  if (args.open !== true) {
+    if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
+    shell.showItemInFolder(p);
+    return;
   }
-  shell.showItemInFolder(p);
+  if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute folder path.");
+  const folder = realpathSync(p);
+  if (!statSync(folder).isDirectory()) throw new Error("Finder requires a folder.");
+  const packageExtension = /\.(app|xcodeproj|xcworkspace)$/i;
+  if (packageExtension.test(path.resolve(p)) || packageExtension.test(folder))
+    throw new Error("Finder can't open a package as a workspace folder.");
+  const isPackage = await runFinderHelper("/usr/bin/osascript", [
+    "-l", "JavaScript", "-e",
+    'ObjC.import("AppKit"); function run(argv) { return $.NSWorkspace.sharedWorkspace.isFilePackageAtPath(argv[0]); }',
+    "--", folder,
+  ]);
+  if (isPackage !== "false") throw new Error("Finder can't open a package as a workspace folder.");
+  await runFinderHelper("/usr/bin/open", ["-a", "/System/Library/CoreServices/Finder.app", "--", folder]);
 };
 
 /** Launch macOS Terminal.app at the given directory.

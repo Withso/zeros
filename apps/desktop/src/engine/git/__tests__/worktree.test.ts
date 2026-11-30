@@ -65,6 +65,7 @@ import {
   designWorktreesRoot,
   migrateWorktreesToNewRoot,
 } from "..";
+import { workspacePushEnvironment } from "../workspace-push-default";
 import { adoptExistingWorktree } from "../cross-tool";
 import { upsertRepoByRoot } from "../../db/projects";
 import { openZerosDb } from "../../db/database";
@@ -1451,24 +1452,59 @@ printf ran > '${sentinel}'
     },
   );
 
-  it("lets plain git push set a new Personal workspace's upstream", async () => {
+  const isolatedGitEnv = () => ({
+    PATH: process.env.PATH ?? "",
+    HOME: workdir,
+    GIT_CONFIG_GLOBAL: path.join(workdir, "global-git-config"),
+    GIT_CONFIG_NOSYSTEM: "1",
+  });
+
+  it("lets plain git push set a new workspace upstream only in the spawned environment", async () => {
+    const baseEnv = isolatedGitEnv();
     const created = await createWorkspace({ repoRoot, runRepoScripts: false });
     const cwd = created.path;
-    await execFileAsync("git", ["push"], { cwd });
-    const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd });
+    const workspace = getWorkspace(created.workspaceId);
+    for (const checkout of [cwd, repoRoot]) {
+      await expect(execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd: checkout, env: baseEnv }))
+        .rejects.toMatchObject({ code: 1 });
+    }
+    await expect(workspacePushEnvironment(repoRoot, baseEnv, workspace)).resolves.toBe(baseEnv);
+    await expect(workspacePushEnvironment(cwd, baseEnv, null)).resolves.toBe(baseEnv);
+    await expect(execFileAsync("git", ["push"], { cwd, env: baseEnv })).rejects.toThrow("has no upstream branch");
+    const env = await workspacePushEnvironment(cwd, baseEnv, workspace);
+    await execFileAsync("git", ["push"], { cwd, env });
+    const { stdout } = await execFileAsync("git", ["rev-parse", "--abbrev-ref", "@{upstream}"], { cwd, env });
     expect(stdout.trim()).toBe(`origin/${created.branch}`);
   });
 
-  it("respects an explicit false from an included Git configuration", async () => {
-    const included = path.join(workdir, "included-git-config");
-    await writeFile(included, "[push]\n\tautoSetupRemote = false\n");
-    await execFileAsync("git", ["config", "include.path", included], { cwd: repoRoot });
+  it("respects a global false added after creation, an include, and environment overrides", async () => {
+    const env = isolatedGitEnv();
     const created = await createWorkspace({ repoRoot, runRepoScripts: false });
     const cwd = created.path;
-    const { stdout } = await execFileAsync("git", ["config", "--get", "push.autoSetupRemote"], { cwd });
-    expect(stdout.trim()).toBe("false");
-    await expect(execFileAsync("git", ["push"], { cwd })).rejects.toThrow("has no upstream branch");
-    await expect(execFileAsync("git", ["config", "--local", "--no-includes", "--get", "push.autoSetupRemote"], { cwd })).rejects.toMatchObject({ code: 1 });
+    const workspace = getWorkspace(created.workspaceId);
+    const fromEnv = {
+      ...env,
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "Push.AutoSetupRemote",
+      GIT_CONFIG_VALUE_0: "false",
+    };
+    const unrelated = { ...fromEnv, GIT_CONFIG_KEY_0: "push.default", GIT_CONFIG_VALUE_0: "simple" };
+    expect(await workspacePushEnvironment(cwd, unrelated, workspace)).toEqual({
+      ...unrelated, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_1: "push.autoSetupRemote", GIT_CONFIG_VALUE_1: "true",
+    });
+    expect(await workspacePushEnvironment(cwd, fromEnv, workspace)).toBe(fromEnv);
+    const legacyEnv = { ...env, GIT_CONFIG_PARAMETERS: "'push.autosetupremote'='false'" };
+    expect(await workspacePushEnvironment(cwd, legacyEnv, workspace)).toBe(legacyEnv);
+    await writeFile(env.GIT_CONFIG_GLOBAL, "[push]\n\tautoSetupRemote = false\n");
+    expect(await workspacePushEnvironment(cwd, env, workspace)).toBe(env);
+    await expect(execFileAsync("git", ["push"], { cwd, env })).rejects.toThrow("has no upstream branch");
+    await rm(env.GIT_CONFIG_GLOBAL);
+    const included = path.join(workdir, "included-git-config");
+    await writeFile(included, "[push]\n\tautoSetupRemote = false\n");
+    await execFileAsync("git", ["config", "include.path", included], { cwd: repoRoot, env });
+    expect(await workspacePushEnvironment(cwd, env, workspace)).toBe(env);
+    await expect(execFileAsync("git", ["config", "--local", "--no-includes", "--get", "push.autoSetupRemote"], { cwd, env }))
+      .rejects.toMatchObject({ code: 1 });
   });
 
   it("reconcileDesignModeTransition completes a crash-interrupted exit at boot", async () => {
@@ -4547,12 +4583,21 @@ printf ran > '${sentinel}'
     const { workspaceId } = await adoptExistingWorktree({ repoRoot, worktreePath: checkout, branchName: branch });
     const moved = `${checkout}-moved`;
     await rename(checkout, moved);
-    expect(await getWorkspaceRecoveryInfo(workspaceId)).toMatchObject({ action: "none" });
+    expect(await getWorkspaceRecoveryInfo(workspaceId)).toMatchObject({ action: "none", deletable: true });
     await expect(deleteWorkspace({ workspaceId, includeBranch: false, missingOnly: true })).resolves.toBeUndefined();
     expect(() => getWorkspace(workspaceId)).toThrow();
     await rename(moved, checkout);
     await expect(execFileAsync("git", ["branch", "--show-current"], { cwd: checkout }))
       .resolves.toMatchObject({ stdout: `${branch}\n` });
+  });
+
+  it("does not offer missing-only deletion for an unverified external checkout", async () => {
+    const { workspaceId, branch } = await createWorkspace({ repoRoot, runRepoScripts: false });
+    updateWorkspace(workspaceId, { path: path.join(workdir, "unverified-external-checkout") });
+    await expect(getWorkspaceRecoveryInfo(workspaceId)).resolves.toMatchObject({ action: "none", deletable: false });
+    await expect(deleteWorkspace({ workspaceId, includeBranch: false, missingOnly: true }))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    expect(getWorkspace(workspaceId).branch).toBe(branch);
   });
 
   it("preserves a missing workspace when its source exists but recovery cannot be verified", async () => {
