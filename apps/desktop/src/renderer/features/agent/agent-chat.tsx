@@ -335,8 +335,6 @@ import {
   type PendingHandoff,
   isHarnessChange,
   isPendingPick,
-  commitHarnessSwitch,
-  type HarnessSwitchCommit,
   pickLabel,
   type AgentModelPick,
 } from "./harness-switch";
@@ -1417,8 +1415,6 @@ function AgentChatBody({
     });
     const born = newChatBornDefaults(pick.agentId);
     const { effort, fast } = pick.configuration ?? resolveModelConfiguration(pick.agentId, pick.model, null);
-    // The read above observes the engine before the row is written, so the
-    // handoff is the conversation the previous agent saw.
     const snapshot = await transcript.catch((error) => {
       console.error("[Zeros] agent switch transcript failed:", error);
       return null;
@@ -1427,54 +1423,41 @@ function AgentChatBody({
       toast.error("Couldn't read the conversation for the new agent.");
       return null;
     }
-    const hasWork = () => {
-      const activity = agentSessions.getCloseActivity(chatId);
-      const slot = useSessionsStore.getState().sessions[chatId];
-      return activity.running || activity.queuedCount > 0 ||
-        !!slot?.pendingPermission || !!slot?.pendingPermissions.length ||
-        !!slot?.pendingQuestions.length || slot?.activeTurnStartedAt != null ||
+    const workspace = useWorkspaceStore.getState();
+    const current = workspace.chats.find((candidate) => candidate.id === chatId);
+    const activity = agentSessions.getCloseActivity(chatId);
+    const slot = useSessionsStore.getState().sessions[chatId];
+    if (!current || current.archived || current.folder !== chatThread.folder ||
+        current.agentId !== chatThread.agentId || current.model !== chatThread.model ||
+        activity.running || activity.queuedCount > 0 ||
+        slot?.pendingPermission || slot?.pendingPermissions.length ||
+        slot?.pendingQuestions.length || slot?.activeTurnStartedAt != null ||
         slot?.status === "warming" || slot?.status === "reconnecting" ||
-        useWorkspaceStore.getState().pendingAutoSend[chatId] !== undefined;
-    };
-    if (hasWork()) return null;
-    const fromAgentId = chatThread.agentId;
-    let committed: HarnessSwitchCommit;
+        workspace.pendingAutoSend[chatId] !== undefined) return null;
     try {
-      committed = await commitHarnessSwitch({
-        cloud: false,
-        switchCloudAgent: async () => "stale",
-        recordRow: () => recordSwitchRow(chatId, row, true),
-        closeSession: () => {
-          if (hasWork()) throw new Error("This agent has work in progress. Send again to open a new chat.");
-          return agentSessions.closeSession(chatId);
-        },
-        stillCurrent: () => {
-          const current = useWorkspaceStore.getState().chats.find((candidate) => candidate.id === chatId);
-          return current?.agentId === fromAgentId;
-        },
-        // Clearing sessionId drops the old provider's binding; the same chat id,
-        // lineage and attribution carry over to the new agent.
-        updateSettings: () => updateChatSettings({
-          agentId: pick.agentId,
-          agentName: pick.agentName || null,
-          model: pick.model,
-          effort,
-          fast,
-          permissionMode: born.permissionMode,
-          lastModeId: born.lastModeId,
-          prePlanModeId: undefined,
-          sessionId: undefined,
-        }),
+      // Local retirement and settings publication are synchronous. Awaiting
+      // the transcript write here would let the old agent acquire new work.
+      agentSessions.closeSession(chatId);
+      updateChatSettings({
+        agentId: pick.agentId,
+        agentName: pick.agentName || null,
+        model: pick.model,
+        effort,
+        fast,
+        permissionMode: born.permissionMode,
+        lastModeId: born.lastModeId,
+        prePlanModeId: undefined,
+        sessionId: undefined,
       });
+      await recordSwitchRow(chatId, row, true);
     } catch (error) {
       console.error("[Zeros] agent switch failed:", error);
       toast.error(error instanceof Error && error.message ? error.message : "Couldn't switch agent.");
       return null;
     }
-    if (committed !== "switched") return null;
     if (snapshot.count === 0) return "";
     return handoffContextPrefix({
-      fromLabel: pickLabel({ agentId: fromAgentId ?? "", agentName: chatThread.agentName, model: chatThread.model }),
+      fromLabel: pickLabel({ agentId: from.agentId ?? "", agentName: chatThread.agentName, model: from.model }),
       text: snapshot.text,
       complete: snapshot.complete,
     });

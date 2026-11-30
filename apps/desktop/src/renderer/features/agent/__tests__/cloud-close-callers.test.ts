@@ -6,7 +6,10 @@ import { BLANK } from "../sessions-store";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
 import { canSwitchPristineChat } from "../pristine-chat";
 import { publishReplacementChat } from "../side-chat";
-import { handoffAppliesTo, isHarnessChange } from "../harness-switch";
+import {
+  buildHarnessSwitchMessage, handoffAppliesTo, handoffContextPrefix,
+  harnessSwitchTranscriptMode, isHarnessChange, pickLabel, stagedPickOnSend,
+} from "../harness-switch";
 
 // Exercise the renderer callbacks and hold their runtime boundary.
 const file = new URL("../agent-chat.tsx", import.meta.url);
@@ -15,7 +18,7 @@ const callbacks = new Map<string, string>();
 function visit(node: ts.Node) {
   if (ts.isVariableDeclaration(node) && node.initializer) {
     const name = node.name.getText(ast);
-    if (["switchAgentModel", "runInlineSlashCommand"].includes(name) && ts.isCallExpression(node.initializer)) {
+    if (["switchAgentModel", "switchHarness", "runInlineSlashCommand"].includes(name) && ts.isCallExpression(node.initializer)) {
       callbacks.set(name, node.initializer.arguments[0].getText(ast));
     } else if (name === "submitComposer") {
       callbacks.set(name, node.initializer.getText(ast));
@@ -24,10 +27,16 @@ function visit(node: ts.Node) {
   ts.forEachChild(node, visit);
 }
 visit(ast);
-expect(callbacks.size).toBe(3);
+expect(callbacks.size).toBe(4);
 const code = ts.transpileModule([...callbacks].map(([name, body]) => `globalThis.${name} = ${body};`).join("\n"), {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
 
 function harness(local = false, title = "Untitled", kind = "chat") {
   const chat = { id: "chat-a", folder: local ? "/personal/project" :
@@ -45,8 +54,11 @@ function harness(local = false, title = "Untitled", kind = "chat") {
     context.chatThread = { ...current, ...updates, updatedAt: current.updatedAt + 1 };
   });
   const hydrateChat = vi.fn(async () => { slot.transcriptState = "resident"; });
-  const cancel = vi.fn(), switchHarness = vi.fn(), clearComposer = vi.fn();
+  const cancel = vi.fn(), clearComposer = vi.fn();
   const editor = { displayText: "New agent prompt", attachments: [], json: { type: "doc" } };
+  const snapshot = { count: 1, text: "Previous conversation", complete: true };
+  const loadTranscriptSnapshot = vi.fn(async () => snapshot);
+  const recordSwitchRow = vi.fn(async () => {});
   const context = vm.createContext({
     // The real editChat dispatches this same action synchronously, then (for a
     // chatEdits workspace) sends it to the control plane in the background.
@@ -63,11 +75,17 @@ function harness(local = false, title = "Untitled", kind = "chat") {
     stagedPick: { agentId: "claude", agentName: "Claude", model: "model" },
     serializeComposerState: () => editor, designFrameContext: { hasContext: false }, composerStreaming: false,
     cloudChat: !local, composerLiveRef: { current: { designFrame: null } }, setStagedPickState: vi.fn(),
-    clearComposer, switchHarness, getFollowUpBehavior: () => "steer", queuedMessages: [],
+    clearComposer, getFollowUpBehavior: () => "steer", queuedMessages: [],
+    crypto: globalThis.crypto, buildHarnessSwitchMessage, transcriptPillLabel: () => title,
+    loadTranscriptSnapshot, harnessSwitchTranscriptMode, recordSwitchRow,
+    handoffContextPrefix, pickLabel, stagedPickOnSend, setSwitchSendTick: vi.fn(),
+    console: { error: vi.fn() }, toast: { error: vi.fn() },
   });
   vm.runInContext(code, context);
   return { state, chat, slot, confirm, closeSession, dispatch, update, hydrateChat, getCloseActivity,
-    cancel, switchHarness, clearComposer, submit: () => (context.submitComposer as () => Promise<boolean>)(),
+    cancel, clearComposer, loadTranscriptSnapshot, recordSwitchRow, snapshot,
+    switchedSendRef: context.switchedSendRef as { current: { handoff: string } | null },
+    submit: () => (context.submitComposer as () => Promise<boolean>)(),
     clear: () => (context.runInlineSlashCommand as (name: string) => boolean)("clear"),
     switch: (agentId = "claude", draft?: object) =>
       (context.switchAgentModel as (selection: unknown, draft?: object) => void)({ agentId, model: "model" }, draft) };
@@ -184,7 +202,9 @@ describe("cloud session close callers", () => {
     const h = harness(local, "Started conversation");
     h.getCloseActivity.mockReturnValue({ running, queuedCount });
     await expect(h.submit()).resolves.toBe(true);
-    expect(h.switchHarness).not.toHaveBeenCalled();
+    expect(h.loadTranscriptSnapshot).not.toHaveBeenCalled();
+    expect(h.recordSwitchRow).not.toHaveBeenCalled();
+    expect(h.switchedSendRef.current).toBeNull();
     expect(h.closeSession).not.toHaveBeenCalled();
     expect(h.cancel).not.toHaveBeenCalled();
     expect(h.dispatch.mock.calls.map(([action]) => action)).toEqual([
@@ -195,6 +215,37 @@ describe("cloud session close callers", () => {
       { type: "REQUEST_AUTO_SEND", chatId: "chat-new" },
       { type: "CLEAR_CHAT_DRAFT", chatId: h.chat.id },
     ]);
+  });
+
+  it("keeps the Local execution and draft if work arrives during the handoff read", async () => {
+    const h = harness(true, "Started conversation");
+    const read = deferred<typeof h.snapshot>();
+    h.loadTranscriptSnapshot.mockReturnValue(read.promise);
+    const send = h.submit();
+    expect(h.loadTranscriptSnapshot).toHaveBeenCalledOnce();
+    h.getCloseActivity.mockReturnValue({ running: true, queuedCount: 1 });
+    read.resolve(h.snapshot);
+    await expect(send).resolves.toBe(false);
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.recordSwitchRow).not.toHaveBeenCalled();
+    expect(h.clearComposer).not.toHaveBeenCalled();
+    expect(h.state.chats[0].agentId).toBe("codex");
+  });
+
+  it("commits an idle Local switch before persisting its row, then sends with the handoff", async () => {
+    const h = harness(true, "Started conversation");
+    const write = deferred<void>();
+    h.recordSwitchRow.mockReturnValue(write.promise);
+    const send = h.submit();
+    await vi.waitFor(() => expect(h.recordSwitchRow).toHaveBeenCalledOnce());
+    expect(h.state.chats[0].agentId).toBe("claude");
+    expect(h.closeSession).toHaveBeenCalledExactlyOnceWith(h.chat.id);
+    expect(h.clearComposer).not.toHaveBeenCalled();
+    h.getCloseActivity.mockReturnValue({ running: true, queuedCount: 1 });
+    write.resolve();
+    await expect(send).resolves.toBe(true);
+    expect(h.closeSession).toHaveBeenCalledOnce();
+    expect(h.switchedSendRef.current?.handoff).toContain(h.snapshot.text);
   });
 
   it("keeps Local clear and pristine agent changes synchronous", () => {
