@@ -3,7 +3,8 @@ import type { CodeReviewThread } from "@zeros/protocol/code-review";
 const f = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
   subscriptions: [] as Array<(listener: () => void) => () => void>,
-  list: vi.fn(), available: false, handlers: new Map<string, Set<() => void>>(),
+  list: vi.fn(), reply: vi.fn(), resolve: vi.fn(), available: false,
+  handlers: new Map<string, Set<(message?: unknown) => void>>(),
 }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
   useCallback: (callback: unknown) => callback, useMemo: (compute: () => unknown) => compute(),
@@ -11,17 +12,17 @@ vi.mock("react", async original => ({ ...await original<typeof import("react")>(
   useEffect: (effect: () => void | (() => void)) => { f.effects.push(effect); },
   useSyncExternalStore: (subscribe: (listener: () => void) => () => void, snapshot: () => unknown) => { f.subscriptions.push(subscribe); return snapshot(); },
 }));
-vi.mock("../../../platform/bridge/code-review-bridge", () => ({ listCodeReviewThreads: f.list, createCodeReviewThread: vi.fn(), replyCodeReviewThread: vi.fn(), setCodeReviewThreadResolved: vi.fn() }));
+vi.mock("../../../platform/bridge/code-review-bridge", () => ({ listCodeReviewThreads: f.list, createCodeReviewThread: vi.fn(), replyCodeReviewThread: f.reply, setCodeReviewThreadResolved: f.resolve }));
 vi.mock("../review-external-context", () => ({ useCodeReviewExternal: () => undefined }));
 const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
 const thread: CodeReviewThread = { id: "thread", workspaceId: folder, anchor: { path: "example.ts", side: "new", startLine: 1, endLine: 1, revision: "original" },
   comments: [{ id: "comment", author: { id: "human:fixture", name: "Reviewer", kind: "human" }, body: "Retain this comment", createdAt: 1 }], resolved: false, version: 1, createdAt: 1, updatedAt: 1 };
 const cleanups: Array<() => void> = [];
-function on(event: string, listener: () => void) {
+function on(event: string, listener: (message?: unknown) => void) {
   const listeners = f.handlers.get(event) ?? new Set(); listeners.add(listener); f.handlers.set(event, listeners);
   return () => { listeners.delete(listener); };
 }
-const emit = (event: string) => { for (const listener of f.handlers.get(event) ?? []) listener(); };
+const emit = (event: string, message?: unknown) => { for (const listener of f.handlers.get(event) ?? []) listener(message); };
 const effects = () => { for (const effect of f.effects.splice(0)) { const stop = effect(); if (stop) cleanups.push(stop); } };
 beforeEach(async () => {
   vi.resetModules(); f.effects.length = 0; f.subscriptions.length = 0; f.handlers.clear(); f.available = false;
@@ -83,6 +84,41 @@ it("keeps hidden cloud review surfaces inert", async () => {
   expect(f.list).not.toHaveBeenCalled();
   expect([...f.handlers.values()].reduce((n, handlers) => n + handlers.size, 0)).toBe(0);
 });
+
+it.each(["reply", "resolve", "overlapping deletion"] as const)(
+  "handles %s on a later Cloud discussion when DB_CHANGED precedes the response",
+  async (operation) => {
+    f.available = true;
+    const { useCodeReview, loadCodeReview, loadCodeReviewPage } = await import("../use-code-review");
+    const { codeReviewCacheKey } = await import("../review-cache");
+    const input = { cwd: folder, workspaceId: folder, active: true };
+    const later = { ...thread, id: "later", comments: [{ ...thread.comments[0]!, id: "later-root" }] };
+    f.list.mockImplementation(async ({ cursor }) => cursor
+      ? { workspaceId: folder, threads: [later], partial: false }
+      : { workspaceId: folder, threads: [thread], partial: true, nextCursor: "later-page" });
+    useCodeReview(input);
+    effects();
+    const key = codeReviewCacheKey(folder, folder);
+    await loadCodeReview(key);
+    await loadCodeReviewPage(key, { cursor: "later-page" });
+    const review = useCodeReview(input);
+    expect(review.threads).toHaveLength(2);
+    const remove = operation === "overlapping deletion";
+    const resolved = operation === "resolve";
+    const reply = { ...later.comments[0]!, id: "new-reply" };
+    const acknowledgement = { ...later, resolved, version: 2, comments: resolved ? later.comments : [...later.comments, reply] };
+    (resolved ? f.resolve : f.reply).mockImplementationOnce(async () => {
+      emit("DB_CHANGED", { type: "DB_CHANGED", kinds: ["codeReview"], workspaceIds: [folder],
+        ...(remove ? { reviewDeletion: { threadId: later.id, commentId: later.comments[0]!.id } } : {}) });
+      return acknowledgement;
+    });
+    if (resolved) await review.operations.setResolved(review.threads[1]!, true);
+    else await review.operations.reply(review.threads[1]!, "Reply", "request");
+    const updated = useCodeReview(input).threads.find(({ id }) => id === later.id);
+    if (remove) expect(updated).toBeUndefined();
+    else expect(updated).toMatchObject(acknowledgement);
+  },
+);
 
 it.each([["cloud", folder], ["Local", "/Users/someone/projects/app"]])("turns %s comments off for a surface that does not host review", async (_placement, target) => {
   f.available = true;

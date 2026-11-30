@@ -74,6 +74,34 @@ const pages = new KeyedAsyncCache<CodeReviewListResult>({
     ),
 });
 const aliases = new Map<string, string>();
+const pendingMutations = new Set<{
+  key: string;
+  ownDeletion?: string;
+  deletedThreads: Set<string>;
+}>();
+
+function beginReviewMutation(key: string, ownDeletion?: string) {
+  const { cwd, workspaceId } = codeReviewTargetFromKey(key);
+  const lifetime = beginReviewCacheRequest(cwd);
+  const bridge = getActiveBridge();
+  const mutation = { key, ownDeletion, deletedThreads: new Set<string>() };
+  pendingMutations.add(mutation);
+  const isCurrentOwner = () =>
+    lifetime.isCurrent() &&
+    bridge === getActiveBridge() &&
+    codeReviewCacheKey(cwd, workspaceId) === key;
+  return {
+    ...lifetime,
+    isCurrentOwner,
+    canPublish: (threadId: string) =>
+      isCurrentOwner() && !mutation.deletedThreads.has(threadId),
+    finish: () => {
+      pendingMutations.delete(mutation);
+      lifetime.finish();
+    },
+  };
+}
+
 // Root reads own membership. A page must not supersede a newer root read's
 // cache generation, even before that read has a confirmed snapshot to expose.
 const pendingListings = new Map<string, number>();
@@ -116,8 +144,16 @@ function startReviewEvents(): void {
           ids.includes(target) ||
           ids.includes(aliases.get(key) ?? "")
         ) {
-          if (message.reviewDeletion && ids?.length)
-            removeCachedReviewComment(codeReviewCache, key, message.reviewDeletion);
+          const deletion = message.reviewDeletion;
+          if (deletion && ids?.length) {
+            // The worker broadcasts before acknowledging. Fence a response only
+            // when it could carry a comment removed by a separate mutation.
+            for (const mutation of pendingMutations) {
+              if (mutation.key === key && mutation.ownDeletion !== deletion.commentId)
+                mutation.deletedThreads.add(deletion.threadId);
+            }
+            removeCachedReviewComment(codeReviewCache, key, deletion);
+          }
           codeReviewCache.invalidate(key);
         }
       }
@@ -343,10 +379,7 @@ export function useCodeReview({
       create: async (anchor, body, requestId) => {
         if (!key || !target)
           throw new Error("Open a workspace to add a comment.");
-        const request = beginReviewCacheRequest(
-          codeReviewTargetFromKey(key).cwd,
-        );
-        const version = codeReviewCache.peekSnapshot(key).invalidationVersion;
+        const request = beginReviewMutation(key);
         try {
           const thread = await createCodeReviewThread({
             cwd,
@@ -356,7 +389,7 @@ export function useCodeReview({
             requestId,
           });
           request.assertCurrent();
-          if (codeReviewCache.peekSnapshot(key).invalidationVersion === version)
+          if (request.canPublish(thread.id))
             publishCodeReviewThread(codeReviewCache, key, thread, request);
           codeReviewCache.invalidate(key);
         } finally {
@@ -372,10 +405,7 @@ export function useCodeReview({
           return;
         }
         if (!key || !target) throw new Error("Open a workspace to reply.");
-        const request = beginReviewCacheRequest(
-          codeReviewTargetFromKey(key).cwd,
-        );
-        const version = codeReviewCache.peekSnapshot(key).invalidationVersion;
+        const request = beginReviewMutation(key);
         try {
           const result = await replyCodeReviewThread({
             cwd,
@@ -385,7 +415,7 @@ export function useCodeReview({
             requestId,
           });
           request.assertCurrent();
-          if (codeReviewCache.peekSnapshot(key).invalidationVersion === version)
+          if (request.canPublish(result.id))
             publishCodeReviewThread(codeReviewCache, key, result, request);
           codeReviewCache.invalidate(key);
         } finally {
@@ -402,10 +432,7 @@ export function useCodeReview({
         }
         if (!key || !target || typeof thread.version !== "number")
           throw new Error("Open a workspace to update this discussion.");
-        const request = beginReviewCacheRequest(
-          codeReviewTargetFromKey(key).cwd,
-        );
-        const version = codeReviewCache.peekSnapshot(key).invalidationVersion;
+        const request = beginReviewMutation(key);
         try {
           const result = await setCodeReviewThreadResolved({
             cwd,
@@ -416,24 +443,23 @@ export function useCodeReview({
             requestId: crypto.randomUUID(),
           });
           request.assertCurrent();
-          if (codeReviewCache.peekSnapshot(key).invalidationVersion === version)
+          if (request.canPublish(result.id))
             publishCodeReviewThread(codeReviewCache, key, result, request);
         } finally {
-          if (request.isCurrent()) codeReviewCache.invalidate(key);
+          if (request.isCurrentOwner()) codeReviewCache.invalidate(key);
           request.finish();
         }
       },
       ...(canDeleteComments ? { deleteComment: async (thread: CodeReviewThreadItem, commentId: string) => {
         if (thread.source !== "workspace" || !key || !target)
           throw new Error("Open a workspace to delete this comment.");
-        const request = beginReviewCacheRequest(cwd ?? codeReviewTargetFromKey(key).cwd);
-        const version = codeReviewCache.peekSnapshot(key).invalidationVersion;
+        const request = beginReviewMutation(key, commentId);
         try {
           const result = await deleteCodeReviewComment({ cwd, workspaceId: target, threadId: thread.id, commentId });
           request.assertCurrent();
-          if (cwd && codeReviewCacheKey(cwd, target) !== key) return;
+          if (!request.isCurrentOwner()) return;
           removeCachedReviewComment(codeReviewCache, key, result);
-          if (result.thread && codeReviewCache.peekSnapshot(key).invalidationVersion === version)
+          if (result.thread && request.canPublish(result.threadId))
             publishCodeReviewThread(codeReviewCache, key, result.thread, request);
           codeReviewCache.invalidate(key);
         } finally {
