@@ -509,6 +509,8 @@ export interface AgentPromptMessage extends BaseMessage {
   sessionId: string;
   executionId?: ExecutionId;
   prompt: ContentBlock[];
+  /** Local loopback only. Explicit Send now may replace the provider process. */
+  localBackgroundOverride?: true;
   /** When the user committed this send in the originating renderer. The
    *  engine carries this through admission, persistence, and turn-state
    *  updates so a delayed provider session cannot restart the elapsed timer.
@@ -601,6 +603,8 @@ export interface AgentCloseSessionMessage extends BaseMessage {
   sessionId?: string;
   executionId?: ExecutionId;
   chatId?: ConversationId;
+  /** Local loopback only. Close this execution for a settings refresh if idle. */
+  localCapabilityRefresh?: true;
   /** The user pressed Stop while the provider was still starting, so there
    * is no execution to cancel yet. Records the user's Stop like AGENT_CANCEL
    * (Local CLI agents may not restart the chat until the user writes again).
@@ -1080,6 +1084,8 @@ export interface AgentPromptFailedMessage extends BaseMessage {
   sessionId: string;
   executionId?: ExecutionId;
   error: string;
+  /** Local loopback only. No prompt was persisted and the caller may retry. */
+  localPromptDeferred?: "background-restart";
   /** Mirrors the engine's AgentPromptFailedMessage.failure, so the renderer routes
    *  on `kind` instead of matching the message. Optional for back-compat; the
    *  AGENT_ERROR envelope carries it too. */
@@ -1162,6 +1168,8 @@ export interface AgentErrorMessage extends BaseMessage {
   agentId?: string;
   code: string;
   message: string;
+  /** Local loopback only. The settings refresh did not close the execution. */
+  localCapabilityRefreshDeferred?: true;
   /** Structured classification; older engines omit it and the UI falls back to
    *  `message` + `code`. */
   failure?: BridgeAgentFailure;

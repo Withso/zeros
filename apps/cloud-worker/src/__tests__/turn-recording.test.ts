@@ -138,6 +138,7 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
   const takingCheckpoint = concurrentCheckpoint || timing === "during checkpoint capture for";
   const belongsToOpening = timing === "before" || takingCheckpoint;
   const siblingSettlesDuringFollowUp = timing === "after another chat has settled during";
+  const siblingSettlesAfterFollowUp = timing === "after another chat has finished editing alongside";
   const metadataOnly = timing === "with a metadata-only command during";
   const finishesDuring = timing === "during" || siblingSettlesDuringFollowUp || metadataOnly;
   const afterFollowUp = !belongsToOpening && !finishesDuring;
@@ -155,6 +156,9 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
     }) as BridgeMessage);
     await expect.poll(() => otherDriver.prompts.length).toBe(1);
     await writeFile(join(root, "other.txt"), "separate chat edit\n");
+    if (siblingSettlesDuringFollowUp || siblingSettlesAfterFollowUp) {
+      await writeFile(join(root, "other-unrecorded.txt"), "unattributed sibling edit\n");
+    }
     otherDriver.emit({ sessionUpdate: "tool_call", toolCallId: "other-edit", title: "Edit", kind: "edit",
       status: "completed", rawInput: { path: "other.txt" } });
   };
@@ -177,7 +181,9 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
     await send(); await expect.poll(() => driver.prompts.length).toBe(1);
     driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
       { taskId: "server", taskType: "local_bash", name: "Dev server",
-        command: metadataOnly ? "touch -m readme.txt; printf output > generated.txt" : "npm run dev", startedAt: 1, updatedAt: 1 },
+        command: metadataOnly ? "touch -m readme.txt; printf output > generated.txt"
+          : siblingSettlesDuringFollowUp || siblingSettlesAfterFollowUp ? "printf output > generated.txt" : "npm run dev",
+        startedAt: 1, updatedAt: 1 },
       ...(timing === "before" ? [] : [{ taskId: "other-server", taskType: "local_bash" as const, name: "Still running", startedAt: 1, updatedAt: 1 }]),
     ], waiting: true, activity: { state: "idle", startedAt: 1 } });
     driver.complete(); await expect.poll(completed).toBe(true);

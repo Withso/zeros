@@ -34,6 +34,8 @@ import {
 } from "../agent/session-reload-lifecycle";
 import {
   cancelProviderCapabilityRefresh,
+  deferProviderCapabilityRefresh,
+  providerCapabilityRefreshRetryDelay,
   queueProviderCapabilityRefresh,
   type CapabilityRefreshReason,
   type ProviderCapabilityRefreshQueue,
@@ -117,6 +119,7 @@ export function BrowserSessionController({
     new Map(),
   );
   const capabilityRefreshRunningRef = useRef(new Map<string, number>());
+  const capabilityRefreshRetryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const drainCapabilityRefreshesRef = useRef<() => void>(() => {});
   const availabilityRevisionRef = useRef(0);
   const availabilityAppliedRef = useRef(false);
@@ -133,6 +136,9 @@ export function BrowserSessionController({
 
   const drainCapabilityRefreshes = useCallback(() => {
     if (!settingsReadyRef.current || !availabilityAppliedRef.current) return;
+    clearTimeout(capabilityRefreshRetryRef.current);
+    const now = Date.now();
+    let nextRetry = Infinity;
     for (const [chatId, request] of capabilityRefreshPendingRef.current) {
       if (capabilityRefreshRunningRef.current.has(chatId)) continue;
       const slot = useSessionsStore.getState().sessions[chatId];
@@ -157,13 +163,22 @@ export function BrowserSessionController({
       ) {
         continue;
       }
+      const retryDelay = providerCapabilityRefreshRetryDelay(request, now);
+      if (retryDelay > 0) {
+        nextRetry = Math.min(nextRetry, retryDelay);
+        continue;
+      }
       capabilityRefreshRunningRef.current.set(chatId, request.revision);
+      let deferred = false;
       void sessions
         .refreshProviderCapabilities(chatId)
         .then((completed) => {
           const pending = capabilityRefreshPendingRef.current.get(chatId);
           if (completed && pending?.revision === request.revision) {
             capabilityRefreshPendingRef.current.delete(chatId);
+          } else if (!completed && pending?.providerFamily === request.providerFamily) {
+            deferred = true;
+            deferProviderCapabilityRefresh(capabilityRefreshPendingRef.current, chatId, Date.now());
           }
         })
         .catch(() => {
@@ -180,10 +195,13 @@ export function BrowserSessionController({
           // A second setting edge may have arrived while this refresh was in
           // flight. Its newer revision must not be consumed by the older load.
           const pending = capabilityRefreshPendingRef.current.get(chatId);
-          if (pending && pending.revision !== request.revision) {
+          if (pending && (deferred || pending.revision !== request.revision)) {
             drainCapabilityRefreshesRef.current();
           }
         });
+    }
+    if (Number.isFinite(nextRetry)) {
+      capabilityRefreshRetryRef.current = setTimeout(() => drainCapabilityRefreshesRef.current(), nextRetry);
     }
   }, [sessions]);
   drainCapabilityRefreshesRef.current = drainCapabilityRefreshes;
@@ -398,7 +416,7 @@ export function BrowserSessionController({
   }, [deviceRoute, queueCapabilityRefreshes, resolved.resolved]);
 
   useEffect(() => {
-    return useSessionsStore.subscribe((state, previous) => {
+    const unsubscribe = useSessionsStore.subscribe((state, previous) => {
       if (
         state.sessions === previous.sessions ||
         capabilityRefreshPendingRef.current.size === 0
@@ -407,6 +425,10 @@ export function BrowserSessionController({
       }
       drainCapabilityRefreshes();
     });
+    return () => {
+      unsubscribe();
+      clearTimeout(capabilityRefreshRetryRef.current);
+    };
   }, [drainCapabilityRefreshes]);
 
   useEffect(() => {

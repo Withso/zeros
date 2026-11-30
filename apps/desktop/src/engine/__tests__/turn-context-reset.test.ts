@@ -115,6 +115,7 @@ describe("Local background file history", () => {
     }
     const metadataOnly = when === "with a metadata-only command during";
     const siblingSettlesDuring = when === "with another chat settled during";
+    const siblingSettlesAfter = when === "with another chat settled after";
     const finishesDuring = when === "during" || metadataOnly || siblingSettlesDuring;
     const manualAtCompletion = when === "after" || when === "during" || metadataOnly;
     if (manualAtCompletion) {
@@ -137,6 +138,8 @@ describe("Local background file history", () => {
           ? "touch -m manual-at-completion.txt; printf output > generated.txt"
           : "cp manual-at-completion.txt generated.txt",
       } : {}),
+      ...(taskId === "finite-task" && (siblingSettlesDuring || siblingSettlesAfter)
+        ? { command: "printf output > generated.txt" } : {}),
     });
     const tasks = (ids: string[]) => emit({ sessionUpdate: "background_tasks_update",
       tasks: ids.map(task), waiting: true, activity: { state: "idle", startedAt: 1 } });
@@ -152,6 +155,7 @@ describe("Local background file history", () => {
       const other = route("b", "claude");
       prompt.mockImplementationOnce(async () => {
         writeFileSync(path.join(root, "other-chat.txt"), "separate chat edit\n");
+        writeFileSync(path.join(root, "other-unrecorded.txt"), "unattributed sibling edit\n");
         state.agents.events.onSessionUpdate("claude", { sessionId: other, update: {
           sessionUpdate: "tool_call", toolCallId: "other-edit", title: "Edit", kind: "edit",
           status: "completed", rawInput: { path: "other-chat.txt" },

@@ -250,7 +250,6 @@ import {
   type Framework,
 } from "./framework-detector";
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
-import type { LocalCapabilityRefreshDeferred, LocalCapabilityRefreshRequest, LocalPromptDeferred, LocalPromptOverride } from "../renderer/features/agent/local-prompt-admission";
 import { scrubError } from "@zeros/protocol/scrub";
 import { backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
 import {
@@ -305,7 +304,7 @@ import {
   finishTurn as finishTurnRow,
   updateTurnUsage,
   getTurn as getTurnRow,
-  otherChatPathsSince,
+  hasOverlappingSiblingTurn,
   turnsWithSnapshotsBeyond,
   clearTurnSnapshots,
   deleteTurnsForChat,
@@ -4914,23 +4913,20 @@ export class ZerosEngine {
           }
           const admission = client.kind === "local" &&
             this.sessionAgent.get(msg.sessionId) === msg.agentId &&
-            (msg as LocalPromptOverride).localBackgroundOverride !== true
+            msg.localBackgroundOverride !== true
             ? this.agents.admitLocalPrompt(msg.agentId, msg.sessionId)
             : undefined;
           if (admission?.kind === "deferred") {
-            const deferred: LocalPromptDeferred = { localPromptDeferred: "background-restart" };
-            client.send({
-              ...createMessage({
-                type: "AGENT_PROMPT_FAILED",
-                source: "engine",
-                requestId: msg.id,
-                agentId: msg.agentId,
-                sessionId: msg.sessionId,
-                executionId: msg.sessionId,
-                error: "Changing provider settings must wait for background work to finish.",
-              }),
-              ...deferred,
-            });
+            client.send(createMessage({
+              type: "AGENT_PROMPT_FAILED",
+              source: "engine",
+              requestId: msg.id,
+              agentId: msg.agentId,
+              sessionId: msg.sessionId,
+              executionId: msg.sessionId,
+              error: "Changing provider settings must wait for background work to finish.",
+              localPromptDeferred: "background-restart",
+            }));
             return;
           }
           const reservation = admission?.kind === "reserved" ? admission : undefined;
@@ -5472,20 +5468,16 @@ export class ZerosEngine {
               return;
             }
           }
-          if (client.kind === "local" &&
-              (msg as Partial<LocalCapabilityRefreshRequest>).localCapabilityRefresh === true) {
+          if (client.kind === "local" && msg.localCapabilityRefresh === true) {
             // A settings refresh owns one execution, unlike a user's conversation close.
             const current = msg.chatId && requestedExecutionId && candidateExecutionIds.size === 1 &&
               this.sessionChat.get(requestedExecutionId) === msg.chatId &&
               this.sessionAgent.get(requestedExecutionId) === msg.agentId;
             if (!current || this.promptSessions.has(requestedExecutionId) ||
                 this.agents.blocksLocalCapabilityRefresh(msg.agentId, requestedExecutionId)) {
-              const deferred: LocalCapabilityRefreshDeferred = { localCapabilityRefreshDeferred: true };
-              client.send({
-                ...createMessage({ type: "AGENT_ERROR", source: "engine", requestId: msg.id, agentId: msg.agentId,
-                  code: "CAPABILITY_REFRESH_DEFERRED", message: "Agent capabilities cannot be refreshed on this execution yet." }),
-                ...deferred,
-              });
+              client.send(createMessage({ type: "AGENT_ERROR", source: "engine", requestId: msg.id, agentId: msg.agentId,
+                code: "CAPABILITY_REFRESH_DEFERRED", message: "Agent capabilities cannot be refreshed on this execution yet.",
+                localCapabilityRefreshDeferred: true }));
               return;
             }
           }
@@ -7489,7 +7481,8 @@ export class ZerosEngine {
         : [];
       let files: TurnFile[];
       const paths = new Set([...authored.map(file => file.path), ...ctx.backgroundPaths ?? []]);
-      const inferPaths = ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx);
+      const inferPaths = ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
+        !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.startedAt, Date.now());
       if (ctx.pre && post && (inferPaths || paths.size > 0)) {
         files = (await turnFileDiffs(
           ctx.root,
@@ -7497,11 +7490,6 @@ export class ZerosEngine {
           post,
           inferPaths ? undefined : [...paths],
         )) as TurnFile[];
-        if (inferPaths) {
-          const otherPaths = otherChatPathsSince(ctx.root, ctx.chatId, ctx.startedAt);
-          files = files.filter(file => paths.has(file.path) ||
-            (!otherPaths.has(file.path) && !(file.oldPath && otherPaths.has(file.oldPath))));
-        }
       } else {
         // Without BOTH snapshots, a tool event is only an intent: permission
         // may have been denied, the tool may have failed, or the edit may have
@@ -7606,11 +7594,10 @@ export class ZerosEngine {
       }
       const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"));
       if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
-      if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx)) {
+      if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
+          !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, turn.endedAt, Date.now())) {
         const observed = await turnFileDiffs(ctx.root, turn.postSnapshot ?? ctx.pre, post);
-        const otherPaths = otherChatPathsSince(ctx.root, ctx.chatId, turn.endedAt);
         for (const file of observed) {
-          if (otherPaths.has(file.path) || (file.oldPath && otherPaths.has(file.oldPath))) continue;
           paths.add(file.path);
           if (file.oldPath) paths.add(file.oldPath);
         }

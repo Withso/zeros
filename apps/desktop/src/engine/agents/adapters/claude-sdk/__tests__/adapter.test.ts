@@ -2130,6 +2130,9 @@ describe("ClaudeSdkAdapter", () => {
         live.push({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "watch" }] });
         await flushMicrotasks();
         expect(snapshot()).toMatchObject({ tasks: [], waiting: false });
+        expect(adapter.capabilityPorts.backgroundWork.promptAdmission({
+          sessionId: session.sessionId, browserEnabled: true,
+        })).toBeUndefined();
         await vi.advanceTimersByTimeAsync(5_000);
         expect(live.control.closes).toBe(0);
 
@@ -2142,8 +2145,13 @@ describe("ClaudeSdkAdapter", () => {
 
         // Completion releases ownership, but a new watcher remains cancellable
         // even though no waiting indicator is shown for it.
+        const updatesBeforeCompletion = emitted.length;
         live.push({ type: "system", subtype: "task_notification", task_id: "watch", status: "completed" });
         await flushMicrotasks();
+        expect(emitted.slice(updatesBeforeCompletion)).toContainEqual(expect.objectContaining({
+          sessionId: session.sessionId,
+          update: expect.objectContaining({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false }),
+        }));
         live.push({
           type: "assistant", message: { content: [{ type: "tool_use", id: "second-monitor", name: "Monitor",
             input: { command: "watch-checks", description: "Wait for checks", timeout_ms: 300_000 } }] },
@@ -4973,6 +4981,51 @@ describe("ClaudeSdkAdapter", () => {
     expect(captured[1].canUseTool).toBeDefined();
     expect(captured[1].resume).toBe("sdk-1"); // conversation preserved across rebuild
     await adapter.dispose();
+  });
+
+  it("admits follow-ups after a bypass round trip unless another creation-only setting changed", async () => {
+    let releaseMode!: () => void;
+    let releaseModel!: () => void;
+    const modeAck = new Promise<void>(resolve => { releaseMode = resolve; });
+    const modelAck = new Promise<void>(resolve => { releaseModel = resolve; });
+    const live = makePushableQuery({
+      setPermissionMode: async mode => { if (mode === "bypassPermissions") await modeAck; },
+      setModel: async () => modelAck,
+    });
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: live.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp" });
+      const { sessionId } = session;
+      const admission = () => adapter.capabilityPorts.backgroundWork.promptAdmission({ sessionId, browserEnabled: false });
+      const turn = adapter.prompt({ sessionId, prompt: [textBlock("begin")] });
+      await flushMicrotasks();
+      live.push(initMsg("same"), {
+        type: "system", subtype: "task_started", task_id: "dev", task_type: "local_bash", is_backgrounded: true,
+      }, resultOk("same"));
+      await turn;
+      expect(admission()).toBe("reuse");
+      const entering = adapter.setMode({ sessionId, modeId: "bypass" });
+      expect(admission()).toBe("restart");
+      releaseMode();
+      await entering;
+      await adapter.setMode({ sessionId, modeId: "default" });
+      expect(admission()).toBe("reuse");
+
+      const updating = adapter.updateConfig({ sessionId, env: { CLAUDE_MAX_TURNS: "25", ANTHROPIC_MODEL: "haiku" } });
+      await flushMicrotasks();
+      expect(live.control.models).toHaveLength(1);
+      expect(admission()).toBe("restart");
+      await adapter.setMode({ sessionId, modeId: "bypass" });
+      await adapter.setMode({ sessionId, modeId: "default" });
+      expect(admission()).toBe("restart");
+      releaseModel();
+      await updating;
+      expect(live.captured).toHaveLength(1);
+    } finally {
+      releaseMode();
+      releaseModel();
+      await adapter.dispose();
+    }
   });
 
   it("does not let an older rejected Auto change overwrite a newer Plan selection", async () => {

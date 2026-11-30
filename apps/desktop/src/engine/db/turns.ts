@@ -490,18 +490,11 @@ export function listTurnsForChat(chatId: string, options?: { resettableOnly: boo
 }
 
 /** Paths already recorded by another chat in the same worktree since a checkpoint. */
-export function otherChatPathsSince(folder: string, chatId: string, endedAt: number): Set<string> {
-  const rows = openZerosDb().prepare(
-    "SELECT files, observation FROM turns WHERE folder = ? AND chat_id <> ? AND ended_at >= ?",
-  ).all(folder, chatId, endedAt) as Array<Pick<TurnDbRow, "files" | "observation">>;
-  const paths = new Set<string>();
-  for (const row of rows) {
-    for (const file of readObservation(row.observation)?.files ?? readStoredFiles(row.files)) {
-      paths.add(file.path);
-      if (file.oldPath) paths.add(file.oldPath);
-    }
-  }
-  return paths;
+export function hasOverlappingSiblingTurn(folder: string, chatId: string, since: number, through: number): boolean {
+  return !!openZerosDb().prepare(
+    `SELECT 1 FROM turns WHERE folder = ? AND chat_id <> ?
+      AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?) LIMIT 1`,
+  ).get(folder, chatId, through, since);
 }
 
 /** Delete a turn and every LATER turn of the same chat (ord >= the target's).

@@ -938,7 +938,16 @@ export class Agents {
           if (this.store.canRebind(route.chatId)) route.pendingNative = native.nativeSessionId;
           else await this.store.bind(route.chatId, route.agentId, native.nativeSessionId);
         }
-      } catch (error) { const tools = this.retireWorkspaceTools(route); route.mcpExecutionId = undefined; route.unsubscribe?.(); await driver.dispose(); await tools; route.driver = undefined; throw error; }
+      } catch (error) {
+        const tools = this.retireWorkspaceTools(route);
+        route.mcpExecutionId = undefined;
+        route.unsubscribe?.();
+        await driver.dispose();
+        await tools;
+        route.driver = undefined;
+        await this.clearDriverBackground(route);
+        throw error;
+      }
     })();
     try { await route.opening; } finally { route.opening = undefined; }
   }
@@ -1092,12 +1101,15 @@ export class Agents {
     await route.driver?.dispose().catch(() => {});
     await tools;
     route.driver = undefined; route.login = undefined; route.mcpExecutionId = undefined; route.interactions = undefined;
-    // The driver took its background work with it; clients stop showing it.
-    if (this.hasBackground(route)) {
-      route.background = undefined;
-      await this.update(route, { sessionId: route.id, update: { sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null } }).catch(() => {});
-    }
+    await this.clearDriverBackground(route);
     if (this.contexts) await retireContext(this.contexts, context.id, context.ended === "expired" ? "expired" : context.ended ? "revoked" : "outcome", { personal: this.personal, signal: this.lifetime.signal });
+  }
+
+  private async clearDriverBackground(route: Runtime): Promise<void> {
+    const hadBackground = this.hasBackground(route);
+    route.workflowRunning = undefined;
+    route.background = undefined;
+    if (hadBackground) await this.update(route, { sessionId: route.id, update: { sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null } }).catch(() => {});
   }
 
   private pump(route: Runtime): void {

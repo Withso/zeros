@@ -181,9 +181,12 @@ import {
   takePrebindGoalSnapshot,
   takePrebindDirty,
 } from "./session-reload-lifecycle";
-import { queueBehindRunningTurn, returnPromptToQueue } from "./busy-turn-queue";
-import { isLocalPromptDeferred, type LocalCapabilityRefreshDeferred, type LocalCapabilityRefreshRequest,
-  type LocalPromptOverride, type LocalQueuedPrompt } from "./local-prompt-admission";
+import { queueBehindRunningTurn } from "./busy-turn-queue";
+import {
+  restoreDeferredLocalPrompt,
+  takeQueuedPromptDispatch,
+  type QueuedPromptDispatch,
+} from "./local-prompt-admission";
 import {
   trackAgentSessionStarted,
   trackAgentTurnStarted,
@@ -1450,8 +1453,7 @@ export function AgentSessionsProvider({
   // sendPrompt through this map, which promotes the placeholder into the live
   // bubble at the transcript end. If the session cannot be re-established,
   // demotion keeps the user's text.
-  const flushBubbleRef = useRef(new Map<string, string>());
-  const localOverrideFlushRef = useRef(new Set<string>());
+  const flushBubbleRef = useRef(new Map<string, QueuedPromptDispatch>());
 
   /** Chats whose queue is held while the user edits a queued message, so a
    *  settling turn cannot send the edit target. releaseQueue drains when idle
@@ -1692,10 +1694,12 @@ export function AgentSessionsProvider({
         }
         // Cloud readiness and file refresh finish before claiming the row, so
         // it stays editable/removable throughout the expected wait.
+        const send = sendPromptRef.current;
         const slot = getStore().sessions[chatId];
         const status = slot?.status;
         if (
           !ownsEntry() ||
+          !send ||
           cancelledSince(cancelGenerationsRef.current, chatId, generation) ||
           sendQueueRef.current.isPaused(chatId) ||
           queueHeldRef.current.has(chatId) ||
@@ -1712,15 +1716,13 @@ export function AgentSessionsProvider({
         if (remaining.length) sendQueueRef.current.set(chatId, remaining);
         else sendQueueRef.current.delete(chatId);
         sendQueueRef.current.release(chatId, entry.bubbleId);
-        flushBubbleRef.current.set(chatId, entry.bubbleId);
-        if (explicitOverride && !entry.cloud && bridge?.executionIdentity?.kind === "local" &&
+        const localBackgroundOverride = explicitOverride && !entry.cloud && bridge?.executionIdentity?.kind === "local" &&
             !isCloudWorkspace(slot.cwd) && (hasBackgroundAgentWork(slot) ||
               !!entry.backgroundRestartExecution &&
-              entry.backgroundRestartExecution === (slot.executionId ?? slot.sessionId))) {
-          localOverrideFlushRef.current.add(chatId);
-        }
+              entry.backgroundRestartExecution === (slot.executionId ?? slot.sessionId));
+        flushBubbleRef.current.set(chatId, { bubbleId: entry.bubbleId, localBackgroundOverride });
         if (entry.cloud) cloudFlushRef.current.set(chatId, entry);
-        void sendPromptRef.current?.(...entry.args);
+        void send(...entry.args);
         return true;
       } catch (error) {
         if (ownsEntry()) {
@@ -2413,6 +2415,9 @@ export function AgentSessionsProvider({
       followUpBehavior = "queue",
       onCommitted,
     ) => {
+      const dispatch = takeQueuedPromptDispatch(flushBubbleRef.current, chatId);
+      const flushBubbleId = dispatch?.bubbleId;
+      const localBackgroundOverride = dispatch?.localBackgroundOverride === true;
       const original = getStore().sessions[chatId];
       const steerSubmission = (messageId: string) => {
         const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
@@ -2428,7 +2433,7 @@ export function AgentSessionsProvider({
       if (cloudTarget && !hasCloudWorkspaceAccountAccess(cloudTarget.organizationId))
         throw new Error("Cloud workspace run access is required to send a message");
       const cloudSend = cloudComputerV2 && cloudTarget !== null;
-      if (cloudSend && cloudPrompts.available(chatId) && !flushBubbleRef.current.has(chatId)) {
+      if (cloudSend && cloudPrompts.available(chatId) && !dispatch) {
         const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
         await migrateCloudSends(chatId);
         if (cancelledSince(cancelGenerationsRef.current, chatId, generation)) throw new Error("Stopped before sending. Your draft has been kept.");
@@ -2437,12 +2442,12 @@ export function AgentSessionsProvider({
         });
         return;
       }
-      const flushedCloud = cloudSend && flushBubbleRef.current.has(chatId) ? cloudFlushRef.current.get(chatId) : undefined;
+      const flushedCloud = cloudSend && dispatch ? cloudFlushRef.current.get(chatId) : undefined;
       const cloudAccount = isCloudWorkspace(chat?.folder ?? original?.cwd) ? cloudCatalogGeneration() : undefined;
       if (flushedCloud) cloudFlushRef.current.delete(chatId);
       // Accept before wake/session initialization. Readiness owns no payload;
       // the existing FIFO supplies editing, removal and exactly-once promotion.
-      if (cloudSend && !flushBubbleRef.current.has(chatId)) {
+      if (cloudSend && !dispatch) {
         const slot = original ?? { ...BLANK, agentId: chat?.agentId ?? null, cwd: chat?.folder ?? null };
         if (!original) getStore().setSession(chatId, slot);
         const bubbleId = `queued-${crypto.randomUUID()}`;
@@ -2469,14 +2474,8 @@ export function AgentSessionsProvider({
         return;
       }
       if (!bridge) return;
-      const preparation = cloudSend && flushBubbleRef.current.has(chatId) ? null : prepareForSend(chatId, wakeIntent);
+      const preparation = cloudSend && dispatch ? null : prepareForSend(chatId, wakeIntent);
       if (preparation) await preparation;
-      // A FIFO flush's placeholder bubble id (see flushBubbleRef), read early so the
-      // enqueue branch below cannot re-queue a flush and loop the head.
-      const flushBubbleId = flushBubbleRef.current.get(chatId);
-      if (flushBubbleId) flushBubbleRef.current.delete(chatId);
-      const localBackgroundOverride = bridge.executionIdentity?.kind === "local" &&
-        !!flushBubbleId && localOverrideFlushRef.current.delete(chatId);
       const entrySlot = getStore().sessions[chatId];
       const registryAgent = getAgentsSnapshot()?.find(
         (agent) => agent.id === entrySlot?.agentId,
@@ -3196,8 +3195,6 @@ export function AgentSessionsProvider({
               if (localRoute) {
                 promptBackgroundIdleRef.current.set(chatId, backgroundIdle);
               }
-              const override: LocalPromptOverride = localBackgroundOverride && localRoute
-                ? { localBackgroundOverride: true } : {};
               const request = {
                 type: "AGENT_PROMPT" as const,
                 agentId: current.agentId!,
@@ -3212,7 +3209,7 @@ export function AgentSessionsProvider({
                 userMessageId: userMessage.id,
                 // Durable correlation for PostHog/logs across renderer reload.
                 promptId,
-                ...override,
+                ...(localBackgroundOverride && localRoute ? { localBackgroundOverride: true as const } : {}),
                 ...(replay?.text ? { bubble: { ...bubble, displayText: userMessage.text } } : bubble ? { bubble } : {}),
               };
               return isCloudWorkspace(current.cwd)
@@ -3642,6 +3639,37 @@ export function AgentSessionsProvider({
             if (!resp) return;
           }
 
+          if (!cloudSend && bridge.executionIdentity?.kind === "local" &&
+              resp.type === "AGENT_PROMPT_FAILED" && resp.localPromptDeferred === "background-restart") {
+            if (stoppedByUser() || getStore().cancellingChats.has(chatId)) {
+              if (ownsPromptTurn()) settleStoppedSend();
+            } else if (ownsPromptConversation()) {
+              const slot = getStore().sessions[chatId];
+              const execution = resp.executionId ?? resp.sessionId;
+              const { messages, restartExecution } = restoreDeferredLocalPrompt({
+                messages: slot?.messages ?? [],
+                bubble: userMessage,
+                editable: !autoAction && !/^\s*<(?:from_previous_chat|context_handoff)/.test(text),
+                execution, currentExecution: slot?.executionId ?? slot?.sessionId,
+                backgroundActive: hasBackgroundAgentWork(slot),
+                backgroundReleasedAfterDispatch,
+              });
+              requeuedBehindTurn = true;
+              for (const dir of announcedNow) announcedDirsRef.current.get(chatId)?.delete(dir);
+              const queue = sendQueueRef.current.get(chatId) ?? [];
+              queue.unshift({
+                args: [chatId, text, displayText, attachments, bubbleAttachments, segments, autoAction],
+                bubbleId: userMessage.id,
+                backgroundRestartExecution: restartExecution,
+              });
+              sendQueueRef.current.set(chatId, queue);
+              getStore().patchSession(chatId, {
+                messages,
+                ...(ownsPromptTurn() ? { status: "ready", lastStopReason: null, activeTurnStartedAt: null } : {}),
+              });
+            }
+            return;
+          }
           if (!ownsPromptTurn()) return;
           if (resp.type === "AGENT_PROMPT_FAILED") {
             // After a user cancel, this failure is the expected exit of the stopped
@@ -3652,40 +3680,6 @@ export function AgentSessionsProvider({
               return;
             }
             if (abandonedCloudPrompt()) return;
-            if (!cloudSend && bridge.executionIdentity?.kind === "local" &&
-                isLocalPromptDeferred(resp)) {
-              const slot = getStore().sessions[chatId];
-              const execution = resp.executionId ?? resp.sessionId;
-              if (!slot || (slot.executionId ?? slot.sessionId) !== execution) return;
-              const messages = returnPromptToQueue({
-                messages: slot.messages,
-                bubbleId: userMessage.id,
-                editable: !autoAction && !/^\s*<(?:from_previous_chat|context_handoff)/.test(text),
-              });
-              if (!messages) return;
-              requeuedBehindTurn = true;
-              for (const dir of announcedNow) announcedDirsRef.current.get(chatId)?.delete(dir);
-              const queue = sendQueueRef.current.get(chatId) ?? [];
-              queue.unshift({
-                args: [chatId, text, displayText, attachments, bubbleAttachments, segments, autoAction],
-                bubbleId: userMessage.id,
-                // The exact-execution idle update may have arrived before
-                // this response. In that case the existing drain can retry.
-                ...(hasBackgroundAgentWork(slot) || !backgroundReleasedAfterDispatch
-                  ? { backgroundRestartExecution: execution } : {}),
-              });
-              sendQueueRef.current.set(chatId, queue);
-              getStore().patchSession(chatId, {
-                messages: messages.map(message => {
-                  if (message.kind !== "text" || message.id !== userMessage.id) return message;
-                  const marked: LocalQueuedPrompt = { ...message, localBackgroundRestart: true };
-                  return marked;
-                }),
-                status: "ready", lastStopReason: null,
-                activeTurnStartedAt: null,
-              });
-              return;
-            }
             // Another turn already runs on this session (a Local CLI message, another
             // window). Nothing was delivered, so queue behind it instead of showing a
             // failure.
@@ -4035,7 +4029,7 @@ export function AgentSessionsProvider({
           // event could not drain C then; retry only the normal healthy drain,
           // never A's plan/failure/drop cleanup on B's state.
           const settled = getStore().sessions[chatId];
-          if (ownsPromptConversation() && (settled?.executionId ?? settled?.sessionId) === requestExecutionId &&
+          if (ownsPromptConversation() && (requeuedBehindTurn || (settled?.executionId ?? settled?.sessionId) === requestExecutionId) &&
               settled?.status === "ready") drainNextQueued(chatId);
         }
         if (ownsTerminalSlot) {
@@ -6343,8 +6337,7 @@ export function AgentSessionsProvider({
           failure: null,
         });
         try {
-          const localRefresh: Partial<LocalCapabilityRefreshRequest> =
-            bridge.executionIdentity?.kind === "local" ? { localCapabilityRefresh: true } : {};
+          const localRefresh = bridge.executionIdentity?.kind === "local";
           const closed = await bridge.request<
             AgentSessionClosedMessage | AgentErrorMessage
           >(
@@ -6354,13 +6347,12 @@ export function AgentSessionsProvider({
               chatId,
               executionId,
               sessionId: executionId,
-              ...localRefresh,
+              ...(localRefresh ? { localCapabilityRefresh: true } : {}),
             },
             { timeoutMs: 30_000 },
           );
           if (closed.type === "AGENT_ERROR") {
-            if (localRefresh.localCapabilityRefresh &&
-                (closed as Partial<LocalCapabilityRefreshDeferred>).localCapabilityRefreshDeferred) {
+            if (localRefresh && closed.localCapabilityRefreshDeferred) {
               const slot = getStore().sessions[chatId];
               if (slot?.status === "warming" && slot.agentId === agentId &&
                   (slot.executionId ?? slot.sessionId) === executionId) {

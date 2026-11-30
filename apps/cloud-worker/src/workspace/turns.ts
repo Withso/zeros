@@ -201,19 +201,13 @@ export class TurnService {
           paths.add(file.path);
           if (file.oldPath) paths.add(file.oldPath);
         }
-        if (inferPaths) {
+        const observedSince = turn.endedAt ?? turn.startedAt;
+        const observedThrough = Date.now();
+        if (inferPaths && !this.store.turnRecords().some(other =>
+          other.chatId !== chatId && other.folder === turn.folder && other.startedAt <= observedThrough &&
+          (other.endedAt === null || other.endedAt >= observedSince))) {
           const observed = await this.metadata(lastObservation.postSnapshot ?? turn.preSnapshot, postSnapshot);
-          const otherPaths = new Set<string>();
-          const observedSince = turn.endedAt ?? turn.startedAt;
-          for (const other of this.store.turnRecords()) {
-            if (other.chatId === chatId || other.endedAt === null || other.endedAt < observedSince) continue;
-            for (const file of other.files) {
-              otherPaths.add(file.path);
-              if (file.oldPath) otherPaths.add(file.oldPath);
-            }
-          }
           for (const file of observed) {
-            if (otherPaths.has(file.path) || (file.oldPath && otherPaths.has(file.oldPath))) continue;
             paths.add(file.path);
             if (file.oldPath) paths.add(file.oldPath);
           }

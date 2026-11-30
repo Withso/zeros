@@ -1,15 +1,40 @@
-import type { BridgeMessage } from "@zeros/protocol/messages";
-import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
-
-// Private loopback bridge extensions. Relay and cloud clients keep the
-// existing prompt and failure contract.
-export type LocalPromptOverride = { localBackgroundOverride?: true };
-export type LocalPromptDeferred = { localPromptDeferred: "background-restart" };
-export type LocalCapabilityRefreshRequest = { localCapabilityRefresh: true };
-export type LocalCapabilityRefreshDeferred = { localCapabilityRefreshDeferred: true };
+import type { AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 export type LocalQueuedPrompt = AgentTextMessage & { localBackgroundRestart?: true };
 
-export function isLocalPromptDeferred(message: BridgeMessage): message is BridgeMessage & LocalPromptDeferred {
-  return message.type === "AGENT_PROMPT_FAILED" &&
-    (message as Partial<LocalPromptDeferred>).localPromptDeferred === "background-restart";
+export interface QueuedPromptDispatch {
+  bubbleId: string;
+  localBackgroundOverride: boolean;
+}
+
+export function takeQueuedPromptDispatch(
+  dispatches: Map<string, QueuedPromptDispatch>,
+  chatId: string,
+): QueuedPromptDispatch | undefined {
+  const dispatch = dispatches.get(chatId);
+  dispatches.delete(chatId);
+  return dispatch;
+}
+
+export function restoreDeferredLocalPrompt(input: {
+  messages: AgentMessage[];
+  bubble: AgentTextMessage;
+  editable: boolean;
+  execution: string;
+  currentExecution?: string | null;
+  backgroundActive: boolean;
+  backgroundReleasedAfterDispatch: boolean;
+}): { messages: AgentMessage[]; restartExecution?: string } {
+  const restartExecution = input.execution === input.currentExecution &&
+    (input.backgroundActive || !input.backgroundReleasedAfterDispatch)
+    ? input.execution : undefined;
+  const queued: LocalQueuedPrompt = {
+    ...input.bubble, queued: true, queuedEditable: input.editable,
+    queuedPresentation: undefined, queuedDelivery: undefined,
+    localBackgroundRestart: restartExecution ? true : undefined,
+  };
+  const index = input.messages.findIndex(message => message.id === queued.id);
+  const messages = [...input.messages];
+  if (index < 0) messages.push(queued);
+  else messages[index] = queued;
+  return { messages, restartExecution };
 }

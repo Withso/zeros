@@ -30,7 +30,6 @@ import {
   latestAuthenticationRecoveryTurn,
 } from "../features/agent/auth-prompt-recovery";
 import { groupMessagesIntoTurns } from "../features/agent/turn-grouping";
-import type { LocalPromptDeferred, LocalPromptOverride } from "../features/agent/local-prompt-admission";
 import { invalidateAgentsCache, loadAgents, refreshAgents } from "../features/agent/agents-cache";
 import { registerAgentPreferencesFlush } from "../platform/agent-preferences";
 import { BridgeProvider } from "../platform/bridge/use-bridge";
@@ -469,16 +468,13 @@ RuntimeClient.prototype.request = async function <
   };
   if (queueFixture && request.type === "AGENT_PROMPT") {
     if (queueProviderRestartRequired && queueBackgroundActive &&
-        (message as LocalPromptOverride).localBackgroundOverride !== true) {
-      const deferred: LocalPromptDeferred = { localPromptDeferred: "background-restart" };
-      return {
-        ...createMessage({
-          type: "AGENT_PROMPT_FAILED", source: "engine", agentId: request.agentId,
-          requestId: message.id ?? "fixture-prompt", sessionId: request.sessionId,
-          executionId: request.sessionId, error: "Changing provider settings must wait for background work to finish.",
-        }),
-        ...deferred,
-      } as unknown as T;
+        (!("localBackgroundOverride" in message) || message.localBackgroundOverride !== true)) {
+      return createMessage({
+        type: "AGENT_PROMPT_FAILED", source: "engine", agentId: request.agentId,
+        requestId: message.id ?? "fixture-prompt", sessionId: request.sessionId,
+        executionId: request.sessionId, error: "Changing provider settings must wait for background work to finish.",
+        localPromptDeferred: "background-restart",
+      }) as unknown as T;
     }
     // A resumed fresh thread can prepend history before the user's text.
     queuePrompts.push(request.prompt.at(-1)?.text ?? "");
