@@ -184,12 +184,14 @@ it.skipIf(process.platform !== "linux")("shows that name in a real shell's promp
   const service = new Terminals(scope, { environment: { PATH: process.env.PATH, HOME: root }, shellArgs: ["--norc", "--noprofile", "-i"] }); services.push(service);
   const a = client("a");
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "named", cwd: root }));
+  const rawOutput = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("");
   // eslint-disable-next-line no-control-regex -- intentional: check visible text without terminal control sequences
-  const output = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("").replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]|\x1b\]133;[AC]\x07/g, "");
+  const output = () => rawOutput().replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]|\x1b\]133;[AC]\x07/g, "");
   await vi.waitFor(() => expect(output()).toContain("zeros@2306-repo:"), { timeout: 10_000 });
-  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='mine> '\r" }));
+  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='mine> '; PROMPT_COMMAND='echo custom-hook'\r" }));
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "echo done\r" }));
-  await vi.waitFor(() => expect(output()).toMatch(/done\r\nmine> $/), { timeout: 10_000 });
+  await vi.waitFor(() => expect(output()).toMatch(/done\r\ncustom-hook\r\nmine> $/), { timeout: 10_000 });
+  expect(rawOutput().slice(rawOutput().lastIndexOf("\x1b]133;C\x07"))).toContain("\x1b]133;A\x07");
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "exit 0\r" }));
   await vi.waitFor(() => expect(a.frames.some(message => message.type === "PTY_EXIT" && message.sessionId === "named")).toBe(true), { timeout: 10_000 });
   await service.flush();

@@ -101,11 +101,11 @@ export function terminalName(workspaceId: string, repositories: readonly string[
   return `zeros@${Number.isFinite(number) ? number : 1000}-${names.join("+") || "workspace"}`;
 }
 
-/** OSC 133 marks Bash builtins that have no child process. Either prompt hook
- * can emit the ready marker when the user customizes the other one. */
+/** Keep the ready hook in its own array slot so assigning a custom
+ * PROMPT_COMMAND updates slot zero without losing activity tracking. */
 const setupPrompt = (name: string): string => {
   const ready = "case \\$PS1 in *'133;A'*) ;; *) builtin printf '\\033]133;A\\007';; esac";
-  return `PS1='\\[\\e]133;A\\a\\]\\[\\e[32m\\]${name}\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; PS0+=$'\\e]133;C\\a'; PROMPT_COMMAND="${ready}"`;
+  return `PS1='\\[\\e]133;A\\a\\]\\[\\e[32m\\]${name}\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; PS0+=$'\\e]133;C\\a'; PROMPT_COMMAND=("" "${ready}")`;
 };
 
 const dim = (value: number | undefined, fallback: number): number => typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(500, Math.max(2, Math.floor(value))) : fallback;
