@@ -55,7 +55,9 @@ it("preserves live keyboard modes but omits them from a replacement shell's save
     expect(snapshot.data).toContain("\x1b[>1u");
     const saved = await worker.snapshot(undefined, { restore: true });
     expect(saved.data).toContain("prompt");
-    expect(saved.data).not.toMatch(/agent|\x1b\[[=>]/);
+    expect(saved.data).not.toContain("agent");
+    expect(saved.data).not.toContain("\x1b[=");
+    expect(saved.data).not.toContain("\x1b[>");
   } finally {
     worker.dispose(); local.dispose();
   }
