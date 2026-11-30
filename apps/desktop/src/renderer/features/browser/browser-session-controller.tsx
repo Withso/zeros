@@ -176,7 +176,7 @@ export function BrowserSessionController({
           const pending = capabilityRefreshPendingRef.current.get(chatId);
           if (completed && pending?.revision === request.revision) {
             capabilityRefreshPendingRef.current.delete(chatId);
-          } else if (!completed && pending?.providerFamily === request.providerFamily) {
+          } else if (completed === false && pending?.providerFamily === request.providerFamily) {
             deferred = true;
             deferProviderCapabilityRefresh(capabilityRefreshPendingRef.current, chatId, Date.now());
           }
@@ -416,6 +416,7 @@ export function BrowserSessionController({
   }, [deviceRoute, queueCapabilityRefreshes, resolved.resolved]);
 
   useEffect(() => {
+    drainCapabilityRefreshes();
     const unsubscribe = useSessionsStore.subscribe((state, previous) => {
       if (
         state.sessions === previous.sessions ||

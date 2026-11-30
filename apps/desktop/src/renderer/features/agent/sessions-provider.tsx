@@ -6300,7 +6300,7 @@ export function AgentSessionsProvider({
     async (chatId) => {
       const shared = capabilityRefreshInFlightRef.current.get(chatId);
       if (shared) return shared;
-      if (!bridge) return false;
+      if (!bridge) return null;
 
       const initial = getStore().sessions[chatId];
       if (!initial?.agentId || !initial.providerBinding) return true;

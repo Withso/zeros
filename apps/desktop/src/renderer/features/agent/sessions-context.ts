@@ -251,7 +251,8 @@ export interface SessionsActions {
    * boot-scoped, so a settings transition needs this narrow refresh to become
    * effective without replacing the conversation. Returns false while work is
    * active so the caller can retry after the slot settles. */
-  refreshProviderCapabilities(chatId: string): Promise<boolean>;
+  /** Null when there is no bridge to refresh through. */
+  refreshProviderCapabilities(chatId: string): Promise<boolean | null>;
   /** Load an explicitly cold transcript from disk. Idempotent and shared per
    *  exact chat; resident slots only receive a background reconcile, while a
    *  retained cold slot publishes `loading` until its authoritative window is
