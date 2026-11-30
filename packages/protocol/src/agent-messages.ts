@@ -402,12 +402,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const isString = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown) => typeof value === "number" && Number.isFinite(value);
 const optionalStrings = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isString(value[key]));
+const optionalNumbers = (value: Record<string, unknown>, keys: string[]) => keys.every(key => value[key] == null || isNumber(value[key]));
 const optionalArray = (value: unknown, valid: (item: unknown) => boolean) => value == null || Array.isArray(value) && value.every(valid);
 
 function isAttachment(value: unknown): boolean {
   return isRecord(value) && isString(value.name) && isString(value.mimeType) &&
     isString(value.kind) && ["image", "text", "file"].includes(value.kind) &&
-    optionalStrings(value, ["thumbnailUri", "diskPath", "attachmentId"]) && (value.size == null || isNumber(value.size));
+    optionalStrings(value, ["thumbnailUri", "diskPath", "attachmentId"]) && (value.size == null || isNumber(value.size)) &&
+    (value.group == null || isRecord(value.group) && isString(value.group.id) && isString(value.group.name));
 }
 
 function isContent(value: unknown): boolean {
@@ -441,6 +443,14 @@ function isQuestionField(value: unknown): boolean {
       value.answer.selectedOptionIds.every(isString) && optionalStrings(value.answer, ["freeText"]));
 }
 
+function hasValidQuestionStamp(rawOutput: unknown): boolean {
+  if (!isRecord(rawOutput) || rawOutput.zerosQuestion == null) return true;
+  const stamp = rawOutput.zerosQuestion;
+  return isRecord(stamp) && (stamp.outcome === "answered" || stamp.outcome === "declined" || stamp.outcome === "skipped") &&
+    optionalStrings(stamp, ["summary"]) &&
+    optionalArray(stamp.answers, answer => isRecord(answer) && isString(answer.prompt) && isString(answer.value));
+}
+
 function isModelSettings(value: unknown): boolean {
   return isRecord(value) && optionalStrings(value, ["effort"]) &&
     (value.fast == null || typeof value.fast === "boolean");
@@ -455,9 +465,17 @@ function isModelFallback(value: unknown): boolean {
 
 function isTurnSummary(value: unknown): boolean {
   return isRecord(value) && optionalStrings(value, ["agentId", "summary", "stopReason", "status"]) &&
+    optionalNumbers(value, ["ord", "startedAt", "endedAt"]) &&
     optionalArray(value.files, file => isRecord(file) && isString(file.path) &&
       isString(file.status) && isNumber(file.additions) && isNumber(file.deletions) && optionalStrings(file, ["oldPath"])) &&
-    optionalArray(value.commits, isString) && (value.usage == null || isRecord(value.usage));
+    optionalArray(value.commits, isString) && (value.usage == null || isTurnUsage(value.usage));
+}
+
+function isTurnUsage(value: unknown): boolean {
+  const tokenFields = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"];
+  return isRecord(value) && optionalNumbers(value, [...tokenFields, "reasoningTokens", "totalCostUsd", "accountingVersion", "revision"]) &&
+    optionalStrings(value, ["costKind"]) && optionalArray(value.perModel, model =>
+      isRecord(model) && isString(model.model) && optionalNumbers(model, [...tokenFields, "costUsd"]));
 }
 
 function isStoredMessageShape(message: unknown): message is AgentMessage {
@@ -485,7 +503,8 @@ function isStoredMessageShape(message: unknown): message is AgentMessage {
       isString(message.status) && ["pending", "in_progress", "completed", "failed"].includes(message.status) &&
       optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey"]) && optionalArray(message.content, isToolContent) &&
       optionalArray(message.locations, location => isRecord(location) && isString(location.path) && (location.line == null || isNumber(location.line))) &&
-      optionalArray(message.resourceLinks, link => isRecord(link) && link.type === "resource_link" && isContent(link));
+      optionalArray(message.resourceLinks, link => isRecord(link) && link.type === "resource_link" && isContent(link)) &&
+      hasValidQuestionStamp(message.rawOutput);
     case "question": return Array.isArray(message.questions) && message.questions.every(isQuestionField) &&
       isString(message.source) && ["native_dialog", "native_rpc", "native_tool", "inferred_from_text"].includes(message.source) && typeof message.blocking === "boolean";
     case "mode_switch": return isString(message.from) && isString(message.to) &&

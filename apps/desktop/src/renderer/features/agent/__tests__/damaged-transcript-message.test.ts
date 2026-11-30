@@ -27,18 +27,25 @@ it.each([
   ["invalid JSON", "text", "{invalid"],
   ["damaged tool body", "tool", JSON.stringify({ id: "broken", kind: "tool", createdAt: 1, content: {} })],
   ["damaged question body", "question", JSON.stringify({ id: "broken", kind: "question", createdAt: 1, questions: [null] })],
+  ["damaged question answers", "tool", JSON.stringify({ id: "broken", kind: "tool", createdAt: 1, toolCallId: "q1",
+    title: "User input", toolKind: "question", status: "completed", rawOutput: { zerosQuestion: { outcome: "answered", answers: [null] } } })],
   ["damaged wakeup reason", "text", JSON.stringify({ ...message("broken", "agent", "Wakeup"), wakeupNotice: { source: "loop_wakeup", reason: {} } })],
   ["damaged model fallback", "text", JSON.stringify({ ...message("broken", "agent", "Fallback"), modelFallback: { provider: "codex", toModel: {} } })],
   ["damaged turn files", "text", JSON.stringify({ ...message("broken", "user", "Change files"), turnSummary: { files: [null] } })],
+  ["damaged turn usage", "text", JSON.stringify({ ...message("broken", "user", "Change files"), turnSummary: { usage: { perModel: [null] } } })],
 ])("keeps %s inspectable from its persisted envelope", (_description, kind, payload) => {
   expect(fromPersistedMessage({ msgId: "broken", kind, createdAt: 1, payload })).toMatchObject({
     id: "broken", kind: "unknown", createdAt: 1, rawPayload: expect.anything(),
   });
 });
 
-it("keeps the damaged row in its own transcript across Local and Cloud chat switches", async () => {
+it.each([
+  message("a2", "agent", { synthetic: "Damaged text body" }),
+  { ...message("a2", "agent", "Fallback"), modelFallback: {
+    provider: "codex", fromModel: "gpt-5", toModel: {}, scope: "session", reason: "unknown",
+  } },
+])("renders one collapsed fallback for a damaged row across Local and Cloud chat switches (%j)", async bad => {
   const prompt = message("u1", "user", "Fix the login redirect");
-  const bad = message("a2", "agent", { synthetic: "Damaged text body" });
   const answer = message("a3", "agent", "Added a test for the redirect.");
   const entries = new Map([
     ["personal-local", [wire(prompt), wire(bad), wire(answer)]],
@@ -61,6 +68,7 @@ it("keeps the damaged row in its own transcript across Local and Cloud chat swit
     const outputs = partitionTurnSequence(turns[0].events, { live: false }).filter(segment => segment.kind === "output");
     expect(outputs.flatMap(segment => segment.events)).toEqual([messages[1], answer]);
     expect(messages.map(row => row.id)).toEqual(["u1", "a2", "a3"]);
+    expect(messages[1]).toMatchObject({ id: bad.id, kind: "unknown", rawPayload: bad });
     expect(messages[2]).toEqual(answer);
     const html = renderToStaticMarkup(createElement(MessageView, {
       message: messages[1],
