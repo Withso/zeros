@@ -3,6 +3,7 @@ import { removeCloudProject, type CloudProject } from "../../platform/cloud-gith
 import { Button, Dialog, DialogBody, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "../../shared/ui/primitives";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
 import { ControlPlaneError } from "../team/control-plane";
+import { getOrganizationStoreGeneration } from "../team/team-store";
 import { SettingsGroup, SettingsPageSection, SettingsRow } from "./settings-ui";
 
 export function DeleteCloudProjectSection({ organization, project, active, disabled, matchedMacFolder, onDeleted, onDeleteFailed }: {
@@ -25,6 +26,7 @@ export function DeleteCloudProjectSection({ organization, project, active, disab
 
   const remove = async () => {
     if (busy || disabled || !active) return;
+    const account = getOrganizationStoreGeneration();
     setError(null);
     setBusy(true);
     try {
@@ -33,13 +35,13 @@ export function DeleteCloudProjectSection({ organization, project, active, disab
       if (!(cause instanceof ControlPlaneError && cause.status === 404)) {
         setError(cause instanceof ControlPlaneError ? cause.message : "Could not delete the cloud project. Try again.");
         setBusy(false);
-        onDeleteFailed();
+        if (account === getOrganizationStoreGeneration()) onDeleteFailed();
         return;
       }
     }
     setBusy(false);
     setConfirming(false);
-    onDeleted(project);
+    if (account === getOrganizationStoreGeneration()) onDeleted(project);
   };
 
   return (

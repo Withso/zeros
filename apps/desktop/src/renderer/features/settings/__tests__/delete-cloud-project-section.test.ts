@@ -4,9 +4,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeCloudProject } from "../../../platform/cloud-github-levels";
 import { ControlPlaneError } from "../../team/control-plane";
+import { getOrganizationStoreGeneration } from "../../team/team-store";
 import { DeleteCloudProjectSection } from "../delete-cloud-project-section";
 
 vi.mock("../../../platform/cloud-github-levels", () => ({ removeCloudProject: vi.fn() }));
+vi.mock("../../team/team-store", () => ({ getOrganizationStoreGeneration: vi.fn() }));
 
 const organization = { id: "org", name: "Withso" };
 const project = { id: "project", name: "Zeros", level: "organization", canEdit: true } as const;
@@ -33,6 +35,7 @@ async function confirmDelete() {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.resetAllMocks();
+  vi.mocked(getOrganizationStoreGeneration).mockReturnValue(0);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -68,5 +71,15 @@ describe("DeleteCloudProjectSection", () => {
     expect(onDeleted).toHaveBeenCalledExactlyOnceWith(project);
     expect(onDeleteFailed).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("skips refresh callbacks when the account changes during DELETE", async () => {
+    vi.mocked(removeCloudProject).mockImplementationOnce(async () => {
+      vi.mocked(getOrganizationStoreGeneration).mockReturnValue(1);
+      throw new Error("Your account changed while loading cloud workspaces");
+    });
+    await confirmDelete();
+    expect(onDeleted).not.toHaveBeenCalled();
+    expect(onDeleteFailed).not.toHaveBeenCalled();
   });
 });
