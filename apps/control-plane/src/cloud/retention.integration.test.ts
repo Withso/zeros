@@ -181,7 +181,8 @@ d("cloud v2 retention", () => {
     ...extra,
   });
   const row = async () => (await pool.query(`SELECT state, boat_sandbox_id, stopped_at, retention_started_at, backup_probe, backup_probe_generation, stop_generation,
-    checkpoint_object, checkpoint_stop_generation, checkpoint_retry_fork, checkpoint_retry_exhausted_at, restore_pending, backup_forked_at
+    checkpoint_object, checkpoint_stop_generation, checkpoint_retry_fork, checkpoint_retry_exhausted_at, restore_pending, backup_forked_at,
+    ready_copy_restore_sandbox_id
     FROM cloud_v2_workspaces WHERE id=$1`, [id])).rows[0];
   /** The workspace's backup-fork maintenance records, oldest first: how each fork's machine time ended. */
   const forkRecords = async () => (await pool.query(`SELECT outcome, finished_at IS NOT NULL AS finished FROM cloud_v2_maintenance_wakes
@@ -1002,6 +1003,7 @@ d("cloud v2 retention", () => {
         expect(boat.machine(restored.boat_sandbox_id)!.source).toBe(readyCopy);
         expect(deps.readyCopies.verifyMachine.mock.calls).toEqual([[readyCopy, restored.boat_sandbox_id]]);
         expect(prepareRepository).toHaveBeenCalledTimes(clones ? 1 : 0);
+        expect(restored.ready_copy_restore_sandbox_id).toBe(clones ? null : restored.boat_sandbox_id);
       });
   });
 
@@ -1016,6 +1018,7 @@ d("cloud v2 retention", () => {
     expect(restored.boat_sandbox_id).not.toBe(vm);
     const replacement = boat.machine(restored.boat_sandbox_id)!;
     expect(replacement.source).toBeNull();
+    expect(restored.ready_copy_restore_sandbox_id).toBeNull();
     expect(replacement.from).toEqual(expect.any(String));
     expect(cloned).toEqual([replacement.id]);
     expect(warnings.some(line => line.includes("ready copy fork refused for a restore"))).toBe(true);

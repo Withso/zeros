@@ -576,6 +576,16 @@ export class CloudV2ReadyCopies {
     return { copyId: row.copy_id, key: row.fork_key, machineId: row.machine_id, sandboxId: row.sandbox_id, requestedAt: row.requested_at };
   }
 
+  /** Whether the current VM already has setup from a project build. */
+  async isForkSandbox(workspace: Pick<ReadyCopyWorkspace, "id" | "boatSandboxId">): Promise<boolean> {
+    if (!workspace.boatSandboxId) return false;
+    const result = await this.tx(tx => tx.query(`SELECT 1 FROM cloud_v2_workspaces w
+      WHERE w.id=$1 AND w.boat_sandbox_id=$2 AND (w.ready_copy_restore_sandbox_id=$2 OR EXISTS (
+        SELECT 1 FROM cloud_v2_ready_copy_forks f WHERE f.workspace_id=w.id AND f.sandbox_id=$2
+      ))`, [workspace.id, workspace.boatSandboxId]));
+    return Boolean(result.rowCount);
+  }
+
   /** Records the fork before Boat is asked, holding the copy row against a
    * concurrent retire or promote until the fork row commits (both need that
    * row's lock, and a retired copy is never forked anew), and stamps the copy's

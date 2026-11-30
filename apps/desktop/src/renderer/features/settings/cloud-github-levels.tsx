@@ -44,6 +44,12 @@ export function patchCloudProject(key: string, project: CloudProject): void {
   cloudProjects.setData(key, { ...current, projects: known ? current.projects.map(row => row.id === project.id ? project : row) : [...current.projects, project] });
 }
 
+export function evictCloudProject(key: string, projectId: string): void {
+  const current = cloudProjects.peekSnapshot(key).data;
+  if (!current) return;
+  cloudProjects.setData(key, { ...current, projects: current.projects.filter(project => project.id !== projectId) });
+}
+
 /** The one-repository project whose cloud settings a repository's page shows; null until known or when none. */
 export function useCloudProjectFor(userId: string, organizationId: string, repository: string | null | undefined, active: boolean) {
   const levels = useGithubLevels(userId, organizationId, active && !!organizationId);

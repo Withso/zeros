@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { expect } from "@playwright/test";
 import { runCloudEnvironmentSmoke } from "./ui-smoke-cloud-environment.mjs";
+import { runCloudProjectSettingsSmoke } from "./ui-smoke-cloud-project-settings.mjs";
 
 export async function runRepoSettingsSmoke({ page, check }) {
   await page.goto(
@@ -274,4 +275,5 @@ export async function runRepoSettingsSmoke({ page, check }) {
   check("A joined project page shows both places to owners, a read-only cloud side to members, and Clone to this Mac for a cloud-only repository", true);
   check("The unified Folder section keeps identity and omits the retired workspace path for Personal Local and joined projects", true);
   await runCloudEnvironmentSmoke({ page, check });
+  await runCloudProjectSettingsSmoke({ page, check });
 }

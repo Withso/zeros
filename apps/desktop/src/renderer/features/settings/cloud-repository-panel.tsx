@@ -8,7 +8,7 @@ import { getCloudV2Computer } from "../../platform/cloud-v2";
 import { useActiveOrganization, useTeams } from "../team/team-store";
 import { usableCloudOrganization } from "../team/personal-cloud";
 import { editableRepositories } from "./cloud-computer-model";
-import { computers, computerKey, patchRepository, TYPING_SAVE_MS, useRecipeDraft } from "./cloud-computer-store";
+import { computers, computerKey, patchRepository, TYPING_SAVE_MS, useRecipeDraft, type CachedComputer } from "./cloud-computer-store";
 import { SettingsGroup, SettingsSection } from "./settings-ui";
 import { BuildSecretsSection } from "./build-secrets-section";
 import { useCloudProjectFor } from "./cloud-github-levels";
@@ -18,6 +18,15 @@ export const CLOUD_REPOSITORY_TABS: ReadonlyArray<{ id: CloudRepositoryTab; labe
   { id: "git", label: "Git" },
   { id: "environment", label: "Environment" },
 ];
+
+function setupCommandDescription(readyCopies: boolean, hasWorkspaceScript: boolean): string {
+  if (hasWorkspaceScript) return readyCopies
+    ? "Build validation command (e.g. pnpm install). New workspaces without a project build use the selected script below."
+    : "Build validation command (e.g. pnpm install). Workspaces use the selected script below.";
+  return readyCopies
+    ? "Runs when the project is built and when a new workspace starts without a project build."
+    : "Runs at each build and in each new workspace";
+}
 
 export function CloudRepositoryPanel({ repository, tab, onTabChange, onOpenComputer, surfaceActive = true, part }: {
   repository: string;
@@ -42,7 +51,7 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   onTabChange(tab: CloudRepositoryTab): void; onOpenComputer(): void; active: boolean; part?: "git" | "setup";
 }) {
   const key = computerKey(userId, organizationId);
-  const computer = useRecoveringRead(computers, canManage ? key : null, () => getCloudV2Computer(organizationId),
+  const computer = useRecoveringRead<CachedComputer>(computers, canManage ? key : null, () => getCloudV2Computer(organizationId),
     { enabled: active, maxAgeMs: 30_000 });
   const data = computer.data;
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +61,7 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   const activeBuild = builds.find(build => build.id === data?.activeBuildId);
   const configured = draft.local ?? data?.recipe?.repositories ?? editableRepositories(activeBuild);
   const row = configured.find(candidate => candidate.repository === repository);
-  const locked = builds[0]?.state === "queued" || builds[0]?.state === "building";
+  const locked = data?.recipeNeedsRefresh || builds[0]?.state === "queued" || builds[0]?.state === "building";
   const liveBranch = activeBuild?.recipe.repositories.find(candidate => candidate.repository.toLowerCase() === repository.toLowerCase())?.branch;
   // Projects: build secrets belong to the repository's one-repository project.
   const project = useCloudProjectFor(userId, organizationId, data?.readyCopies ? repository : null, active);
@@ -80,14 +89,14 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   const setup = (
     <SettingsGroup title="Setup" description={applyHint}>
       <CodeTextarea aria-label={`${repository} setup command`} value={row?.setup ?? ""} readOnly={locked || !row}
-        offscreen={!active} onChange={value => update({ setup: value })}
-        description={row?.setupScript ? "Build validation command (e.g. pnpm install). Workspaces use the selected script below."
-          : "Runs at each build and in each new workspace"} />
+        offscreen={!active} onChange={value => update({ setup: value })} description={setupCommandDescription(!!data?.readyCopies, !!row?.setupScript)} />
       <label className="text-fg2 flex flex-col gap-1 text-xs">
         Workspace setup script (optional)
         <Input aria-label={`${repository} workspace setup script`} placeholder="scripts/setup.sh" maxLength={512}
           value={row?.setupScript ?? ""} onChange={event => update({ setupScript: event.target.value })} disabled={locked || !row} />
-        <span className="text-fg3 text-3xxs">Tracked Bash script, relative to the repository. Replaces the command in workspaces and runs once on each new disk, after environment files are ready.</span>
+        <span className="text-fg3 text-3xxs">Tracked Bash script, relative to the repository. {data?.readyCopies
+          ? "Runs once on each new disk that starts without a project build, after environment files are ready."
+          : "Replaces the command in workspaces and runs once on each new disk, after environment files are ready."}</span>
       </label>
     </SettingsGroup>
   );

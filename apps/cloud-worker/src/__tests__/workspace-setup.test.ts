@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -17,7 +17,7 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 async function fixture(runner: SetupRunner, options: {
-  directory?: string; createdBranch?: boolean; setup?: string; restored?: boolean; refresh?: CheckoutResult["refresh"]; services?: WorkspaceServiceOptions;
+  directory?: string; checkoutPath?: string; createdBranch?: boolean; setup?: string; restored?: boolean; refresh?: CheckoutResult["refresh"]; services?: WorkspaceServiceOptions;
 } = {}) {
   const directory = options.directory ?? await mkdtemp(join(tmpdir(), "zeros-workspace-setup-"));
   if (!options.directory) cleanups.push(() => rm(directory, { recursive: true, force: true }));
@@ -26,7 +26,8 @@ async function fixture(runner: SetupRunner, options: {
   const worker = new CloudWorker({ directory, transport: relay, drivers: {}, onError, setupRunner: runner, workspaceServices: options.services,
     prepareCheckout: async () => ({ createdBranch: options.createdBranch ?? true, refresh: options.refresh }) });
   cleanups.push(() => worker.dispose());
-  const configuration = { ...config, workspace: { ...config.workspace, setup: options.setup ?? "pnpm install" } };
+  const configuration = { ...config, workspace: { ...config.workspace,
+    checkoutPath: options.checkoutPath ?? config.workspace.checkoutPath, setup: options.setup ?? "pnpm install" } };
   const statusPath = join(directory, "workspace-setup", `${WORKSPACE_ID}.json`);
   const status = async () => JSON.parse(await readFile(statusPath, "utf8"));
   worker.start(); await relay.receive(configuration); await relay.receive({ t: "open", clientId: CLIENT_A });
@@ -110,6 +111,41 @@ it.each(["stop", "dispose"] as const)("%s cancels pending refresh without launch
   expect(runner).not.toHaveBeenCalled();
   expect((await f.status()).state).toBe("interrupted");
   if (action === "stop") expect(f.relay.frames.some(frame => frame.t === "stop-ack")).toBe(true);
+});
+
+it("runs setup once for a newly cloned checkout with an existing branch", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-rebuilt-setup-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const checkoutPath = join(directory, "checkout");
+  await mkdir(join(checkoutPath, ".git"), { recursive: true });
+  await writeFile(join(checkoutPath, ".git", "zeros-setup-required"), "");
+  const runner = vi.fn<SetupRunner>(async () => 0);
+  const options = { directory, checkoutPath, createdBranch: false };
+  const first = await fixture(runner, options);
+  await expect.poll(() => first.status()).toMatchObject({ state: "succeeded" });
+  expect(runner).toHaveBeenCalledOnce();
+  await first.worker.dispose();
+  const wake = await fixture(runner, options);
+  await wake.worker.dispose();
+  expect(runner).toHaveBeenCalledOnce();
+});
+
+it("does not run newly configured setup on wake after a clone needed no setup", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "zeros-rebuilt-no-setup-"));
+  cleanups.push(() => rm(directory, { recursive: true, force: true }));
+  const checkoutPath = join(directory, "checkout");
+  await mkdir(join(checkoutPath, ".git"), { recursive: true });
+  await writeFile(join(checkoutPath, ".git", "zeros-setup-required"), "");
+  const runner = vi.fn<SetupRunner>(async () => 0);
+  const options = { directory, checkoutPath, createdBranch: false };
+  const first = await fixture(runner, { ...options, setup: "" });
+  await first.worker.dispose();
+  expect(runner).not.toHaveBeenCalled();
+
+  const wake = await fixture(runner, options);
+  await expect.poll(wake.idle).toEqual({ t: "idle", idle: true });
+  expect(runner).not.toHaveBeenCalled();
+  await expect(stat(wake.statusPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("admits restored-checkpoint setup on an existing branch and removes the marker after admission", async () => {

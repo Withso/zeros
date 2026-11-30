@@ -27,7 +27,7 @@ describe("Fetch submodules on a project's repository", () => {
     document.body.append(container);
     const root = createRoot(container);
     await act(async () => root.render(createElement(CloudProjectPage, { project, organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" },
-      userKey: "user", connections: null, limits: { personal: 20, repositories: 10 }, localProjects: [], active: true, onChanged: vi.fn(), onOpenFolder: vi.fn() })));
+      userKey: "user", connections: null, limits: { personal: 20, repositories: 10 }, localProjects: [], active: true, onChanged: vi.fn(), onDeleted: vi.fn(), onOpenFolder: vi.fn() })));
     await act(async () => (container.querySelector('[aria-label="withso/zeros settings"]') as HTMLButtonElement).click());
     const toggle = document.querySelector('[aria-label="Fetch withso/zeros\'s submodules"]') as HTMLButtonElement;
     expect(toggle.getAttribute("aria-checked")).toBe("false");
@@ -38,5 +38,20 @@ describe("Fetch submodules on a project's repository", () => {
     expect(change.repositories.map(entry => [entry.repository, entry.fetchSubmodules])).toEqual([["withso/zeros", true], ["withso/web", undefined]]);
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  it("explains when a new workspace runs the project's setup script", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(createElement(CloudProjectPage, { project, organization: { id: "11111111-1111-4111-8111-111111111111", name: "Withso" },
+        userKey: "user", connections: null, limits: { personal: 20, repositories: 10 }, localProjects: [], active: true, onChanged: vi.fn(), onOpenFolder: vi.fn(), onDeleted: vi.fn() })));
+      await act(async () => (container.querySelector('[aria-label="withso/zeros settings"]') as HTMLButtonElement).click());
+      expect(document.body.textContent).toContain("Workspaces started from that build skip setup. New workspaces run it when they start without a project build.");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
   });
 });

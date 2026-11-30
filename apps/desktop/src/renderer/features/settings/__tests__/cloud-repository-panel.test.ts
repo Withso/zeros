@@ -51,7 +51,21 @@ describe("Cloud Computer repository settings", () => {
     const html = render("environment");
     expect(html).toContain('aria-label="fixture/repo workspace setup script"');
     expect(html).toContain('value="scripts/bootstrap.sh"');
+    expect(text(html)).toContain("Build validation command (e.g. pnpm install). Workspaces use the selected script below.");
     expect(text(html)).toContain("Tracked Bash script, relative to the repository");
+  });
+
+  it("distinguishes the project build from a fresh checkout with ready copies", () => {
+    state.data = { ...state.data!, readyCopies: true, recipe: { repositories: [{ repository: "fixture/repo", setup: "pnpm install" }] } };
+    expect(text(render("environment"))).toContain("Runs when the project is built and when a new workspace starts without a project build.");
+  });
+
+  it("describes the workspace script as a fresh-checkout fallback with ready copies", () => {
+    state.data = { ...state.data!, readyCopies: true };
+    const html = render("environment");
+    expect(html).toContain('value="scripts/bootstrap.sh"');
+    expect(text(html)).toContain("Build validation command (e.g. pnpm install). New workspaces without a project build use the selected script below.");
+    expect(text(html)).toContain("Runs once on each new disk that starts without a project build, after environment files are ready.");
   });
 
   it("explains a repository that left the Cloud Computer", () => {

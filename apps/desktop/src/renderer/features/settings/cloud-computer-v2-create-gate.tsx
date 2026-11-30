@@ -3,7 +3,7 @@ import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import { useWorkspaceDispatch } from "../../state/store";
 import { Button } from "../../shared/ui";
-import { useActiveOrganization, useTeams } from "../team/team-store";
+import { getTeamStoreState, useActiveOrganization, useTeams } from "../team/team-store";
 import { usableCloudOrganization } from "../team/personal-cloud";
 import { requestUserSettingsSection } from "./settings-navigation";
 import { isFeatureEnabled } from "../../config/release-channel";
@@ -35,14 +35,20 @@ function persistRepositories(key: string) {
 export function cloudComputerRepositoriesKey(userId: string, organizationId: string): string {
   return JSON.stringify([userId, organizationId]);
 }
-function readInstalled(key: string): Promise<Installed> {
-  const [, organizationId] = JSON.parse(key) as [string, string];
+async function readInstalled(key: string): Promise<Installed> {
+  const [userId, organizationId] = JSON.parse(key) as [string, string];
+  if (userId !== getTeamStoreState().me?.user.id) throw new Error("Your account changed while loading cloud repositories");
   return getCloudV2InstalledRepositories(organizationId);
 }
 export function prefetchCloudComputerRepositories(userId: string, organizationId: string): Promise<void> {
   const key = cloudComputerRepositoriesKey(userId, organizationId);
   return cloudComputerRepositoriesCache.load(key, () => readInstalled(key), { maxAgeMs: MAX_AGE_MS })
     .then(() => persistRepositories(key), () => undefined);
+}
+
+export function refreshCloudComputerRepositories(userId: string, organizationId: string): void {
+  cloudComputerRepositoriesCache.invalidate(cloudComputerRepositoriesKey(userId, organizationId));
+  void prefetchCloudComputerRepositories(userId, organizationId);
 }
 
 const visible = () => typeof document === "undefined" || document.visibilityState === "visible";

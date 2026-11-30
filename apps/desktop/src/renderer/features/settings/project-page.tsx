@@ -40,6 +40,7 @@ export function ProjectPage({
   onFolderChange,
   sharing,
   readyCopy,
+  deleteCloudProject,
   onAddToCloud,
   onOpenEnvironment,
   onOpenCloudComputer,
@@ -59,6 +60,7 @@ export function ProjectPage({
   /** Ready copies: the organization whose copy of this repository the Cloud build section shows. */
   /** The ready copy of this repository's one-repository project, when projects are on. */
   readyCopy?: { organizationId: string; projectId: string } | null;
+  deleteCloudProject?: ReactNode;
   onAddToCloud(): void;
   onOpenEnvironment(): void;
   onOpenCloudComputer(): void;
@@ -185,6 +187,7 @@ export function ProjectPage({
           </SettingsPageSection>
         </>
       )}
+      {deleteCloudProject}
     </div>
   );
 }

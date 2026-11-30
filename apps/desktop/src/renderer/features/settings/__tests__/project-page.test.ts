@@ -28,12 +28,13 @@ let root: Root;
 const handlers = { onAddToCloud: vi.fn(), onOpenEnvironment: vi.fn(), onOpenCloudComputer: vi.fn() };
 type Sharing = NonNullable<Parameters<typeof ProjectPage>[0]["sharing"]>;
 function render(project: SettingsProject, options: { cloudAvailable?: boolean; canManageCloud?: boolean; initialFolderId?: string; sharing?: Sharing;
-  readyCopy?: { organizationId: string; projectId: string } } = {}) {
+  readyCopy?: { organizationId: string; projectId: string }; deleteCloudProject?: React.ReactNode } = {}) {
   act(() => root.render(createElement(ProjectPage, {
     key: options.initialFolderId, project, surfaceActive: true, cloudAvailable: options.cloudAvailable ?? true,
     canManageCloud: options.canManageCloud ?? true, initialFolderId: options.initialFolderId, ...handlers,
     ...(options.sharing ? { sharing: options.sharing } : {}),
     ...(options.readyCopy ? { readyCopy: options.readyCopy } : {}),
+    ...(options.deleteCloudProject ? { deleteCloudProject: options.deleteCloudProject } : {}),
   })));
   return container.textContent ?? "";
 }
@@ -104,6 +105,12 @@ describe("project page", () => {
     expect(text).not.toContain("cloud-setup:");
     expect(text).not.toContain("cloud-git:");
     expect(text.match(/Managed by admins/g)).toHaveLength(2);
+  });
+
+  it("puts the matched cloud project's delete control after the Mac folder settings", () => {
+    const deleteCloudProject = createElement("button", null, "Delete project");
+    const text = render(both, { deleteCloudProject });
+    expect(text).toMatch(/local-paths:zeros.*Delete project/);
   });
 
   it("completes a local-only project with Add to cloud where cloud is available", () => {

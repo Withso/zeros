@@ -11,6 +11,7 @@ import { CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle } from "./lifecycle.js";
 import { CloudV2ReadyCopies, CloudV2ReadyCopyBuilder, CloudV2ReadyCopyForks, readyCopyBaselineCommand, readyCopyLayout, READY_COPY_HISTORY_LIMIT, READY_COPY_REFRESH_STARTS, READY_COPY_RETRY_LIMIT,
   type ReadyCopyWorkspace } from "./ready-copies.js";
 import { CloudV2ReadyCopySecrets } from "./ready-copy-secrets.js";
+import { readyCopyRestoreSource } from "./retention-restore-source.js";
 import { readyCopyHistory } from "./ready-copy-status.js";
 import { CloudEnvironments } from "./environment-store.js";
 import { CloudV2Store } from "./store.js";
@@ -1313,6 +1314,23 @@ d("cloud v2 ready copies", () => {
     const waiting = await make(zeros, "withso/zeros");
     const images = { shared: await store.workspaceImage(shared.id), personal: await store.workspaceImage(personal.id) };
     const sandboxes = [(await copies.forkOf(shared.id))!.sandboxId!, (await copies.forkOf(personal.id))!.sandboxId!];
+    const readyBuild = (await row(1)).machineId!;
+    const stageCheckpoint = (id: string, sandboxId: string) => pool.query(`UPDATE cloud_v2_workspaces
+      SET state='starting', boat_sandbox_id=$2, backup_probe='clean', backup_probe_generation=stop_generation,
+        checkpoint_object=$3, checkpoint_key='{}', checkpoint_sha256=repeat('a',64), checkpoint_bytes=1,
+        checkpoint_saved_at=clock_timestamp(), checkpoint_stop_generation=stop_generation
+      WHERE id=$1`, [id, sandboxId, `cloud-v2/checkpoints/${id}/${randomUUID()}.zck`]);
+    const restoring = await make(zeros, "withso/zeros");
+    const original = await forks().prepare({ ...restoring, boatSandboxId: null });
+    if (!original || !("sandboxId" in original)) throw new Error("Expected a ready-build fork for the restore fixture");
+    await stageCheckpoint(restoring.id, original.sandboxId);
+    const restoreSource = readyCopyRestoreSource(copies, () => new Date(clock));
+    const selectedFork = await restoreSource(restoring);
+    expect(selectedFork).toBe(readyBuild);
+    const journaledAttempt = randomUUID();
+    expect(await store.beginRestore(restoring.id, original.sandboxId, {
+      attempt: journaledAttempt, name: "fixture-restore", env: {}, fork: selectedFork!,
+    })).toMatchObject({ create: { fork: readyBuild } });
 
     await projects.remove(org, admin, zeros);
     await projects.remove(org, member, mine);
@@ -1330,6 +1348,30 @@ d("cloud v2 ready copies", () => {
     // A create still waiting clones directly: no fork, no copy needed.
     expect(await forks().prepare({ ...(await store.get(waiting.id, member)), boatSandboxId: null })).toBeNull();
     expect(await copies.forkOf(waiting.id)).toBeNull();
+    const setupForCurrentSandbox = async (id = shared.id) => {
+      const workspace = await store.get(id, member);
+      const forked = await copies.isForkSandbox(workspace);
+      return (await withSystemTx(pool, tx => workerRepositories(tx, workspace, { forked }))).firstSetup;
+    };
+    // Checkpoint replay can change dependencies even for a workspace originally forked from a ready build.
+    expect(await restoreSource(await store.get(restoring.id, member))).toBeNull();
+    expect(await store.replaceSandbox(restoring.id, journaledAttempt, "bx_journaled", new Date(clock))).toBe("starting");
+    expect(await store.finishRestore(restoring.id, "bx_journaled")).toBe(true);
+    expect(await setupForCurrentSandbox(restoring.id)).toEqual({ setup: "pnpm install" });
+
+    await stageCheckpoint(shared.id, sandboxes[0]!);
+    expect(await setupForCurrentSandbox()).toEqual({});
+    const attempt = randomUUID();
+    const restore = await store.beginRestore(shared.id, sandboxes[0]!, { attempt, name: "fixture-restore", env: {} });
+    expect(restore).toMatchObject({ attempt });
+    expect(restore).not.toHaveProperty("create.fork");
+    expect(await store.replaceSandbox(shared.id, attempt, "bx_cloud_computer", new Date(clock))).toBe("starting");
+    expect(await store.finishRestore(shared.id, "bx_cloud_computer")).toBe(true);
+    expect(await setupForCurrentSandbox()).toEqual({ setup: "pnpm install" });
+    expect(await store.replaceLostSandbox(shared.id, "bx_cloud_computer", "bx_ready_clean", new Date(clock), true)).toBe(true);
+    expect(await setupForCurrentSandbox()).toEqual({});
+    expect(await store.replaceLostSandbox(shared.id, "bx_ready_clean", "bx_fresh_clean", new Date(clock), false)).toBe(true);
+    expect(await setupForCurrentSandbox()).toEqual({ setup: "pnpm install" });
     // The copies are retired and their machines deleted; the workspaces' forks are untouched.
     await copyBuilder().tick();
     for (const id of [zeros, mine]) expect((await copies.list(org, id)).map(row => row.state)).toEqual(["retired"]);
@@ -1355,6 +1397,36 @@ d("cloud v2 ready copies", () => {
     // Anything but the project's repositories in its order is refused.
     for (const wrong of [repositories.slice(0, 2), [repositories[1]!, repositories[0]!, repositories[2]!], [...repositories.slice(0, 2), { ...repositories[2]!, repositoryId: "77" }]])
       await expect(store.createWorkspace({ id: randomUUID(), ...input, repository: wrong[0]!.repository, repositories: wrong })).rejects.toMatchObject({ code: "project_unavailable" });
+  });
+
+  it("retains a removed project's multi-repository checkout plan for pending creates and restores", async () => {
+    await liveBase();
+    const app = await project([{ repository: "withso/api", setup: "make api" }, { repository: "withso/web" }], { name: "Zeros App" });
+    await pool.query("UPDATE cloud_project_repositories SET setup_script=$2 WHERE project_id=$1 AND position=1",
+      [app, "bin/setup-web.sh"]);
+    const base = (await copies.base(org))!, id = randomUUID(), branch = "zeros/app-1";
+    const repositories = ["withso/api", "withso/web"].map(repository => ({
+      repository, repositoryId: repositoryId(repository), folder: repository.split("/")[1]!, branch, baseBranch: "main",
+    }));
+    const store = new CloudV2Store(pool);
+    await store.createWorkspace({ id, organizationId: org, creatorUserId: member, name: "App", repository: "withso/api",
+      branch, baseBranch: "main", computerBuildId: base.buildId, projectId: app, folder: "app", checkoutFolder: "app/api", repositories });
+    await pool.query("UPDATE cloud_v2_workspace_repositories SET repository_id=NULL WHERE workspace_id=$1 AND position=0", [id]);
+    await new CloudProjects(pool).remove(org, admin, app);
+
+    const workspace = (await store.lifecycleWorkspace(id))!;
+    expect(workspace).not.toHaveProperty("projectId");
+    const additional = [{ repository: "withso/web", repositoryId: repositoryId("withso/web"), checkoutFolder: "app/web", baseBranch: "main" }];
+    expect((await lifecycleCheckouts(pool)(workspace)).repositories).toEqual(additional);
+    expect(await withSystemTx(pool, tx => otherRepositories(tx, workspace))).toEqual(additional);
+    const config = await withSystemTx(pool, tx => workerRepositories(tx, workspace, { forked: false }));
+    expect(config.root).toBe("/home/user/app");
+    expect(config.repositories?.map(row => row.repository)).toEqual(["withso/api", "withso/web"]);
+    expect(config.firstSetup).toEqual({ setup: "make api" });
+    expect(config.repositories?.[1]?.setupScript).toBe("bin/setup-web.sh");
+    const forked = await withSystemTx(pool, tx => workerRepositories(tx, workspace, { forked: true }));
+    expect(forked.firstSetup).toEqual({});
+    expect(forked.repositories?.[1]).not.toHaveProperty("setupScript");
   });
 
   it("configures a worker with each repository's checkout, identity and, unless forked from the copy, its setup from the project", async () => {
@@ -1387,7 +1459,7 @@ d("cloud v2 ready copies", () => {
       branch: "zeros/z-1", baseBranch: "main", computerBuildId: base.buildId, projectId: zeros, ...one("withso/zeros", "zeros/z-1") });
     expect(await withSystemTx(pool, tx => workerRepositories(tx, single, { forked: false }))).toEqual({ firstSetup: { setup: "pnpm install" } });
     // A workspace made before projects: nothing changes.
-    expect(await withSystemTx(pool, tx => workerRepositories(tx, { ...single, projectId: undefined } as never, { forked: false }))).toEqual({});
+    expect(await withSystemTx(pool, tx => workerRepositories(tx, { ...single, projectId: undefined, checkoutFolder: undefined }, { forked: false }))).toEqual({});
   });
 
   it("updates every repository of a fork to its base branch with its own token, one failing fetch stopping no other, and never forks a copy laid out otherwise", async () => {
