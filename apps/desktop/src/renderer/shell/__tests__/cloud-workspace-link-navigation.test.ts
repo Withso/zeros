@@ -125,6 +125,7 @@ describe("opening a cloud workspace link", () => {
     const target = { ...link, chatId: "chat-2" };
     await run(target);
     expect(state.byNumber).not.toHaveBeenCalled();
+    expect(openWorkspace).toHaveBeenCalledWith(row, { wake: false, chatId: `cloud:${ACME}:${WS}:chat-2` });
     expect(state.calls).toEqual([
       "beforeCommit", `switch:${ACME}:false`, `open:${KEY}`, `select:${KEY}:cloud:${ACME}:${WS}:chat-2`,
     ]);

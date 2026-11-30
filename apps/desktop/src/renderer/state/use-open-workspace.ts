@@ -33,6 +33,8 @@ interface OpenWorkspaceOptions {
   /** A link opens a cloud workspace without starting it: its history shows,
    * and the first click or key inside it starts it (cloud-workspace-lifecycle). */
   wake?: false;
+  /** A link names a single destination chat, including while history loads. */
+  chatId?: string;
 }
 
 /** Open a workspace: switch to the workspace view and land on the chat the user
@@ -82,9 +84,12 @@ export function useOpenWorkspace(): (
       // A chat that finished unread there, so opening reads it; else the
       // last-viewed chat (validated), else the most-recent live one.
       const state = useWorkspaceStore.getState();
-      const fallbackId =
-        (historyOnly ? null : newestUnreadChatInFolder(state.chats, workspace.path)) ??
-        selectChatToRestoreForFolder(state, workspace.path);
+      const linkedChatId = options?.chatId;
+      const fallbackId = linkedChatId
+        ? state.chats.find(chat => chat.id === linkedChatId && chat.folder === workspace.path &&
+            !chat.archived && chat.kind !== "terminal")?.id ?? null
+        : (historyOnly ? null : newestUnreadChatInFolder(state.chats, workspace.path)) ??
+          selectChatToRestoreForFolder(state, workspace.path);
       const bridge = getActiveBridge();
       const chatHydrationPending = !fallbackId && (
         useWorkspaceStore.getState().pendingChatHydrationFolder === workspace.path ||
@@ -115,7 +120,7 @@ export function useOpenWorkspace(): (
       // A cold remembered target is visible immediately, but creating a chat
       // mutates durable data. Wait for its exact repository list to confirm the
       // worktree; Conversation pane's selection keeper spawns after resolution succeeds.
-      if (workspace.validationPending || chatHydrationPending || historyOnly) return;
+      if (linkedChatId || workspace.validationPending || chatHydrationPending || historyOnly) return;
       void spawnDefaultChatForWorkspace({
         folder: workspace.path,
         sessions,

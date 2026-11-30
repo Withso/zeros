@@ -41,7 +41,7 @@ const FAILED = "Couldn't open that cloud workspace. Try again in a moment.";
 export async function navigateCloudWorkspaceLink(
   link: CloudNavigationLink,
   options: {
-    openWorkspace: (workspace: WorkspaceNavigationTarget, open: { wake: false }) => void;
+    openWorkspace: (workspace: WorkspaceNavigationTarget, open: { wake: false; chatId?: string }) => void;
     current: () => boolean;
     beforeCommit: () => void;
   },
@@ -113,13 +113,14 @@ export async function navigateCloudWorkspaceLink(
       return;
     }
     const key = cloudWorkspaceKey(target);
+    const chatId = session ? cloudScopedId(target, session) : undefined;
     // A link opens without starting the workspace (anyone can send one); the
     // first click or key inside it starts it, as for a restored tab.
     options.openWorkspace(
       getCloudWorkspaceRows().find((row) => row.path === key) ?? { path: key, repoRoot: key },
-      { wake: false },
+      { wake: false, ...(chatId ? { chatId } : {}) },
     );
-    if (session) selectCloudChatWhenLoaded(key, cloudScopedId(target, session));
+    if (chatId) selectCloudChatWhenLoaded(key, chatId);
   } catch {
     toast.error(FAILED);
   }
