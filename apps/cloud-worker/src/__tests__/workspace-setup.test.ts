@@ -54,7 +54,8 @@ it("runs admitted setup in the checkout without delaying readiness, keeps it bus
   expect(f.idle()).toEqual({ t: "idle", idle: false });
   await expect.poll(() => runner.mock.calls.length).toBe(1);
   const [file, args, options] = runner.mock.calls[0]!;
-  expect(file).toBe("bash"); expect(args).toEqual(["-lc", "pnpm install"]);
+  expect(file).toBe("bash");
+  expect(args).toEqual(["-lc", expect.stringMatching(/\npnpm install$/)]);
   expect(options.cwd).toBe(config.workspace.checkoutPath);
   expect(options.env.GIT_TERMINAL_PROMPT).toBe("0");
   expect(options.env.GIT_ASKPASS).toBeDefined();

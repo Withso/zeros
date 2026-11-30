@@ -148,7 +148,7 @@ import { AnalyticsBoot } from "./platform/observability/analytics/boot";
 import { AppearanceProvider } from "./shared/theme/provider";
 import { getVariant, setPrefs } from "./shared/theme/store";
 import { AuthProvider, AuthGate } from "./features/auth";
-import { Toaster } from "./shared/ui/primitives/elements";
+import { toast, Toaster } from "./shared/ui/primitives/elements";
 import { ReassignDialogHost } from "./features/team/reassign-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
 import { useInstantViewSwitch } from "./shared/ui/use-instant-view-switch";
@@ -1161,6 +1161,10 @@ function AuthSecurityEventHandler() {
 }
 
 export function AppShell() {
+  useEffect(() => {
+    const unlisten = nativeListen("image-save-failed", () => toast.error("Couldn’t save image"));
+    return () => { void unlisten.then((off) => off()); };
+  }, []);
   return (
     <AppearanceProvider>
       <AuthProvider onStoredIdentity={installAccountPresentationIdentity}>

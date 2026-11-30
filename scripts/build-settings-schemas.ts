@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import {
+  RETIRED_SETTINGS,
   repoLocalSettingsSchema,
   workspaceLocalSettingsSchema,
   SCHEMA_URL_WORKSPACE,
@@ -27,17 +28,38 @@ import { designDirectoryRegistrySchema } from "../apps/desktop/src/engine/design
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const OUT_DIR = path.join(HERE, "..", "apps", "marketing", "public", "schemas");
 
+type JsonSchema = Record<string, unknown> & {
+  properties?: Record<string, JsonSchema>;
+  patternProperties?: Record<string, JsonSchema>;
+};
+
+function acceptRetiredSettings(schema: JsonSchema, scope: "repo" | "user" | "workspace") {
+  for (const key of RETIRED_SETTINGS) {
+    const [table, field] = key.split(".");
+    if (key === "workspaces" && scope === "workspace") continue;
+    const target = field ? schema.properties?.[table] : schema;
+    if (!target) continue;
+    // Keep old files valid without advertising retired names as editor completions.
+    (target.patternProperties ??= {})[`^${field ?? table}$`] = {
+      deprecated: true,
+      description: `Retired setting. Zeros ignores ${key}.`,
+    };
+  }
+}
+
 function emit(
   fileName: string,
   schema: z.ZodType,
   id: string,
   title: string,
   description: string,
+  settingsScope?: "repo" | "user" | "workspace",
 ) {
   const json = z.toJSONSchema(schema, {
     target: "draft-7",
     io: "input",
-  }) as Record<string, unknown>;
+  }) as JsonSchema;
+  if (settingsScope) acceptRetiredSettings(json, settingsScope);
   const out = {
     $schema: "http://json-schema.org/draft-07/schema#",
     $id: id,
@@ -58,13 +80,15 @@ emit(
   SCHEMA_URL_REPO,
   "Zeros repository settings",
   "Personal repository settings (<repo>/.zeros/settings.local.toml). Excluded through Git's local info/exclude; inherited by linked local worktrees unless their private overrides replace a value. Never commit this file.",
+  "repo",
 );
 emit(
   "settings.schema.json",
   userSettingsSchema,
   SCHEMA_URL_USER,
   "Zeros user settings",
-  "User-wide Zeros settings (~/.zeros/settings.toml). Includes user-only keys (models, workspaces, tool approvals) that repository settings may not set.",
+  "User-wide Zeros settings (~/.zeros/settings.toml). Includes user-only keys (models, tool approvals) that repository settings may not set.",
+  "user",
 );
 
 emit(
@@ -73,6 +97,7 @@ emit(
   SCHEMA_URL_WORKSPACE,
   "Zeros workspace settings",
   "Private overrides for this checkout (.zeros/settings.toml; settings.local.toml if the branch tracks the old shared filename). Unset values inherit repository and user defaults. Never commit this file.",
+  "workspace",
 );
 
 // Keep the published schema URL stable for existing editor integrations even

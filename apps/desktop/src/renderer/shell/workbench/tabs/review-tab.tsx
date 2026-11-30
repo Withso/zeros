@@ -27,7 +27,7 @@ import {
 import { notifyWorkspacesChanged } from "@/renderer/state/use-projects";
 import { Button, ButtonShortcut, Textarea } from "@/renderer/shared/ui/primitives";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
-import { renderMarkdown } from "@/renderer/features/agent/markdown";
+import { ReviewDescriptionMarkdown } from "./review-description-markdown";
 import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
 import { LatestGenerationFlight } from "@/renderer/shared/lib/latest-generation-flight";
 
@@ -35,6 +35,7 @@ import { parseUnifiedDiffFiles, type ChangedFile } from "./changes-parse";
 import { useScrollMemoryRef } from "../../scroll-memory";
 import { usePrIslandKind } from "../../pr/pr-island-state-store";
 import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
+import { claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim } from "../../pr/workspace-git-action-claims";
 import {
   type ReviewMergeMethod,
   type ReviewProvider,
@@ -204,8 +205,7 @@ export function ReviewView({
   refreshKey: number;
   /** Is the Review tab the visible workbench tab? Gates live polling. */
   active: boolean;
-  /** An agent turn is reshaping this workspace (see useWorkspaceAgentWorking).
-   *  Parks the header's Merge / Mark-as-ready writes until the turn lands. */
+  /** An agent turn is reshaping this workspace, so Merge waits. */
   agentWorking: boolean;
   /** Owning worktree Review tab's durable inner destination. */
   sub: ReviewSubtab;
@@ -225,6 +225,7 @@ export function ReviewView({
     active,
   });
   const islandKind = usePrIslandKind(workspaceId, prNumber);
+  const acting = useWorkspaceGitActionClaim(workspaceId);
   const [busy, setBusy] = useState(false);
 
   // One scroller hosts every sub-tab's body (the switch below swaps children
@@ -609,6 +610,9 @@ export function ReviewView({
 
   const runMerge = useCallback(
     async (method: ReviewMergeMethod) => {
+      if (agentWorking) return;
+      const owner = claimWorkspaceGitAction(workspaceId, { kind: "merge", behavior: "merge" });
+      if (!owner) return;
       setBusy(true);
       try {
         await merge(method);
@@ -620,9 +624,10 @@ export function ReviewView({
         });
       } finally {
         setBusy(false);
+        releaseWorkspaceGitAction(owner);
       }
     },
-    [merge, prNumber, repoSlug],
+    [agentWorking, merge, prNumber, repoSlug, workspaceId],
   );
 
   const runRerunFailed = useCallback(async () => {
@@ -637,6 +642,8 @@ export function ReviewView({
   }, [rerunFailedChecks]);
 
   const runMarkReady = useCallback(async () => {
+    const owner = claimWorkspaceGitAction(workspaceId, { kind: "ready-for-review", behavior: "ready" });
+    if (!owner) return;
     setBusy(true);
     try {
       await markReady();
@@ -647,8 +654,9 @@ export function ReviewView({
       });
     } finally {
       setBusy(false);
+      releaseWorkspaceGitAction(owner);
     }
-  }, [markReady, prNumber, repoSlug]);
+  }, [markReady, prNumber, repoSlug, workspaceId]);
 
   // ── top-level gates ──
   if (signedOut) return <WorkbenchEmptyState type="review" />;
@@ -721,8 +729,10 @@ export function ReviewView({
               <PrStatusCard
                 view={statusView}
                 provider={provider}
+                pr={pr}
                 islandKind={islandKind}
                 agentWorking={agentWorking}
+                acting={acting?.behavior ?? null}
                 busy={busy}
                 commitCount={snap.commits?.length ?? null}
                 baseBranch={pr.baseBranch}
@@ -901,7 +911,6 @@ function DescriptionSection({
   hostLabel: string;
   onSave: ((body: string) => Promise<void>) | null;
 }) {
-  const html = useMemo(() => renderMarkdown(pr.body), [pr.body]);
   const [draft, setDraft] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -973,7 +982,7 @@ function DescriptionSection({
         </div>
       ) : pr.body.trim() ? (
         <div className="zeros-agent-md zeros-agent-md--panel [&_.zeros-md-prose>:first-child]:mt-0 [&_.zeros-md-prose>:last-child]:mb-0">
-          <div className="zeros-md-prose text-sm" dangerouslySetInnerHTML={{ __html: html }} />
+          <ReviewDescriptionMarkdown body={pr.body} baseRepositoryPrivate={pr.baseRepositoryPrivate} />
         </div>
       ) : (
         <p className="text-fg3 m-0 text-xs">No description yet.</p>

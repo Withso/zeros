@@ -8,7 +8,10 @@ import {
   listContextGraph,
   notifyContextGraphChanged,
 } from "../../platform/context-graph";
-import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
+import type { AgentMessage } from "./use-agent-session";
+import { isUserPromptRow, type LeadingPrompt } from "./transcript-leading-prompt";
+import { inspectOrphanedLocalTool } from "./renderers/tool-readiness";
+import { decodeStoredAgentMessage, type StoredAgentMessageSource } from "@zeros/protocol/agent-messages";
 import type {
   ProviderBinding,
   ProviderMetadata,
@@ -20,7 +23,7 @@ import {
 import { getActiveBridge } from "../../platform/bridge/active-bridge";
 import { runtimeExecutionKey } from "../../platform/bridge/ws-client";
 import { WorkspaceRuntimeClient } from "../../platform/bridge/workspace-runtime-client";
-import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { parseCloudScopedId, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { resolveBridgeWorkspaceIdForCwd } from "../../platform/bridge/workspace-id-resolver";
 import {
   bridgeAttachmentWrite,
@@ -69,22 +72,16 @@ export interface PersistedMessageWire {
   createdAt: number;
 }
 
-/** Parse a persisted on-disk message back into an AgentMessage. JSON.parse is
- *  wrapped so a corrupt row from an earlier build doesn't crash hydrate — bad
- *  rows are dropped and logged. */
 export function fromPersistedMessage(
   p: PersistedMessageWire,
+  source?: StoredAgentMessageSource,
 ): AgentMessage | null {
-  try {
-    return JSON.parse(p.payload) as AgentMessage;
-  } catch (err) {
-    console.warn(
-      `[Zeros agent-history] dropping unreadable message ${p.msgId}:`,
-      err,
-    );
-    return null;
-  }
+  if (!p.msgId || !Number.isFinite(p.createdAt)) return null;
+  const message = decodeStoredAgentMessage(p, source);
+  return source === "local" ? inspectOrphanedLocalTool(message, () => JSON.parse(p.payload)) : message;
 }
+
+const transcriptSource = (chatId: string): StoredAgentMessageSource => parseCloudScopedId(chatId) ? "cloud" : "local";
 
 /** Persist the exact user row needed for sign-in or failed-send recovery.
  * Uses the engine's existing message upsert, including before admission. */
@@ -160,16 +157,17 @@ export async function windowMessages(
 export type AgentMessageWindow = Omit<MessageWindowSnapshot, "messages" | "turnOpening"> & {
   messages: AgentMessage[];
   /** The opening prompt of the turn the window starts inside. */
-  leadingPrompt?: AgentTextMessage;
+  leadingPrompt?: LeadingPrompt;
 };
 
 function leadingPromptFromWire(
   row: PersistedMessageWire | undefined,
   messages: readonly AgentMessage[],
-): AgentTextMessage | undefined {
+  source: StoredAgentMessageSource,
+): LeadingPrompt | undefined {
   if (!row) return undefined;
-  const message = fromPersistedMessage(row);
-  return message?.kind === "text" && message.role === "user" && message.id === row.msgId &&
+  const message = fromPersistedMessage(row, source);
+  return isUserPromptRow(message) &&
     !messages.some((candidate) => candidate.id === message.id)
     ? message
     : undefined;
@@ -183,10 +181,11 @@ export async function windowMessagesSnapshot(
   const bridge = requireBridge("load the chat transcript");
   const page = await bridgeMessageWindowSnapshot(bridge, chatId, limit, before);
   const { turnOpening, ...rest } = page;
+  const source = transcriptSource(chatId);
   const messages = page.messages
-    .map(fromPersistedMessage)
+    .map(row => fromPersistedMessage(row, source))
     .filter((m): m is AgentMessage => m !== null);
-  const leadingPrompt = leadingPromptFromWire(turnOpening, messages);
+  const leadingPrompt = leadingPromptFromWire(turnOpening, messages, source);
   return { ...rest, messages, ...(rest.complete !== undefined ? { complete: rest.complete && messages.length === page.messages.length } : {}),
     ...(leadingPrompt ? { leadingPrompt } : {}) };
 }
@@ -205,8 +204,9 @@ export async function windowOlderMessages(
     limit,
     beforeMsgId,
   );
+  const source = transcriptSource(chatId);
   return rows
-    .map(fromPersistedMessage)
+    .map(row => fromPersistedMessage(row, source))
     .filter((m): m is AgentMessage => m !== null);
 }
 
@@ -314,10 +314,11 @@ export async function loadFullTranscript(
       TRANSCRIPT_PAGE_TIMEOUT_MS,
     );
   }
+  const source = transcriptSource(chatId);
   return {
     messages: pages
       .flat()
-      .map(fromPersistedMessage)
+      .map(row => fromPersistedMessage(row, source))
       .filter((m): m is AgentMessage => m !== null),
     complete,
   };

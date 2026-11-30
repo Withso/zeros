@@ -92,15 +92,15 @@ describe("finishedChats", () => {
     expect(finishedChats(snapshot({ a: parked }), snapshot({ a: done }))).toEqual(["a"]);
   });
 
-  it("waits for Claude's background continuation before calling it done", () => {
+  it("marks a Local Claude reply finished while its background task stays live", () => {
     const waitingOnTasks = slot({
       status: "ready",
       waitingForBackgroundTasks: true,
       backgroundActivity: { state: "idle", startedAt: 1 },
       backgroundTasks: [{ taskId: "t", name: "Tests", startedAt: 1, updatedAt: 1 }],
     });
-    expect(finishedChats(snapshot({ a: working }), snapshot({ a: waitingOnTasks }))).toEqual([]);
-    expect(finishedChats(snapshot({ a: waitingOnTasks }), snapshot({ a: done }))).toEqual(["a"]);
+    expect(finishedChats(snapshot({ a: working }), snapshot({ a: waitingOnTasks }))).toEqual(["a"]);
+    expect(finishedChats(snapshot({ a: waitingOnTasks }), snapshot({ a: done }))).toEqual([]);
   });
 });
 

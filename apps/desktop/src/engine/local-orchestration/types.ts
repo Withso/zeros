@@ -65,7 +65,7 @@ export interface LocalPendingCardRecord {
 
 export type LocalStartTurnOutcome =
   | { kind: "accepted"; executionId: string; turnId: string }
-  | { kind: "busy"; executionId: string; activeTurnId: string | null }
+  | { kind: "busy"; executionId: string; activeTurnId: string | null; backgroundRestart?: true }
   | {
       kind: "failed";
       message: string;

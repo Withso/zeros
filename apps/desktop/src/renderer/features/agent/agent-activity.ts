@@ -2,6 +2,7 @@ import type { AgentSessionState } from "./use-agent-session";
 import { agentFamily } from "./model-catalog";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { cloudPresentationRunning } from "./cloud-turn-presentation";
+import { backgroundBlocksPrompt } from "./background-task-state";
 
 export type AgentActivity = "running" | "waiting" | null;
 
@@ -40,6 +41,13 @@ export function agentActivity(
 ): AgentActivity {
   const presented = slot && cloudPresentationRunning(slot, pendingLocalTurnId);
   if (presented !== undefined) return presented ? "running" : null;
+  if (!pendingLocalTurnId && slot?.status === "ready" && slot.backgroundTasks.length > 0 &&
+      !slot.cloudStop && !backgroundBlocksPrompt(slot)) {
+    // One-shot wake-ups still have a waiting card after the turn settles.
+    return slot.waitingForBackgroundTasks &&
+      slot.backgroundTasks.some(task => task.taskType === "scheduled_wakeup")
+      ? "waiting" : null;
+  }
   return agentExecutionActivity(slot, pendingLocalTurnId);
 }
 

@@ -12,9 +12,7 @@
 // `turnId` = the opening user message's msg_id — stable, unique, and already the
 // key truncateChatMessagesFrom() truncates from (the transcript half of reset).
 // `pre_snapshot`/`post_snapshot` are hidden snapshot-commit OIDs (see
-// git/turns-git.ts); null when the chat folder isn't a git work tree. `files` is
-// the AUTHORED change set from this turn's own edit/write/delete tool calls,
-// NOT a whole-tree diff, so a concurrent chat's edits never leak into this turn.
+// git/turns-git.ts); null when the chat folder isn't a git work tree.
 // ──────────────────────────────────────────────────────────
 
 import { openZerosDb } from "./index";
@@ -109,6 +107,7 @@ export interface TurnDbRow {
   usage: string | null;
   /** Absent from reset-undo rows captured before migration v45. */
   commits?: string | null;
+  observation?: string | null;
   rev: number;
 }
 
@@ -122,14 +121,24 @@ function parseCommits(raw: string | null | undefined): string[] {
   }
 }
 
-function parseFiles(raw: string | null): TurnFile[] {
+function readStoredFiles(raw: string | null): TurnFile[] {
   if (!raw) return [];
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as TurnFile[]) : [];
+    return Array.isArray(parsed) ? parsed as TurnFile[] : [];
   } catch {
     return [];
   }
+}
+
+type TurnObservation = Pick<TurnRow, "files" | "postSnapshot">;
+
+function readObservation(raw: string | null | undefined): TurnObservation | undefined {
+  if (!raw) return;
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed?.files)) return parsed as TurnObservation;
+  } catch { /* The legacy columns still provide a usable turn. */ }
 }
 
 type StoredTurnUsage = TurnUsageJson & {
@@ -160,7 +169,8 @@ function sumUsageSources(usages: TurnUsageJson[]): TurnUsageJson {
   return result;
 }
 
-function toTurnRow(r: TurnDbRow): TurnRow {
+function toTurnRow(r: TurnDbRow, resettableOnly = false): TurnRow {
+  const observation = resettableOnly ? undefined : readObservation(r.observation);
   return {
     chatId: r.chat_id,
     turnId: r.turn_id,
@@ -174,15 +184,15 @@ function toTurnRow(r: TurnDbRow): TurnRow {
     stopReason: r.stop_reason,
     status: (r.status as TurnStatus) ?? "completed",
     preSnapshot: r.pre_snapshot,
-    postSnapshot: r.post_snapshot,
-    files: parseFiles(r.files),
+    postSnapshot: observation ? observation.postSnapshot : r.post_snapshot,
+    files: observation?.files ?? readStoredFiles(r.files),
     usage: parseUsage(r.usage),
     commits: parseCommits(r.commits),
   };
 }
 
 const SELECT_COLS = `chat_id, turn_id, workspace_id, folder, agent_id, ord, summary,
-  started_at, ended_at, stop_reason, status, pre_snapshot, post_snapshot, files, usage, commits, rev`;
+  started_at, ended_at, stop_reason, status, pre_snapshot, post_snapshot, files, usage, commits, observation, rev`;
 
 /** Record a turn as it STARTS (status='running'), before the agent runs. `ord`
  *  is MAX+1 within the chat so turns sort chronologically even across sessions.
@@ -252,7 +262,7 @@ export function listRunningTurns(): TurnRow[] {
   const rows = openZerosDb()
     .prepare(`SELECT ${SELECT_COLS} FROM turns WHERE status = 'running'`)
     .all() as TurnDbRow[];
-  return rows.map(toTurnRow);
+  return rows.map(row => toTurnRow(row));
 }
 
 /** One unattributed finished turn plus the `rev` that ordered it in the page —
@@ -260,6 +270,7 @@ export function listRunningTurns(): TurnRow[] {
 export interface UnattributedTurn {
   turn: TurnRow;
   rev: number;
+  observation?: TurnObservation;
 }
 
 /** One page of finished turns that retained both snapshots but recorded no
@@ -298,23 +309,26 @@ export function listUnattributedFinishedTurns(
   // `rev` rides alongside the row rather than on TurnRow itself: turns.list
   // hands TurnRow straight to clients, and the internal sync counter is not
   // part of that wire shape.
-  return rows.map((row) => ({ turn: toTurnRow(row), rev: row.rev }));
+  return rows.map((row) => ({
+    turn: toTurnRow(row, true), rev: row.rev, observation: readObservation(row.observation),
+  }));
 }
 
-/** Fill an empty finished turn's authored files exactly once. */
+/** Repair both projections only while the captured checkpoints are current. */
 export function repairTurnFiles(
-  chatId: string,
-  turnId: string,
+  { turn, rev }: UnattributedTurn,
   files: TurnFile[],
+  observation: TurnObservation | undefined,
 ): boolean {
-  if (!chatId || !turnId || files.length === 0) return false;
+  if (files.length === 0) return false;
   const result = openZerosDb()
     .prepare(
-      `UPDATE turns SET files = ?, rev = ?
-       WHERE chat_id = ? AND turn_id = ? AND status <> 'running'
+      `UPDATE turns SET files = ?, observation = ?, rev = ?
+       WHERE chat_id = ? AND turn_id = ? AND rev = ?
          AND (files IS NULL OR files = '[]')`,
     )
-    .run(JSON.stringify(files), nextRev(), chatId, turnId);
+    .run(JSON.stringify(files), observation ? JSON.stringify(observation) : null,
+      nextRev(), turn.chatId, turn.turnId, rev);
   return result.changes > 0;
 }
 
@@ -361,6 +375,8 @@ export function finishTurn(
     status: TurnStatus;
     postSnapshot: string | null;
     files: TurnFile[];
+    resettablePaths?: ReadonlySet<string>;
+    resetBaseline?: TurnObservation;
     /** Tokens/cost this turn billed; omitted/null when the agent
      *  reported none. Existing newer snapshots survive finalization. */
     usage?: TurnUsageJson | null;
@@ -376,16 +392,24 @@ export function finishTurn(
   // may have extended it while the post-turn Git snapshot was being captured.
   const usage = existing?._sources || !patch.usage || (existing?.revision ?? 0) > (patch.usage.revision ?? 0)
     ? existing : patch.usage;
+  // Previous desktop versions read these two columns directly for Reset.
+  const { resetBaseline, resettablePaths } = patch;
+  const files = resetBaseline?.files ??
+    (resettablePaths ? patch.files.filter(file => resettablePaths.has(file.path)) : patch.files);
+  const postSnapshot = resetBaseline ? resetBaseline.postSnapshot : patch.postSnapshot;
+  const observation = postSnapshot !== patch.postSnapshot || files.length !== patch.files.length
+    ? JSON.stringify({ files: patch.files, postSnapshot: patch.postSnapshot }) : null;
   db.prepare(
     `UPDATE turns SET ended_at = ?, stop_reason = ?, status = ?, post_snapshot = ?,
-       files = ?, usage = ?, commits = ?, rev = ?
+       files = ?, observation = ?, usage = ?, commits = ?, rev = ?
      WHERE chat_id = ? AND turn_id = ?`,
   ).run(
     patch.endedAt,
     patch.stopReason,
     patch.status,
-    patch.postSnapshot,
-    JSON.stringify(patch.files ?? []),
+    postSnapshot,
+    JSON.stringify(files),
+    observation,
     usage ? JSON.stringify(usage) : null,
     patch.commits?.length ? JSON.stringify(patch.commits) : null,
     nextRev(),
@@ -394,13 +418,13 @@ export function finishTurn(
   );
 }
 
-export function getTurn(chatId: string, turnId: string): TurnRow | null {
+export function getTurn(chatId: string, turnId: string, options?: { resettableOnly: boolean }): TurnRow | null {
   const r = openZerosDb()
     .prepare(
       `SELECT ${SELECT_COLS} FROM turns WHERE chat_id = ? AND turn_id = ? LIMIT 1`,
     )
     .get(chatId, turnId) as TurnDbRow | undefined;
-  return r ? toTurnRow(r) : null;
+  return r ? toTurnRow(r, options?.resettableOnly) : null;
 }
 
 /** File-changing turns for a workspace, NEWEST first (the Changes dropdown).
@@ -436,7 +460,10 @@ export function listTurnsForWorkspace(
   const rows = openZerosDb()
     .prepare(
       `SELECT ${SELECT_COLS} FROM turns
-       WHERE ${owner} AND started_at <= ? AND files IS NOT NULL AND files <> '[]'
+       WHERE ${owner} AND started_at <= ? AND (
+         CASE WHEN json_valid(observation) THEN json_array_length(observation, '$.files') > 0
+              ELSE files IS NOT NULL AND files <> '[]' END
+       )
        ${cursor ? "AND (started_at, chat_id, turn_id) < (?, ?, ?)" : ""}
        ORDER BY started_at DESC, chat_id DESC, turn_id DESC LIMIT ? OFFSET ?`,
     )
@@ -448,18 +475,26 @@ export function listTurnsForWorkspace(
       limit,
       cursor ? 0 : offset,
     ) as TurnDbRow[];
-  return rows.map(toTurnRow).filter((turn) => turn.files.length > 0);
+  return rows.map(row => toTurnRow(row)).filter((turn) => turn.files.length > 0);
 }
 
 /** All turns for a single chat, OLDEST first (ord asc) — reset walks these. */
-export function listTurnsForChat(chatId: string): TurnRow[] {
+export function listTurnsForChat(chatId: string, options?: { resettableOnly: boolean }): TurnRow[] {
   if (!chatId) return [];
   const rows = openZerosDb()
     .prepare(
       `SELECT ${SELECT_COLS} FROM turns WHERE chat_id = ? ORDER BY ord ASC`,
     )
     .all(chatId) as TurnDbRow[];
-  return rows.map(toTurnRow);
+  return rows.map(row => toTurnRow(row, options?.resettableOnly));
+}
+
+/** Whether another chat had a turn in this worktree during the observation window. */
+export function hasOverlappingSiblingTurn(folder: string, chatId: string, since: number, through: number): boolean {
+  return !!openZerosDb().prepare(
+    `SELECT 1 FROM turns WHERE folder = ? AND chat_id <> ?
+      AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?) LIMIT 1`,
+  ).get(folder, chatId, through, since);
 }
 
 /** Delete a turn and every LATER turn of the same chat (ord >= the target's).
@@ -508,7 +543,7 @@ export function turnsWithSnapshotsBeyond(
   // All Turns and explicit ranges depend on authored snapshots throughout the
   // chat's lifetime. Only unattributed recovery checkpoints may expire.
   const candidate = options.preserveAuthored
-    ? "AND (files IS NULL OR files = '[]')"
+    ? "AND (files IS NULL OR files = '[]') AND observation IS NULL"
     : "";
   const rows = openZerosDb()
     .prepare(
@@ -534,7 +569,8 @@ export function clearTurnSnapshots(chatId: string, turnIds: string[]): void {
   if (!chatId || turnIds.length === 0) return;
   const db = openZerosDb();
   const stmt = db.prepare(
-    `UPDATE turns SET pre_snapshot = NULL, post_snapshot = NULL, rev = ?
+    `UPDATE turns SET pre_snapshot = NULL, post_snapshot = NULL,
+       observation = CASE WHEN observation IS NOT NULL THEN json_set(observation, '$.postSnapshot', NULL) END, rev = ?
      WHERE chat_id = ? AND turn_id = ?`,
   );
   const tx = db.transaction((ids: string[]) => {
@@ -568,18 +604,17 @@ export function reinsertTurns(rows: TurnDbRow[]): void {
     `INSERT OR REPLACE INTO turns
        (chat_id, turn_id, workspace_id, folder, agent_id, ord, summary,
         started_at, ended_at, stop_reason, status, pre_snapshot, post_snapshot,
-        files, usage, commits, rev)
+        files, usage, commits, observation, rev)
      VALUES
        (@chat_id, @turn_id, @workspace_id, @folder, @agent_id, @ord, @summary,
         @started_at, @ended_at, @stop_reason, @status, @pre_snapshot,
-        @post_snapshot, @files, @usage, @commits, @rev)`,
+        @post_snapshot, @files, @usage, @commits, @observation, @rev)`,
   );
   const tx = db.transaction((items: TurnDbRow[]) => {
-    // Default `usage` and `commits` explicitly — reset-undo records captured
-    // before migrations v20 and v45 lack those keys, and better-sqlite3 throws
-    // on a missing named parameter.
+    // Older Undo records omit columns added after they were captured.
     for (const r of items) {
-      stmt.run({ ...r, usage: r.usage ?? null, commits: r.commits ?? null, rev: nextRev() });
+      stmt.run({ ...r, usage: r.usage ?? null, commits: r.commits ?? null,
+        observation: r.observation ?? null, rev: nextRev() });
     }
   });
   tx(rows);

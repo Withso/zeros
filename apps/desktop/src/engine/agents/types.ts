@@ -367,6 +367,8 @@ export interface AgentBrowserCapabilityPort {
 
 export interface AgentBackgroundWorkCapabilityPort {
   stopTask?(opts: { sessionId: string; taskId: string }): Promise<void>;
+  /** Work owned by the current native process and whether this send reuses it. */
+  promptAdmission?(opts: { sessionId: string; browserEnabled: boolean }): "reuse" | "restart" | undefined;
 }
 
 export interface AgentTurnControlCapabilityPort {

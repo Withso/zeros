@@ -18,6 +18,7 @@ import {
 } from "../lib/hosts";
 import type { Env } from "../lib/session";
 import { DEPLOYMENT_MANIFEST_PATH } from "../lib/deployment-manifest.mjs";
+import { previewHealthResponse } from "../lib/preview-environment.mjs";
 
 /** Marketing client routes that must fall back to the SPA entrypoint.
  *  KEEP IN SYNC with apps/marketing/src/routes.tsx and the SPA_REDIRECTS
@@ -58,6 +59,8 @@ async function fetchMarketingAsset(
 
 export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env, next } = context;
+  const health = previewHealthResponse(request, env);
+  if (health) return health;
   const url = new URL(request.url);
   const kind = classifyHost(url.hostname, env);
 

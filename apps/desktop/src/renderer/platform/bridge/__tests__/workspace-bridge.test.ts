@@ -637,6 +637,23 @@ describe("workspace-bridge read ops", () => {
 });
 
 describe("workspace archive / restore bridge", () => {
+  it("uses a separate RPC for missing-only deletion so older engines fail closed", async () => {
+    const request = vi.fn(async () => ({
+      type: "WORKSPACE_RESPONSE",
+      op: "workspace.deleteMissing",
+      result: { ok: true },
+    }));
+    await bridgeWorkspaceDelete({ request } as unknown as RuntimeClient, {
+      workspaceId: "ws1",
+      includeBranch: false,
+      missingOnly: true,
+    });
+    expect(request.mock.calls[0]).toEqual([
+      expect.objectContaining({ op: "workspace.deleteMissing", params: { workspaceId: "ws1" } }),
+      60_000,
+    ]);
+  });
+
   it("gives permanent deletion the long lifecycle timeout", async () => {
     let timeoutMs: number | undefined;
     const bridge = {

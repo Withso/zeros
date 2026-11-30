@@ -1,6 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
-import { authoredPathsFromShellCommand } from "../shell-authored-paths";
+import { authoredPathsFromShellCommand, backgroundWritePathsFromShellCommand } from "../shell-authored-paths";
+
+it("only takes unambiguous background copy destinations as write evidence", () => {
+  expect(backgroundWritePathsFromShellCommand("cp source.txt result.txt", "/repo", "/repo"))
+    .toEqual([{ path: "result.txt", kind: "edit" }]);
+  expect(backgroundWritePathsFromShellCommand("cp -t output source.txt; printf output > result.txt", "/repo", "/repo"))
+    .toEqual([{ path: "result.txt", kind: "edit" }]);
+});
+
+it("metadata-only background commands do not authorize Reset of file contents", () => {
+  expect(backgroundWritePathsFromShellCommand("touch -m existing.txt; chmod +x other.txt", "/repo", "/repo"))
+    .toEqual([]);
+});
 
 describe("shell command-name normalization", () => {
   it.each(["touch", "(((touch)))", "(((/usr/bin/touch)))", "touch)))"])(

@@ -343,6 +343,7 @@ function inlineGitApplyCandidates(command: string, base: string): Candidate[] {
 function commandCandidates(
   tokens: string[],
   base: string,
+  background: boolean,
 ): {
   candidates: Candidate[];
   nextBase?: string;
@@ -409,6 +410,16 @@ function commandCandidates(
     add(pathArgs(args), "delete");
   } else if (["mv", "rename"].includes(executable)) {
     add(pathArgs(args), "renamed");
+  } else if (background && ["cp", "install", "rsync", "ln"].includes(executable)) {
+    // Background Reset needs positive write evidence. Options can change
+    // which operand is the target, so only use an unambiguous destination.
+    const literal = args[0] === "--";
+    const operands = literal ? args.slice(1) : args;
+    if (!literal && operands.some(arg => arg.startsWith("-"))) return { candidates };
+    if (operands.length >= 2 && operands.every(usablePathArg)) add(operands.slice(-1), "edit");
+  } else if (background && ["touch", "chmod", "chown", "chgrp"].includes(executable)) {
+    // Metadata alone does not account for a concurrent content edit.
+    return { candidates };
   } else if (
     [
       "cp",
@@ -460,11 +471,11 @@ function commandCandidates(
   return { candidates };
 }
 
-/** Shell paths are only candidates; the caller must intersect them with the turn's actual snapshot diff. */
-export function authoredPathsFromShellCommand(
+function parseShellPaths(
   command: string,
   fromDir: string,
   root: string,
+  background: boolean,
   requestedCwd?: unknown,
   rawOutput?: unknown,
 ): ShellAuthoredPath[] {
@@ -489,7 +500,7 @@ export function authoredPathsFromShellCommand(
   let segment: string[] = [];
   const flush = () => {
     if (segment.length === 0) return;
-    const parsed = commandCandidates(segment, base);
+    const parsed = commandCandidates(segment, base, background);
     for (const candidate of parsed.candidates) {
       const path = relativeToRoot(candidate.base, root, candidate.raw);
       if (path) byPath.set(path, candidate.kind);
@@ -504,4 +515,19 @@ export function authoredPathsFromShellCommand(
   }
   flush();
   return [...byPath.entries()].map(([path, kind]) => ({ path, kind }));
+}
+
+/** Shell paths are only candidates; intersect them with the turn's snapshot diff. */
+export function authoredPathsFromShellCommand(
+  command: string,
+  fromDir: string,
+  root: string,
+  requestedCwd?: unknown,
+  rawOutput?: unknown,
+): ShellAuthoredPath[] {
+  return parseShellPaths(command, fromDir, root, false, requestedCwd, rawOutput);
+}
+
+export function backgroundWritePathsFromShellCommand(command: string, fromDir: string, root: string): ShellAuthoredPath[] {
+  return parseShellPaths(command, fromDir, root, true);
 }

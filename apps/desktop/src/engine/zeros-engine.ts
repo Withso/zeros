@@ -217,6 +217,7 @@ import { HostExecutionBoundary } from "./agents/containment/host-boundary";
 import { RoutingExecutionBoundary } from "./agents/containment/routing-boundary";
 import { createRepoTaskBoundaryFactory } from "./agents/containment/repo-task-boundary";
 import type { ExecutionBoundary } from "./agents/containment/types";
+import { workspacePushEnvironment } from "./git/workspace-push-default";
 import { buildPtyEnv } from "./pty/shell-setup";
 import { resolveMcpServers, resolveMcpServersForRepo, type GatewayBackend } from "./agents/mcp-registry";
 import { McpServerStartError } from "./agents/mcp-registration";
@@ -250,6 +251,7 @@ import {
 } from "./framework-detector";
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
 import { scrubError } from "@zeros/protocol/scrub";
+import { backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
 import {
   PROTOCOL_VERSION,
   MIN_SUPPORTED_PROTOCOL,
@@ -302,6 +304,7 @@ import {
   finishTurn as finishTurnRow,
   updateTurnUsage,
   getTurn as getTurnRow,
+  hasOverlappingSiblingTurn,
   turnsWithSnapshotsBeyond,
   clearTurnSnapshots,
   deleteTurnsForChat,
@@ -345,9 +348,15 @@ interface TurnSnapshotContext {
   workspaceId: string | null;
   /** Earlier messages must not contribute to this turn's file attribution. */
   startIndex: number;
+  startedAt: number;
   /** Null for non-Git folders or a skipped snapshot. */
   pre: string | null;
   isGit: boolean;
+  backgroundPaths?: Set<string>;
+  observeBackgroundChanges?: boolean;
+  backgroundSnapshotStartedAt?: number;
+  backgroundRefresh?: Promise<void>;
+  finishing?: Promise<void>;
 }
 
 /** Local renderer reloads preserve agent work; re-adoption uses this engine-owned record. */
@@ -515,6 +524,7 @@ const DESIGN_OWNER_REGISTRY_CHANGE_OPS = new Set<string>([
   "workspace.adoptExisting",
   "workspace.archive",
   "workspace.delete",
+  "workspace.deleteMissing",
   "workspace.restore",
   "workspace.recover",
   "workspace.locate",
@@ -876,6 +886,7 @@ export class ZerosEngine {
   /** Agent sessionId → the authoritative provider turn currently recording.
    *  A mid-turn steer uses this owner instead of opening a second turn row. */
   private readonly activeTurnSnapshots = new Map<string, TurnSnapshotContext>();
+  private readonly latestTurnCheckpoints = new Map<string, TurnSnapshotContext>();
   private readonly steeringReceipts = new SteeringReceipts<{ outcome: SteerOutcome; turnId?: string }>();
   /** Archive/delete must drain admitted starts and checkout writes before reaping,
    * or late completions could recreate or change the removed worktree. */
@@ -1907,10 +1918,30 @@ export class ZerosEngine {
             }
           }
           if (notification.update.sessionUpdate === "background_tasks_update" && executionAgentId) {
+            const previous = this.sessionLoadResponses.get(executionId)?.backgroundTasks;
             this.sessionLoadResponses.set(executionId, {
               ...this.sessionLoadResponses.get(executionId),
               backgroundTasks: notification.update,
             });
+            const checkpoint = this.latestTurnCheckpoints.get(executionId);
+            const activeTasks = notification.update.tasks;
+            const ended = previous?.tasks.filter(task => !activeTasks.some(next => next.taskId === task.taskId));
+            if (checkpoint && ended?.length) {
+              checkpoint.observeBackgroundChanges =
+                (checkpoint.observeBackgroundChanges ?? true) && this.canObserveBackgroundFiles(checkpoint);
+              const paths = checkpoint.backgroundPaths ??= new Set();
+              for (const task of ended) {
+                if (task.taskType !== "local_bash" || !task.command) continue;
+                for (const file of backgroundWritePathsFromShellCommand(task.command, checkpoint.folder, checkpoint.root)) {
+                  paths.add(file.path);
+                }
+              }
+              if (checkpoint.finishing || this.activePromptContexts.get(executionId)?.turnId !== checkpoint.turnId) {
+                const refresh = (checkpoint.backgroundRefresh ?? checkpoint.finishing ?? Promise.resolve())
+                  .then(() => this.refreshBackgroundTurn(checkpoint));
+                checkpoint.backgroundRefresh = refresh;
+              }
+            }
             this.activityHeartbeat.refresh();
           }
           if (notification.update.sessionUpdate === "current_mode_update") {
@@ -3836,6 +3867,7 @@ export class ZerosEngine {
     this.sessionWorkspace.delete(executionId);
     this.sessionMessages.delete(executionId);
     this.sessionLoadResponses.delete(executionId);
+    this.latestTurnCheckpoints.delete(executionId);
     this.detachedProviderBindings.delete(executionId);
     this.exitedAgentExecutions.delete(executionId);
     this.clearPendingAgentInteractions(executionId);
@@ -4880,6 +4912,25 @@ export class ZerosEngine {
             );
             return;
           }
+          const admission = client.kind === "local" &&
+            this.sessionAgent.get(msg.sessionId) === msg.agentId &&
+            msg.localBackgroundOverride !== true
+            ? this.agents.admitLocalPrompt(msg.agentId, msg.sessionId)
+            : undefined;
+          if (admission?.kind === "deferred") {
+            client.send(createMessage({
+              type: "AGENT_PROMPT_FAILED",
+              source: "engine",
+              requestId: msg.id,
+              agentId: msg.agentId,
+              sessionId: msg.sessionId,
+              executionId: msg.sessionId,
+              error: "Changing provider settings must wait for background work to finish.",
+              localPromptDeferred: "background-restart",
+            }));
+            return;
+          }
+          const reservation = admission?.kind === "reserved" ? admission : undefined;
           this.sessionUpdateBatcher.flush(msg.sessionId);
           this.router.setOwner(msg.sessionId, client.id);
           const promptReceivedAt = Date.now();
@@ -4994,6 +5045,7 @@ export class ZerosEngine {
               this.emitTurnState(activePrompt, "running");
             }
           } catch (err) {
+            reservation?.release();
             this.exitPrompt(activePrompt);
             // A lifecycle that acquired the workspace while the pre-snapshot
             // was being built must leave no forever-"running" turn row. Do not
@@ -5056,15 +5108,12 @@ export class ZerosEngine {
             const preambleLine = preamble.report();
             if (preambleLine) console.info(preambleLine);
             const replayAtDispatch = this.sessionLoadResponses.get(msg.sessionId);
+            const promptArgs = [msg.agentId, msg.sessionId, providerPrompt, activePrompt.turnId] as const;
             const response: PromptResponse = activePrompt.cancelledByUser
               ? { stopReason: "cancelled" }
-              : await this.agents
-                  .prompt(
-                    msg.agentId,
-                    msg.sessionId,
-                    providerPrompt,
-                    activePrompt.turnId,
-                  )
+              : await (reservation
+                  ? this.agents.prompt(...promptArgs, undefined, undefined, reservation)
+                  : this.agents.prompt(...promptArgs))
                   .finally(() => {
                     activePrompt.adapterSettled = true;
                   });
@@ -5212,6 +5261,7 @@ export class ZerosEngine {
               }),
             );
           } finally {
+            reservation?.release();
             activePrompt.adapterSettled = true;
             this.disarmCancelSettleDeadline(activePrompt);
             if (this.activeTurnSnapshots.get(msg.sessionId) === turnCtx) {
@@ -5235,6 +5285,7 @@ export class ZerosEngine {
               this.clearAgentExecutionRoute(msg.sessionId);
             }
             this.exitPrompt(activePrompt);
+            if (turnCtx?.backgroundRefresh) await turnCtx.backgroundRefresh;
           }
           return;
         }
@@ -5415,6 +5466,19 @@ export class ZerosEngine {
           for (const executionId of candidateExecutionIds) {
             if (this.remoteMayNotActOnSession(executionId, client, false)) {
               this.refuseSessionAccess(msg.id, msg.agentId, client);
+              return;
+            }
+          }
+          if (client.kind === "local" && msg.localCapabilityRefresh === true) {
+            // A settings refresh owns one execution, unlike a user's conversation close.
+            const current = msg.chatId && requestedExecutionId && candidateExecutionIds.size === 1 &&
+              this.sessionChat.get(requestedExecutionId) === msg.chatId &&
+              this.sessionAgent.get(requestedExecutionId) === msg.agentId;
+            if (!current || this.promptSessions.has(requestedExecutionId) ||
+                this.agents.blocksLocalCapabilityRefresh(msg.agentId, requestedExecutionId)) {
+              client.send(createMessage({ type: "AGENT_ERROR", source: "engine", requestId: msg.id, agentId: msg.agentId,
+                code: "CAPABILITY_REFRESH_DEFERRED", message: "Agent capabilities cannot be refreshed on this execution yet.",
+                localCapabilityRefreshDeferred: true }));
               return;
             }
           }
@@ -7321,9 +7385,17 @@ export class ZerosEngine {
       // misalign. repoToplevel resolves the top; fall back to `folder` (non-git
       // or resolution failed → behaves as before).
       const root = (isGit ? await repoToplevel(folder) : null) ?? folder;
-      const pre = isGit
-        ? await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"))
-        : null;
+      const previous = this.latestTurnCheckpoints.get(sessionId);
+      let pre: string | null = null;
+      if (isGit) {
+        // A task can finish after the first wait while Git is still capturing.
+        let refresh: Promise<void> | undefined;
+        do {
+          refresh = previous?.backgroundRefresh;
+          if (refresh) await refresh;
+          pre = await snapshotWorkingTree(root, snapshotRef(chatId, turnId, "pre"));
+        } while (refresh !== previous?.backgroundRefresh && this.sessionChat.get(sessionId) === chatId);
+      }
       // A reset/close can retire this execution while snapshotting is still in
       // progress. Do not recreate a running turn after its timeline was cut.
       if (this.sessionChat.get(sessionId) !== chatId) {
@@ -7342,7 +7414,7 @@ export class ZerosEngine {
         startedAt,
         preSnapshot: pre,
       });
-      return {
+      const checkpoint: TurnSnapshotContext = {
         sessionId,
         chatId,
         turnId,
@@ -7350,22 +7422,36 @@ export class ZerosEngine {
         root,
         workspaceId: loc?.workspaceId ?? null,
         startIndex,
+        startedAt,
         pre,
         isGit,
       };
+      this.latestTurnCheckpoints.set(sessionId, checkpoint);
+      return checkpoint;
     } catch {
       return null;
     }
   }
 
   /** Finalize a recorded turn: post snapshot + authored file set + duration. */
-  private async finishTurn(
+  private finishTurn(
     ctx: TurnSnapshotContext,
     status: "completed" | "failed" | "cancelled",
     stopReason: string | null,
     // The turn's token/cost usage comes from the adapter's PromptResponse;
     // persisted on the turn row so the footer's usage popover survives reloads.
     usage: TurnUsage | null = null,
+  ): Promise<void> {
+    const finishing = this.finishTurnSnapshot(ctx, status, stopReason, usage);
+    ctx.finishing = finishing;
+    return finishing;
+  }
+
+  private async finishTurnSnapshot(
+    ctx: TurnSnapshotContext,
+    status: "completed" | "failed" | "cancelled",
+    stopReason: string | null,
+    usage: TurnUsage | null,
   ): Promise<void> {
     this.sessionUpdateBatcher?.flush(ctx.sessionId);
     // A settled turn's transcript is durable before its row reports settled.
@@ -7381,6 +7467,8 @@ export class ZerosEngine {
         ctx.folder,
         ctx.root,
       );
+      const liveBackground = !!this.sessionLoadResponses.get(ctx.sessionId)?.backgroundTasks?.tasks.length;
+      const snapshotStartedAt = Date.now();
       const post = ctx.isGit
         ? await snapshotWorkingTree(
             ctx.root,
@@ -7394,13 +7482,15 @@ export class ZerosEngine {
         ? await resolveTurnCommits(ctx.root, commitCandidates)
         : [];
       let files: TurnFile[];
-      if (ctx.pre && post && authored.length > 0) {
-        // Real ±counts/status, restricted to authored paths (concurrency-safe).
+      const paths = new Set([...authored.map(file => file.path), ...ctx.backgroundPaths ?? []]);
+      const inferPaths = ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
+        !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.startedAt, Date.now());
+      if (ctx.pre && post && (inferPaths || paths.size > 0)) {
         files = (await turnFileDiffs(
           ctx.root,
           ctx.pre,
           post,
-          authored.map((a) => a.path),
+          inferPaths ? undefined : [...paths],
         )) as TurnFile[];
       } else {
         // Without BOTH snapshots, a tool event is only an intent: permission
@@ -7415,9 +7505,11 @@ export class ZerosEngine {
         status,
         postSnapshot: post,
         files,
+        resettablePaths: paths,
         usage: usage ?? null,
         commits,
       });
+      if (post) ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
       // Conversational, denied, failed-without-write, and net-zero turns remain
       // as lightweight timeline rows for duration/transcript reset, but their
       // whole-tree checkpoints serve no file operation. Drop those hidden refs
@@ -7428,7 +7520,7 @@ export class ZerosEngine {
       // chat's edit (harmless to keep) or an agent tool shape that escaped
       // attribution — in that case the refs are the only recovery net, so they
       // stay and the retention cap prunes them later.
-      if (ctx.isGit && files.length === 0) {
+      if (ctx.isGit && files.length === 0 && !liveBackground) {
         const noop =
           ctx.pre && post
             ? await treesIdentical(ctx.root, ctx.pre, post)
@@ -7473,6 +7565,62 @@ export class ZerosEngine {
       }
     } catch {
       // Turn recording must never disturb the live stream.
+    }
+  }
+
+  private canObserveBackgroundFiles(ctx: TurnSnapshotContext): boolean {
+    return ![...this.sessionChat].some(([executionId, chatId]) => {
+      if (executionId === ctx.sessionId) return false;
+      const background = this.sessionLoadResponses.get(executionId)?.backgroundTasks;
+      if (!this.activePromptContexts.has(executionId) && !background?.tasks.length &&
+          !background?.waiting && background?.activity?.state !== "running" &&
+          background?.activity?.state !== "requires_action") return false;
+      const folder = getChatLocation(chatId)?.folder;
+      if (!folder) return false;
+      const relative = path.relative(ctx.root, folder);
+      return relative === "" || !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
+    });
+  }
+
+  private async refreshBackgroundTurn(ctx: TurnSnapshotContext): Promise<void> {
+    try {
+      if (!ctx.pre || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
+      const turn = getTurnRow(ctx.chatId, ctx.turnId);
+      if (!turn || turn.endedAt === null || turn.preSnapshot !== ctx.pre) return;
+      this.sessionUpdateBatcher.flush(ctx.sessionId);
+      const messages = (this.sessionMessages.get(ctx.sessionId) ?? []).slice(ctx.startIndex);
+      const reset = getTurnRow(ctx.chatId, ctx.turnId, { resettableOnly: true });
+      const paths = new Set([...authoredPathsFromMessages(messages, ctx.folder, ctx.root).map(file => file.path), ...ctx.backgroundPaths ?? []]);
+      for (const file of turn.files) {
+        paths.add(file.path);
+        if (file.oldPath) paths.add(file.oldPath);
+      }
+      const snapshotStartedAt = Date.now();
+      const post = await snapshotWorkingTree(ctx.root, snapshotRef(ctx.chatId, ctx.turnId, "observed"));
+      if (!post || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
+      if (ctx.observeBackgroundChanges && this.canObserveBackgroundFiles(ctx) &&
+          !hasOverlappingSiblingTurn(ctx.root, ctx.chatId, ctx.backgroundSnapshotStartedAt ?? turn.endedAt, Date.now())) {
+        const observed = await turnFileDiffs(ctx.root, turn.postSnapshot ?? ctx.pre, post);
+        for (const file of observed) {
+          paths.add(file.path);
+          if (file.oldPath) paths.add(file.oldPath);
+        }
+      }
+      const files = await turnFileDiffs(ctx.root, ctx.pre, post, [...paths]);
+      const settled = getTurnRow(ctx.chatId, ctx.turnId);
+      if (!reset || !settled || settled.endedAt !== turn.endedAt || this.latestTurnCheckpoints.get(ctx.sessionId) !== ctx) return;
+      finishTurnRow(ctx.chatId, ctx.turnId, {
+        endedAt: turn.endedAt, status: settled.status, stopReason: settled.stopReason,
+        // Late captures can include edits made after this turn settled.
+        postSnapshot: post, files,
+        resetBaseline: reset, commits: settled.commits,
+      });
+      ctx.backgroundSnapshotStartedAt = snapshotStartedAt;
+      const workspaceIds = dbChangedWorkspaceIds({ workspaceId: ctx.workspaceId }, null);
+      this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"],
+        ...(workspaceIds ? { workspaceIds } : {}) }));
+    } catch {
+      // A failed refresh retains the last confirmed comparison.
     }
   }
 
@@ -7676,6 +7824,7 @@ export class ZerosEngine {
         if (
           op !== "workspace.archive" &&
           op !== "workspace.delete" &&
+          op !== "workspace.deleteMissing" &&
           op !== "workspace.restore" &&
           op !== "workspace.recover"
         ) {
@@ -9047,9 +9196,10 @@ export class ZerosEngine {
         canonicalWsId ? `workspace:${canonicalWsId}` : `folder:${resolvedCwd}`,
         baseEnv.PATH ?? "",
       );
-      env = credentialEnv ? { ...baseEnv, ...credentialEnv.env } : baseEnv;
+      const shellEnv = credentialEnv ? { ...baseEnv, ...credentialEnv.env } : baseEnv;
+      env = msg.loginProvider ? shellEnv : await workspacePushEnvironment(resolvedCwd, shellEnv, scriptWorkspace);
     }
-    // Local credential setup is asynchronous too. Avoid spawning at all when
+    // Local credential and Git config setup is asynchronous too. Avoid spawning at all when
     // archive/delete acquired the workspace while it was resolving.
     if (!this.workspaceAllowsProcessStart(canonicalWsId)) {
       ptyExit();

@@ -27,6 +27,11 @@ it("restores a reset and its Undo through an encrypted checkpoint after the orig
     toolCallId: "edit-file", title: "Edit", kind: "edit", status: "completed", rawInput: { path: "readme.txt" } } });
   await store.finish("chat", "edit", { stopReason: "end_turn" });
   await turns.finish("chat", "edit", { status: "completed", stopReason: "end_turn" });
+  const baseline = store.turnRecord("chat", "edit")?.postSnapshot;
+  await writeFile(join(f.root, "late.txt"), "background output\n");
+  await turns.finish("chat", "edit", undefined, new Set(["late.txt"]));
+  expect(store.turnRecord("chat", "edit")?.postSnapshot).not.toBe(baseline);
+  await rm(join(f.root, "late.txt"));
   const rows = store.history("chat"), records = store.turnRecords("chat");
   await store.stopOutbox("chat", "7");
   const reset = await chats.handle("turns.reset", { chatId: "chat", turnId: "edit" }) as { resetId: string };
@@ -58,12 +63,15 @@ it("restores a reset and its Undo through an encrypted checkpoint after the orig
   const reopened = await SessionStore.open(state, f.scope.key);
   expect(reopened.history("chat")).toEqual([]);
   expect(reopened.historyState("chat")).toEqual({ revision: 1, beforeEpoch: "7" });
-  const result = await new ChatService(reopened, f.scope, async () => {}, new TurnService(reopened, f.scope), { historyReplacement: () => true })
-    .handle("turns.undoReset", { resetId: reset.resetId });
+  const reopenedChats = new ChatService(reopened, f.scope, async () => {}, new TurnService(reopened, f.scope), { historyReplacement: () => true });
+  const result = await reopenedChats.handle("turns.undoReset", { resetId: reset.resetId });
   expect(result).toMatchObject({ restored: [{ path: "readme.txt", result: "restored" }], transcriptRestored: true, messagesRestored: rows.length });
   expect(await readFile(join(f.root, "readme.txt"), "utf8")).toBe("recorded edit\n");
   expect(reopened.history("chat")).toEqual(rows);
   expect(reopened.turnRecords("chat")).toEqual(records);
+  expect(reopened.turnRecord("chat", "edit", { resettableOnly: true })?.postSnapshot).toBe(baseline);
+  expect(await reopenedChats.handle("turns.diff", { chatId: "chat", turnId: "edit", path: "late.txt" }))
+    .toMatchObject({ patch: expect.stringContaining("+background output") });
   expect(reopened.historyState("chat")).toEqual({ revision: 2, beforeEpoch: "7" });
   expect(reopened.receipt("chat", "edit")?.state).toBe("completed");
 }, 30_000);

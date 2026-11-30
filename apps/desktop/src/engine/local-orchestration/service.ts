@@ -1212,6 +1212,17 @@ export class LocalOrchestrationService {
       upsertLocalFollow({ followerChatId: ctx.scope.chatId, targetChatId: chat.id, events: ["done", "question", "permission"], turnId: messageId });
     }
     const workspaceId = this.workspaceIdOf(ctx, chat);
+    const busyError = (outcome: Extract<LocalStartTurnOutcome, { kind: "busy" }>) => ({
+      code: "BUSY" as const,
+      message: outcome.backgroundRestart
+        ? "Changing provider settings must wait for background work to finish. Then retry this request."
+        : "That chat started working. Wait for it, then send again.",
+      retryable: true,
+      details: {
+        turnId: outcome.activeTurnId,
+        ...(outcome.backgroundRestart ? { reason: "background-restart" } : {}),
+      },
+    });
     const starting = this.ports
       .startTurn({
         chatId: chat.id,
@@ -1227,14 +1238,12 @@ export class LocalOrchestrationService {
         // Recorded whether or not the caller is still waiting, so a replay
         // with the same request id reports what happened.
         if (outcome.kind === "busy") {
+          if (outcome.backgroundRestart && args.notify) {
+            deleteLocalTurnFollow(ctx.scope.chatId, chat.id, messageId);
+          }
           updateLocalRequest(ctx.scope.chatId, requestId, {
             state: "refused",
-            error: {
-              code: "BUSY",
-              message: "That chat started working. Wait for it, then send again.",
-              retryable: true,
-              details: { turnId: outcome.activeTurnId },
-            },
+            error: busyError(outcome),
           });
         } else if (outcome.kind === "failed") {
           updateLocalRequest(ctx.scope.chatId, requestId, {
@@ -1258,10 +1267,8 @@ export class LocalOrchestrationService {
     const outcome = await withinOrNull(starting, LOCAL_ACCEPT_WAIT_MS);
     if (!outcome) return result({ delivery: "starting", turnId: messageId, steered: false });
     if (outcome.kind === "busy") {
-      throw new LocalOrchestrationError("BUSY", "That chat started working. Wait for it, then send again.", {
-        retryable: true,
-        details: { turnId: outcome.activeTurnId },
-      });
+      const { code, message, ...options } = busyError(outcome);
+      throw new LocalOrchestrationError(code, message, options);
     }
     if (outcome.kind === "failed") {
       throw new LocalOrchestrationError(outcome.code === "OUTCOME_UNKNOWN" ? "OUTCOME_UNKNOWN" : (outcome.code ?? "UNAVAILABLE"), outcome.message);

@@ -10,7 +10,10 @@ export declare function acceptedControlPlaneResponseType(
   pathname: string,
   contentType: string,
 ): "json" | "sse" | null;
-export declare function validMutationOrigin(request: Request): boolean;
+export declare function validMutationOrigin(
+  request: Request,
+  env?: { ZEROS_PREVIEW_LEASE?: string; APP_ORIGIN?: string },
+): boolean;
 export declare function cancelUnusedResponseBody(
   response: Response,
 ): Promise<void>;

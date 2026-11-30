@@ -29,6 +29,8 @@ vi.mock("../../features/code-review/review-cache-forget", () => ({
   forgetReviewCachesForFolders: f.forget,
 }));
 import { clearCloudGithubPr, cloudGithubPrAuthority, requestCloudGithubPr } from "../cloud-github-pr";
+import { cloudWorkspaceKey } from "../bridge/cloud-workspace-key";
+import { ghPrMergeDefault } from "../git";
 import {
   cloudGithubPrScope,
   subscribeCloudGithubPrScope,
@@ -84,6 +86,57 @@ describe("idle is quiet: a read-only PR sync re-reads the workspace only when th
 });
 
 describe("cloud PR transport", () => {
+  it("lets GitHub validate the default method when the backend lacks merge settings", async () => {
+    f.request.mockResolvedValueOnce({ authority, result: pr });
+    f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
+    await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 });
+    expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
+      op: "gh.prMerge", params: { method: "squash" },
+    });
+  });
+
+  it("uses the remembered method with older cloud backends", async () => {
+    vi.stubGlobal("window", { localStorage: { getItem: () => "rebase" } });
+    try {
+      f.request.mockResolvedValueOnce({ authority, result: pr });
+      f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
+      await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 });
+      expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
+        op: "gh.prMerge", params: { method: "rebase" },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("prefers the allowed rebase method over a merge commit when squash is disabled", async () => {
+    f.request.mockResolvedValueOnce({ authority, result: { ...pr, canMerge: true, allowedMergeMethods: ["merge", "rebase"] } });
+    f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
+    await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 });
+    expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
+      op: "gh.prMerge",
+      expected: authority,
+      params: { prNumber: 7, method: "rebase", headSha: pr.headSha, baseSha: pr.baseSha },
+    });
+  });
+
+  it("does not send a write when the connected account cannot merge", async () => {
+    f.request.mockResolvedValueOnce({ authority, result: { ...pr, canMerge: false, allowedMergeMethods: ["merge"] } });
+    await expect(ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 }))
+      .rejects.toThrow(/write access/);
+    expect(f.request).toHaveBeenCalledOnce();
+  });
+  it("does not replace the displayed cloud revision during a workbench merge", async () => {
+    const displayed = { ...pr, canMerge: true, allowedMergeMethods: ["merge" as const] };
+    f.request.mockResolvedValueOnce({ authority, result: displayed });
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
+    await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 }, displayed);
+    expect(f.request).toHaveBeenCalledTimes(2);
+    expect(f.request.mock.calls[1]?.[2].body.params).toMatchObject({
+      method: "merge",
+      headSha: displayed.headSha,
+    });
+  });
   it("reads through the control plane without a connect or wake request", async () => {
     await expect(
       requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 }),

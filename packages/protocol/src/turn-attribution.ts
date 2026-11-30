@@ -149,4 +149,4 @@ export function commitShasFromMessages(messages: AgentMessage[]): string[] {
   return out;
 }
 
-export { authoredPathsFromShellCommand, type ShellAuthoredKind, type ShellAuthoredPath } from "./shell-authored-paths";
+export { authoredPathsFromShellCommand, backgroundWritePathsFromShellCommand, type ShellAuthoredKind, type ShellAuthoredPath } from "./shell-authored-paths";

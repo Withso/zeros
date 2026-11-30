@@ -89,6 +89,8 @@ export class ClaudeDriver implements Driver {
 
   constructor(private readonly options: ClaudeOptions = {}) {}
 
+  get promptRequiresRestart(): boolean { return this.pendingRestart; }
+
   async open(input: DriverOpen): Promise<{ nativeSessionId: string; provisional?: boolean }> {
     if (this.input || this.disposed) throw new Error("Claude driver has already been opened.");
     if (input.proxy || !!input.oauthToken === !!input.apiKey) throw new Error("Provide one Claude OAuth token or API key.");

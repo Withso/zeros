@@ -16,7 +16,6 @@ describe("sanitizeLayer", () => {
       scripts: {
         setup: "pnpm install",
         run: "pnpm dev",
-        run_mode: "concurrent",
       },
       git: { remote: "origin", base_branch: "main" },
       prompts: { general: "be brief" },
@@ -120,7 +119,6 @@ describe("sanitizeLayer", () => {
   it("user layer accepts user-only keys; repo layer rejects them all", () => {
     const doc = {
       models: { default: "fable-5" },
-      workspaces: { path: "/x" },
       browser: {
         enabled: true,
         claude_enabled: true,
@@ -141,7 +139,7 @@ describe("sanitizeLayer", () => {
 
     const repo = sanitizeLayer(doc, "repo");
     expect(repo.doc).toEqual({});
-    expect(repo.warnings).toHaveLength(6);
+    expect(repo.warnings).toHaveLength(5);
   });
 
   it("keeps browser posture engine-owned and drops retired or unknown switches", () => {
@@ -457,15 +455,15 @@ describe("sanitizeLayer", () => {
     expect(r.warnings[0]).toContain("github.auth_method");
   });
 
-  it("repo-local layer allows workspaces (machine-specific override) but not models/approvals/providers", () => {
+  it("repo-local layer rejects user-only models, approvals and providers", () => {
     const doc = {
       models: { default: "fable-5" },
-      workspaces: { path: "/x" },
       tool_approvals_enabled: true,
       providers: { claude: { auth: "cli" } },
+      git: { base_branch: "develop" },
     };
     const r = sanitizeLayer(doc, "repo-local");
-    expect(r.doc).toEqual({ workspaces: { path: "/x" } });
+    expect(r.doc).toEqual({ git: { base_branch: "develop" } });
     expect(r.warnings).toHaveLength(3);
   });
 

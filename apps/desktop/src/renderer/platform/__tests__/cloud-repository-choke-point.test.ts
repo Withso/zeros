@@ -78,6 +78,7 @@ const routed: Record<string, Call> = {
   ghPrSync: id => git.ghPrSync(id),
   ghPrList: id => git.ghPrList({ workspaceId: id, state: "open" }),
   ghPrMerge: id => git.ghPrMerge({ workspaceId: id, prNumber: 9, method: "squash" }),
+  ghPrMergeDefault: id => git.ghPrMergeDefault({ workspaceId: id, prNumber: 9 }, { allowedMergeMethods: ["rebase"] }),
   ghPrChecks: id => git.ghPrChecks({ workspaceId: id, prNumber: 9 }),
   ghPrRerunFailed: id => git.ghPrRerunFailed({ workspaceId: id, prNumber: 9, headSha: sha("a") }),
   ghPrCommits: id => git.ghPrCommits({ workspaceId: id, prNumber: 9 }),

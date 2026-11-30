@@ -340,7 +340,7 @@ describe("WorkspaceService settings ops", () => {
     await svc.handle("settings.write", {
       layer: "repo-local",
       repoRoot: dir,
-      patch: { workspaces: { path: "/tmp/wt" } },
+      patch: { git: { base_branch: "develop" } },
     });
     await svc.handle("settings.write", {
       layer: "repo-local",
@@ -355,6 +355,27 @@ describe("WorkspaceService settings ops", () => {
       .split("\n")
       .filter((l) => l.trim() === "/.zeros/settings.local.toml");
     expect(hits).toHaveLength(1);
+  });
+
+  it("keeps the retired path and its comment in an existing TOML file", async () => {
+    const raw = 'settings_version = 2\n\n[workspaces]\n# Prior workspace folder\npath = "/tmp/old-worktrees"\n';
+    const { path: settingsPath } = (await svc.handle("settings.writeRaw", {
+      layer: "repo-local",
+      repoRoot: dir,
+      text: raw,
+    })) as { path: string };
+    const resolved = await svc.handle("settings.resolve", { repoRoot: dir });
+    expect(resolved).not.toHaveProperty("effective.workspaces");
+    expect(fs.readFileSync(settingsPath, "utf8")).toBe(raw);
+
+    await svc.handle("settings.write", {
+      layer: "repo-local",
+      repoRoot: dir,
+      patch: { scripts: { setup: "pnpm install" } },
+    });
+    const updated = fs.readFileSync(settingsPath, "utf8");
+    expect(updated).toContain('# Prior workspace folder\npath = "/tmp/old-worktrees"');
+    expect(updated).toContain('setup = "pnpm install"');
   });
 
   it("migrateLegacy maps the localStorage blobs per D7 and never clobbers existing keys", async () => {
@@ -422,9 +443,9 @@ describe("WorkspaceService settings ops", () => {
       layer: "repo-local",
       repoRoot: dir,
     })) as {
-      doc: { workspaces: Record<string, string> };
+      doc: Record<string, unknown>;
     };
-    expect(local.doc.workspaces.path).toBe("/tmp/custom-worktrees");
+    expect(local.doc.workspaces).toBeUndefined();
 
     const user = (await svc.handle("settings.read", { layer: "user" })) as {
       doc: { providers: Record<string, Record<string, string>> };

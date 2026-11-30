@@ -4,7 +4,7 @@ import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cloudScopedId, parseCloudScopedId, parseCloudWorkspaceKey, isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
-import { hasBackgroundAgentWork, loadedBackgroundTaskState } from "../background-task-state";
+import { backgroundBlocksPrompt, hasBackgroundAgentWork, loadedBackgroundTaskState } from "../background-task-state";
 import * as lifecycle from "../session-reload-lifecycle";
 import { closeActivityForSession, closeRouteForSession } from "../session-close-lifecycle";
 import { invalidateTranscriptRequest } from "../transcript-retention";
@@ -52,15 +52,21 @@ const code = ts.transpileModule(`${failureSource}; globalThis.cancel = ${cancelS
 const chatFile = new URL("../agent-chat.tsx", import.meta.url);
 const chatAst = ts.createSourceFile(chatFile.pathname, readFileSync(chatFile, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let composerExpression = "";
+let continuationExpression = "";
 function findComposer(node: ts.Node) {
-  if (ts.isVariableDeclaration(node) && node.name.getText(chatAst) === "composerStreaming" && node.initializer)
-    composerExpression = node.initializer.getText(chatAst);
+  if (ts.isVariableDeclaration(node) && node.initializer) {
+    const name = node.name.getText(chatAst);
+    if (name === "composerStreaming") composerExpression = node.initializer.getText(chatAst);
+    if (name === "continuationBlocksComposer") continuationExpression = node.initializer.getText(chatAst);
+  }
   ts.forEachChild(node, findComposer);
 }
 findComposer(chatAst);
 expect(composerExpression).not.toBe("");
+expect(continuationExpression).not.toBe("");
 function showsStop(session: AgentSessionState) {
-  return vm.runInNewContext(composerExpression, { session, isCloudWorkspace, cloudPresentationRunning,
+  return vm.runInNewContext(`const continuationBlocksComposer = ${continuationExpression};\n${composerExpression}`, {
+    session, isCloudWorkspace, cloudPresentationRunning, backgroundBlocksPrompt, activity: null,
     composerShowsStopControl: lifecycle.composerShowsStopControl,
     backgroundContinuationActive: false, pendingLocalTurnId: null, planReview: null });
 }

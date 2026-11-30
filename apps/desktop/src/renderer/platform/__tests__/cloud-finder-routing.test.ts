@@ -19,7 +19,7 @@ it("cloud paths never reach a native Finder or other local app handler", async (
   await openPathWithApp("finder", "/local");
   expect(invoke.mock.calls).toEqual([
     ["reveal_in_finder", { path: "/local/src/file.ts" }],
-    ["reveal_in_finder", { path: "/local" }],
+    ["reveal_in_finder", { path: "/local", open: true }],
   ]);
 });
 it("Files and the shared Open in menus gate local app actions by placement", () => {

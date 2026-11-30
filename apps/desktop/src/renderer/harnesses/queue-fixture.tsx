@@ -74,6 +74,7 @@ export function QueueFixture({
       <p>{provider} queue fixture</p>
       <output id="queue-status">{session.status}</output>
       <output id="queue-prompts">{JSON.stringify(prompts)}</output>
+      <output id="queue-background-tasks">{session.backgroundTasks?.map(task => task.name).join(", ")}</output>
       <div className="flex gap-2">
         <Button onClick={() => void actions.cancel(chatId)}>Stop</Button>
         <Button onClick={() => {

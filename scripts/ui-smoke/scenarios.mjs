@@ -92,6 +92,7 @@ export const scenarioRegistry = [
     1100,
     780,
   ),
+  fresh("cloud-create-failure", "create-composer", "runCloudCreateFailureSmoke", 1100, 780),
   fresh(
     "create-source-tooltip-escape",
     "create-source-focus",

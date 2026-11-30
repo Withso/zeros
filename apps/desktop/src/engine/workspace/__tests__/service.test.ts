@@ -238,7 +238,7 @@ describe("WorkspaceService", () => {
   });
 
   it("keeps recovery and snapshot disposal local and validates the archive date", async () => {
-    for (const op of ["workspace.recover", "workspace.recoveryInfo", "workspace.locate", "workspace.deleteSnapshot"]) {
+    for (const op of ["workspace.recover", "workspace.recoveryInfo", "workspace.locate", "workspace.deleteSnapshot", "workspace.deleteMissing"]) {
       expect(svc.isRemoteAllowed(op)).toBe(false);
     }
     await expect(

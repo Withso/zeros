@@ -63,6 +63,8 @@ interface TestEngineInternals {
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
     newSession: (...args: unknown[]) => Promise<unknown>;
     prompt: (...args: unknown[]) => Promise<unknown>;
+    admitLocalPrompt: (...args: unknown[]) => { kind: "deferred" };
+    blocksLocalCapabilityRefresh: (...args: unknown[]) => boolean;
     cancel: (...args: unknown[]) => Promise<void>;
     endSession: (...args: unknown[]) => Promise<void>;
     loadSession: (...args: unknown[]) => Promise<unknown>;
@@ -81,6 +83,8 @@ interface TestEngineInternals {
   activeTurnSnapshots: Map<string, TurnSnapshotRecord>;
   sessionLoadResponses: Map<string, LoadSessionResponse>;
   agentSpawnOpts: (...args: unknown[]) => Promise<unknown>;
+  beginTurn: (...args: unknown[]) => Promise<unknown>;
+  persistUserPrompt: (...args: unknown[]) => void;
   finishTurn(
     ctx: TurnSnapshotRecord,
     status: string,
@@ -243,6 +247,71 @@ afterEach(() => {
 });
 
 describe("prompt start time continuity", () => {
+  it("defers an automatic Local capability close when the provider owns background work", async () => {
+    const { state } = testEngine(29_945);
+    const { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "claude");
+    state.sessionChat.set("session-1", "chat-1");
+    // Only the provider knows about the hidden monitor.
+    const background = vi.spyOn(state.agents, "blocksLocalCapabilityRefresh").mockReturnValue(true);
+    const end = vi.spyOn(state.agents, "endSession").mockResolvedValue(undefined);
+    const close = { type: "AGENT_CLOSE_SESSION", source: "browser", id: "refresh", timestamp: 1,
+      agentId: "claude", chatId: "chat-1", sessionId: "session-1" } as const;
+    await state.handleMessage({ ...close, localCapabilityRefresh: true } as EngineMessage, client);
+    expect(messages).toContainEqual(expect.objectContaining({
+      requestId: "refresh", localCapabilityRefreshDeferred: true,
+    }));
+    expect(end).not.toHaveBeenCalled();
+    expect(background).toHaveBeenCalledExactlyOnceWith("claude", "session-1");
+    await state.handleMessage({ ...close, id: "explicit-close" }, client);
+    expect(end).toHaveBeenCalledWith("claude", "session-1");
+  });
+  it("does not use a stale Local capability refresh to close a replacement execution", async () => {
+    const { state } = testEngine(29_946);
+    const { client, messages } = testClient();
+    state.router.register(client);
+    state.sessionAgent.set("replacement", "claude");
+    state.sessionChat.set("replacement", "chat-1");
+    const end = vi.spyOn(state.agents, "endSession").mockResolvedValue(undefined);
+    await state.handleMessage({
+      type: "AGENT_CLOSE_SESSION", source: "browser", id: "stale-refresh", timestamp: 1,
+      agentId: "claude", chatId: "chat-1", sessionId: "previous", localCapabilityRefresh: true,
+    } as EngineMessage, client);
+    expect(messages).toContainEqual(expect.objectContaining({
+      requestId: "stale-refresh", localCapabilityRefreshDeferred: true,
+    }));
+    expect(end).not.toHaveBeenCalled();
+  });
+  it.each([
+    ["local", false, true],
+    ["local", true, false],
+    ["cloud", true, false],
+  ] as const)("protects Local restart deferral on %s with override %s", async (kind, override, deferred) => {
+    const { state } = testEngine(29_943);
+    const { client, messages } = testClient("sender", kind);
+    state.router.register(client);
+    state.sessionAgent.set("session-1", "cursor");
+    const admission = vi.spyOn(state.agents, "admitLocalPrompt").mockReturnValue({ kind: "deferred" });
+    const prompt = vi.spyOn(state.agents, "prompt").mockResolvedValue({ stopReason: "end_turn" });
+    const beginTurn = vi.spyOn(state, "beginTurn").mockResolvedValue(null);
+    const persist = vi.spyOn(state, "persistUserPrompt").mockImplementation(() => {});
+    await state.handleMessage({
+      ...promptMessage(),
+      ...(override ? { localBackgroundOverride: true } : {}),
+    } as EngineMessage, client);
+    expect(admission).toHaveBeenCalledTimes(deferred ? 1 : 0);
+    expect(beginTurn).toHaveBeenCalledTimes(deferred ? 0 : 1);
+    expect(persist).toHaveBeenCalledTimes(deferred ? 0 : 1);
+    expect(prompt).toHaveBeenCalledTimes(deferred ? 0 : 1);
+    if (deferred) {
+      expect(messages).toContainEqual(expect.objectContaining({
+        type: "AGENT_PROMPT_FAILED", requestId: "prompt-req-1", localPromptDeferred: "background-restart",
+      }));
+    } else {
+      expect(messages).not.toContainEqual(expect.objectContaining({ localPromptDeferred: expect.anything() }));
+    }
+  });
   it.each([
     ["org_config_required_unavailable", "protocol-error"],
     ["org_config_refused", "auth-required"],

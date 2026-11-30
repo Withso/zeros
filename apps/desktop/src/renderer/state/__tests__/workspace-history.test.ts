@@ -95,7 +95,7 @@ describe("workspace history", () => {
       "Workspace folder missing. Reconnect the original folder",
       "Locate",
     ],
-    ["none", "Workspace folder missing. No recovery", null],
+    ["none", "Workspace folder missing. No recovery", "Delete workspace…"],
   ] as const)(
     "uses verified %s recovery copy and action",
     (action, message, button) => {
@@ -103,6 +103,7 @@ describe("workspace history", () => {
         workspaceHistoryBanner(workspace("missing", { present: false }), {
           action,
           snapshotAt: null,
+          deletable: action === "none",
         }),
       ).toEqual({ message, action: button });
     },

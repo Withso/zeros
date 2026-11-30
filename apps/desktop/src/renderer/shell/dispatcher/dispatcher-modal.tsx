@@ -49,6 +49,8 @@ import type { ChatThread } from "../../state/store";
 import { createDispatcherChat } from "./dispatcher-chat";
 import { useCloudCreate } from "./cloud-create";
 import { cloudCreateRequest } from "./cloud-create-request";
+import { cloudCreateFailureToastId, getCloudCreateRecovery, rejectedCloudCreateInput, showCloudCreateFailure, watchCloudCreateOutcome } from "./cloud-create-outcome";
+import { ControlPlaneError } from "../../features/team/control-plane";
 import { CloudComputerRepositoryPicker } from "./cloud-computer-repository-picker";
 import { useGithubLevels } from "../../features/settings/cloud-github-levels";
 import { CloudComputerSourcePicker, computerBranchBase, computerSourceReadKey, warmComputerSources } from "./cloud-computer-source";
@@ -366,13 +368,16 @@ function ActiveDispatcherPage({
     const fingerprint = JSON.stringify([request, createMode]);
     if (cloudCreateIntent.current?.fingerprint !== fingerprint) cloudCreateIntent.current = { fingerprint, key: crypto.randomUUID() };
     const idempotencyKey = cloudCreateIntent.current.key;
+    const repository = `${request.repository.owner}/${request.repository.name}`;
+    toast.dismiss(cloudCreateFailureToastId(repository));
     createInFlight.current = true;
     setComputerCreateNotice(null);
     setBusy(true);
     try {
       const document = await createCloudWorkspaceWithPending({ ...request, idempotencyKey, onNotice: text => toast.info(text) }, createMode);
       if (creationGeneration !== getOrganizationStoreGeneration()) return;
-      const folder = cloudWorkspaceKey({ organizationId: document.organizationId, workspaceId: document.id });
+      const target = { organizationId: document.organizationId, workspaceId: document.id };
+      const folder = cloudWorkspaceKey(target);
       markWorkspaceSettling(folder);
       cloudCreateIntent.current = null;
       const createdProject = cloudProjectForFolder(folder);
@@ -382,26 +387,30 @@ function ActiveDispatcherPage({
       // into that cloud chat. The original prompt remains in this composer.
       const destination = getActiveOrganizationSnapshot();
       if (cloudOrganizationFor(destination)?.id !== document.organizationId || !stillShowingCreate()) {
-        toast.success(`Cloud workspace created in ${currentOrganization.name}`, {
-          description: "Open it from that organization to continue. Your prompt is still in Create.",
-        });
+        watchCloudCreateOutcome({ target, repository, backgroundOrganization: currentOrganization.name });
         return;
       }
       const repoRoot = createdProject?.repoRoot ?? folder;
       if (payload) {
-        createDispatcherChat({ dispatch, repoRoot, folder, payload, validationPending: true });
+        const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload, validationPending: true });
+        watchCloudCreateOutcome({ target, repository, chatId, repoRoot, payload, projectId: initialProjectId });
         consumeDraft(payload);
+      } else {
+        watchCloudCreateOutcome({ target, repository, projectId: initialProjectId });
+        spawnPreparedDefaultChat({ folder, repoRoot, dispatch });
       }
-      else spawnPreparedDefaultChat({ folder, repoRoot, dispatch });
     } catch (error) {
       if (creationGeneration !== getOrganizationStoreGeneration() || !cloud.isCurrentComputerSource(cloud.sourceOwner)) return;
       const changed = cloud.recoverComputerError(error, cloud.sourceOwner);
+      if (changed || rejectedCloudCreateInput(error)) cloudCreateIntent.current = null;
       if (changed && cloud.computerOwner) {
-        cloudCreateIntent.current = null;
         setComputerCreateNotice({ owner: cloud.computerOwner, message: changed });
-      } else {
-        toast.error("Couldn't confirm cloud workspace creation", { description: error instanceof Error ? error.message : "Retry to check the same creation request." });
+        return;
       }
+      showCloudCreateFailure(repository, {
+        code: error instanceof ControlPlaneError ? error.code : undefined,
+        message: changed ?? (error instanceof Error ? error.message : undefined),
+      });
     } finally { createInFlight.current = false; setBusy(false); }
   };
 
@@ -915,7 +924,7 @@ function ActiveDispatcherPage({
             <DispatcherComposer
               key={draftKey ?? JSON.stringify([draftOwner, placement])}
               draftKey={draftKey}
-              initialConfiguration={composerConfiguration}
+              initialConfiguration={getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration}
               onConfigurationChange={setComposerConfiguration}
               active={active}
               onOpenAttachment={openAttachment}

@@ -21,7 +21,8 @@
 // Design create callback. The Create page itself uses only the Code composer.
 // ──────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { getCloudCreateRecovery, subscribeCloudCreateRecovery } from "./cloud-create-outcome";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import {
   CornerDownLeft,
@@ -314,6 +315,7 @@ export function DispatcherComposer({
   });
   const {
     clear,
+    setContent,
     serialize,
     insertFiles,
     hasPendingAttachmentReads,
@@ -324,6 +326,27 @@ export function DispatcherComposer({
     dragActive,
     dragHandlers,
   } = composer;
+
+  const recovery = useSyncExternalStore(subscribeCloudCreateRecovery, () => getCloudCreateRecovery(draftKey ?? null));
+  const appliedRecovery = useRef<number | undefined>(undefined);
+  const editor = composer.editor;
+  useLayoutEffect(() => {
+    if (!active || designMode || !draftKey || !editor || !recovery || draftWriteFailedRef.current ||
+        appliedRecovery.current === recovery.revision) return;
+    const saved = createComposerDrafts.get(draftKey);
+    if (saved?.revision !== recovery.revision) return;
+    const draft = structuredClone(saved.draft);
+    setContent({ json: draft.json ?? textToDoc(draft.text), attachments: draft.attachments });
+    const configuration = recovery.configuration;
+    setSelection(configuration.selection);
+    setEffort(configuration.effort);
+    setFast(configuration.fast);
+    setPermissionMode(configuration.permissionMode);
+    setModeId(configuration.lastModeId);
+    appliedRecovery.current = recovery.revision;
+    onAttachmentsChange?.(draft.attachments);
+    recovery.confirmVisible();
+  }, [active, designMode, draftKey, editor, recovery, setContent, onAttachmentsChange]);
 
   draftChangedRef.current = () => {
     const snapshot = serialize();

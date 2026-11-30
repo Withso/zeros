@@ -315,6 +315,9 @@ export const githubRepositorySchema = z.object({
   private: z.boolean(),
   archived: z.boolean(),
   disabled: z.boolean().optional(),
+  allow_squash_merge: z.boolean().optional(),
+  allow_merge_commit: z.boolean().optional(),
+  allow_rebase_merge: z.boolean().optional(),
   permissions: z
     .object({
       pull: z.boolean().optional(),
@@ -329,6 +332,7 @@ export type CloudGithubRepositoryIdentity = {
   defaultBranch: string;
   private: boolean;
   canPush: boolean;
+  allowedMergeMethods?: Array<"squash" | "merge" | "rebase">;
 };
 export type CloudGithubRepositoryTarget = {
   repositoryId?: string | null;
@@ -375,11 +379,21 @@ export async function resolveCloudGithubRepository(
       "github_repository_unavailable",
       "This repository is archived or disabled in GitHub.",
     );
+  const methods = {
+    squash: row.allow_squash_merge,
+    merge: row.allow_merge_commit,
+    rebase: row.allow_rebase_merge,
+  } as const;
+  const allowedMergeMethods = (Object.keys(methods) as Array<keyof typeof methods>)
+    .filter((method) => methods[method] === true);
   return {
     repositoryId: String(row.id),
     repository: `${row.owner.login}/${row.name}`,
     defaultBranch: row.default_branch,
     private: row.private,
     canPush: row.permissions?.push === true || row.permissions?.admin === true,
+    ...(allowedMergeMethods.length > 0 || Object.values(methods).every((allowed) => allowed === false)
+      ? { allowedMergeMethods }
+      : {}),
   };
 }

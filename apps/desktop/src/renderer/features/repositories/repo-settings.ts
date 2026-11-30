@@ -35,9 +35,6 @@ export interface RepoSettings {
   /** Override of `project.repoRoot`. Empty/undefined = use the path
    *  the project was registered with. */
   rootPath?: string;
-  /** Override of the default worktrees directory
-   *  (`~/.zeros/worktrees/<slug>`). Empty/undefined = use the default. */
-  workspacesPath?: string;
   /** Git remote name new workspaces should branch from. Default `origin`. */
   remoteOrigin?: string;
   /** Branch new workspaces should base off (resolved against

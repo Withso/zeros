@@ -640,13 +640,25 @@ export async function runQueueSmoke({ page, check }) {
       await page.getByRole("button", { name: "Start background task", exact: true }).click();
       await page.getByRole("button", { name: "Finish turn", exact: true }).click();
       await expect(page.locator("#queue-status")).toHaveText("ready");
-      await send("Wait for background verification");
-      await expect(row("Wait for background verification")).toBeVisible();
-      await expect(page.locator("#queue-prompts")).not.toContainText("Wait for background verification");
+      const backgroundTasks = page.locator("#queue-background-tasks");
+      await expect(backgroundTasks).toHaveText("Background verification");
+      await send("Follow up during verification");
+      await expect(page.locator("#queue-prompts")).toContainText("Follow up during verification");
+      await expect(row("Follow up during verification")).toHaveCount(0);
+      await page.getByRole("button", { name: "Finish turn", exact: true }).click();
+      await expect(page.locator("#queue-status")).toHaveText("ready");
+      await expect(backgroundTasks).toHaveText("Background verification");
+      check("Claude completes an ordinary follow-up while background verification remains active", true);
+
+      await page.evaluate(() => window.__queueRequireProviderRestart());
+      await send("Follow up with new settings");
+      await expect(row("Follow up with new settings")).toBeVisible();
+      await expect(page.locator("#queue-status")).toHaveText("ready");
+      await expect(page.locator("#queue-prompts")).not.toContainText("Follow up with new settings");
       await page.getByRole("button", { name: "Finish background task", exact: true }).click();
-      await expect(page.locator("#queue-prompts")).toContainText("Wait for background verification");
-      await expect(row("Wait for background verification")).toHaveCount(0);
-      check("Claude queues after its foreground reply while background work remains", true);
+      await expect(page.locator("#queue-prompts")).toContainText("Follow up with new settings");
+      await expect(row("Follow up with new settings")).toHaveCount(0);
+      check("Claude queues a restart-required follow-up and retries when verification finishes", true);
     }
   }
   // Synthetic cloud readiness state on the real queue/composer controls. The

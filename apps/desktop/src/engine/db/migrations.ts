@@ -1747,6 +1747,11 @@ export const MIGRATIONS: Migration[] = [
     name: "permanent per-owner workspace numbers and adopted titles",
     up: MIGRATION_46_WORKSPACE_NUMBERS,
   },
+  {
+    version: 47,
+    name: "turn history observation separate from Reset baseline",
+    up: "ALTER TABLE turns ADD COLUMN observation TEXT;",
+  },
 ];
 
 /** Run all pending migrations in order, each in its own transaction. Idempotent

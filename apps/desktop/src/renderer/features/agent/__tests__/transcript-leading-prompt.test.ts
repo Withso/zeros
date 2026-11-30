@@ -170,6 +170,21 @@ describe("leading prompt beside a window that starts inside a turn", () => {
     expect(capMessagesKeepingLeadingPrompt(onlySteer, 2, opening).leadingPrompt?.id).toBe("u1");
   });
 
+  it("retains the healthy opening when an older page reaches a damaged steer", () => {
+    const opening = user("u1");
+    const steer: AgentMessage = { id: "s1", kind: "unknown", createdAt: 2,
+      rawPayload: { text: {} }, userTurn: { steeredTurnId: opening.id } };
+    const tail = tools("t", 3);
+    for (const older of [[steer], [agent("a1"), steer]]) {
+      const page = [...older, ...tail];
+      const leading = settleLeadingPrompt(tail, opening, page, undefined);
+      expect(leading).toBe(opening);
+      expect(presentLeadingPrompt(page, leading)).toEqual([opening, ...page]);
+    }
+    expect(capMessagesKeepingLeadingPrompt([opening, steer, ...tail], tail.length + 1, null).leadingPrompt).toBe(opening);
+    expect(settleLeadingPrompt(tail, opening, [{ ...steer, userTurn: { steeredTurnId: "other" } }, ...tail], undefined)).toBeNull();
+  });
+
   it("settles the leading prompt across appends, prepends and replacements", () => {
     const opening = user("u1");
     const tail = tools("t", 3);

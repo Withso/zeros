@@ -9,6 +9,7 @@ import { cloudGithubPrCatalogContext } from "../../platform/cloud-github-pr-capa
 import { clearCloudGithubPr } from "../../platform/cloud-github-pr";
 import { cloudRepositoryLayout } from "../../platform/bridge/cloud-repository-routing";
 import { githubReviewCache, githubReviewKey } from "../../features/code-review/github-review-cache";
+import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
 const api = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), lifecycle: vi.fn(), forget: vi.fn(), projects: vi.fn(() => [] as unknown[]), rollout: false, complete: true }));
 vi.mock("../../platform/cloud-workspace-access", async importOriginal => ({
   ...await importOriginal<typeof import("../../platform/cloud-workspace-access")>(), forgetCloudWorkspacePortForwarding:api.forget,
@@ -48,6 +49,21 @@ const target = {
   organizationId: "11111111-1111-4111-8111-111111111111",
   workspaceId: "22222222-2222-4222-8222-222222222222",
 };
+
+it("keeps Viewed marks across account retirement and clears them on a cloud tombstone", () => {
+  const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const repositoryKey = `${key}/frontend`;
+  acceptCloudWorkspaceDocument(doc(1));
+  setFileViewed(key, "file.md", true, "hash");
+  setFileViewed(repositoryKey, "file.md", true, "hash");
+  clearCloudWorkspaceCatalog();
+  expect(isFileViewed(key, "file.md")).toBe(true);
+  expect(isFileViewed(repositoryKey, "file.md")).toBe(true);
+  acceptCloudWorkspaceDocument(doc(2, "deleted"));
+  expect(isFileViewed(key, "file.md")).toBe(false);
+  expect(isFileViewed(repositoryKey, "file.md")).toBe(false);
+});
+
 function doc(version: number, status = "ready"): CloudWorkspaceDocument {
   return {
     id: target.workspaceId,

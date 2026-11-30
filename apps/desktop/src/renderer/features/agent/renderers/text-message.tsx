@@ -67,6 +67,9 @@ import { LocalNoteRow } from "../local-links/note-row";
 import { parseReply, previewText } from "../chat-selection";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { MessageHoverActions } from "../message-hover-actions";
+import { canOpenPathLocally, getLocalHomeDirectory, revealInFinder } from "@/renderer/platform/app";
+import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { chatMarkdownPathTarget } from "../chat-markdown-path";
 
 type ChatRole = "user" | "assistant" | "system";
 
@@ -88,26 +91,50 @@ function filePathFromMarkdownTarget(target: EventTarget | null): string | null {
     return p && p.length > 0 ? p : null;
   }
   const anchor = target.closest("a");
-  if (anchor) return fileRefPath(anchor.getAttribute("href") ?? "", true);
+  if (anchor) return fileRefPath(anchor.getAttribute("href") ?? "", true, { allowHome: true });
   return null;
+}
+
+function warmMarkdownTarget(event: SyntheticEvent, ctx: RendererContext): void {
+  if (ctx.attachmentImagesActive === false) return;
+  const path = filePathFromMarkdownTarget(event.target);
+  if (!path) return;
+  if (path.startsWith("~/") && canOpenPathLocally(ctx.attachmentCwd)) {
+    void getLocalHomeDirectory().catch(() => {});
+    return;
+  }
+  const target = chatMarkdownPathTarget(path, ctx.attachmentCwd, false);
+  if (target) ctx.warmFile?.(target.path);
 }
 
 /** Open a file in workbench when the user activates a file reference in the
  *  agent's markdown, and route the ACTIVE workspace's PR link to the workbench
  *  PR tab; otherwise let the event proceed (text selection, other external
  *  links, in-page anchors). */
-function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererContext): void {
+export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererContext): Promise<void> {
   const path = filePathFromMarkdownTarget(e.target);
-  if (path && ctx.openFile) {
+  if (path) {
     e.preventDefault();
-    ctx.openFile(path);
+    if (ctx.attachmentImagesActive === false) return;
+    const local = canOpenPathLocally(ctx.attachmentCwd);
+    const element = e.target;
+    let home: string | undefined;
+    if (local && path.startsWith("~/")) {
+      home = await getLocalHomeDirectory().catch(() => undefined);
+      if (element instanceof Element && (!element.isConnected || element.closest("[inert]"))) return;
+    }
+    const target = chatMarkdownPathTarget(path, ctx.attachmentCwd, local, home);
+    if (target?.kind === "workspace") ctx.openFile?.(target.path);
+    if (target?.kind === "finder") {
+      await revealInFinder(target.path).catch(() => toast.error("Couldn’t show this path in Finder."));
+    }
     return;
   }
   // A link to THIS workspace's PR ("PR created: https://github.com/…/pull/13")
   // focuses the Review tab instead of leaving the app.
   const anchor = e.target instanceof HTMLElement ? e.target.closest("a") : null;
   const href = anchor?.getAttribute("href") ?? "";
-  if (href && (ctx.openPreviewUrl?.(href) || ctx.openPrUrl?.(href))) {
+  if (href && ctx.attachmentImagesActive !== false && (ctx.openPreviewUrl?.(href) || ctx.openPrUrl?.(href))) {
     e.preventDefault();
   }
 }
@@ -119,6 +146,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     // changes the hook count and React throws "Rendered more hooks than
     // during the previous render", blanking the chat surface.
     const role = mapRole(message.role);
+    const onOpenPreview = ctx.attachmentImagesActive === false ? undefined : ctx.openPreviewUrl;
     const useMarkdown = message.role === "agent" && !message.modelFallback && !message.wakeupNotice;
     const text = message.modelFallback ? fallbackDisplayText(message.modelFallback) : message.text;
     const proseRef = useRef<HTMLDivElement>(null);
@@ -189,7 +217,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
             }
           >
             {reply && !message.attachments?.length ? (
-              <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} />
+              <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} onOpenPreview={onOpenPreview} />
             ) : message.role === "user" &&
             displaySegments &&
             displaySegments.length > 0 ? (
@@ -205,6 +233,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                     key={i}
                     seg={seg}
                     onPreviewImage={ctx.previewImage}
+                    onOpenPreview={onOpenPreview}
                     attachmentCwd={ctx.attachmentCwd}
                     attachmentImagesActive={ctx.attachmentImagesActive}
                   />
@@ -240,14 +269,8 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                   <div
                     ref={proseRef}
                     className="zeros-agent-md"
-                    onPointerOver={(event) => {
-                      const path = filePathFromMarkdownTarget(event.target);
-                      if (path && ctx.attachmentImagesActive !== false) ctx.warmFile?.(path);
-                    }}
-                    onFocus={(event) => {
-                      const path = filePathFromMarkdownTarget(event.target);
-                      if (path && ctx.attachmentImagesActive !== false) ctx.warmFile?.(path);
-                    }}
+                    onPointerOver={(event) => warmMarkdownTarget(event, ctx)}
+                    onFocus={(event) => warmMarkdownTarget(event, ctx)}
                     onClick={(e) => handleMarkdownActivate(e, ctx)}
                     onKeyDown={(e) => {
                       if (e.key !== "Enter" && e.key !== " ") return;
@@ -266,6 +289,8 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                           key={i}
                           className="zeros-md-prose"
                           html={seg.html}
+                          workspaceCwd={ctx.attachmentCwd ?? null}
+                          workspaceActive={ctx.attachmentImagesActive !== false}
                         />
                       ),
                     )}
@@ -277,11 +302,11 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
                   // trailing whitespace so stray end-of-message newlines/spaces
                   // don't balloon the bubble; interior/leading spacing is kept.
                   // wrap-anywhere: see the segments branch above.
-                  reply ? <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} /> : (
+                  reply ? <ReplyMessageText quote={reply.quote} reply={reply.reply} active={ctx.attachmentImagesActive !== false} onOpenPreview={onOpenPreview} /> : (
                     <div className={cn(message.role === "system" ? "leading-5" : "text-reading", "wrap-anywhere whitespace-pre-wrap")}>
                       <LocalLinkText text={message.role === "user"
                         ? text.trimEnd()
-                        : text} />
+                        : text} webLinks={message.role === "user"} onOpenPreview={onOpenPreview} />
                     </div>
                   )
                 )}
@@ -316,7 +341,9 @@ function useClipped<T extends HTMLElement>(watch: boolean) {
 
 /** A sent reply: the quoted text on one muted line, then ↳ and the reply.
  *  A quote that doesn't fit expands in place, so none of it is lost. */
-function ReplyMessageText({ quote, reply, active }: { quote: string; reply: string; active: boolean }) {
+function ReplyMessageText({ quote, reply, active, onOpenPreview }: {
+  quote: string; reply: string; active: boolean; onOpenPreview?: RendererContext["openPreviewUrl"];
+}) {
   const [expanded, setExpanded] = useState(false);
   const line = previewText(quote);
   // Retained hidden chats measure nothing; the last answer stands until shown.
@@ -352,7 +379,7 @@ function ReplyMessageText({ quote, reply, active }: { quote: string; reply: stri
       <div className="flex min-w-0 items-start gap-1.5">
         <CornerDownRight aria-hidden="true" className="text-fg3 mt-1 size-3.5 shrink-0" />
         <div className="text-reading min-w-0 wrap-anywhere whitespace-pre-wrap">
-          <LocalLinkText text={reply} />
+          <LocalLinkText text={reply} webLinks onOpenPreview={onOpenPreview} />
         </div>
       </div>
     </div>
@@ -380,15 +407,17 @@ const MSG_CHIP_LABEL = "overflow-hidden text-ellipsis whitespace-nowrap";
 function MessageSegmentView({
   seg,
   onPreviewImage,
+  onOpenPreview,
   attachmentCwd,
   attachmentImagesActive,
 }: {
   seg: GroupedMessageSegment;
   onPreviewImage?: (src: string) => void;
+  onOpenPreview?: RendererContext["openPreviewUrl"];
   attachmentCwd?: string | null;
   attachmentImagesActive?: boolean;
 }) {
-  if (seg.type === "text") return <LocalLinkText text={seg.text} />;
+  if (seg.type === "text") return <LocalLinkText text={seg.text} webLinks onOpenPreview={onOpenPreview} />;
   if (seg.type === "attachment-group") {
     const available = !!attachmentCwd && attachmentImagesActive !== false && seg.files.every(file => !!file.diskPath);
     return <Tooltip label={`${seg.name} · ${seg.files.length} files`}><Button variant="ghost" data-attachment-pill="" data-attachment-group=""

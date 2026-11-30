@@ -7,6 +7,7 @@ import { closeZerosDb, setZerosDbPathForTesting } from "../index";
 import { listChats, upsertChat, type ChatRow } from "../chats";
 import { windowChatMessages } from "../messages";
 import { migrateLegacyAgentHistory } from "../legacy-import";
+import { decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
 
 function tmpFile(name: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-legacy-"));
@@ -96,6 +97,22 @@ describe("legacy agent-history migration", () => {
     closeZerosDb();
     setZerosDbPathForTesting(null);
     delete process.env.ZEROS_LEGACY_AGENT_DB;
+  });
+
+  it("keeps a prompt readable when the old database has no envelope kind or payload timestamp", () => {
+    const legacy = makeLegacyDb();
+    const db = new Database(legacy);
+    db.prepare("UPDATE agent_messages SET kind = NULL WHERE msg_id = ?").run("m1");
+    db.close();
+    setZerosDbPathForTesting(tmpFile("zeros.db"));
+    process.env.ZEROS_LEGACY_AGENT_DB = legacy;
+
+    migrateLegacyAgentHistory();
+    const [prompt] = windowChatMessages("legacy1", 100);
+    expect(prompt.kind).toBe("");
+    expect(decodeStoredAgentMessage(prompt, "local")).toEqual({
+      id: "m1", kind: "text", role: "user", text: "hi from legacy", createdAt: 1,
+    });
   });
 
   it("imports legacy chats + messages into the engine DB, idempotently", () => {

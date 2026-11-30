@@ -47,12 +47,13 @@ export class ChatService {
           const turn = this.store.turnRecord(id, turnId);
           if (!turn || truncate && !this.store.history(id).some(row => row.msgId === turnId))
             throw new WorkspaceError("VALIDATION_FAILED", "This turn is no longer available.");
-          const span = this.store.turnRecords(id).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord);
+          const span = this.store.turnRecords(id, { resettableOnly: true }).filter(item => item.ord >= turn.ord).sort((a, b) => a.ord - b.ord);
           const resetPaths = [...new Set(span.flatMap(item => item.files.map(file => file.path)))];
           return this.files(async () => {
+            const resetUuid = randomUUID();
             const result = mode === "transcriptOnly" ? { applied: [], conflicts: [], skipped: [], preResetSnapshot: null, postResetSnapshot: null }
-              : await this.turns.reset(id, span);
-            const resetId = `reset-${randomUUID()}`;
+              : await this.turns.reset(id, resetUuid, span);
+            const resetId = `reset-${resetUuid}`;
             const truncated = await this.store.saveReset(id, { resetId, snapshot: result.preResetSnapshot,
               postSnapshot: result.postResetSnapshot, paths: resetPaths, rows: [], turns: [] }, truncate ? turnId : undefined);
             await this.turns.prune(id).catch(() => {});

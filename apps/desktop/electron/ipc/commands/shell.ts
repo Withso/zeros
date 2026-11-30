@@ -4,20 +4,15 @@
 //
 // Native shell commands:
 //   shell_open_url          — open an http(s) URL in default browser
-//   reveal_in_finder        — Finder highlight a path
+//   reveal_in_finder        — open a folder or highlight a file in Finder
 //   open_in_terminal        — launch Terminal.app at a directory
 //   open_install_terminal   — run a whitelisted shell command in Terminal
 //
-// Electron provides `shell.openExternal` and `shell.showItemInFolder`
-// built-in, so the first two collapse to one-liners. Terminal.app
-// integration uses osascript so
-// the user sees output in a real terminal window and any shell env
-// (nvm, pyenv, asdf) applies.
 // ──────────────────────────────────────────────────────────
 
 import { shell } from "electron";
-import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { execFile, spawn } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
@@ -34,12 +29,59 @@ export const shellOpenUrl: CommandHandler = async (args) => {
   await shell.openExternal(url);
 };
 
-/** Reveal a path in macOS Finder. */
-export const revealInFinder: CommandHandler = (args) => {
-  const p = typeof args.path === "string" ? args.path : "";
+function runFinderHelper(executable: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(executable, args, {
+      env: withoutLocalDevelopment(process.env),
+      timeout: 3000,
+    }, (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
+  });
+}
+
+function checkFinderRevealPath(absolutePath: string): void {
+  if (/^\/(?:net|Network)(?:\/|$)/i.test(absolutePath))
+    throw new Error("Finder cannot reveal a network automount path.");
+  const volume = /^\/Volumes\/([^/]+)/i.exec(absolutePath)?.[1];
+  if (!volume) return;
+  // Inspect the mount point itself before touching anything below it. A plain
+  // directory on the parent device is not a mounted volume.
+  const mount = lstatSync(`/Volumes/${volume}`, { throwIfNoEntry: false });
+  if (!mount?.isDirectory() || mount.dev === lstatSync("/Volumes").dev)
+    throw new Error("Finder requires a mounted volume.");
+}
+
+/** Reveal an item, or explicitly open a regular workspace folder in Finder. */
+export const revealInFinder: CommandHandler = async (args) => {
+  const rawPath = typeof args.path === "string" ? args.path : "";
+  if (rawPath.split("/").includes(".."))
+    throw new Error("Finder cannot use a path containing parent traversal.");
+  const p = args.open !== true && rawPath.startsWith("~/")
+    ? path.join(os.homedir(), rawPath.slice(2))
+    : rawPath;
   if (!p) throw new Error("reveal_in_finder: missing path");
-  if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-  shell.showItemInFolder(p);
+  if (args.open !== true) {
+    if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute path.");
+    const normalized = path.normalize(p);
+    checkFinderRevealPath(normalized);
+    if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
+    const resolved = realpathSync(p);
+    if (resolved !== normalized) checkFinderRevealPath(resolved);
+    shell.showItemInFolder(p);
+    return;
+  }
+  if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute folder path.");
+  const folder = realpathSync(p);
+  if (!statSync(folder).isDirectory()) throw new Error("Finder requires a folder.");
+  const packageExtension = /\.(app|xcodeproj|xcworkspace)$/i;
+  if (packageExtension.test(path.resolve(p)) || packageExtension.test(folder))
+    throw new Error("Finder can't open a package as a workspace folder.");
+  const isPackage = await runFinderHelper("/usr/bin/osascript", [
+    "-l", "JavaScript", "-e",
+    'ObjC.import("AppKit"); function run(argv) { return $.NSWorkspace.sharedWorkspace.isFilePackageAtPath(argv[0]); }',
+    "--", folder,
+  ]);
+  if (isPackage !== "false") throw new Error("Finder can't open a package as a workspace folder.");
+  await runFinderHelper("/usr/bin/open", ["-a", "/System/Library/CoreServices/Finder.app", "--", folder]);
 };
 
 /** Launch macOS Terminal.app at the given directory.

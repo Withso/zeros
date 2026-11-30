@@ -27,6 +27,17 @@ describe("application secret diagnostics", () => {
       expect(chunks.join("") === "before [redacted] after").toBe(true);
     }
   });
+  it("redacts trimmed lines when a multiline value is printed one line at a time", () => {
+    const line = "synthetic-private-key-line";
+    const app = new ApplicationEnvironment({ variables: { VALUE: ` short\r\n  ${line}  \r\nend` }, files: [] });
+    expect(app.diagnostic(`short ${line} end`)).toBe("short [redacted] end");
+    let output = "";
+    const stream = app.stream(text => { output += text; });
+    stream.push(Buffer.from(line.slice(0, 12)));
+    stream.push(Buffer.from(`${line.slice(12)}\n`));
+    stream.end();
+    expect(output).toBe("[redacted]\n");
+  });
   it("preserves error classification when an app value matches a protocol enum", () => {
     const app = new ApplicationEnvironment({ variables: { VALUE: "error" }, files: [] });
     expect(app.value({ sessionId: "execution", update: { sessionUpdate: "error_notice", severity: "error",

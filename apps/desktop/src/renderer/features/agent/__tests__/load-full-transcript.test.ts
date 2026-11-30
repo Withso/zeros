@@ -114,17 +114,12 @@ describe("loadFullTranscript", () => {
     mocks.bridgeMessageWindowOlder
       .mockResolvedValueOnce(rows("good", 2))
       .mockResolvedValueOnce([]);
-    // fromPersistedMessage warns per dropped row; 1000 of them would bury
-    // the rest of the suite's output.
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-
     const { messages } = await loadFullTranscript("chat1");
-    warn.mockRestore();
 
     expect(mocks.bridgeMessageWindowOlder).toHaveBeenCalled();
-    // The corrupt rows drop out at parse time; the older good ones survive.
-    expect(messages).toHaveLength(2);
+    expect(messages).toHaveLength(PAGE + 2);
     expect((messages[0] as { text: string }).text).toBe("good-0");
+    expect(messages[2]).toMatchObject({ kind: "unknown", rawPayload: "{not json" });
   });
 
   it("stops at an empty page", async () => {

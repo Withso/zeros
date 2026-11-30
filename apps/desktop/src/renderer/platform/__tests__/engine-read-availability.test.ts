@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   ghPrGet,
+  ghPrMergeDefault,
+  preservePrMergeCapabilities,
   gitDiff,
   gitFetch,
   gitStage,
@@ -9,6 +11,7 @@ import {
   listWorkspaceFiles,
   listWorkspaceMentionPaths,
   workspaceList,
+  type PR,
   type Workspace,
 } from "../git";
 import { readWorkspaceFile, writeWorkspaceFile } from "../files";
@@ -27,6 +30,35 @@ import {
 afterEach(() => setActiveBridge(null));
 
 describe("engine-backed native façades", () => {
+  it.each([
+    { path: "Dashboard", holdsPr: false, allowedMergeMethods: ["rebase"] as const, method: "rebase" },
+    { path: "PR bar", holdsPr: true, allowedMergeMethods: ["merge"] as const, method: "merge" },
+    { path: "Dashboard", holdsPr: false, allowedMergeMethods: undefined, method: "squash" },
+    { path: "PR bar", holdsPr: true, allowedMergeMethods: undefined, method: "squash" },
+  ])("passes $method from the Local $path merge path", async ({ holdsPr, allowedMergeMethods, method }) => {
+    const args = { workspaceId: "local-worktree", prNumber: 42 };
+    const pr = { canMerge: true, allowedMergeMethods: allowedMergeMethods && [...allowedMergeMethods] };
+    const request = vi.fn();
+    if (!holdsPr) request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", result: pr });
+    request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", result: { sha: "merged" } });
+    setActiveBridge({ request } as unknown as RuntimeClient);
+
+    await expect(ghPrMergeDefault(args, holdsPr ? pr : undefined)).resolves.toEqual({ sha: "merged" });
+    expect(request.mock.calls.map(([call]) => call.op)).toEqual(
+      holdsPr ? ["gh.prMerge"] : ["gh.prGet", "gh.prMerge"],
+    );
+    expect(request.mock.lastCall?.[0].params).toEqual({ ...args, method });
+  });
+
+  it("keeps merge metadata across a Ready for review response", () => {
+    const url = "https://github.com/example/repo/pull/42";
+    const previous = { url, number: 42, canMerge: false, allowedMergeMethods: ["rebase"], baseRepositoryPrivate: true } as PR;
+    const response = { url, number: 42, state: "ready" } as PR;
+    expect(preservePrMergeCapabilities(response, previous)).toMatchObject({
+      state: "ready", canMerge: false, allowedMergeMethods: ["rebase"], baseRepositoryPrivate: true,
+    });
+    expect(preservePrMergeCapabilities({ ...response, url: "other" }, previous).canMerge).toBeUndefined();
+  });
   it("preserves ordinary Local fetch and forwards explicit cloud history recovery with its guard result", async () => {
     const request = vi.fn().mockResolvedValue({ type: "WORKSPACE_RESPONSE", result: { summary: "" } });
     setActiveBridge({ request } as unknown as RuntimeClient);

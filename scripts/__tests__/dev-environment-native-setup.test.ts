@@ -22,6 +22,7 @@ it("installs private repository defaults inherited by future worktrees, idempote
   const f = fixture(); installNativeDevScripts(f.root);
   const first = opSettingsRead("repo-local", f.root);
   expect(first.doc?.scripts).toMatchObject({ archive: expect.stringContaining("pnpm electron:cloud --reset --yes"), archive_required: true, archive_timeout_seconds: 1800 });
+  expect(first.doc?.scripts).not.toHaveProperty("run_mode");
   const before = fs.readFileSync(first.path, "utf8"); installNativeDevScripts(f.root);
   expect(fs.readFileSync(first.path, "utf8")).toBe(before);
   expect(f.git("status", "--porcelain")).toBe("");

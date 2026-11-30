@@ -35,8 +35,9 @@ lines.on("line", async line => {
       } else if (frame.fixtureFlagSettings) {
         if (!isDeepStrictEqual(flagSettings, frame.fixtureFlagSettings)) throw new Error("Unexpected fixture effort reset");
       } else if (frame.fixtureEnvironment) {
-        const { present, absent } = frame.fixtureEnvironment;
-        if (present.some(name => !process.env[name]) || absent.some(name => name in process.env)) throw new Error("Unexpected fixture child environment");
+        const { present, absent, exact = {} } = frame.fixtureEnvironment;
+        if (present.some(name => !process.env[name]) || absent.some(name => name in process.env) ||
+            Object.entries(exact).some(([name, value]) => process.env[name] !== value)) throw new Error("Unexpected fixture child environment");
       } else send(JSON.parse(JSON.stringify(frame).replaceAll('"@input"', JSON.stringify(message.uuid))));
     }
   }

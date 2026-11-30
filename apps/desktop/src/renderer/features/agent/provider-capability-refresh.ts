@@ -7,12 +7,24 @@ export interface ProviderCapabilityRefreshRequest {
   revision: number;
   providerFamily: CapabilityRefreshFamily;
   reasons: ReadonlySet<CapabilityRefreshReason>;
+  retryAfter?: number;
 }
 
 export type ProviderCapabilityRefreshQueue = Map<
   string,
   ProviderCapabilityRefreshRequest
 >;
+
+const PROVIDER_CAPABILITY_REFRESH_RETRY_MS = 5_000;
+
+export function deferProviderCapabilityRefresh(queue: ProviderCapabilityRefreshQueue, chatId: string, now: number): void {
+  const request = queue.get(chatId);
+  if (request) request.retryAfter = now + PROVIDER_CAPABILITY_REFRESH_RETRY_MS;
+}
+
+export function providerCapabilityRefreshRetryDelay(request: ProviderCapabilityRefreshRequest, now: number): number {
+  return Math.max(0, (request.retryAfter ?? 0) - now);
+}
 
 /** Queue one resume per chat. A chat already queued for the same family keeps
  * its other reasons; the new revision tells an in-flight resume that started
@@ -38,6 +50,7 @@ export function queueProviderCapabilityRefresh(
       revision: input.revision,
       providerFamily: input.providerFamily,
       reasons,
+      retryAfter: existing?.providerFamily === input.providerFamily ? existing.retryAfter : undefined,
     });
     while (queue.size > maximum) {
       const oldest = queue.keys().next().value as string | undefined;

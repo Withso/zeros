@@ -1,11 +1,11 @@
 import { cancelledInteraction, INPUT_STOPPED, interactionSettled, type SavedInteraction } from "./interaction-history";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import { link, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { z } from "zod";
-import { applyUpdate, readQuestionStamp, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
+import { applyUpdate, decodeStoredAgentMessage, isUserTurnMessage, readQuestionStamp, userTurnSteeredId, type AgentMessage, type AgentTextMessage } from "@zeros/protocol/agent-messages";
 import type { ContentBlock, PromptResponse, SessionNotification } from "@zeros/protocol/agent-events";
 import type { AgentPromptBubble, BridgeAgentFailure, SteerOutcome } from "@zeros/protocol/messages";
 import { CloudV2MessageRowSchema, type CloudV2MessageRow, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
@@ -58,13 +58,21 @@ export interface SteerReceipt extends Omit<PromptInput, "startedAt"> {
   outcome: SteerOutcome | "pending";
   historyRemoved?: true;
 }
+/** Worker-only reset authority. Legacy rows use their authored file list. */
+// Older workers read files and postSnapshot directly when resetting a turn.
+export type StoredTurn = TurnInfo & {
+  observation?: Pick<TurnInfo, "postSnapshot" | "files">;
+  /** Start of the snapshot used as the next background attribution baseline. */
+  snapshotStartedAt?: number;
+};
+
 export interface ResetUndo {
   resetId: string;
   snapshot: string | null;
   postSnapshot: string | null;
   paths: string[];
   rows: CloudV2MessageRow[];
-  turns: TurnInfo[];
+  turns: StoredTurn[];
   cutRevision?: number;
   continuation?: number;
 }
@@ -87,7 +95,7 @@ export interface SessionData {
   inbox: InboxEntry[];
   steers: SteerReceipt[];
   /** Worker-owned Git authority; imported transcript rows cannot replace it. */
-  turns?: TurnInfo[];
+  turns?: StoredTurn[];
   pendingInteractions?: SavedInteraction[];
   resets?: ResetUndo[];
   historyRevision?: number;
@@ -123,6 +131,11 @@ const pendingInput = (data: SessionData | undefined): boolean => !!data && (
   data.inbox.some(entry => entry.state === "queued") || data.steers.some(steer => steer.outcome === "pending")
 );
 
+function claimableHead(data: SessionData | undefined): InboxEntry | undefined {
+  const entry = data?.chat && data.inbox.find(item => item.state === "queued" && (!data.paused || !!item.outbox));
+  return entry && (!entry.outbox || entry.outbox.acknowledged) ? entry : undefined;
+}
+
 export function userMessage(input: PromptInput, steeredTurnId?: string): AgentTextMessage {
   const { bubble } = input;
   return {
@@ -136,21 +149,39 @@ export function userMessage(input: PromptInput, steeredTurnId?: string): AgentTe
     ...(bubble?.autoAction != null ? { autoAction: bubble.autoAction } : {}),
   };
 }
-const persisted = (message: AgentMessage): CloudV2MessageRow => ({ msgId: message.id, kind: message.kind, payload: JSON.stringify(message), createdAt: message.createdAt });
-const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] => rows.flatMap((row) => {
-  try {
-    const value = JSON.parse(row.payload);
-    return value && typeof value === "object" && typeof value.id === "string" && typeof value.kind === "string" && typeof value.createdAt === "number" ? [value as AgentMessage] : [];
-  } catch { return []; }
-});
+const persisted = (message: Exclude<AgentMessage, { kind: "unknown" }>): CloudV2MessageRow => ({ msgId: message.id, kind: message.kind, payload: JSON.stringify(message), createdAt: message.createdAt });
+const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] => rows.map(row => decodeStoredAgentMessage(row));
 
-function recordedPrompt(message: AgentTextMessage, turn?: TurnInfo, previous?: AgentMessage): AgentTextMessage {
+function isTitleSeedToolReply(message: AgentMessage): boolean {
+  if (message.kind === "tool") return true;
+  if (message.kind !== "unknown") return false;
+  // Older tool records can establish a reply even when they lack display fields.
+  const payload = message.rawPayload;
+  return !!payload && typeof payload === "object" && "kind" in payload && payload.kind === "tool" &&
+    "id" in payload && payload.id === message.id;
+}
+
+async function readSavedSession(path: string): Promise<SessionData | null> {
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) return null;
+      return JSON.parse(await file.readFile("utf8")) as SessionData | null;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+function recordedPrompt(message: AgentTextMessage, turn?: StoredTurn, previous?: AgentMessage): AgentTextMessage {
   const prompt = { ...message };
   delete prompt.turnSummary;
   if (turn) {
     // Keep transport identities and Git object IDs out of mirrored payloads.
     const { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage } = turn;
-    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files, usage };
+    prompt.turnSummary = { ord, agentId, summary, startedAt, endedAt, stopReason, status, files: turn.observation?.files ?? files, usage };
     // Replaying or importing a prompt cannot change the worker summary's
     // freshness. Keep the stamp paired with the saved summary, even if absent
     // on a legacy row, rather than accepting an imported clock value.
@@ -164,8 +195,7 @@ export function recordUser(draft: SessionData, input: PromptInput, steeredTurnId
   if ([...draft.inbox, ...draft.steers].some(entry => entry.userMessageId === input.userMessageId && entry.historyRemoved)) return;
   const message = recordedPrompt(userMessage(input, steeredTurnId), draft.turns?.find(turn => turn.turnId === input.userMessageId),
     draft.messages.find(message => message.id === input.userMessageId));
-  draft.messages = applyUpdate(draft.messages, { sessionId: "", update: { sessionUpdate: "user_message_recorded", message } });
-  upsertRows(draft.rows, [persisted(draft.messages.find((entry) => entry.id === message.id)!)]);
+  recordNotification(draft, { sessionId: "", update: { sessionUpdate: "user_message_recorded", message } });
 }
 
 function dismissal(message: AgentMessage | undefined): string | undefined {
@@ -180,16 +210,73 @@ function retainInteractionResult(previous: AgentMessage | undefined, incoming: A
   return incoming;
 }
 
+function foldTranscript(previous: AgentMessage[], notification: SessionNotification) {
+  const folded = applyUpdate(previous, notification);
+  if (folded === previous) return { messages: previous, rows: [] };
+  const unchanged = new Set<AgentMessage>();
+  const damagedIds = new Set<string>();
+  for (const message of previous) {
+    unchanged.add(message);
+    if (message.kind === "unknown") damagedIds.add(message.id);
+  }
+  const rows: CloudV2MessageRow[] = [];
+  const messages = folded.filter(message => {
+    if (unchanged.has(message)) return true;
+    // A replay can append a new row using a damaged row's existing id.
+    if (message.kind === "unknown" || damagedIds.has(message.id)) return false;
+    rows.push(persisted(message));
+    return true;
+  });
+  return { messages, rows };
+}
+
 function recordNotification(draft: SessionData, notification: SessionNotification): void {
-  const previous = new Set(draft.messages);
-  draft.messages = applyUpdate(draft.messages, notification);
-  upsertRows(draft.rows, draft.messages.filter(message => !previous.has(message)).map(persisted));
+  const { messages, rows } = foldTranscript(draft.messages, notification);
+  draft.messages = messages;
+  upsertRows(draft.rows, rows);
+}
+
+function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unreadable" {
+  try {
+    value.messages = transcript(value.rows);
+    const interactions = value.pendingInteractions ?? [];
+    const interrupted = value.inbox.some(entry => entry.state === "running" ||
+      entry.state === "queued" && (entry.outbox?.acknowledged || !!entry.outbox?.dispatchId)) ||
+      value.steers.some(entry => entry.outcome === "pending");
+    if (!interactions.length && !interrupted) return "unchanged";
+    if (!value.chat) return "unreadable";
+
+    for (const interaction of interactions)
+      recordNotification(value, interactionSettled(interaction, cancelledInteraction(interaction), INPUT_STOPPED));
+    if (interactions.length) value.pendingInteractions = [];
+
+    if (interrupted) {
+      value.paused = true;
+      // Pull again before dispatch so Stop and authorization are revalidated.
+      for (const entry of value.inbox) {
+        if (entry.state === "queued" && entry.outbox) entry.outbox.acknowledged = false;
+        if (entry.state === "running" || entry.state === "queued" && entry.outbox?.dispatchId) {
+          entry.state = "interrupted";
+          entry.error = "The worker restarted before this turn finished. Send a new message to continue.";
+        }
+      }
+      for (const receipt of value.steers) {
+        if (receipt.outcome !== "pending") continue;
+        receipt.outcome = "interrupted";
+        recordUser(value, { ...receipt, startedAt: receipt.createdAt }, receipt.turnId);
+      }
+    }
+    return "changed";
+  } catch {
+    return "unreadable";
+  }
 }
 
 /** One atomic JSON snapshot per chat. The VM disk owns the inbox and native
  * identity; changed canonical rows are also mirrored to the control plane. */
 export class SessionStore {
   private readonly sessions = new Map<string, SessionData>();
+  private readonly unreadableFiles = new Set<string>();
   private readonly pending = new Map<string, Promise<unknown>>();
   private readonly listeners = new Set<(change: SessionChange) => void>();
   private readonly dirty = new Set<string>();
@@ -213,18 +300,17 @@ export class SessionStore {
   static async open(directory: string, workspaceKey: string): Promise<SessionStore> {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     const store = new SessionStore(directory, workspaceKey);
+    let foreignWorkspace = false;
     for (const name of await readdir(directory)) {
       if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
-      const file = await open(join(directory, name), constants.O_RDONLY | constants.O_NOFOLLOW);
-      let value: SessionData;
-      try {
-        if (!(await file.stat()).isFile()) throw new Error("Invalid session store file.");
-        value = JSON.parse(await file.readFile("utf8")) as SessionData;
-      } catch { throw new Error("Cannot read a persisted chat. Its data has been retained."); }
-      finally { await file.close(); }
-      if (value.version !== 1 || value.workspaceKey !== workspaceKey) throw new Error("Session store belongs to a different workspace or version.");
-      if (typeof value.chatId !== "string" || store.filename(value.chatId) !== name ||
+      const value = await readSavedSession(join(directory, name));
+      if (value?.version === 1 && typeof value.workspaceKey === "string" && value.workspaceKey !== workspaceKey)
+        foreignWorkspace = true;
+      if (!value || value.version !== 1 || value.workspaceKey !== workspaceKey ||
+          typeof value.chatId !== "string" || store.filename(value.chatId) !== name ||
           !Array.isArray(value.rows) || !Array.isArray(value.inbox) || !Array.isArray(value.steers) ||
+          value.rows.some(row => !row || typeof row.msgId !== "string" || !row.msgId || typeof row.kind !== "string" ||
+            typeof row.payload !== "string" || !Number.isSafeInteger(row.createdAt) || row.createdAt < 0) ||
           (value.executionId !== undefined && typeof value.executionId !== "string") ||
           (value.deliveryEpoch !== undefined && !CloudV2PromptCounterSchema.safeParse(value.deliveryEpoch).success) ||
           (value.historyRevision !== undefined && (!Number.isSafeInteger(value.historyRevision) || value.historyRevision < 0)) ||
@@ -232,38 +318,25 @@ export class SessionStore {
           (value.continuation !== undefined && (!Number.isSafeInteger(value.continuation) || value.continuation < 0)) ||
           (value.appliedChatEdit !== undefined && !CloudV2PromptCounterSchema.safeParse(value.appliedChatEdit).success) ||
           (value.resets !== undefined && (!Array.isArray(value.resets) || value.resets.length > 5 || value.resets.some(reset =>
-            typeof reset.resetId !== "string" || !Array.isArray(reset.paths) || !Array.isArray(reset.rows) || !Array.isArray(reset.turns)))) ||
-          value.inbox.some(entry => entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success) ||
-          (value.chat !== null && (!coerceChat(value.chat) || value.chat.id !== value.chatId))) throw new Error("Invalid persisted chat.");
-      if (value.pendingInteractions !== undefined && (!Array.isArray(value.pendingInteractions) || value.pendingInteractions.some(item =>
-        !item || (item.kind !== "question" && item.kind !== "permission") || typeof item.id !== "string" || !Number.isFinite(item.expiresAt) || !item.request)))
-        throw new Error("Invalid persisted interaction.");
-      value.messages = transcript(value.rows);
+            !reset || typeof reset.resetId !== "string" || !Array.isArray(reset.paths) || !Array.isArray(reset.rows) || !Array.isArray(reset.turns)))) ||
+          value.inbox.some(entry => !entry || entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success) ||
+          value.steers.some(entry => !entry) ||
+          (value.chat !== null && (!coerceChat(value.chat) || value.chat.id !== value.chatId)) ||
+          (value.pendingInteractions !== undefined && (!Array.isArray(value.pendingInteractions) || value.pendingInteractions.some(item =>
+            !item || (item.kind !== "question" && item.kind !== "permission") || typeof item.id !== "string" || !Number.isFinite(item.expiresAt) || !item.request)))) {
+        store.unreadableFiles.add(name);
+        continue;
+      }
+      const recovery = recoverSavedSession(value);
+      if (recovery === "unreadable") {
+        store.unreadableFiles.add(name);
+        continue;
+      }
+      if (recovery === "changed") await store.save(value);
       if (Number.isSafeInteger(value.ordinal) && value.ordinal! > store.nextOrdinal) store.nextOrdinal = value.ordinal!;
       store.sessions.set(value.chatId, value);
-      if (value.pendingInteractions?.length) await store.update(value.chatId, draft => {
-        for (const interaction of draft.pendingInteractions ?? []) recordNotification(draft, interactionSettled(interaction, cancelledInteraction(interaction), INPUT_STOPPED));
-        draft.pendingInteractions = [];
-      });
-      // Mark native dispatch BEFORE calling the driver. After a crash there is
-      // no evidence that it was unconsumed, so only a fresh explicit send resumes.
-      if (value.inbox.some((entry) => entry.state === "running" || entry.state === "queued" && (entry.outbox?.acknowledged || !!entry.outbox?.dispatchId)) || value.steers.some((entry) => entry.outcome === "pending")) {
-        await store.update(value.chatId, (draft) => {
-          draft.paused = true;
-          // A prior boot's inbox ACK is no authority for this process. Pull
-          // again before dispatch so Stop and authorization are revalidated.
-          for (const entry of draft.inbox) if (entry.state === "queued" && entry.outbox) entry.outbox.acknowledged = false;
-          for (const entry of draft.inbox) if (entry.state === "running" || entry.state === "queued" && !!entry.outbox?.dispatchId) {
-            entry.state = "interrupted";
-            entry.error = "The worker restarted before this turn finished. Send a new message to continue.";
-          }
-          for (const receipt of draft.steers) if (receipt.outcome === "pending") {
-            receipt.outcome = "interrupted";
-            recordUser(draft, { ...receipt, startedAt: receipt.createdAt }, receipt.turnId);
-          }
-        });
-      }
     }
+    if (!store.sessions.size && foreignWorkspace) throw new Error("Session store belongs to a different workspace.");
     for (const value of store.sessions.values()) if (!Number.isSafeInteger(value.ordinal) || value.ordinal! <= 0) value.ordinal = ++store.nextOrdinal;
     return store;
   }
@@ -314,14 +387,26 @@ export class SessionStore {
     }
   }
 
-  turnRecords(chatId?: string): TurnInfo[] {
+  turnRecords(chatId?: string, options?: { resettableOnly: boolean }): TurnInfo[] {
     return structuredClone([...this.sessions.values()].filter(session => session.chat && (!chatId || session.chatId === chatId))
-      .flatMap(session => session.turns ?? []));
+      .flatMap(session => (session.turns ?? []).map(turn => this.turnInfo(turn, options?.resettableOnly))));
   }
 
-  turnRecord(chatId: string, turnId: string): TurnInfo | undefined {
+  turnRecord(chatId: string, turnId: string, options?: { resettableOnly: boolean }): TurnInfo | undefined {
+    const turn = this.storedTurn(chatId, turnId);
+    return turn ? this.turnInfo(turn, options?.resettableOnly) : undefined;
+  }
+
+  storedTurn(chatId: string, turnId: string): StoredTurn | undefined {
     const session = this.sessions.get(chatId);
-    return session?.chat ? structuredClone(session.turns?.find(turn => turn.turnId === turnId)) : undefined;
+    const turn = session?.chat && session.turns?.find(turn => turn.turnId === turnId);
+    return turn ? structuredClone(turn) : undefined;
+  }
+
+  private turnInfo({ observation, snapshotStartedAt: _snapshotStartedAt, ...turn }: StoredTurn, resettableOnly = false): TurnInfo {
+    return !resettableOnly && observation
+      ? { ...turn, files: observation.files, postSnapshot: observation.postSnapshot }
+      : turn;
   }
 
   resetRecord(resetId: string): { chatId: string; record: ResetUndo } | undefined {
@@ -387,19 +472,19 @@ export class SessionStore {
     const messages = this.sessions.get(chatId)?.messages ?? [];
     const start = messages.findIndex(message => message.id === turnId);
     if (start < 0) return [];
-    const next = messages.findIndex((message, index) => index > start && message.kind === "text" && message.role === "user" && !message.steeredTurnId);
+    const next = messages.findIndex((message, index) => index > start && isUserTurnMessage(message) && !userTurnSteeredId(message));
     return messages.slice(start + 1, next < 0 ? undefined : next);
   }
 
-  async saveTurn(turn: TurnInfo): Promise<AgentTextMessage | undefined> {
+  async saveTurn(turn: StoredTurn): Promise<AgentTextMessage | undefined> {
     let prompt: AgentTextMessage | undefined;
     await this.update(turn.chatId, draft => {
-      if (draft.historyRevision && !draft.messages.some(message => message.id === turn.turnId)) return;
+      const opening = draft.messages.find(message => message.id === turn.turnId);
+      if (draft.historyRevision && !isUserTurnMessage(opening)) return;
       const turns = draft.turns ??= [];
       const index = turns.findIndex(value => value.turnId === turn.turnId);
       if (index < 0) turns.push(turn); else turns[index] = turn;
-      const opening = draft.messages.find(message => message.id === turn.turnId);
-      if (opening?.kind !== "text" || opening.role !== "user") return;
+      if (!isUserTurnMessage(opening) || opening.kind !== "text") return;
       prompt = recordedPrompt(opening, turn, opening);
       if (JSON.stringify(prompt.turnSummary) !== JSON.stringify(opening.turnSummary)) {
         // The mirror uses this existing field to prove a newer summary after
@@ -418,10 +503,9 @@ export class SessionStore {
     return data?.chat !== null && !established(data);
   }
 
-  hasQueued(chatId: string): boolean {
-    const value = this.sessions.get(chatId);
-    const entry = value?.chat && value.inbox.find(entry => entry.state === "queued" && (!value.paused || !!entry.outbox));
-    return !!entry && (!entry.outbox || entry.outbox.acknowledged);
+  hasQueued(chatId: string, canClaim?: (entry: InboxEntry) => boolean): boolean {
+    const entry = claimableHead(this.sessions.get(chatId));
+    return !!entry && (!canClaim || canClaim(entry));
   }
 
   receipt(chatId: string, requestId: string): InboxEntry | undefined {
@@ -473,7 +557,7 @@ export class SessionStore {
         && message.localNote == null && typeof message.text === "string");
       const first = session.messages[index];
       if (first?.kind !== "text" || !first.text.trim()) return [];
-      const answered = session.messages.slice(index + 1).some(message => message.kind === "tool" ||
+      const answered = session.messages.slice(index + 1).some(message => isTitleSeedToolReply(message) ||
         (message.kind === "text" && message.role === "agent" && message.modelFallback == null && message.wakeupNotice == null && !!message.text.trim())) ||
         session.inbox.some(entry => entry.userMessageId === first.id && ["completed", "failed", "cancelled", "interrupted"].includes(entry.state));
       // The renderer's title request keeps the first 400 and last 100 Unicode
@@ -606,10 +690,12 @@ export class SessionStore {
   }
 
   window(chatId: string, limit = 200, before?: number): MessageWindow {
+    this.requireReadable(chatId);
     return messageWindow(this.sessions.get(chatId)?.rows ?? [], limit, before);
   }
 
   older(chatId: string, beforeMsgId: string, limit = 200): MessageWindow {
+    this.requireReadable(chatId);
     const rows = this.sessions.get(chatId)?.rows ?? [];
     const index = rows.findIndex((row) => row.msgId === beforeMsgId);
     return index < 0 ? { messages: [] } : messageWindow(rows, limit, index + 1);
@@ -687,10 +773,7 @@ export class SessionStore {
         if (dismissal(saved) && saved?.kind === "tool") notification = { ...notification,
           update: { ...update, status: "failed", rawOutput: saved.rawOutput } };
       }
-      const folded = applyUpdate(previous, notification);
-      if (folded === previous) return;
-      const unchanged = new Set(previous);
-      const changed = folded.filter((message) => !unchanged.has(message)).map(persisted);
+      const { messages: folded, rows: changed } = foldTranscript(previous, notification);
       if (!changed.length) return;
       // Keep immutable message objects and row payload strings shared. A token
       // must not clone or JSON-encode all earlier turns in a long conversation.
@@ -740,12 +823,12 @@ export class SessionStore {
     });
   }
 
-  async claim(chatId: string): Promise<InboxEntry | undefined> {
+  async claim(chatId: string, canClaim?: (entry: InboxEntry) => boolean): Promise<InboxEntry | undefined> {
     return this.change(chatId, (draft) => {
       if (draft.inbox.some((entry) => entry.state === "running")) return undefined;
-      const entry = draft.inbox.find((entry) => entry.state === "queued" && (!draft.paused || !!entry.outbox));
-      if (entry?.outbox) return entry.outbox.acknowledged ? entry : undefined;
-      if (entry) { entry.state = "running"; recordUser(draft, entry); }
+      const entry = claimableHead(draft);
+      if (!entry || canClaim && !canClaim(entry)) return undefined;
+      if (!entry.outbox) { entry.state = "running"; recordUser(draft, entry); }
       return entry;
     });
   }
@@ -762,9 +845,7 @@ export class SessionStore {
       if (entry.state === "failed" && failureNotice) {
         // The reporter observes this terminal state as soon as change() saves
         // it. Commit the user row and notice in that same durable snapshot.
-        const previous = new Set(draft.messages);
-        draft.messages = applyUpdate(draft.messages, failureNotice);
-        upsertRows(draft.rows, draft.messages.filter(message => !previous.has(message)).map(persisted));
+        recordNotification(draft, failureNotice);
       }
     });
   }
@@ -886,6 +967,8 @@ export class SessionStore {
 
   private change<T>(chatId: string, edit: (draft: SessionData) => T, initial?: ChatRow | null, allowDeleted = false): Promise<T> {
     return this.serialize(chatId, async () => {
+      const unreadable = this.isUnreadable(chatId);
+      if (unreadable && !allowDeleted) this.requireReadable(chatId);
       const previous = this.sessions.get(chatId);
       if (previous?.chat === null && !allowDeleted) throw new Error("Cloud conversation was deleted.");
       if (!previous && initial === undefined) throw new Error("Unknown chat.");
@@ -894,7 +977,14 @@ export class SessionStore {
       });
       const result = edit(draft);
       if (JSON.stringify(draft) === JSON.stringify(previous)) return structuredClone(result);
+      const filename = this.filename(chatId);
+      if (unreadable) {
+        const path = join(this.directory, filename);
+        // Keep the original path intact until save atomically replaces it with the tombstone.
+        await link(path, `${path}.unreadable-${randomUUID()}`);
+      }
       await this.save(draft);
+      if (unreadable) this.unreadableFiles.delete(filename);
       this.clearTimer(chatId);
       this.dirty.delete(chatId);
       this.writeFailures.delete(chatId);
@@ -924,6 +1014,14 @@ export class SessionStore {
     // still rejects to its owner. A failed write never publishes a new snapshot.
     void operation.catch(() => {}).finally(() => { if (this.pending.get(chatId) === operation) this.pending.delete(chatId); });
     return operation;
+  }
+
+  isUnreadable(chatId: string): boolean {
+    return this.unreadableFiles.size > 0 && this.unreadableFiles.has(this.filename(chatId));
+  }
+
+  private requireReadable(chatId: string): void {
+    if (this.isUnreadable(chatId)) throw new WorkspaceError("CLOUD_CHAT_UNREADABLE", "This is an unreadable persisted chat. Its data has been retained.");
   }
 
   private filename(chatId: string): string { return `${createHash("sha256").update(chatId).digest("hex")}.json`; }

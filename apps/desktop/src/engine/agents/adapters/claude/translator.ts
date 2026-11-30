@@ -755,6 +755,11 @@ export class ClaudeStreamTranslator {
     return this.detachedToolKeys.size > 0 || this.liveBackgroundTasks.size > 0 || this.backgroundTaskOverflow || this.hasActiveWork;
   }
 
+  publishProcessWorkReleased(): void {
+    // Detached work can finish without changing the visible task list.
+    this.emitBackgroundTasks(true);
+  }
+
   /** Called only by the adapter when it creates a new query/process. SDK
    * system/init is metadata for every turn, including turns on the SAME query.
    * Preserve transcript identities/history while replacing process ownership. */
@@ -1437,7 +1442,7 @@ export class ClaudeStreamTranslator {
   }
 
   /** Emit the current active set as one bounded, authoritative replacement. */
-  private emitBackgroundTasks(): void {
+  private emitBackgroundTasks(force = false): void {
     const scheduled = [...this.scheduledWakeups.values()].slice(
       0,
       MAX_ACTIVE_BACKGROUND_TASKS,
@@ -1458,7 +1463,7 @@ export class ClaudeStreamTranslator {
       ? { state: this.sessionActivityState, startedAt: this.activityStartedAt }
       : null;
     if (
-      this.lastEmittedBackgroundTasks &&
+      !force && this.lastEmittedBackgroundTasks &&
       this.lastEmittedBackgroundTasks.waiting === waiting &&
       this.lastEmittedBackgroundTasks.activity?.state === activity?.state &&
       this.lastEmittedBackgroundTasks.activity?.startedAt === activity?.startedAt &&

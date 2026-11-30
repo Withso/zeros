@@ -2,7 +2,6 @@ export {
   managedSettingsSchema,
   PROVIDER_AUTH_METHODS,
   repoSettingsSchema,
-  RUN_MODES,
   sanitizeLayer,
   SCHEMA_URL_REPO,
   SCHEMA_URL_USER,

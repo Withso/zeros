@@ -93,16 +93,23 @@ export function deleteResetUndo(resetId: string): void {
     .run(resetId);
 }
 
-/** Keep only the newest undo records per chat; reset snapshot refs are pruned separately. */
-export function pruneResetUndo(chatId: string, keep: number): void {
-  if (!chatId) return;
-  openZerosDb()
+/** Keep only the newest undo records per chat and return expired turns for ref cleanup. */
+export function pruneResetUndo(chatId: string, keep: number): TurnDbRow[] {
+  if (!chatId) return [];
+  const db = openZerosDb();
+  const expired = db
     .prepare(
       `DELETE FROM reset_undo WHERE chat_id = ?
          AND reset_id NOT IN (
            SELECT reset_id FROM reset_undo WHERE chat_id = ?
            ORDER BY created_at DESC, reset_id DESC LIMIT ?
-         )`,
+         ) RETURNING turns`,
     )
-    .run(chatId, chatId, keep);
+    .all(chatId, chatId, keep) as Pick<ResetUndoDbRow, "turns">[];
+  const retained = db.prepare(
+    `SELECT 1 FROM reset_undo, json_each(reset_undo.turns) AS item
+     WHERE chat_id = ? AND json_extract(item.value, '$.turn_id') = ? LIMIT 1`,
+  );
+  return expired.flatMap(row => parse<TurnDbRow[]>(row.turns, []))
+    .filter(turn => turn.observation && !retained.get(chatId, turn.turn_id));
 }

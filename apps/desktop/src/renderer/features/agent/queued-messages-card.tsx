@@ -72,6 +72,7 @@ export interface QueuedMessagesCardProps {
   /** True while a turn is in flight — gates send-now on steering support.
    *  While idle, send-now is a plain flush and is always allowed. */
   streaming: boolean;
+  mayReplaceBackgroundProcess?: boolean;
   paused?: boolean;
   /** Cloud readiness uses the existing editable queue; Local defaults match. */
   waiting?: boolean;
@@ -100,6 +101,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
   onSendNow,
   steeringSupported,
   streaming,
+  mayReplaceBackgroundProcess = false,
   paused = false,
   waiting = false,
   notSent = false,
@@ -116,7 +118,7 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
     ? steeringSupported === false
       ? `${agentName} doesn't support mid-turn steering`
       : "Checking steering support"
-    : "Send now";
+    : mayReplaceBackgroundProcess ? "Send now (may restart the agent and stop background tasks)" : "Send now";
 
   return (
     // A separate dock card above the composer; pb-1.5 keeps the footer clear

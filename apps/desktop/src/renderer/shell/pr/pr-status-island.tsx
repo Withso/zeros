@@ -30,7 +30,8 @@ import {
   ghPrChecks,
   ghPrGet,
   ghPrMarkReady,
-  ghPrMerge,
+  ghPrMergeDefault,
+  preservePrMergeCapabilities,
   ghPrSync,
   gitErrorDescription,
   gitPull,
@@ -579,17 +580,20 @@ export function PrStatusIsland({
               pr.state !== "draft" && pr.mergeableState === "draft"
                 ? { ...pr, mergeableState: "unknown" }
                 : pr;
-            applyOptimistic((d) => ({ ...d, pr: patched, at: Date.now() }));
+            applyOptimistic((d) => ({
+              ...d,
+              pr: preservePrMergeCapabilities(patched, d.pr),
+              at: Date.now(),
+            }));
             notifyWorkspacesChanged(workspace.repoSlug);
             break;
           }
           case "merge": {
-            if (prNumber == null) break;
-            const merged = await ghPrMerge({
+            if (prNumber == null || !data?.pr) break;
+            const merged = await ghPrMergeDefault({
               workspaceId: workspace.id,
               prNumber,
-              method: "squash",
-            });
+            }, data.pr);
             applyOptimistic((d) => ({
               ...d,
               pr: d.pr
@@ -649,8 +653,7 @@ export function PrStatusIsland({
     [
       claimAction,
       finishAction,
-      data?.pr?.baseBranch,
-      data?.pr?.mergeCommitSha,
+      data?.pr,
       stabilityKey,
       localDesktop,
       workspace.id,
@@ -748,22 +751,8 @@ export function PrStatusIsland({
             ahead: status?.ahead ?? null,
             behind: status?.behind ?? null,
           },
-          pr: livePr(pr)
-            ? {
-                state: (pr as PR).state,
-                mergeableState: (pr as PR).mergeableState,
-                isMergeable: (pr as PR).isMergeable,
-                mergedAt: (pr as PR).mergedAt,
-                behindBy: (pr as PR).behindBy ?? null,
-              }
-            : null,
-          checks: checks
-            ? {
-                pending: checks.pending,
-                failed: checks.failed,
-                total: checks.total,
-              }
-            : null,
+          pr: livePr(pr),
+          checks,
       }
     : null;
   const derived = inputs && data?.githubLoaded ? derivePrIslandState(inputs, { allowContinue: localDesktop && local }) : null;
@@ -896,6 +885,7 @@ export function PrStatusIsland({
             <GitPullRequestClosed className="text-red-on-bg size-3.5 shrink-0" />
           )}
           <span className="min-w-0 truncate">{island.label}</span>
+          {island.note && <span className="min-w-0 truncate font-normal">· {island.note}</span>}
         </span>
       ) : (
         // Workspace metadata confirms this PR before detailed checks arrive.
@@ -915,14 +905,14 @@ export function PrStatusIsland({
         return (
           <Tooltip
             key={action.kind}
-            label={gated ? AGENT_WORKING_REASON : action.label}
+            label={gated ? AGENT_WORKING_REASON : action.disabledReason ?? action.label}
           >
             {/* span keeps the tooltip live over a disabled button (disabled
                 elements receive no pointer events, so the wrapper triggers). */}
             <span className="inline-flex shrink-0">
               <button
                 type="button"
-                disabled={claimBlocked || gated}
+                disabled={claimBlocked || gated || !!action.disabledReason}
                 onClick={() => runAction(action)}
                 className={cn(BTN_BASE, actionButtonClass(action, tone))}
               >

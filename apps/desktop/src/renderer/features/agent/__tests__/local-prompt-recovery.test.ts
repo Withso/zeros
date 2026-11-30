@@ -269,6 +269,20 @@ describe("Local prompt reconnect ownership", () => {
     expect(f.listenerCount()).toBe(0);
   });
 
+  it("delivers the correlated deferral after its execution is replaced", async () => {
+    const f = fixture();
+    const response = {
+      type: "AGENT_PROMPT_FAILED",
+      executionId: "execution-a",
+      localPromptDeferred: "background-restart",
+    };
+    f.retire();
+    f.prompt.resolve(response);
+    await expect(f.promise).resolves.toBe(response);
+    expect(f.request).toHaveBeenCalledOnce();
+    expect(f.listenerCount()).toBe(0);
+  });
+
   it("reattaches a running turn after a socket drop without resending its prompt", async () => {
     const f = fixture();
     f.disconnect();

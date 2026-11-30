@@ -129,9 +129,20 @@ export function canOpenPathLocally(path: string | null | undefined): boolean {
   return !!path && !isCloudWorkspace(path) && isNativeRuntime();
 }
 
-export async function revealInFinder(path: string): Promise<void> {
+let localHomeDirectory: Promise<string | undefined> | undefined;
+
+export function getLocalHomeDirectory(): Promise<string | undefined> {
+  return localHomeDirectory ??= nativeInvoke<{ homeDirectory?: string }>("app_info", { includeHome: true })
+    .then(info => info.homeDirectory)
+    .catch(error => {
+      localHomeDirectory = undefined;
+      throw error;
+    });
+}
+
+export async function revealInFinder(path: string, options?: { open: true }): Promise<void> {
   if (!canOpenPathLocally(path)) return;
-  await nativeInvoke<void>("reveal_in_finder", { path });
+  await nativeInvoke<void>("reveal_in_finder", { path, ...options });
 }
 
 export async function openInTerminal(path: string): Promise<void> {

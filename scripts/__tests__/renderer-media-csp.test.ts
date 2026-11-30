@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { buildElectronRendererCsp } from "../../vite.config";
 
@@ -12,7 +13,14 @@ describe("packaged file preview policy", () => {
         }),
     );
     expect(directives.get("img-src")).toContain("zeros-media:");
-    expect(directives.get("media-src")).toContain("zeros-media:");
+    const mediaSources = [
+      "'self'", "blob:", "data:", "zeros-media:",
+      "https://github.com/user-attachments/assets/",
+      "https://github-production-user-asset-6210df.s3.amazonaws.com",
+    ];
+    expect(directives.get("media-src")).toEqual(mediaSources);
+    const electronMain = readFileSync(new URL("../../apps/desktop/electron/main.ts", import.meta.url), "utf8");
+    expect(electronMain.match(/"media-src ([^"]+)"/)?.[1]?.split(" ")).toEqual(mediaSources);
     expect(directives.get("object-src")).toEqual(["'none'"]);
     expect(directives.get("script-src")).not.toContain("zeros-media:");
   });
