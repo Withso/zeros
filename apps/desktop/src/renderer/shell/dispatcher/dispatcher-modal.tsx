@@ -49,7 +49,7 @@ import type { ChatThread } from "../../state/store";
 import { createDispatcherChat } from "./dispatcher-chat";
 import { useCloudCreate } from "./cloud-create";
 import { cloudCreateRequest } from "./cloud-create-request";
-import { cloudCreateFailureToastId, getCloudCreateRecovery, rejectedCloudCreateInput, showCloudCreateFailure, watchCloudCreateOutcome } from "./cloud-create-outcome";
+import { cloudCreateFailureToastId, getCloudCreateRecovery, registerVisibleCreateDraft, rejectedCloudCreateInput, showCloudCreateFailure, watchCloudCreateOutcome } from "./cloud-create-outcome";
 import { ControlPlaneError } from "../../features/team/control-plane";
 import { CloudComputerRepositoryPicker } from "./cloud-computer-repository-picker";
 import { useGithubLevels } from "../../features/settings/cloud-github-levels";
@@ -323,6 +323,9 @@ function ActiveDispatcherPage({
     return () => { surfaceMounted.current = false; };
   }, []);
   const stillShowingCreate = () => surfaceMounted.current && currentSurface.current.active && currentSurface.current.draftKey === draftKey;
+  useLayoutEffect(() => {
+    if (active) return registerVisibleCreateDraft(draftKey);
+  }, [active, draftKey]);
   useEffect(() => {
     if (active && placement === "local" && selectedProject)
       createComposerDrafts.selectProject({ owner: "local", placement, project: selectedProject.repoRoot });
@@ -391,13 +394,14 @@ function ActiveDispatcherPage({
         return;
       }
       const repoRoot = createdProject?.repoRoot ?? folder;
+      const outcome = { target, repository, repoRoot, projectId: cloud.project?.id ?? initialProjectId };
       if (payload) {
         const chatId = createDispatcherChat({ dispatch, repoRoot, folder, payload, validationPending: true });
-        watchCloudCreateOutcome({ target, repository, chatId, repoRoot, payload, projectId: initialProjectId });
+        watchCloudCreateOutcome({ ...outcome, chatId, payload });
         consumeDraft(payload);
       } else {
-        watchCloudCreateOutcome({ target, repository, projectId: initialProjectId });
-        spawnPreparedDefaultChat({ folder, repoRoot, dispatch });
+        const chat = spawnPreparedDefaultChat({ folder, repoRoot, dispatch });
+        watchCloudCreateOutcome({ ...outcome, chatId: chat.id, ...(draftKey ? { emptyDraftKey: draftKey } : {}) });
       }
     } catch (error) {
       if (creationGeneration !== getOrganizationStoreGeneration() || !cloud.isCurrentComputerSource(cloud.sourceOwner)) return;

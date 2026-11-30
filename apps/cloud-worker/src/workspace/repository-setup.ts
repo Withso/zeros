@@ -47,7 +47,7 @@ export class RepositorySetupSource {
     readonly cwd: string, private readonly root: string, private readonly handle: FileHandle,
     private readonly identity: Stats, private readonly signal: AbortSignal) {}
 
-  static async read(root: string, path: string, environment: NodeJS.ProcessEnv, signal: AbortSignal): Promise<RepositorySetupSource> {
+  static async read(root: string, path: string, environment: NodeJS.ProcessEnv, signal: AbortSignal, admittedCommit?: string): Promise<RepositorySetupSource> {
     let handle: FileHandle | undefined;
     try {
       if (signal.aborted || !RepositorySetupPathSchema.safeParse(path).success) throw new RepositorySetupError();
@@ -57,7 +57,7 @@ export class RepositorySetupSource {
       const run = (args: string[], limit = 4096) => readGit(cwd, environment, signal, args, limit);
       const top = (await run(["rev-parse", "--show-toplevel"])).toString("utf8").trim();
       if (top !== resolve(root)) throw new RepositorySetupError("source_changed");
-      const commit = (await run(["rev-parse", "--verify", "HEAD^{commit}"])).toString("utf8").trim();
+      const commit = admittedCommit ?? (await run(["rev-parse", "--verify", "HEAD^{commit}"])).toString("utf8").trim();
       if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(commit)) throw new RepositorySetupError();
       const entry = (await run(["ls-tree", "-z", commit, "--", path])).toString("utf8");
       const match = /^(?:100644|100755) blob ([0-9a-f]{40}(?:[0-9a-f]{24})?)\t([^\0]+)\0$/.exec(entry);

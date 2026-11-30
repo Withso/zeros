@@ -429,6 +429,21 @@ describe("workspace-bridge read ops", () => {
     expect(out).toEqual(status);
   });
 
+  it.each([false, true, undefined])("only requests Cloud first-push authority when needed (%s)", async firstPushProbeNeeded => {
+    const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
+    const result = { staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null };
+    const firstPush = firstPushProbeNeeded === false ? null : { branch: "trunk", committed: false };
+    const request = vi.fn(async (message: { params: Record<string, unknown> }) => ({
+      type: "WORKSPACE_RESPONSE", op: "git.status",
+      result: message.params.includeFirstPush ? { ...result, firstPush } : { ...result, firstPushProbeNeeded },
+    }));
+    const bridge = { request } as unknown as RuntimeClient;
+    expect(await bridgeGitStatus(bridge, cloudWorkspaceKey(target), { includeFirstPush: true })).toMatchObject({ firstPush });
+    expect(request.mock.calls.map(([message]) => Boolean(message.params.includeFirstPush))).toEqual(
+      firstPushProbeNeeded === false ? [false] : [false, true],
+    );
+  });
+
   it("bridgeGitChangeCounts sends git.changeCounts and returns all four totals", async () => {
     const seen: { op?: string } = {};
     const counts = { all: 7, uncommitted: 7, staged: 5, unstaged: 5 };

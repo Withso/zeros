@@ -12,10 +12,11 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { resolveRepoForGitOp } from "./worktree";
 import { runGit, runGitRead, assertSafeGitRef } from "./git-exec";
+import { probePushDestination } from "./first-push";
 import { resolveRepoGit } from "../settings/repo-git";
 import { isConflictEntry, parsePorcelainZ, type PorcelainEntry } from "./porcelain";
 import { getInProgressState } from "./repo";
-import { GitError } from "./errors";
+import { GitError, isGitError } from "./errors";
 import { mapBounded } from "./bounded-parallel";
 import { createWorkspaceChangeSnapshot, shareWorkspaceChangeProbe } from "./workspace-change-probe";
 import { readLocalGitGraph } from "./local-git-graph";
@@ -60,6 +61,9 @@ export type ConflictState =
   | null;
 
 export interface StatusResult {
+  firstPush?: { branch: string; committed: boolean } | null;
+  firstPushRequired?: boolean;
+  firstPushProbeUnavailable?: boolean;
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
@@ -85,6 +89,7 @@ export interface StatusResult {
 }
 
 export interface StatusOptions {
+  includeFirstPush?: boolean;
   /** Limit porcelain discovery to exact repo-relative paths. Used by per-file
    *  discard so a generated tree with tens of thousands of changes is not
    *  serialized merely to classify one selected path. */
@@ -385,6 +390,11 @@ export async function status(
       const summary = options.includeSummary
         ? { branch: observed.branch, base: await summaryBaseComparison(ws, remote, observed.head) }
         : undefined;
+      const destination = options.includeFirstPush
+        ? await probePushDestination(ws.path, remote, { localRefsFirst: Boolean(observed.head), allowMultiple: true })
+        : undefined;
+      const committed = destination?.empty && destination.branch && observed.head
+        ? Boolean((await runGitRead(ws.path, ["ls-tree", "--name-only", observed.head])).stdout.trim()) : false;
       return {
         staged: observed.parsed.staged.filter((entry) => !isInternal(entry.path)),
         unstaged: observed.parsed.unstaged.filter((entry) => !isInternal(entry.path)),
@@ -392,6 +402,11 @@ export async function status(
         conflicted: observed.parsed.conflicted.filter((entry) => !isInternal(entry.path)),
         conflictState, ...tracking,
         ...(summary === undefined ? {} : { summary }),
+        ...(destination === undefined ? {} : {
+          firstPush: destination?.branch ? { branch: destination.branch, committed } : null,
+          firstPushRequired: destination?.empty === true,
+          firstPushProbeUnavailable: destination === null,
+        }),
       };
     });
   }
@@ -1686,12 +1701,22 @@ export async function log(opts: LogOptions): Promise<Commit[]> {
     );
   }
 
+  let ref = opts.ref ?? ws.branch;
+  if (ref === "HEAD") {
+    try {
+      // The shared ref store's HEAD belongs to the main checkout.
+      ref = (await runGitRead(ws.path, ["rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+    } catch (error) {
+      if (isGitError(error) && error.context?.exitCode === 1 && !error.context.stderr) return [];
+      throw error;
+    }
+  }
   const gitdir = path.join(ws.repoRoot, ".git");
   const commits = await git.log({
     fs,
     gitdir,
     depth: skip + limit,
-    ref: opts.ref ?? ws.branch,
+    ref,
     since: opts.since ? new Date(opts.since) : undefined,
   });
   return commits.slice(skip).map((c) => ({

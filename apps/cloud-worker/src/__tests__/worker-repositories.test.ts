@@ -15,6 +15,7 @@ import { workerChildEnvironment } from "../drivers/shared/agent-environment";
 import { WorkspaceScope } from "../workspace/scope";
 import { gitCredential } from "../credentials/broker";
 import { fetchPlannedSubmodules } from "../workspace/submodules";
+import type { SetupRunner } from "../workspace/setup";
 
 // The real fetch, observed: which checkouts ask for every planned submodule and which only for missing ones.
 vi.mock("../workspace/submodules", async importOriginal => {
@@ -26,7 +27,7 @@ const exec = promisify(execFile);
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-async function fixture(options: { setup?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean } = {}) {
+async function fixture(options: { setup?: boolean; unborn?: boolean; environment?: boolean; acting?: boolean; terminal?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "worker-repositories-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const root = join(directory, "zeros-app"), state = join(directory, "state");
@@ -37,6 +38,10 @@ async function fixture(options: { setup?: boolean; environment?: boolean; acting
     const git = (...args: string[]) => exec("git", args, { cwd: checkout, env: workerChildEnvironment(), timeout: 10_000 });
     await git("init", "--initial-branch=main");
     await git("config", "user.name", "Fixture"); await git("config", "user.email", "fixture@example.invalid");
+    if (options.unborn && name === "web") {
+      await git("symbolic-ref", "HEAD", "refs/heads/zeros/app");
+      continue;
+    }
     await writeFile(join(checkout, "readme.txt"), `${name}\n`);
     if (name === "web") await writeFile(join(checkout, "CLAUDE.md"), "web instructions\n");
     await writeFile(join(checkout, ".gitignore"), ".env.local\n");
@@ -49,8 +54,8 @@ async function fixture(options: { setup?: boolean; environment?: boolean; acting
   }
   const repository = (name: string, owner = "withso"): NonNullable<typeof config.workspace.repositories>[number] => ({
     repository: `${owner}/${name}`, checkoutPath: join(root, name), branch: "zeros/app", baseBranch: "main",
-    ...(options.setup && name === "web" ? { setup: "true" } : {}),
-    ...(options.terminal && name === "web" ? { environment: { versionId: "88888888-8888-4888-8888-888888888888", repositoryId: "43",
+    ...((options.setup || options.unborn) && name === "web" ? { setup: "true" } : {}),
+    ...((options.terminal || options.unborn) && name === "web" ? { environment: { versionId: "88888888-8888-4888-8888-888888888888", repositoryId: "43",
       variables: { WEB_ONLY: "yes" }, files: [] } } : {}),
     ...(options.environment && name === "web" ? { environment: { versionId: "88888888-8888-4888-8888-888888888888", repositoryId: "43",
       variables: {}, files: [{ path: ".env.local", content: "WEB_VALUE=synthetic-web\n" }] } } : {}) });
@@ -58,10 +63,13 @@ async function fixture(options: { setup?: boolean; environment?: boolean; acting
     root, repositories: [repository("api"), repository("web")] };
   const relay = Object.assign(new FakeRelay(), {
     reportSetup: vi.fn(async (_status: unknown) => {}), reportRepositorySetup: vi.fn(async (_repository: string, _status: unknown) => {}),
-    reportRepositoryEnvironment: vi.fn(async (_repository: string, _report: unknown) => {}) });
-  const prepareCheckout = vi.fn(async () => ({ createdBranch: options.setup === true }));
+    ...(!options.unborn ? { reportRepositoryEnvironment: vi.fn(async (_repository: string, _report: unknown) => {}) } : {}) });
+  const prepareCheckout = vi.fn(async (repo: typeof config.workspace) => {
+    const unborn = options.unborn === true && repo.repository === "withso/web";
+    return { createdBranch: options.setup === true || unborn, unborn };
+  });
   const cloneCheckout = vi.fn(async () => false);
-  const setupRunner = vi.fn(async () => 0);
+  const setupRunner = vi.fn<SetupRunner>(async () => 0);
   const worker = new CloudWorker({ directory: state, homeDirectory: directory, transport: relay, prepareCheckout, cloneCheckout, setupRunner, drivers: {}, workspaceServices: { watch: false } });
   cleanups.push(() => worker.dispose());
   worker.start();
@@ -177,10 +185,26 @@ it("reports a later repository's setup under its own name, never as the workspac
   expect(f.relay.reportSetup.mock.calls.filter(([status]) => (status as { state?: string } | undefined)?.state === "succeeded")).toEqual([]);
 });
 
+it("resumes a later repository's deferred setup with its own application variables", async () => {
+  const f = await fixture({ unborn: true });
+  await expect.poll(() => f.relay.reportRepositorySetup.mock.calls).toContainEqual(["withso/web", expect.objectContaining({ state: "succeeded" })]);
+  expect(f.setupRunner.mock.calls).toHaveLength(0);
+
+  const web = join(f.root, "web");
+  await writeFile(join(web, "readme.txt"), "first source\n");
+  await exec("git", ["add", "readme.txt"], { cwd: web });
+  await exec("git", ["commit", "-qm", "First commit"], { cwd: web });
+  await exec("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: web });
+  expect(await f.request("git.rebase", { repository: "withso/web", ontoBranch: "origin/main" })).toMatchObject({ result: { conflicts: [] } });
+
+  await expect.poll(() => f.setupRunner.mock.calls.map(([, , { cwd, env }]) => [cwd, env.WEB_ONLY])).toEqual([[web, "yes"]]);
+});
+
 it("seeds a later repository's own environment into its own checkout, reported under its name", async () => {
   const f = await fixture({ environment: true });
-  await vi.waitFor(() => expect(f.relay.reportRepositoryEnvironment).toHaveBeenCalled());
-  expect(f.relay.reportRepositoryEnvironment.mock.calls.map(call => call.slice(0, 2))).toEqual([["withso/web", { versionId: "88888888-8888-4888-8888-888888888888", sequence: 1, state: "ready" }]]);
+  const report = f.relay.reportRepositoryEnvironment!;
+  await vi.waitFor(() => expect(report).toHaveBeenCalled());
+  expect(report.mock.calls.map(call => call.slice(0, 2))).toEqual([["withso/web", { versionId: "88888888-8888-4888-8888-888888888888", sequence: 1, state: "ready" }]]);
   expect(await readFile(join(f.root, "web", ".env.local"), "utf8")).toBe("WEB_VALUE=synthetic-web\n");
   await expect(readFile(join(f.root, "api", ".env.local"))).rejects.toMatchObject({ code: "ENOENT" });
 });

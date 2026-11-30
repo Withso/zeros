@@ -1293,6 +1293,22 @@ describe("cloud v2 relay", () => {
     expect(await reply).toEqual({ type: "WORKSPACE_RESPONSE", requestId: "r1" });
   });
 
+  it("invalidates ready copies when the worker confirms a first publication", async () => {
+    deps.firstCommitPublished = vi.fn(async () => {});
+    const w = await worker();
+    const openFrame = nextMessage(w);
+    const a = await app();
+    const open = await openFrame;
+    for (const [requestId, result] of [["regular", { remoteRef: "origin/workspace" }],
+      ["first", { remoteRef: "origin/trunk", publishedFirstCommit: true }]] as const) {
+      const reply = nextMessage(a);
+      const frame = { type: "WORKSPACE_RESPONSE", requestId, op: "git.push", result };
+      w.send(JSON.stringify({ t: "frame", clientId: open.clientId, frame }));
+      expect(await reply).toEqual(frame);
+    }
+    expect(deps.firstCommitPublished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ organizationId: workspace("running").organizationId }));
+  });
+
   it("revalidates an already-open app socket before forwarding once the authority window passes after membership removal", async () => {
     let now = 1000; deps.now = () => now;
     const w = await worker();

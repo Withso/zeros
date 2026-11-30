@@ -7,12 +7,14 @@ import { requireWorkspaceCreator } from "./workspace-access.js";
 /** errorCode fails the create; skipped means the row stopped being a pending
  * creating row meanwhile (deleted, stopped or resolved by another step). */
 export type PendingSourceOutcome = { baseCommit: string | null } | { errorCode: string } | { skipped: true };
+export const EMPTY_REPOSITORY_HEAD = Symbol("empty repository default branch");
+export type RemoteBranchHead = string | null | typeof EMPTY_REPOSITORY_HEAD;
 
 export type PendingSourceDeps = {
   activeComputer(organizationId: string): Promise<{ buildId: string; repositories: readonly CloudV2InstalledRepository[]; baseOnly?: true } | null>;
   authorizeBuildRepository(organizationId: string, userId: string, buildId: string, repository: string,
     options: { fresh?: boolean; renew?: boolean }): Promise<CloudSourceTarget>;
-  remoteHead(organizationId: string, userId: string, target: CloudSourceTarget, branch: string): Promise<string | null>;
+  remoteHead(organizationId: string, userId: string, target: CloudSourceTarget, branch: string): Promise<RemoteBranchHead>;
   resolve(id: string, input: { sourceRepositoryId: string; readableRepositoryIds: readonly string[]; baseCommit: string | null }): Promise<boolean>;
 };
 
@@ -43,7 +45,7 @@ export function createPendingSourceResolver(deps: PendingSourceDeps) {
     // A base for ready copies holds no repository: only the requested one is checked.
     const order = [named, ...[...computer.repositories.keys()].filter(index => index !== named && !computer.baseOnly)];
     const readable: string[] = [];
-    let target: CloudSourceTarget | undefined, head: Promise<string | null> | undefined;
+    let target: CloudSourceTarget | undefined, head: Promise<RemoteBranchHead> | undefined;
     for (const index of order) {
       const entry = computer.repositories[index]!;
       try {
@@ -63,14 +65,15 @@ export function createPendingSourceResolver(deps: PendingSourceDeps) {
         if (index === named) return { errorCode: "cloud_source_access_denied" };
       }
     }
-    let baseCommit: string | null;
-    try { baseCommit = await head!; }
+    let checked: RemoteBranchHead;
+    try { checked = await head!; }
     catch (error) {
       const answer = definite(error);
       if (!answer) throw error;
       return { errorCode: refused(answer) ? "cloud_source_access_denied" : answer.code };
     }
-    if (baseCommit === null) return { errorCode: "repository_branch_not_found" };
+    if (checked === null) return { errorCode: "repository_branch_not_found" };
+    const baseCommit = checked === EMPTY_REPOSITORY_HEAD ? null : checked;
     try {
       return await deps.resolve(workspace.id, { sourceRepositoryId: target!.repositoryId, readableRepositoryIds: readable, baseCommit })
         ? { baseCommit } : { skipped: true };

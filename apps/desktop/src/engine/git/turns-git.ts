@@ -439,7 +439,8 @@ export async function restoreWorktreeFromSnapshot(
     await runGit(cwd, ["read-tree", "--reset", "-u", snapshotCommit]);
     // index → HEAD; --mixed keeps the working tree == snapshot, so the delta
     // shows as uncommitted edits rather than a staged reset of the branch.
-    await runGit(cwd, ["reset", "--mixed", "HEAD"]);
+    // With no explicit ref, Git also resets an unborn branch to an empty index.
+    await runGit(cwd, ["reset", "--mixed"]);
     return true;
   } catch {
     return false;

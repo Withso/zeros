@@ -66,6 +66,7 @@ const routed: Record<string, Call> = {
   gitFetch: id => git.gitFetch({ workspaceId: id }),
   gitPush: id => git.gitPush({ workspaceId: id }),
   gitPull: id => git.gitPull({ workspaceId: id, strategy: "rebase" }),
+  gitRebase: id => git.gitRebase({ workspaceId: id, ontoBranch: "origin/main" }),
   gitChangeTargetBranch: id => git.gitChangeTargetBranch({ workspaceId: id, newTarget: "main" }),
   gitDiscard: id => git.gitDiscard({ workspaceId: id, paths: ["a.ts"] }),
   gitClean: id => git.gitClean({ workspaceId: id, paths: ["a.ts"] }),

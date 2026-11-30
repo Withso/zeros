@@ -34,10 +34,11 @@ import {
   type ExpectedCategory,
 } from "./git-exec";
 import { refExists } from "./default-branch";
+import { probePushDestination } from "./first-push";
 import { withStashLock } from "./stash-lock";
 import { isConflictEntry, parsePorcelainZ } from "./porcelain";
 import { getInProgressState } from "./repo";
-import { GitError } from "./errors";
+import { GitError, isGitError } from "./errors";
 import { getWorkspaceById, updateWorkspace } from "./state";
 import { resolveRepoGit } from "../settings/repo-git";
 import {
@@ -774,6 +775,7 @@ export interface PushOptions {
    *  overwrite unexpected remote changes. */
   force?: boolean;
   remote?: string;
+  firstCommitTo?: string;
 }
 
 export interface PushResult {
@@ -806,11 +808,55 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   // mutation boundary instead of trusting the workspace row's last-known
   // branch, otherwise a push can publish a different branch than the one the
   // user is looking at.
-  const branch = await checkedOutBranch(ws.path, "push");
   // No explicit remote → the repo's configured `git.remote` (default origin),
   // so push honors the same "Remote origin" setting as create/fetch/PR.
   const remote = opts.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
   assertSafeGitRef(remote, "push.remote");
+  if (opts.firstCommitTo !== undefined) {
+    const destination = await probePushDestination(ws.path, remote);
+    const unavailable = "The remote is no longer empty or its default branch changed. Refresh Git and try again.";
+    const target = opts.firstCommitTo;
+    if (!destination || (destination.empty && destination.branch !== target))
+      throw new GitError({ code: "VALIDATION_FAILED", message: unavailable });
+    const ref = `refs/heads/${target}`, remoteRef = `${remote}/${target}`;
+    await runGit(ws.path, ["check-ref-format", ref], { readOnly: true });
+    const fetchDefault = async () => {
+      try {
+        await runGit(ws.path, ["fetch", "--no-tags", "--", destination.url, `+${ref}:refs/remotes/${remoteRef}`], { timeoutMs: 10_000 });
+        await runGit(ws.path, ["remote", "set-head", remote, target]);
+        return true;
+      } catch { return false; }
+    };
+    const race = () => new GitError({ code: "FIRST_PUSH_RACE",
+      message: `Another push created ${target}. Rebase onto ${remoteRef} to continue with a pull request.`,
+      context: { firstPushRebaseTarget: remoteRef } });
+    if (!destination.empty) throw await fetchDefault() ? race() : new GitError({ code: "VALIDATION_FAILED", message: unavailable });
+    await checkedOutBranch(ws.path, "push");
+    const { stdout: head } = await runGit(ws.path, ["rev-parse", "--verify", "HEAD"], { readOnly: true });
+    if (!(await runGit(ws.path, ["ls-tree", "--name-only", head.trim()], { readOnly: true })).stdout.trim())
+      throw new GitError({ code: "VALIDATION_FAILED", message: "Commit your first file before pushing." });
+    try {
+      await runGit(ws.path, ["push", "--no-follow-tags", `--force-with-lease=${ref}:`, "--", destination.url, `${head.trim()}:${ref}`], {
+        timeoutMs: 60_000,
+        mapErrorCode: (stderr) => classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
+      });
+    } catch (error) {
+      const stderr = isGitError(error) ? String(error.context?.stderr ?? "") : "";
+      if (/GH006|GH013|protected branch/i.test(stderr))
+        throw new GitError({ code: "VALIDATION_FAILED", message: `GitHub rules blocked the first push to ${target}. Ask a repository administrator to seed the default branch or allow the initial push.` });
+      if (/rejected|stale info|failed to update ref|cannot lock ref/i.test(stderr) && await fetchDefault()) throw race();
+      throw error;
+    }
+    await fetchDefault();
+    if (ws.baseBranch !== target) updateWorkspace(opts.workspaceId, { baseBranch: target });
+    return { remoteRef, ahead: 0, behind: 0 };
+  }
+  const destination = await probePushDestination(ws.path, remote, {
+    localRefsFirst: Boolean(await currentHead(ws.path)), allowMultiple: true, bestEffort: true,
+  });
+  if (destination?.empty) throw new GitError({ code: "VALIDATION_FAILED",
+    message: `Push the first commit to ${destination.branch ?? "the repository's default branch"} first` });
+  const branch = await checkedOutBranch(ws.path, "push");
   const args = ["push"];
   if (opts.setUpstream !== false) args.push("-u");
   if (opts.force) args.push("--force-with-lease");

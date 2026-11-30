@@ -323,7 +323,7 @@ export class FakeBoat implements CloudV2Compute {
     }
     if (command.includes("rev-parse HEAD")) {
       // A clone (computer.ts checkoutScript) leaves its checkout on the disk.
-      const target = /clone (?:--branch '[^']*' )?'https:\/\/github\.com\/[^']+\.git' '([^']+)'/.exec(command.replace(/'\\''/g, "'"))?.[1];
+      const target = /clone (?:--no-checkout )?(?:--branch '[^']*' )?'https:\/\/github\.com\/[^']+\.git' '([^']+)'/.exec(command.replace(/'\\''/g, "'"))?.[1];
       if (target) machine.files.set(`${target}/.git/HEAD`, "c".repeat(40));
       return { exitCode: 0, stdout: `Cloning\nzeros-build-branch=main\n${"c".repeat(40)}\n`, timedOut: false };
     }

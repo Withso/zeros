@@ -269,7 +269,8 @@ export class CloudWorker {
     if (this.acting && op === "codeReview.list" && client.userId)
       return operationEnvironment.run({ git: {}, zeros: {}, requester: { userId: client.userId } }, work);
     const operation = CloudV2ClientOperationSchema.safeParse(op);
-    if (!this.acting || !operation.success || (op === "git.repoBranchCatalog" && params.fetch !== true)) return work();
+    if (!this.acting || !operation.success || (op === "git.repoBranchCatalog" && params.fetch !== true) ||
+        (op === "git.status" && params.includeFirstPush !== true)) return work();
     if (!this.contexts || !client.userId) throw tagged(new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Reconnect to the workspace to make changes as yourself."), "no_person");
     let lease: CloudV2ClientLease;
     try { lease = await this.contexts.clientLease({ clientId: client.authorityId ?? client.id, requestId, operation: operation.data }); }
@@ -866,6 +867,7 @@ export class CloudWorker {
           ...(this.options.onSync ? { log: this.options.onSync } : {}) });
       workspace = await measureStartup("worker_services_workspace", () => WorkspaceService.open(scope, this.options.directory, {
         onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
+        onHeadChanged: () => this.resumeRepositorySetup(setup),
         historyDiff: params => agents!.turns.historyDiff(params),
         ...this.options.workspaceServices,
         codeReview: reviews,
@@ -965,6 +967,7 @@ export class CloudWorker {
         this.options.onError?.("storage"); void agents!.closeChat(chatId).catch(() => {});
       }));
       setup = new WorkspaceSetup({ directory: this.options.directory, workspace: config.workspace, gitEnvironment: this.gitEnvironment, application,
+        unborn: checkout?.unborn,
         signal: this.environmentLifetime.signal,
         recordNoop: holdTurns,
         runner: this.options.setupRunner, activity: () => { void this.reportIdle(); }, onStorageError: () => this.options.onError?.("storage"),
@@ -997,12 +1000,19 @@ export class CloudWorker {
       const refreshing = refresh?.start();
       // Before start: a file a hard stop left running reads as interrupted, never as this run.
       void setup.reportCurrent();
-      if (!this.options.runtimeResume) asStarter(() => setup!.start(this.initialSetupNeeded || restored));
+      if (!this.options.runtimeResume) {
+        asStarter(() => setup!.start(this.initialSetupNeeded || restored));
+        this.resumeRepositorySetup(setup);
+      }
       // Each other repository's setup runs in its own folder after the first's, one at a time.
       for (const entry of repositories.values()) entry.refresh?.start().catch(() => {});
       if (!this.options.runtimeResume && repositories.size) void asStarter(async () => {
         await setup!.done();
-        for (const entry of repositories.values()) { entry.setup?.start(entry.createdBranch || restored); await entry.setup?.done(); }
+        for (const entry of repositories.values()) {
+          entry.setup?.start(entry.createdBranch || restored);
+          await this.resumeRepositorySetup(entry.setup);
+          await entry.setup?.done();
+        }
       });
       if (holdTurns) {
         this.turnsHeld = true;
@@ -1126,11 +1136,27 @@ export class CloudWorker {
   /** The service a request is for: its repository's, named or by folder; the first repository's otherwise. */
   private workspaceFor(params: Record<string, unknown>): Pick<WorkspaceService, "handle"> {
     const entry = this.scope?.repositoryFor(params);
-    if (!entry || entry === this.scope!.repositories[0]) return this.workspace!;
+    if (!entry || entry === this.scope!.repositories[0]) return {
+      handle: (op, input) => this.handleRepositoryGit(this.workspace!, this.setup, op, input),
+    };
     const runtime = this.repositories.get(entry.repository.toLowerCase());
     if (!runtime?.service) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", `${entry.repository} is not available in this workspace yet.`);
     const { repository: _repository, ...rest } = params;
-    return { handle: (op: string) => runtime.service!.handle(op, rest) };
+    return { handle: (op: string) => this.handleRepositoryGit(runtime.service!, runtime.setup, op, rest) };
+  }
+
+  private async handleRepositoryGit(service: WorkspaceService, setup: WorkspaceSetup | undefined, op: string, params: Record<string, unknown>) {
+    const result = await service.handle(op, params);
+    if ((op === "git.push" && (result as { publishedFirstCommit?: boolean })?.publishedFirstCommit) ||
+        ((op === "git.pull" || op === "git.rebase") && !(result as { conflicts?: string[] })?.conflicts?.length)) {
+      this.resumeRepositorySetup(setup);
+    }
+    return result;
+  }
+
+  private resumeRepositorySetup(setup: WorkspaceSetup | undefined) {
+    // Deferred setup must outlive whichever Git request or boot context noticed the commit.
+    return setup && operationEnvironment.exit(() => setup.startDeferred()).catch(() => this.options.onError?.("storage"));
   }
 
   /** Creator path: a repository after the first seeds its own pinned environment from its own
@@ -1190,6 +1216,7 @@ export class CloudWorker {
         const run = commandRunner(repositoryScope.root, this.gitEnvironment);
         runtime.service = await WorkspaceService.open(repositoryScope, directory, {
           onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
+          onHeadChanged: () => this.resumeRepositorySetup(runtime.setup),
           pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
           activity: () => this.runtimeGate.activity(),
           run: async (program, args, options) => {
@@ -1207,6 +1234,7 @@ export class CloudWorker {
         if (!this.acting && entry.environment)
           runtime.application.replace({ variables: entry.environment.variables, files: entry.environment.files });
         runtime.setup = new WorkspaceSetup({ directory, workspace: repositoryScope.workspace, gitEnvironment: this.gitEnvironment,
+          unborn: checkout?.unborn,
           application: runtime.application, signal: this.environmentLifetime.signal,
           // Its own status, under its name; the first repository's stays the workspace's.
           ...(reportRepositorySetup ? { report: (status: CloudV2SetupStatus) => reportRepositorySetup(entry.repository, status) } : {}),

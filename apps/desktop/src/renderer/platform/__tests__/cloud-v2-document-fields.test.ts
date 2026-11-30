@@ -11,6 +11,12 @@ const reply = {
 };
 
 describe("a v2 reply becomes the popup's document", () => {
+  it("uses generic copy for an older empty-repository failure and keeps missing-branch guidance", () => {
+    const error = (errorCode: string) =>
+      cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, state: "failed", errorCode })).error;
+    expect(error("repository_empty")?.message).toBe("This cloud workspace is unavailable.");
+    expect(error("repository_branch_not_found")?.message).toContain("Choose another branch");
+  });
   it("carries the top-level setup and agentCost through the mapping the app actually uses", () => {
     const setup = { state: "succeeded", startedAt: 1, finishedAt: 2, exitCode: 0 }, agentCost = { totalUsd: 1.25, estimated: true };
     const document = CloudWorkspaceDocumentSchema.parse(cloudV2Document(CloudV2WorkspaceSchema.parse({ ...reply, setup, agentCost })));

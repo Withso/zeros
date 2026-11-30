@@ -97,7 +97,7 @@ export type CloudV2RouteDeps = {
   projects?: Pick<CloudProjects, "get" | "forRepository" | "oneRepositoryProjects" | "syncRecipe">;
   /** Projects on: a project create's GitHub checks as its creator (github-composition projectAccess). */
   projectAccess?(organizationId: string, userId: string, repositories: readonly { repository: string; repositoryId: string; baseBranch?: string | null }[]):
-    Promise<{ repository: string; repositoryId: string; baseBranch: string; baseCommit: string }[]>;
+    Promise<{ repository: string; repositoryId: string; baseBranch: string; baseCommit: string | null }[]>;
   /** Projects on, a repository with "fetch submodules": its submodules as the creator can read them (workspace-submodules.ts). */
   projectSubmodules?(organizationId: string, userId: string, projectId: string, repositories: readonly WorkspaceSubmoduleRepositoryInput[]):
     Promise<WorkspaceSubmoduleRow[]>;
@@ -123,7 +123,7 @@ export type CloudV2RouteDeps = {
   /** `fresh` skips the reuse of a recently resolved identity. */
   /** fresh reads the identity live; renew renews a verification near expiry. */
   authorizeBuildRepository?(organizationId: string, userId: string, buildId: string, repository: string, options?: { fresh?: boolean; renew?: boolean }): Promise<CloudSourceTarget>;
-  remoteHead(organizationId: string, userId: string, target: CloudSourceTarget, branch: string): Promise<string | null>;
+  remoteHead(organizationId: string, userId: string, target: CloudSourceTarget, branch: string): Promise<import("./pending-create.js").RemoteBranchHead>;
   authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
   continueSource?(workspace: CloudV2Workspace, proof?: CloudSourceProof): Promise<CloudSourceContinuation>;
   /** Whether a create may return before its GitHub checks, which the

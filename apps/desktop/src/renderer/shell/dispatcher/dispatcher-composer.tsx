@@ -338,11 +338,13 @@ export function DispatcherComposer({
     const draft = structuredClone(saved.draft);
     setContent({ json: draft.json ?? textToDoc(draft.text), attachments: draft.attachments });
     const configuration = recovery.configuration;
-    setSelection(configuration.selection);
-    setEffort(configuration.effort);
-    setFast(configuration.fast);
-    setPermissionMode(configuration.permissionMode);
-    setModeId(configuration.lastModeId);
+    if (configuration) {
+      setSelection(configuration.selection);
+      setEffort(configuration.effort);
+      setFast(configuration.fast);
+      setPermissionMode(configuration.permissionMode);
+      setModeId(configuration.lastModeId);
+    }
     appliedRecovery.current = recovery.revision;
     onAttachmentsChange?.(draft.attachments);
     recovery.confirmVisible();

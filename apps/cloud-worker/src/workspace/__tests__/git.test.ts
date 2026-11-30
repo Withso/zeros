@@ -1,9 +1,9 @@
 import { access, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { GitService } from "../git";
 import { repositoryFixture } from "./repository-fixture";
-import { commandRunner } from "../commands";
+import { commandRunner, gitCommandError } from "../commands";
 
 it("computes each Changes scope independently for staged-then-deleted files", async () => {
   const { root, scope, git } = await repositoryFixture(); const service = new GitService(scope);
@@ -13,6 +13,112 @@ it("computes each Changes scope independently for staged-then-deleted files", as
   expect(await service.handle("git.changeLineCounts", {})).toEqual({ additions: 0, deletions: 0 });
   expect(await service.handle("git.hasChanges", {})).toEqual({ hasChanges: false });
   expect(await service.handle("git.status", {})).toMatchObject({ staged: [{ path: "added then deleted.txt", status: "added" }], unstaged: [{ path: "added then deleted.txt", status: "deleted" }], untracked: [], conflicted: [], conflictState: null, ahead: null, behind: null, upstream: null });
+});
+
+it("commits both paths of a staged rename without including unrelated staged work", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  const service = new GitService(scope);
+  await git("mv", "readme.txt", "renamed.txt");
+  await writeFile(join(root, "unrelated.txt"), "leave staged\n");
+  await git("add", "--", "unrelated.txt");
+  await service.handle("git.commit", { message: "Rename", files: ["readme.txt", "renamed.txt"] });
+  expect(await git("ls-tree", "--name-only", "HEAD")).toBe("renamed.txt");
+  expect(await git("status", "--porcelain")).toBe("A  unrelated.txt");
+});
+
+it("publishes only the verified default branch for an empty GitHub origin", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  const destination = `https://github.com/${scope.workspace.repository}.git`;
+  const gitCommand = commandRunner(root);
+  await git("remote", "add", "origin", destination);
+  let pushed = false;
+  const service = new GitService(scope, { run: async (program, args, options) => {
+    if (program === "gh") return { stdout: "trunk\n", code: 0 };
+    if (args[0] === "remote" && args[1] === "get-url") return { stdout: destination + "\n", code: 0 };
+    if (args[0] === "ls-remote") return { stdout: pushed ? "a\trefs/heads/trunk\n" : "", code: 0 };
+    if (args[0] === "push") {
+      expect(args).toEqual(["push", "--no-follow-tags", "--force-with-lease=refs/heads/trunk:", "--", destination,
+        `${await git("rev-parse", "HEAD")}:refs/heads/trunk`]);
+      pushed = true;
+      return { stdout: "", code: 0 };
+    }
+    if (args[0] === "fetch") return { stdout: "", code: 0 };
+    return gitCommand(program, args, options);
+  } });
+  expect(await service.handle("git.status", { includeFirstPush: true })).toMatchObject({ firstPush: { branch: "trunk", committed: true } });
+  await expect(service.handle("git.push", {})).rejects.toThrow("Push the first commit to trunk first");
+  await expect(service.handle("git.prepareGithub", { branch: await git("branch", "--show-current"),
+    baseBranch: scope.workspace.baseBranch })).rejects.toThrow("Push the first commit to trunk first");
+  await expect(service.handle("git.push", { firstCommitTo: "main" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  await writeFile(join(root, "staged-only.txt"), "keep this staged\n");
+  await git("add", "--", "staged-only.txt");
+  await rm(join(root, "staged-only.txt"));
+  await writeFile(join(root, "publish.txt"), "include this\n");
+  await service.handle("git.commit", { message: "Selected files", files: ["publish.txt"] });
+  expect(await git("show", "HEAD:publish.txt")).toBe("include this");
+  expect(await git("show", ":staged-only.txt")).toBe("keep this staged");
+  await expect(git("show", "HEAD:staged-only.txt")).rejects.toThrow();
+  await expect(service.handle("git.push", { firstCommitTo: "trunk" })).resolves.toMatchObject({ remoteRef: "origin/trunk" });
+  await expect(service.handle("git.push", { firstCommitTo: "trunk" })).rejects.toMatchObject({ code: "FIRST_PUSH_RACE" });
+});
+
+it("determines whether first-push status needs a remote probe without contacting the remote", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  const run = vi.fn(commandRunner(root));
+  const service = new GitService(scope, { run });
+  const url = `https://github.com/${scope.workspace.repository}.git`;
+  await git("remote", "add", "origin", url);
+  const status = () => service.handle("git.status", { checkFirstPushLocally: true });
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
+  await git("update-ref", "refs/remotes/origin/trunk", "HEAD");
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: false });
+  await git("remote", "set-url", "--push", "origin", "https://github.com/example/mirror.git");
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
+  await git("remote", "set-url", "--push", "origin", url);
+  await git("symbolic-ref", "HEAD", "refs/heads/unborn");
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
+  expect(run.mock.calls.some(([program, args]) => program === "gh" || args[0] === "ls-remote")).toBe(false);
+});
+
+it.each(["GH006", "GH013"])("explains when GitHub rejects the first push with %s", async code => {
+  const { root, scope, git } = await repositoryFixture();
+  const destination = `https://github.com/${scope.workspace.repository}.git`;
+  await git("remote", "add", "origin", destination);
+  const command = commandRunner(root);
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (program === "gh") return { stdout: "trunk\n", code: 0 };
+    if (args[0] === "remote" && args[1] === "get-url") return { stdout: destination + "\n", code: 0 };
+    if (args[0] === "ls-remote") return { stdout: "", code: 0 };
+    if (args[0] === "push") throw gitCommandError(`remote: error: ${code}`, null);
+    return command(program, args, options);
+  });
+  const service = new GitService(scope, { run });
+  await expect(service.handle("git.push", { firstCommitTo: "trunk" })).rejects.toThrow("GitHub rules blocked the first push to trunk");
+  expect(run.mock.calls.some(([, args]) => args[0] === "fetch")).toBe(false);
+});
+
+it.each([false, true])("lets an ordinary push proceed with a second push URL (inconclusive=%s)", async inconclusive => {
+  const { root, scope, git } = await repositoryFixture();
+  const origin = "https://github.com/fixture/repo.git", mirror = "https://github.com/fixture/mirror.git";
+  const branch = await git("branch", "--show-current");
+  await git("remote", "add", "origin", origin);
+  await git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const command = commandRunner(root);
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (args[0] === "remote" && args[1] === "get-url")
+      return { stdout: args.includes("--all") ? `${origin}\n${mirror}\n` : origin, code: 0 };
+    if (args[0] === "ls-remote") {
+      if (inconclusive) throw gitCommandError("", { killed: true });
+      return { stdout: "a\trefs/heads/main\n", code: 0 };
+    }
+    if (args[0] === "push") return { stdout: "", code: 0 };
+    return command(program, args, options);
+  });
+  const service = new GitService(scope, { run });
+  await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
+  expect(run.mock.calls.filter(([, args]) => args[0] === "ls-remote"))
+    .toEqual([["git", ["ls-remote", "--", mirror, "HEAD", "refs/*"], { readOnly: true, timeout: 1_000 }]]);
+  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], expect.any(Object));
 });
 
 it("includes committed, worktree and untracked changes from the fork point", async () => {
