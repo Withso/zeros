@@ -70,9 +70,11 @@ const GIT_LFS_SETUP_STEP = [
 // fresh noninteractive login shell, so load just the tools installed in HOME.
 const SETUP_INSTALL_PATHS = [
   'if [[ -n "$HOME" ]]; then',
-  '  export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
-  '  if [[ -s "$NVM_DIR/nvm.sh" ]]; then source "$NVM_DIR/nvm.sh"; fi',
-  '  if [[ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]]; then',
+  '  if ! command -v node >/dev/null && [[ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]]; then',
+  '    export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
+  '    source "$NVM_DIR/nvm.sh"',
+  '  fi',
+  '  if ! command -v bun >/dev/null && [[ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]]; then',
   '    export PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"',
   '  fi',
   'fi',

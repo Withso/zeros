@@ -104,7 +104,7 @@ it("runs nothing extra for a repository without Git LFS", async () => {
   expect(runner).not.toHaveBeenCalled();
 });
 
-it("finds custom nvm and Bun tools installed by a separate shell", async () => {
+it.each([false, true])("loads custom tools only when the recipe does not supply them (recipe tools: %s)", async recipeTools => {
   const f = await fixture('node --version && bun --version');
   vi.stubEnv("HOME", f.directory);
   cleanups.push(async () => { vi.unstubAllEnvs(); });
@@ -115,6 +115,12 @@ it("finds custom nvm and Bun tools installed by a separate shell", async () => {
     printf '#!/bin/sh\\necho v99.0.0\\n' > "$HOME/.nvm/versions/node/v99.0.0/bin/node"
     printf '#!/bin/sh\\necho 99.1.0\\n' > "$HOME/.bun/bin/bun"
     chmod +x "$HOME/.nvm/versions/node/v99.0.0/bin/node" "$HOME/.bun/bin/bun"
+    mkdir -p "$HOME/recipe-bin"
+    if [[ "$1" = true ]]; then
+      printf '#!/bin/sh\\necho recipe-node\\n' > "$HOME/recipe-bin/node"
+      printf '#!/bin/sh\\necho recipe-bun\\n' > "$HOME/recipe-bin/bun"
+      chmod +x "$HOME/recipe-bin/node" "$HOME/recipe-bin/bun"
+    fi
     cat > "$HOME/.nvm/nvm.sh" <<'NVM'
 export PATH="$HOME/.nvm/versions/node/v99.0.0/bin:$PATH"
 NVM
@@ -123,11 +129,11 @@ NVM
 . "$HOME/.nvm/nvm.sh"
 export PATH="$HOME/.bun/bin:$PATH"
 BASHRC
-    printf '. "$HOME/.bashrc"\\n' > "$HOME/.bash_profile"
-  `], { cwd: f.directory, env: { HOME: f.directory, PATH: process.env.PATH } });
+    printf '. "$HOME/.bashrc"\\nexport PATH="$HOME/recipe-bin"\\n' > "$HOME/.bash_profile"
+  `, "install-fixture", String(recipeTools)], { cwd: f.directory, env: { HOME: f.directory, PATH: process.env.PATH } });
   f.setup.start(true);
   expect(await f.setup.outcome()).toBe("succeeded");
   const log = await readFile(join(f.directory, "workspace-setup", `${config.workspace.id}.log`), "utf8");
-  expect(log).toContain("v99.0.0");
-  expect(log).toContain("99.1.0");
+  expect(log).toContain(recipeTools ? "recipe-node" : "v99.0.0");
+  expect(log).toContain(recipeTools ? "recipe-bun" : "99.1.0");
 });
