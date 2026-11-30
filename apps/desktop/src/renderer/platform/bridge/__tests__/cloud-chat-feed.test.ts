@@ -264,3 +264,28 @@ it("bounds and paces whole-list retries when every reply predates a dropped chan
     expect(lists()).toBe(settled);
   } finally { vi.useRealTimers(); }
 });
+
+it("cancels a pending whole-list retry when its connection closes", async () => {
+  const { worker, client } = await open();
+  vi.useFakeTimers();
+  try {
+    const request = (worker.peer.client as unknown as { request: ReturnType<typeof vi.fn> }).request;
+    const numbered = request.getMockImplementation()! as (message: Record<string, unknown>) => Promise<unknown>;
+    request.mockImplementation(async (message: Record<string, unknown>) => {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (message.op === "chats.changes") return { type: "WORKSPACE_RESPONSE", op: message.op, result: { reset: true, chatFeed: { epoch: "run-1", sequence: 1 } } };
+      const reply = await numbered(message) as { result?: { chatFeed?: { epoch: string; sequence: number } } };
+      if (message.op === "chats.list" && reply.result?.chatFeed) reply.result.chatFeed = { ...reply.result.chatFeed, sequence: 1 };
+      return reply;
+    });
+    worker.change("b", "B1");
+    for (let index = 0; index < 258; index++) worker.deliver(worker.change(`other-${index}`, "Other"));
+    await vi.advanceTimersByTimeAsync(10);
+    const waiting = vi.getTimerCount();
+    expect(waiting).toBeGreaterThan(0);
+    // The closed connection's retry pause is cancelled at once, not left to fire later.
+    client.clearCloudConnections();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});

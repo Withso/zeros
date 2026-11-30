@@ -86,7 +86,8 @@ function cloudHistoryReadError(response: BridgeMessage, invalidResponseMessage: 
 }
 interface ChatDelta { after: number; chats: WireRecord[]; chatDeletions: unknown[]; feed?: ChatFeed }
 const MAX_CHAT_DELTAS = 256;
-/** Pause before re-reading a chat list whose reply could not be trusted, times the round. */
+/** Pause before re-reading a chat list whose reply could not be trusted. It grows each round because a
+ * reply older than a dropped change means the worker is still flooding changes; back-to-back reads only add to it. */
 const CHAT_LIST_RETRY_MS = 250;
 /** A worker's chat change number (SessionStore.chatFeed): `sequence` within one worker run, `epoch`. */
 interface ChatFeed { epoch: string; sequence: number }
@@ -145,6 +146,8 @@ interface PeerEntry extends CloudPeer {
   /** The newest numbered change dropped from `chatFeedAhead` past its bound: a reply before it cannot re-apply it. */
   chatFeedDropped?: ChatFeed;
   chatCatchUp?: Promise<void>;
+  /** Ends a catch-up's retry pause early, when the peer retires. */
+  cancelChatRetry?: () => void;
   /** The wake that opened this peer. Its worker is the one that wake started. */
   wakeOwner?: WakeOwner;
 }
@@ -934,7 +937,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       let retryingFull = false;
       for (let round = 0; round < 10; round++) {
         // A whole-list read that could not be trusted is retried, never back to back.
-        if (retryingFull) { await new Promise(resolve => setTimeout(resolve, CHAT_LIST_RETRY_MS * round)); this.assertCurrent(entry); }
+        if (retryingFull) {
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(resolve, CHAT_LIST_RETRY_MS * round);
+            entry.cancelChatRetry = () => { clearTimeout(timer); resolve(); };
+          });
+          entry.cancelChatRetry = undefined;
+          this.assertCurrent(entry);
+        }
         const before = entry.snapshot, feed = round < 8 ? entry.chatFeed : undefined;
         let full = !feed;
         if (!feed) await this.readChats(entry);
@@ -1429,6 +1439,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private retirePeer(entry: PeerEntry): void {
     if (entry.retired) return;
     entry.retired = true;
+    entry.cancelChatRetry?.();
     entry.stopStatus();
     for (const off of entry.unsubscribers.values()) off();
     entry.unsubscribers.clear();
