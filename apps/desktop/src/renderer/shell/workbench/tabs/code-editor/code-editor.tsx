@@ -216,12 +216,19 @@ function applyEditorChanges(
     return offset + extra;
   };
   let result = "";
+  const append = (part: string) => {
+    // Adjacent bare CR and LF would otherwise become a single separator.
+    if (result.endsWith("\r") && part.startsWith("\n")) result += "\n";
+    result += part;
+  };
   let end = 0;
   changes.iterChanges((from, to, _fromB, _toB, inserted) => {
-    result += value.slice(end, rawOffset(from)) + inserted.sliceString(0, inserted.length, lineBreak);
+    append(value.slice(end, rawOffset(from)));
+    append(inserted.sliceString(0, inserted.length, lineBreak));
     end = rawOffset(to);
   });
-  return result + value.slice(end);
+  append(value.slice(end));
+  return result;
 }
 
 export function CodeEditor({

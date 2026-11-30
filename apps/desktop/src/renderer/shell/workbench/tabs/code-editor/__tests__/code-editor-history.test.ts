@@ -186,6 +186,13 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("sou
     expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\nsecond\nthree\r\n");
   });
 
+  it("keeps both line breaks when deleting text between a bare CR and LF", async () => {
+    const view = await renderSource("one\rX\ntwo\n");
+    act(() => view.dispatch({ changes: { from: 4, to: 5 } }));
+    await act(async () => controls!.save());
+    expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\n\ntwo\n");
+  });
+
   it("resets history after explicit discard", async () => {
     const view = await renderSource("base");
     insert(view, " edit");
