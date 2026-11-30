@@ -1987,11 +1987,13 @@ export class CloudV2Store {
   }
 
   /** Records this attempt's replacement VM in any live state, so cleanup can
-   * find it. A late reply from an earlier attempt cannot take a later slot. */
+   * find it. A late reply from an earlier attempt cannot take a later slot.
+   * Checkpoint replay can change tracked dependency manifests independently of the
+   * ready build's installed dependencies, so the worker receives setup again. */
   async replaceSandbox(id: string, attempt: string, sandboxId: string, renewedAt: Date): Promise<CloudV2WorkspaceState | null> {
     const { rows } = await withSystemTx(this.pool, tx => tx.query<{ state: CloudV2WorkspaceState }>(
       `UPDATE cloud_v2_workspaces SET boat_sandbox_id=$3, lease_renewed_at=$4,
-         ready_copy_restore_sandbox_id=CASE WHEN restore_create ? 'fork' THEN $3 ELSE NULL END
+         ready_copy_restore_sandbox_id=NULL
        WHERE id=$1 AND restore_attempt=$2 AND restore_pending AND boat_sandbox_id IS NULL AND state<>'deleted' RETURNING state`,
       [id, attempt, sandboxId, renewedAt]));
     return rows[0]?.state ?? null;

@@ -23,6 +23,7 @@ import { insertWorkspaceSubmodules, lifecycleSubmoduleToken, resolveWorkspaceSub
 import { submoduleGitDirName } from "./submodules.js";
 import { CloudGithubPrStore } from "./github-pr-store.js";
 import { hashCloudV2Token } from "./tokens.js";
+import { readyCopyRestoreSource } from "./retention-restore-source.js";
 
 const d = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const DAY = 24 * 60 * 60_000;
@@ -1314,6 +1315,22 @@ d("cloud v2 ready copies", () => {
     const images = { shared: await store.workspaceImage(shared.id), personal: await store.workspaceImage(personal.id) };
     const sandboxes = [(await copies.forkOf(shared.id))!.sandboxId!, (await copies.forkOf(personal.id))!.sandboxId!];
     const readyBuild = (await row(1)).machineId!;
+    const stageCheckpoint = (id: string, sandboxId: string) => pool.query(`UPDATE cloud_v2_workspaces
+      SET state='starting', boat_sandbox_id=$2, backup_probe='clean', backup_probe_generation=stop_generation,
+        checkpoint_object=$3, checkpoint_key='{}', checkpoint_sha256=repeat('a',64), checkpoint_bytes=1,
+        checkpoint_saved_at=clock_timestamp(), checkpoint_stop_generation=stop_generation
+      WHERE id=$1`, [id, sandboxId, `cloud-v2/checkpoints/${id}/${randomUUID()}.zck`]);
+    const restoring = await make(zeros, "withso/zeros");
+    const original = await forks().prepare({ ...restoring, boatSandboxId: null });
+    if (!original || !("sandboxId" in original)) throw new Error("Expected a ready-build fork for the restore fixture");
+    await stageCheckpoint(restoring.id, original.sandboxId);
+    const restoreSource = readyCopyRestoreSource(copies, () => new Date(clock));
+    const selectedFork = await restoreSource(restoring);
+    expect(selectedFork).toBe(readyBuild);
+    const journaledAttempt = randomUUID();
+    expect(await store.beginRestore(restoring.id, original.sandboxId, {
+      attempt: journaledAttempt, name: "fixture-restore", env: {}, fork: selectedFork!,
+    })).toMatchObject({ create: { fork: readyBuild } });
 
     await projects.remove(org, admin, zeros);
     await projects.remove(org, member, mine);
@@ -1331,28 +1348,25 @@ d("cloud v2 ready copies", () => {
     // A create still waiting clones directly: no fork, no copy needed.
     expect(await forks().prepare({ ...(await store.get(waiting.id, member)), boatSandboxId: null })).toBeNull();
     expect(await copies.forkOf(waiting.id)).toBeNull();
-    const setupForCurrentSandbox = async () => {
-      const workspace = await store.get(shared.id, member);
+    const setupForCurrentSandbox = async (id = shared.id) => {
+      const workspace = await store.get(id, member);
       const forked = await copies.isForkSandbox(workspace);
       return (await withSystemTx(pool, tx => workerRepositories(tx, workspace, { forked }))).firstSetup;
     };
-    await pool.query(`UPDATE cloud_v2_workspaces SET state='starting', boat_sandbox_id=$2, backup_probe='clean',
-        backup_probe_generation=stop_generation, checkpoint_object=$3, checkpoint_key='{}',
-        checkpoint_sha256=repeat('a',64), checkpoint_bytes=1, checkpoint_saved_at=clock_timestamp(), checkpoint_stop_generation=stop_generation
-      WHERE id=$1`, [shared.id, sandboxes[0], `cloud-v2/checkpoints/${shared.id}/${randomUUID()}.zck`]);
+    // Checkpoint replay can change dependencies even for a workspace originally forked from a ready build.
+    expect(await restoreSource(await store.get(restoring.id, member))).toBeNull();
+    expect(await store.replaceSandbox(restoring.id, journaledAttempt, "bx_journaled", new Date(clock))).toBe("starting");
+    expect(await store.finishRestore(restoring.id, "bx_journaled")).toBe(true);
+    expect(await setupForCurrentSandbox(restoring.id)).toEqual({ setup: "pnpm install" });
+
+    await stageCheckpoint(shared.id, sandboxes[0]!);
     expect(await setupForCurrentSandbox()).toEqual({});
-    // A restore can have already selected a ready build when the project is removed.
-    const restoreFromFork = async (lost: string, restored: string, refused = false) => {
-      const attempt = randomUUID();
-      const request = { attempt, name: "fixture-restore", env: {}, fork: readyBuild };
-      expect(await store.beginRestore(shared.id, lost, request)).toMatchObject({ create: { fork: request.fork } });
-      if (refused) await store.restoreForkRefused(shared.id, attempt);
-      expect(await store.replaceSandbox(shared.id, attempt, restored, new Date(clock))).toBe("starting");
-      expect(await store.finishRestore(shared.id, restored)).toBe(true);
-    };
-    await restoreFromFork(sandboxes[0]!, "bx_ready_restore");
-    expect(await setupForCurrentSandbox()).toEqual({});
-    await restoreFromFork("bx_ready_restore", "bx_cloud_computer", true);
+    const attempt = randomUUID();
+    const restore = await store.beginRestore(shared.id, sandboxes[0]!, { attempt, name: "fixture-restore", env: {} });
+    expect(restore).toMatchObject({ attempt });
+    expect(restore).not.toHaveProperty("create.fork");
+    expect(await store.replaceSandbox(shared.id, attempt, "bx_cloud_computer", new Date(clock))).toBe("starting");
+    expect(await store.finishRestore(shared.id, "bx_cloud_computer")).toBe(true);
     expect(await setupForCurrentSandbox()).toEqual({ setup: "pnpm install" });
     expect(await store.replaceLostSandbox(shared.id, "bx_cloud_computer", "bx_ready_clean", new Date(clock), true)).toBe(true);
     expect(await setupForCurrentSandbox()).toEqual({});
