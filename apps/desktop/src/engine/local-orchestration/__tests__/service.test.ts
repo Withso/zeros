@@ -12,7 +12,7 @@ import type { LocalEnvelope } from "@zeros/protocol/local-orchestration";
 import { closeZerosDb, setZerosDbPathForTesting } from "../../db/index";
 import type { ChatRow } from "../../db/chats";
 import type { EngineProject } from "../../db/projects";
-import { localRootOf } from "../../db/local-orchestration";
+import { localFollowersOf, localRootOf } from "../../db/local-orchestration";
 import type { Workspace } from "../../git/types";
 import { LocalOrchestrationService } from "../service";
 import type {
@@ -527,16 +527,18 @@ describe("Local CLI messages", () => {
 
   it("retries a background-deferred message once with the same request id and content", async () => {
     ports.startOutcome = () => ({ kind: "busy", executionId: "exec-s", activeTurnId: null, backgroundRestart: true });
-    const args = { chat: "s", message: "Review the changes" };
+    const args = { chat: "s", message: "Review the changes", notify: true };
     const requestId = "background-deferred";
     expect(await call(parent, "message.send", args, requestId)).toMatchObject({
       ok: false, error: { code: "BUSY", retryable: true },
     });
+    expect(localFollowersOf("s")).toEqual([]);
     expect(code(await call(parent, "message.send", { ...args, message: "Different content" }, requestId)))
       .toBe("REQUEST_CONFLICT");
     ports.startOutcome = (input) => ({ kind: "accepted", executionId: "exec-s", turnId: input.turnId });
     const sent = ok<{ delivery: string; turnId: string }>(await call(parent, "message.send", args, requestId));
     expect(sent.delivery).toBe("new_turn");
+    expect(localFollowersOf("s")).toMatchObject([{ turnId: sent.turnId }]);
     expect(ok(await call(parent, "message.send", args, requestId))).toMatchObject({
       delivery: "new_turn", turnId: sent.turnId, replayed: true,
     });

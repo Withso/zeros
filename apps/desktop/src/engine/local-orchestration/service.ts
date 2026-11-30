@@ -1238,6 +1238,9 @@ export class LocalOrchestrationService {
         // Recorded whether or not the caller is still waiting, so a replay
         // with the same request id reports what happened.
         if (outcome.kind === "busy") {
+          if (outcome.backgroundRestart && args.notify) {
+            deleteLocalTurnFollow(ctx.scope.chatId, chat.id, messageId);
+          }
           updateLocalRequest(ctx.scope.chatId, requestId, {
             state: "refused",
             error: busyError(outcome),
