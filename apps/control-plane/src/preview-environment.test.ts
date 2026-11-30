@@ -5,11 +5,13 @@ import { loadConfig, type Config } from "./config.js";
 import { developmentIdentity, localDevelopmentOwner, previewDevelopmentIdentity, previewLeaseAccepted } from "./development-environment.js";
 import { workosTestAuth } from "./test-workos-env.js";
 
+const database = new URL("postgresql://aws-eu-central-1-1.pg.psdb.cloud:5432/postgres?sslmode=verify-full");
+database.username = "pscale_api_runtime.zdab12cd34"; database.password = "synthetic-test-password";
 // The exact `api` service contract Zeros Internal deploys into a Railway slot.
 const preview = {
   NODE_ENV: "production", HOST: "0.0.0.0", PORT: "8080",
   RAILWAY_PROJECT_ID: "eb9b82dc-f117-48f1-8806-e63e9d2984c6", RAILWAY_ENVIRONMENT_NAME: "zd-2",
-  DATABASE_URL: "postgresql://pscale_api_runtime.zdab12cd34:synthetic@aws-eu-central-1-1.pg.psdb.cloud:5432/postgres?sslmode=verify-full",
+  DATABASE_URL: database.toString(),
   DATABASE_MIGRATIONS_ON_BOOT: "false",
   ZEROS_DEV_ENVIRONMENT: "preview", ZEROS_PREVIEW_ID: "ab12cd34", ZEROS_PREVIEW_LEASE: "0123456789ab",
   ZEROS_PREVIEW_COMMIT: "a".repeat(40),
