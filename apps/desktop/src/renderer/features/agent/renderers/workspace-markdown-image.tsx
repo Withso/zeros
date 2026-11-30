@@ -44,7 +44,13 @@ export function WorkspaceMarkdownImage({
           ? bridge && await workspaceOp(bridge, "file.read", { workspaceId: cwd, path }, 10_000, true) as ReadFileResult | null
           : await readWorkspaceFile(cwd, path);
         if (workspaceFileAccessKey(cwd) !== access) throw new Error("Workspace access changed");
-        return result?.kind === "image" ? result.dataUrl ?? null : null;
+        if (result?.kind !== "image" || !result.dataUrl) return null;
+        const filename = path.split("/").pop();
+        // Preserve the default Save image name in the native menu for inline bytes.
+        return filename ? result.dataUrl.replace(
+          /^(data:image\/[a-z0-9.+-]+)(;base64,)/i,
+          (_, mime: string, base64: string) => `${mime};zeros-filename=${encodeURIComponent(filename)}${base64}`,
+        ) : result.dataUrl;
       }, { maxAgeMs: 0 }).then((source) => {
         if (active && workspaceFileAccessKey(cwd) === access) setLoaded({ identity, source });
       }).catch(() => {});

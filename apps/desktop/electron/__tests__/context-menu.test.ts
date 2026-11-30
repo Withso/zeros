@@ -16,6 +16,7 @@ import { setupContextMenu } from "../context-menu";
 function openImageMenu(srcURL: string, hasImageContents = true) {
   buildFromTemplate.mockReset().mockReturnValue({ popup });
   const webContents = Object.assign(new EventEmitter(), {
+    session: new EventEmitter(),
     isDevToolsOpened: () => false,
     copyImageAt: vi.fn(),
     downloadURL: vi.fn(),
@@ -48,6 +49,32 @@ describe("native context menu over images", () => {
     openImageMenu("https://example.test/missing.png", false);
     expect(buildFromTemplate).not.toHaveBeenCalled();
   });
+
+  it("suggests the workspace image filename only for its own download", () => {
+    const url = "data:image/png;zeros-filename=My%20sample.png;base64,AA==";
+    const webContents = openImageMenu(url);
+    const [, save] = buildFromTemplate.mock.calls[0][0];
+    save.click();
+    const item = { getURL: () => url, setSaveDialogOptions: vi.fn() };
+    webContents.session.emit("will-download", {}, item, {});
+    webContents.session.emit("will-download", {}, { ...item, getURL: () => "data:image/png;base64,AA==" }, webContents);
+    expect(item.setSaveDialogOptions).not.toHaveBeenCalled();
+    webContents.session.emit("will-download", {}, item, webContents);
+    expect(item.setSaveDialogOptions).toHaveBeenCalledExactlyOnceWith({ defaultPath: "My sample.png" });
+    expect(webContents.session.listenerCount("will-download")).toBe(0);
+    expect(webContents.downloadURL).toHaveBeenCalledExactlyOnceWith(url);
+  });
+
+  it.each(["%2Ftmp%2Fsample.png", "script.command", "sample%00.png"])(
+    "ignores an invalid filename suggestion (%s)", (name) => {
+      const url = `data:image/png;zeros-filename=${name};base64,AA==`;
+      const webContents = openImageMenu(url);
+      const [, save] = buildFromTemplate.mock.calls[0][0];
+      save.click();
+      expect(webContents.session.listenerCount("will-download")).toBe(0);
+      expect(webContents.downloadURL).toHaveBeenCalledExactlyOnceWith(url);
+    },
+  );
 
   it("uses the existing save dialog and workspace stream for Files previews", () => {
     const url = "zeros-media://file/fixture";
