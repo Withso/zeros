@@ -689,7 +689,7 @@ function firstIssue(error: z.ZodError): string {
 }
 
 // Unknown user and managed keys normally pass through, so explicitly retire these paths.
-const RETIRED_SETTINGS = new Set([
+export const RETIRED_SETTINGS: ReadonlySet<string> = new Set([
   "workspaces",
   "git.delete_branch_on_archive",
   "git.archive_on_merge",
