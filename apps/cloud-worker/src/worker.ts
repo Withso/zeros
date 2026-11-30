@@ -1123,11 +1123,23 @@ export class CloudWorker {
   /** The service a request is for: its repository's, named or by folder; the first repository's otherwise. */
   private workspaceFor(params: Record<string, unknown>): Pick<WorkspaceService, "handle"> {
     const entry = this.scope?.repositoryFor(params);
-    if (!entry || entry === this.scope!.repositories[0]) return this.workspace!;
+    if (!entry || entry === this.scope!.repositories[0]) return {
+      handle: (op, input) => this.handleRepositoryGit(this.workspace!, this.setup, op, input),
+    };
     const runtime = this.repositories.get(entry.repository.toLowerCase());
     if (!runtime?.service) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", `${entry.repository} is not available in this workspace yet.`);
     const { repository: _repository, ...rest } = params;
-    return { handle: (op: string) => runtime.service!.handle(op, rest) };
+    return { handle: (op: string) => this.handleRepositoryGit(runtime.service!, runtime.setup, op, rest) };
+  }
+
+  private async handleRepositoryGit(service: WorkspaceService, setup: WorkspaceSetup | undefined, op: string, params: Record<string, unknown>) {
+    const result = await service.handle(op, params);
+    if (setup && ((op === "git.push" && (result as { publishedFirstCommit?: boolean })?.publishedFirstCommit) ||
+        (op === "git.pull" && !(result as { conflicts?: string[] })?.conflicts?.length))) {
+      // The Git request's authority retires when its response is sent.
+      void operationEnvironment.exit(() => setup.startDeferred()).catch(() => this.options.onError?.("storage"));
+    }
+    return result;
   }
 
   /** Creator path: a repository after the first seeds its own pinned environment from its own

@@ -32,6 +32,26 @@ it("records a setup no-op for an unborn checkout even when a setup command is se
   expect(runner).not.toHaveBeenCalled();
 });
 
+it("runs deferred setup once the checkout has a commit, including after a worker restart", async () => {
+  const runner = vi.fn(async () => 0);
+  const f = await fixture("echo configured", runner, true);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: f.directory });
+  git("init", "-q");
+  f.setup.start(true);
+  await f.setup.done();
+  await f.setup.startDeferred();
+  expect(runner).not.toHaveBeenCalled();
+  await f.setup.dispose();
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "First commit");
+  const restarted = new WorkspaceSetup({ directory: f.directory, workspace: { ...config.workspace, checkoutPath: f.directory, setup: "echo configured" },
+    gitEnvironment: {}, runner, activity: () => {} });
+  cleanups.push(() => restarted.dispose());
+  await Promise.all([restarted.startDeferred(), restarted.startDeferred()]);
+  await restarted.done();
+  expect(runner).toHaveBeenCalledTimes(1);
+  expect(await restarted.outcome()).toBe("succeeded");
+});
+
 it("fails setup after one hour, joining cancellation before releasing busy", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   let started!: (signal: AbortSignal) => void, finish!: (code: number | null) => void, idle!: () => void;

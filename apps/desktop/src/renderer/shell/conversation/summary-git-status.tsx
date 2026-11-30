@@ -134,11 +134,10 @@ export function SummaryGitStatus({
     };
     if (!direct) {
       if (row.action === "push" || row.action === "commit-and-push" || row.action === "pull-base") {
-        try {
-          const reason = firstPushReason(await gitStatus(workspace.id, { includeTracking: false, includeFirstPush: true }));
-          if (reason) throw new Error(reason);
-        } catch (error) {
-          toast.error("Couldn't prepare the push", { description: gitErrorDescription(error) });
+        const status = await gitStatus(workspace.id, { includeTracking: false, includeFirstPush: true }).catch(() => null);
+        const reason = status && firstPushReason(status, { requireVerifiedDestination: false });
+        if (reason) {
+          toast.error("Couldn't prepare the push", { description: reason });
           releaseWorkspaceGitAction(owner);
           return;
         }

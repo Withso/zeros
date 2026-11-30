@@ -8,6 +8,7 @@ import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/a
 import type { WorkerConfig } from "./scope";
 import { ApplicationEnvironment } from "../credentials/application-environment";
 import { RepositorySetupError, RepositorySetupSource } from "./repository-setup";
+import { commandRunner } from "./commands";
 import { operationEnvironment, type OperationEnvironment } from "../sharing/operation-environment";
 
 const MAX_LOG_BYTES = 256 * 1024;
@@ -41,6 +42,7 @@ type SetupStatus = {
   workspaceId: string; state: "running" | "succeeded" | "failed" | "interrupted";
   startedAt: string; finishedAt?: string; exitCode?: number | null; reason?: "timed_out" | "script_refused" | "source_changed";
   source?: { path: string; commit: string; blob: string };
+  deferred?: true;
 };
 interface SetupOptions {
   directory: string; workspace: WorkerConfig["workspace"]; gitEnvironment: NodeJS.ProcessEnv;
@@ -137,6 +139,7 @@ export class WorkspaceSetup {
   private lfs = false;
   private noop = false;
   private noopRecorded = false;
+  private deferredStart?: Promise<void>;
 
   /** Whether this workspace has a setup to run (a selected script or command, or Git LFS). A workspace without one has
    * no setup admission, so its restore marker is cleared by the restored history delivery instead. */
@@ -157,7 +160,7 @@ export class WorkspaceSetup {
       this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
     }
     this.noop = !this.selection && !this.lfs;
-    if (this.noop && !this.options.recordNoop) {
+    if (this.noop && !this.options.recordNoop && !this.options.unborn) {
       // A later configuration should not turn this completed no-op into setup on wake.
       try { rmSync(cloneMarker, { force: true }); }
       catch { this.options.onStorageError?.(); }
@@ -165,6 +168,27 @@ export class WorkspaceSetup {
     }
     this.running = true; this.options.activity();
     this.operation = (this.noop ? this.recordNoop() : this.execute()).finally(() => { this.running = false; this.options.activity(); });
+  }
+
+  /** Resume a setup skipped solely because this checkout started unborn. */
+  startDeferred(): Promise<void> {
+    this.deferredStart ??= this.resumeDeferred().finally(() => { this.deferredStart = undefined; });
+    return this.deferredStart;
+  }
+
+  private async resumeDeferred(): Promise<void> {
+    await this.done();
+    if (this.controller.signal.aborted || !(await this.readStatus())?.deferred) return;
+    const run = commandRunner(this.options.workspace.checkoutPath, this.options.gitEnvironment);
+    const head = await run("git", ["rev-parse", "--verify", "HEAD"], { readOnly: true }).catch(() => null);
+    if (!head || this.controller.signal.aborted) return;
+    this.selection = selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
+    this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
+    if (!this.selection && !this.lfs) return;
+    this.noop = false;
+    this.bootstrap = undefined;
+    this.running = true; this.options.activity();
+    this.operation = this.execute(true).finally(() => { this.running = false; this.options.activity(); });
   }
 
   /** Settles when the started run (if any) has ended. */
@@ -217,13 +241,16 @@ export class WorkspaceSetup {
   }
   private async readStatus(): Promise<SetupStatus | undefined> {
     const path = join(this.options.directory, "workspace-setup", `${this.options.workspace.id}.json`);
-    let text: string;
     try {
       const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-      try { if ((await file.stat()).size > 64 * 1024) return undefined; text = await readFile(file, "utf8"); } finally { await file.close(); }
+      try { return await this.readStatusFile(file); } finally { await file.close(); }
     } catch { return undefined; }
+  }
+
+  private async readStatusFile(file: FileHandle): Promise<SetupStatus | undefined> {
     try {
-      const value = JSON.parse(text) as SetupStatus;
+      if ((await file.stat()).size > 64 * 1024) return undefined;
+      const value = JSON.parse(await readFile(file, "utf8")) as SetupStatus;
       return value && typeof value === "object" && value.workspaceId === this.options.workspace.id ? value : undefined;
     } catch { return undefined; }
   }
@@ -232,6 +259,7 @@ export class WorkspaceSetup {
     // An in-flight report may finish; nothing retries after dispose, and the next hello reports the file.
     this.reportsClosed = true;
     this.cancel(); this.options.signal?.removeEventListener("abort", this.cancel);
+    await this.deferredStart;
     await this.operation;
   }
 
@@ -246,7 +274,8 @@ export class WorkspaceSetup {
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
       if (file) {
         const now = new Date().toISOString();
-        await this.persist(file, { workspaceId: this.options.workspace.id, state: "succeeded", startedAt: now, finishedAt: now, exitCode: 0 });
+        await this.persist(file, { workspaceId: this.options.workspace.id, state: "succeeded", startedAt: now, finishedAt: now, exitCode: 0,
+          ...(this.options.unborn ? { deferred: true } : {}) });
       }
       const status = await this.readStatus();
       if (!status || wireStatus(status, false)?.state !== "succeeded") return;
@@ -261,7 +290,7 @@ export class WorkspaceSetup {
     finally { await file?.close(); }
   }
 
-  private async execute(): Promise<void> {
+  private async execute(deferred = false): Promise<void> {
     const { workspace } = this.options;
     const directory = join(this.options.directory, "workspace-setup");
     let statusFile: FileHandle | undefined, log: FileHandle | undefined, snapshot: FileHandle | undefined, source: RepositorySetupSource | undefined;
@@ -275,7 +304,12 @@ export class WorkspaceSetup {
     let output = application.stream(writeOutput);
     try {
       await mkdir(directory, { recursive: true, mode: 0o700 });
-      try { statusFile = await open(join(directory, `${workspace.id}.json`), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+      try {
+        statusFile = await open(join(directory, `${workspace.id}.json`), deferred
+          ? constants.O_RDWR | constants.O_NOFOLLOW
+          : constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+        if (deferred && !(await this.readStatusFile(statusFile))?.deferred) return;
+      }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") { await this.options.onAdmitted?.("setup"); return; }
         throw error;

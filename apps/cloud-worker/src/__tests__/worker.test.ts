@@ -1,9 +1,10 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLOUD_V2_MAX_HISTORY_ROWS, CloudV2WorkerFrameSchema } from "@zeros/protocol/cloud-v2-relay";
+import { CLOUD_V2_MAX_HISTORY_ROWS, CloudV2WorkerFrameSchema, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import type { BridgeMessage, SteerOutcome } from "@zeros/protocol/messages";
 import { CloudWorker } from "../worker";
@@ -49,6 +50,43 @@ async function setup(driverSetup?: (driver: FakeDriver) => void, agentId: "codex
 }
 
 describe("worker bridge routing through a fake relay", () => {
+  it("runs deferred repository setup once after a pull gives the checkout its first commit", async () => {
+    const directory = await realpath(await mkdtemp(join(tmpdir(), "zeros-worker-deferred-setup-")));
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const checkoutPath = join(directory, "checkout"), source = join(directory, "source");
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd });
+    git(directory, "init", "-q", "-b", config.workspace.branch, source);
+    git(directory, "clone", "-q", source, checkoutPath);
+    git(checkoutPath, "symbolic-ref", "HEAD", `refs/heads/${config.workspace.branch}`);
+    const setupRunner = vi.fn(async () => 0);
+    const reportSetup = vi.fn(async (_status: CloudV2SetupStatus) => {});
+    const relay = Object.assign(new FakeRelay(), { reportSetup });
+    const worker = new CloudWorker({ directory, transport: relay, setupRunner,
+      prepareCheckout: async () => ({ createdBranch: true, unborn: true }), drivers: {} });
+    cleanups.push(() => worker.dispose());
+    worker.start();
+    await relay.receive({ ...config, workspace: { ...config.workspace, checkoutPath, setup: "echo configured" } });
+    await relay.receive({ t: "open", clientId: CLIENT_A });
+    await vi.waitFor(() => expect(reportSetup).toHaveBeenCalledWith(expect.objectContaining({ state: "succeeded" })));
+    expect(setupRunner).not.toHaveBeenCalled();
+
+    await writeFile(join(source, "readme.txt"), "first source\n");
+    git(source, "add", "readme.txt");
+    git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "First commit");
+    const pull = async () => {
+      const request = browserFrame("WORKSPACE_REQUEST", { op: "git.pull", params: { strategy: "merge" } });
+      await relay.request(CLIENT_A, request);
+      await expect.poll(() => relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { conflicts: [] } });
+    };
+    await pull();
+    await vi.waitFor(() => {
+      expect(reportSetup.mock.calls.map(([status]) => status.state)).toEqual(["succeeded", "running", "succeeded"]);
+    });
+    await pull();
+    await worker.dispose();
+    expect(setupRunner).toHaveBeenCalledTimes(1);
+  });
+
   it("does not enable history replacement from a rejected foreign workspace configuration", async () => {
     const { relay, chat, op } = await setup();
     await relay.receive({ ...config, loginRevision: "2" });

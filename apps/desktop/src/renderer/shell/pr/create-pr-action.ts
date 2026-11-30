@@ -167,8 +167,9 @@ export async function createPullRequestForWorkspace<TResult>(
   return { result, committed };
 }
 
-export function firstPushReason(status: FirstPushFacts): string | null {
-  if (status.firstPushProbeUnavailable) return "Couldn't verify the push destination. Check the remote and try again.";
+export function firstPushReason(status: FirstPushFacts, { requireVerifiedDestination = true } = {}): string | null {
+  if (requireVerifiedDestination && status.firstPushProbeUnavailable)
+    return "Couldn't verify the push destination. Check the remote and try again.";
   const branch = status.firstPush?.branch;
   return branch || status.firstPushRequired
     ? `Push the first commit to ${branch ?? "the repository's default branch"} first`

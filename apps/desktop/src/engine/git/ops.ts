@@ -812,8 +812,8 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   // so push honors the same "Remote origin" setting as create/fetch/PR.
   const remote = opts.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
   assertSafeGitRef(remote, "push.remote");
-  const destination = await probePushDestination(ws.path, remote);
   if (opts.firstCommitTo !== undefined) {
+    const destination = await probePushDestination(ws.path, remote);
     const unavailable = "The remote is no longer empty or its default branch changed. Refresh Git and try again.";
     const target = opts.firstCommitTo;
     if (!destination || (destination.empty && destination.branch !== target))
@@ -851,8 +851,10 @@ export async function push(opts: PushOptions): Promise<PushResult> {
     if (ws.baseBranch !== target) updateWorkspace(opts.workspaceId, { baseBranch: target });
     return { remoteRef, ahead: 0, behind: 0 };
   }
-  if (!destination) throw new GitError({ code: "VALIDATION_FAILED", message: "Couldn't verify the push destination. Check the remote and try again." });
-  if (destination.empty) throw new GitError({ code: "VALIDATION_FAILED",
+  const destination = await probePushDestination(ws.path, remote, {
+    localRefsFirst: Boolean(await currentHead(ws.path)), allowMultiple: true, bestEffort: true,
+  });
+  if (destination?.empty) throw new GitError({ code: "VALIDATION_FAILED",
     message: `Push the first commit to ${destination.branch ?? "the repository's default branch"} first` });
   const branch = await checkedOutBranch(ws.path, "push");
   const args = ["push"];

@@ -9,7 +9,7 @@ import {
 } from "../../design/document";
 // Git write-operation acceptance coverage.
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, rm, writeFile, readFile } from "node:fs/promises";
@@ -22,6 +22,7 @@ import {
   commit,
   createWorkspace,
   getWorkspace,
+  log,
   merge,
   pull,
   push,
@@ -34,6 +35,7 @@ import {
   unstagePaths,
 } from "..";
 import { gitIndexFingerprint } from "../index-fingerprint";
+import * as gitCommands from "../git-exec";
 import { designDirectoryNameFor } from "../../design/directory-registry";
 
 const execFileAsync = promisify(execFile);
@@ -704,6 +706,29 @@ describe("write ops", () => {
     expect(stdout.trim()).toBe("origin");
   });
 
+  it("reads the linked worktree HEAD instead of the main checkout HEAD", async () => {
+    const ws = getWorkspace(workspaceId);
+    await writeFile(path.join(ws.path, "first.txt"), "workspace change\n");
+    await stagePaths({ workspaceId, paths: ["first.txt"] });
+    const { sha } = await commit({ workspaceId, message: "Workspace tip" });
+    expect(await log({ workspaceId, ref: "HEAD", limit: 1 })).toMatchObject([{ sha }]);
+  });
+
+  it("preserves ordinary pushes to multiple initialized push URLs", async () => {
+    const mirror = path.join(workdir, "mirror.git");
+    const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+    await git(workdir, "clone", "--bare", "--", bareRemote, mirror);
+    await git(repoRoot, "remote", "set-url", "--add", "--push", "origin", bareRemote);
+    await git(repoRoot, "remote", "set-url", "--add", "--push", "origin", mirror);
+    const ws = getWorkspace(workspaceId);
+    expect(await status(workspaceId, { includeFirstPush: true })).toMatchObject({ firstPushProbeUnavailable: false });
+    await expect(push({ workspaceId, firstCommitTo: "main" })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+    await expect(push({ workspaceId })).resolves.toMatchObject({ remoteRef: `origin/${ws.branch}` });
+    const head = await git(ws.path, "rev-parse", "HEAD");
+    expect(await git(bareRemote, "rev-parse", ws.branch)).toBe(head);
+    expect(await git(mirror, "rev-parse", ws.branch)).toBe(head);
+  });
+
   it("pushes the first commit only to the remote's real default and never moves local main", async () => {
     const bare = path.join(workdir, "empty.git");
     const run = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
@@ -748,10 +773,30 @@ describe("write ops", () => {
     expect(await git(ws.path, "rev-parse", "HEAD")).toBe(original);
   });
 
-  it("refuses an ordinary push when its destination cannot be verified", async () => {
-    const missing = path.join(workdir, "missing.git");
-    await execFileAsync("git", ["remote", "set-url", "origin", missing], { cwd: repoRoot });
-    await expect(push({ workspaceId })).rejects.toThrow("Couldn't verify the push destination.");
+  it("leaves an ordinary push with an unverifiable destination to Git, while first publication refuses it", async () => {
+    await execFileAsync("git", ["remote", "set-url", "--push", "origin", path.join(workdir, "missing.git")], { cwd: repoRoot });
+    await expect(push({ workspaceId, firstCommitTo: "main" })).rejects.toThrow("The remote is no longer empty");
+    await expect(push({ workspaceId })).rejects.toMatchObject({ code: "GIT_COMMAND_FAILED" });
+  });
+
+  it("pushes an initialized tracked destination without a network probe", async () => {
+    const run = vi.spyOn(gitCommands, "runGit");
+    try {
+      await expect(push({ workspaceId })).resolves.toMatchObject({ remoteRef: expect.stringMatching(/^origin\//) });
+      expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
+    } finally {
+      run.mockRestore();
+    }
+  });
+
+  it.each(["GH006", "GH013"])("explains when GitHub rejects the first push with %s", async code => {
+    const bare = path.join(workdir, "protected-empty.git");
+    await execFileAsync("git", ["init", "--bare", "--initial-branch=trunk", bare]);
+    await execFileAsync("git", ["remote", "set-url", "origin", bare], { cwd: repoRoot });
+    await writeFile(path.join(bare, "hooks", "pre-receive"), `#!/bin/sh\necho 'remote: error: ${code}' >&2\nexit 1\n`, { mode: 0o755 });
+    await expect(push({ workspaceId, firstCommitTo: "trunk" })).rejects.toThrow("GitHub rules blocked the first push to trunk");
+    const { stdout } = await execFileAsync("git", ["for-each-ref"], { cwd: bare });
+    expect(stdout).toBe("");
   });
 
   it("pushes the branch actually checked out by an unrestricted native Git command", async () => {

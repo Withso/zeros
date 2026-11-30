@@ -29,6 +29,7 @@ import {
 import { existsSync, promises as fs } from "node:fs";
 import * as setupHooks from "../setup-hooks";
 import * as gitCommands from "../git-exec";
+import { GitError } from "../errors";
 import * as contextArchive from "../../files/archived-contexts";
 import { opSettingsWrite } from "../../settings/ops";
 import { worktreeSeedPath } from "../../db/paths";
@@ -2337,7 +2338,14 @@ printf ran > '${sentinel}'
     });
   });
 
-  it("creates and rolls back linked worktrees from a truly empty clone", async () => {
+  it.each([false, true])("creates and rolls back linked worktrees from a truly empty clone (old Git=%s)", async (oldGit) => {
+    const runGit = gitCommands.runGit;
+    const engineGit = vi.spyOn(gitCommands, "runGit").mockImplementation(async (cwd, args, options) => {
+      if (oldGit && args[0] === "worktree" && args[1] === "add" && args.includes("--orphan")) {
+        throw new GitError({ code: "GIT_COMMAND_FAILED", message: "Unsupported option", context: { stderr: "error: unknown option `orphan'" } });
+      }
+      return runGit(cwd, args, options);
+    });
     const remote = path.join(workdir, "empty.git"), clone = path.join(workdir, "empty-clone");
     const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
     await git(workdir, "init", "--bare", "--initial-branch=trunk", remote);
@@ -2357,9 +2365,34 @@ printf ran > '${sentinel}'
         preparedId: failed.workspaceId, preparedBranch: failed.branch })).rejects.toThrow("provisioning failed");
     } finally {
       hooks.mockRestore();
+      engineGit.mockRestore();
     }
     expect(existsSync(failed.path)).toBe(false);
     expect(await git(clone, "worktree", "list", "--porcelain")).not.toContain(failed.branch);
+  });
+
+  it("rejects an unborn clone before creating a tab when its default branch cannot be verified", async () => {
+    const root = path.join(workdir, "unavailable-source");
+    await execFileAsync("git", ["init", root]);
+    await execFileAsync("git", ["remote", "add", "origin", path.join(workdir, "missing.git")], { cwd: root });
+    await expect(prepareWorkspaceCreate({ repoRoot: root, repoSlug: "unavailable-source" }))
+      .rejects.toMatchObject({ code: "VALIDATION_FAILED" });
+  });
+
+  it.each([false, true])("restores an archived unborn worktree without creating a commit (draft=%s)", async (draft) => {
+    const remote = path.join(workdir, "unborn-restore.git");
+    const clone = path.join(workdir, "unborn-restore");
+    const git = async (cwd: string, ...args: string[]) => (await execFileAsync("git", args, { cwd })).stdout.trim();
+    await git(workdir, "init", "--bare", "--initial-branch=trunk", remote);
+    await git(workdir, "clone", "--", remote, clone);
+    const created = await createWorkspace({ repoRoot: clone });
+    if (draft) await writeFile(path.join(created.path, "draft.txt"), "keep this\n");
+    await archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true });
+    const restored = await restoreWorkspace(created.workspaceId);
+    expect(await git(restored.path, "symbolic-ref", "--short", "HEAD")).toBe(created.branch);
+    await expect(git(restored.path, "rev-parse", "--verify", "HEAD")).rejects.toThrow();
+    expect(await git(restored.path, "status", "--porcelain")).toBe(draft ? "?? draft.txt" : "");
+    if (draft) expect(await readFile(path.join(restored.path, "draft.txt"), "utf8")).toBe("keep this\n");
   });
 
   it("Initialize Git makes an empty folder workspace-ready end to end", async () => {

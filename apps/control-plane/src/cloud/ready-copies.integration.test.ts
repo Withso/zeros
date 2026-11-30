@@ -30,7 +30,7 @@ import { CloudGithubPrStore } from "./github-pr-store.js";
 import { hashCloudV2Token } from "./tokens.js";
 import { checkoutsMatch, readyCopyCheckoutsCommand } from "./ready-copies.js";
 
-it("builds and refreshes an empty source checkout until its first default-branch push", () => {
+it.each(["trunk", null])("builds and refreshes an empty source with project defaultBranch=%s", defaultBranch => {
   const root = mkdtempSync(join(tmpdir(), "ready-copy-empty-"));
   const source = join(root, "source"), checkout = join(root, "checkout"), seed = join(root, "seed");
   const repository = "example/empty";
@@ -39,10 +39,10 @@ it("builds and refreshes an empty source checkout until its first default-branch
     GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.test",
     GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.test" };
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
-  const build = (ref?: string) => spawnSync("bash", ["-c", checkoutScript({ repository, ref }, checkout, repository, "trunk").join("\n")],
+  const build = (ref?: string) => spawnSync("bash", ["-c", checkoutScript({ repository, ref }, checkout, repository, defaultBranch ?? undefined).join("\n")],
     { env, encoding: "utf8", input: "Authorization: Basic synthetic\n" });
   try {
-    git(root, "init", "-q", "--bare", "-b", "master", source);
+    git(root, "init", "-q", "--bare", "-b", defaultBranch ? "master" : "trunk", source);
     for (let attempt = 0; attempt < 2; attempt++) {
       const result = build();
       expect(result.status, result.stderr).toBe(0);

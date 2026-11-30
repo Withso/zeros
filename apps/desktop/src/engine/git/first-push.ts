@@ -6,18 +6,36 @@ import { assertSafeGitRef, runGit } from "./git-exec";
 export async function probePushDestination(
   cwd: string,
   remote: string,
-  { direction = "push", localRefsFirst = false }: { direction?: "fetch" | "push"; localRefsFirst?: boolean } = {},
+  { direction = "push", localRefsFirst = false, allowMultiple = false, bestEffort = false }: {
+    direction?: "fetch" | "push"; localRefsFirst?: boolean; allowMultiple?: boolean; bestEffort?: boolean;
+  } = {},
 ): Promise<{ url: string; empty: boolean; branch: string | null } | null> {
   assertSafeGitRef(remote, "push.remote");
   const read = async (args: string[], path = cwd) => (await runGit(path, args, {
-    readOnly: true, timeoutMs: 5_000, maxBufferBytes: 1024 * 1024,
+    readOnly: true, timeoutMs: bestEffort ? 1_000 : 5_000, maxBufferBytes: 1024 * 1024,
   })).stdout.trim();
   try {
-    const url = await read(["remote", "get-url", ...(direction === "push" ? ["--push"] : []), "--all", remote]);
-    if (!url || url.startsWith("-") || /[\r\n]/.test(url)) return null;
-    if (localRefsFirst && await read(["for-each-ref", "--count=1", "--format=%(objectname)", `refs/remotes/${remote}`]) &&
-        url === await read(["remote", "get-url", remote])) return { url, empty: false, branch: null };
-    if (await read(["ls-remote", "--", url, "HEAD"]) || await read(["ls-remote", "--refs", "--", url]))
+    const urls = (await read(["remote", "get-url", ...(direction === "push" ? ["--push"] : []), "--all", remote])).split("\n");
+    const url = urls[0];
+    if (!url || urls.some(value => !value || value.startsWith("-") || value.includes("\r"))) return null;
+    const trackedUrl = localRefsFirst && await read(["for-each-ref", "--count=1", "--format=%(objectname)", `refs/remotes/${remote}`])
+      ? await read(["remote", "get-url", remote]) : null;
+    const hasRefs = async (destination: string) => {
+      if (destination === trackedUrl) return true;
+      if (bestEffort) return Boolean(await read(["ls-remote", "--", destination, "HEAD", "refs/*"]));
+      return Boolean(await read(["ls-remote", "--", destination, "HEAD"]) ||
+        await read(["ls-remote", "--refs", "--", destination]));
+    };
+    if (urls.length > 1) {
+      // Ordinary Git pushes to every pushurl. Verify each destination while
+      // keeping first publication restricted to one verified default branch.
+      if (!allowMultiple) return null;
+      const results = await Promise.allSettled(urls.map(hasRefs));
+      const emptyIndex = results.findIndex(result => result.status === "fulfilled" && !result.value);
+      if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null };
+      return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null } : null;
+    }
+    if (await hasRefs(url))
       return { url, empty: false, branch: null };
     try {
       let branch: string;
@@ -25,9 +43,11 @@ export async function probePushDestination(
         const folder = url.startsWith("file:") ? fileURLToPath(url) : resolve(cwd, url);
         const head = await read(["symbolic-ref", "--quiet", "HEAD"], folder);
         branch = head.startsWith("refs/heads/") ? head.slice("refs/heads/".length) : "";
-      } else {
+      } else if (!bestEffort) {
         const { parseGitHubRemote, repositoryDefaultBranch } = await import("./github");
         branch = await repositoryDefaultBranch(parseGitHubRemote(url));
+      } else {
+        return { url, empty: true, branch: null };
       }
       if (!branch || branch.startsWith("-")) return { url, empty: true, branch: null };
       await read(["check-ref-format", `refs/heads/${branch}`]);

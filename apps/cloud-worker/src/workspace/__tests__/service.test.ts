@@ -1,4 +1,4 @@
-import { writeFile } from "node:fs/promises";
+import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
@@ -6,6 +6,7 @@ import { WorkspaceService } from "../service";
 import { repositoryFixture } from "./repository-fixture";
 import { DEFERRED_GIT_OPS } from "../git";
 import { commandRunner } from "../commands";
+import { WorkspaceScope } from "../scope";
 
 const services: WorkspaceService[] = [];
 const noPr = async () => ({ prNumber: null, prState: null, prUrl: null });
@@ -148,13 +149,19 @@ it("reports terminal branch changes and target metadata without running gh in th
 it("publishes the captured commit to the verified destination and confirms it before PR creation", async () => {
   const { scope, state, git, root } = await repositoryFixture();
   await git("remote", "add", "origin", "https://github.com/fixture/repo.git");
-  const run = commandRunner(root), pushes: string[][] = [], report = vi.fn(async () => {});
+  const run = commandRunner(root, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+  const pushes: string[][] = [], report = vi.fn(async () => {});
+  const headSha = await git("rev-parse", "HEAD");
   const service = await WorkspaceService.open(scope, state, { watch: false, reportGithubCheckout: report,
     run: async (program, args, options) => {
       if (args[0] === "push") { pushes.push(args); return { code: 0, stdout: "" }; }
+      if (args[0] === "ls-remote") {
+        expect(args).toEqual(["ls-remote", "--", expect.stringMatching(/^https:\/\/github\.com\/(fixture|another)\/repo\.git$/), "HEAD"]);
+        return { code: 0, stdout: `${headSha}\tHEAD\n` };
+      }
       return run(program, args, options);
     } }); services.push(service);
-  const params = { branch: "workspace/fixture", baseBranch: "main" }, headSha = await git("rev-parse", "HEAD");
+  const params = { branch: "workspace/fixture", baseBranch: "main" };
   await expect(service.handle("workspace.prepareGithub", { ...params, branch: "old" })).rejects.toMatchObject({ code: "GIT_STATE_CHANGED" });
   expect(pushes).toHaveLength(0);
   await expect(service.handle("workspace.prepareGithub", params)).resolves.toEqual({ ...params, headSha });
@@ -166,18 +173,26 @@ it("publishes the captured commit to the verified destination and confirms it be
 });
 
 it("uses a configuration-confirmed transfer for publishing while retaining the checkout identity", async () => {
-  const { scope, state, git, root } = await repositoryFixture();
+  const fixture = await repositoryFixture();
+  const { state, git } = fixture;
+  const root = await realpath(fixture.root);
+  const scope = new WorkspaceScope({ ...fixture.scope.workspace, checkoutPath: root });
   await git("remote", "add", "origin", "https://github.com/fixture/repo.git");
-  const run = commandRunner(root), pushes: string[][] = [];
+  const run = commandRunner(root, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+  const pushes: string[][] = [], destination = "https://github.com/destination/renamed.git";
+  const headSha = await git("rev-parse", "HEAD");
   const service = await WorkspaceService.open(scope, state, { watch: false, reportGithubCheckout: async () => {}, run: async (program, args, options) => {
     if (args[0] === "push") { pushes.push(args); return { code: 0, stdout: "" }; }
+    if (args[0] === "ls-remote") {
+      expect(args).toEqual(["ls-remote", "--", destination, "HEAD"]);
+      return { code: 0, stdout: `${headSha}\tHEAD\n` };
+    }
     return run(program, args, options);
   } }); services.push(service);
   await service.configure({ ...scope.workspace, github: { repositoryId: "42", repository: "destination/renamed", previousRepositories: ["fixture/repo"] } });
-  expect(await git("remote", "get-url", "origin")).toBe("https://github.com/destination/renamed.git");
-  const headSha = await git("rev-parse", "HEAD");
+  expect(await git("config", "--local", "--get", "remote.origin.url")).toBe(destination);
   await expect(service.handle("workspace.prepareGithub", { branch: "workspace/fixture", baseBranch: "main" })).resolves.toMatchObject({ headSha });
-  expect(pushes).toEqual([["push", "--", "https://github.com/destination/renamed.git", `${headSha}:refs/heads/workspace/fixture`]]);
+  expect(pushes).toEqual([["push", "--", destination, `${headSha}:refs/heads/workspace/fixture`]]);
   expect(service.scope.root).toBe(root);
   expect(service.scope.workspace.repository).toBe("fixture/repo");
 });

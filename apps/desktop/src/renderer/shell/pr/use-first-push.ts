@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { toast } from "../../shared/ui/primitives/elements";
-import { gitCommit, gitDiff, gitErrorDescription, gitPush, gitRebase, gitStage, gitStatus, type StatusResult, type Workspace } from "../../platform/git";
+import { gitCommit, gitDiff, gitErrorDescription, gitLog, gitPush, gitRebase, gitStage, gitStatus, type StatusResult, type Workspace } from "../../platform/git";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import { useCachedRead } from "../../state/use-cached-read";
@@ -19,15 +19,30 @@ export function useFirstPush(workspace: Workspace | null, active: boolean) {
   const refreshKey = useGitRefreshKey(workspace?.path, id, active);
   const snapshot = useCachedRead(statuses, id, read, { enabled: active, maxAgeMs: 30_000 });
   const branch = snapshot.data?.branch;
-  const [count, setCount] = useState<{ id: string; generation: number; value: number; hasWork: boolean }>();
+  const refreshDestination = snapshot.refresh;
+  const committed = snapshot.data?.committed;
+  const observedHead = useRef<{ id: string; sha: string | null } | null>(null);
+  const [count, setCount] = useState<{ id: string; generation: number; value: number }>();
   useEffect(() => {
     if (!id || !active || !branch) return;
     let current = true;
-    void changeCountsForGeneration(id, refreshKey).then(({ uncommitted, all }) => {
-      if (current) setCount({ id, generation: refreshKey, value: uncommitted, hasWork: all > 0 });
+    void changeCountsForGeneration(id, refreshKey).then(async ({ uncommitted }) => {
+      if (!current) return;
+      setCount({ id, generation: refreshKey, value: uncommitted });
+      if (uncommitted) return;
+      // A manual commit can keep the change totals at zero if a refresh
+      // skipped the staging step. Watch HEAD without probing the remote.
+      const [tip] = await gitLog({ workspaceId: id, ref: "HEAD", limit: 1 });
+      if (!current) return;
+      const sha = tip?.sha ?? null;
+      const previous = observedHead.current?.id === id ? observedHead.current.sha : undefined;
+      observedHead.current = { id, sha };
+      if (previous !== sha && (previous !== undefined || Boolean(sha) !== Boolean(committed))) {
+        refreshDestination();
+      }
     }).catch(() => {});
     return () => { current = false; };
-  }, [id, active, branch, refreshKey]);
+  }, [id, active, branch, refreshKey, committed, refreshDestination]);
   const action = useWorkspaceGitActionClaim(id ?? "");
   const agentWorking = useWorkspaceAgentWorking(workspace);
   const localRemote = useGitRemote(workspace?.repoRoot);
@@ -51,14 +66,19 @@ export function useFirstPush(workspace: Workspace | null, active: boolean) {
             throw new Error("Git didn't return a complete file list. Refresh the workspace and try again.");
           work = summarizePendingWork(status, comparison.files ?? []);
         }
-        if (work.paths.length !== confirmedCount)
+        if (work.fileCount !== confirmedCount)
           throw new Error("The pending files changed. Review the current changes and confirm again.");
         if (!canAct()) return;
         if (work.paths.length) {
           const { subject, body } = buildAutoCommitMessage(work.paths);
           // Local scoped commits use a temporary index and leave the real index as staged.
-          if (!isCloudWorkspace(workspace.id) && !isCloudWorkspace(workspace.path))
-            await gitStage({ workspaceId: id, paths: work.paths });
+          if (!isCloudWorkspace(workspace.id) && !isCloudWorkspace(workspace.path)) {
+            const stagedRemovals = new Set(status.staged.flatMap(change =>
+              change.oldPath ? [change.oldPath] : change.status === "deleted" ? [change.path] : []));
+            const untracked = new Set(status.untracked);
+            const paths = work.paths.filter(path => !stagedRemovals.has(path) || untracked.has(path));
+            if (paths.length) await gitStage({ workspaceId: id, paths });
+          }
           if (!canAct()) return;
           await gitCommit({ workspaceId: id, message: [subject, body].filter(Boolean).join("\n\n"), files: work.paths });
         }
@@ -73,6 +93,14 @@ export function useFirstPush(workspace: Workspace | null, active: boolean) {
         statuses.setData(id, null);
         const remote = isCloudWorkspace(workspace.id) || isCloudWorkspace(workspace.path) ? "origin" : localRemote;
         const ontoBranch = `${remote}/${branch}`;
+        const hasCommit = await gitLog({ workspaceId: id, ref: "HEAD", limit: 1 })
+          .then(commits => commits.length > 0, () => null);
+        if (hasCommit !== true) {
+          toast.error("Someone else pushed first", { description: hasCommit === false
+            ? `Commit your files, then rebase onto ${ontoBranch} to open a pull request.`
+            : description });
+          return;
+        }
         toast.error("Someone else pushed first", { description, action: {
           label: `Rebase onto ${ontoBranch}`,
           onClick: async () => {
@@ -101,6 +129,6 @@ export function useFirstPush(workspace: Workspace | null, active: boolean) {
   const disabledReason = agentWorking ? AGENT_WORKING_REASON
     : action ? "Another Git action is running"
     : fileCount === null ? "Reading Git changes"
-    : !fileCount && !snapshot.data?.committed && !count?.hasWork ? "Add a file to make the first commit" : undefined;
+    : !fileCount && !committed ? "Add a file to make the first commit" : undefined;
   return { data: snapshot.data, fileCount, disabledReason, publishing: action?.kind === "first-push", push };
 }

@@ -16,7 +16,7 @@ import { probePushDestination } from "./first-push";
 import { resolveRepoGit } from "../settings/repo-git";
 import { isConflictEntry, parsePorcelainZ, type PorcelainEntry } from "./porcelain";
 import { getInProgressState } from "./repo";
-import { GitError } from "./errors";
+import { GitError, isGitError } from "./errors";
 import { mapBounded } from "./bounded-parallel";
 import { createWorkspaceChangeSnapshot, shareWorkspaceChangeProbe } from "./workspace-change-probe";
 import { readLocalGitGraph } from "./local-git-graph";
@@ -391,7 +391,7 @@ export async function status(
         ? { branch: observed.branch, base: await summaryBaseComparison(ws, remote, observed.head) }
         : undefined;
       const destination = options.includeFirstPush
-        ? await probePushDestination(ws.path, remote, { localRefsFirst: Boolean(observed.head) })
+        ? await probePushDestination(ws.path, remote, { localRefsFirst: Boolean(observed.head), allowMultiple: true })
         : undefined;
       const committed = destination?.empty && destination.branch && observed.head
         ? Boolean((await runGitRead(ws.path, ["ls-tree", "--name-only", observed.head])).stdout.trim()) : false;
@@ -1701,12 +1701,22 @@ export async function log(opts: LogOptions): Promise<Commit[]> {
     );
   }
 
+  let ref = opts.ref ?? ws.branch;
+  if (ref === "HEAD") {
+    try {
+      // The shared ref store's HEAD belongs to the main checkout.
+      ref = (await runGitRead(ws.path, ["rev-parse", "--verify", "--quiet", "HEAD"])).stdout.trim();
+    } catch (error) {
+      if (isGitError(error) && error.context?.exitCode === 1 && !error.context.stderr) return [];
+      throw error;
+    }
+  }
   const gitdir = path.join(ws.repoRoot, ".git");
   const commits = await git.log({
     fs,
     gitdir,
     depth: skip + limit,
-    ref: opts.ref ?? ws.branch,
+    ref,
     since: opts.since ? new Date(opts.since) : undefined,
   });
   return commits.slice(skip).map((c) => ({

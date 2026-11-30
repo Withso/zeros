@@ -73,19 +73,32 @@ export class GitService {
   }
   private literal(paths: string[]): string[] { return paths.map(path => `:(literal)${path}`); }
 
-  private async pushDestination(remote: string, localRefsFirst = false): Promise<{ url: string; empty: boolean; branch: string | null } | null> {
+  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false, bestEffort = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null } | null> {
     try {
-      const url = await this.probe(["remote", "get-url", "--push", "--all", remote]);
-      if (!url || url.startsWith("-") || /\r|\n/.test(url)) return null;
-      if (localRefsFirst && await this.head() && await this.probe(["for-each-ref", "--count=1", "--format=%(objectname)", `refs/remotes/${remote}`]) &&
-          url === await this.probe(["remote", "get-url", remote])) return { url, empty: false, branch: null };
-      const list = (args: string[]) => this.git(["ls-remote", ...args], { readOnly: true, timeout: 5_000 }).then(value => value.trim());
-      if (await list(["--", url, "HEAD"]) || await list(["--refs", "--", url]))
-        return { url, empty: false, branch: null };
+      const urls = (await this.probe(["remote", "get-url", "--push", "--all", remote]))?.split("\n") ?? [];
+      const url = urls[0];
+      if (!url || urls.some(value => !value || value.startsWith("-") || value.includes("\r"))) return null;
+      if (urls.length > 1 && !allowMultiple) return null;
+      const trackedUrl = localRefsFirst && await this.head() &&
+        await this.probe(["for-each-ref", "--count=1", "--format=%(objectname)", `refs/remotes/${remote}`])
+        ? await this.probe(["remote", "get-url", remote]) : null;
+      const list = (args: string[]) => this.git(["ls-remote", ...args], { readOnly: true, timeout: bestEffort ? 1_000 : 5_000 }).then(value => value.trim());
+      const hasRefs = async (destination: string) => {
+        if (destination === trackedUrl) return true;
+        if (bestEffort) return Boolean(await list(["--", destination, "HEAD", "refs/*"]));
+        return Boolean(await list(["--", destination, "HEAD"]) || await list(["--refs", "--", destination]));
+      };
+      if (urls.length > 1) {
+        const results = await Promise.allSettled(urls.map(hasRefs));
+        const emptyIndex = results.findIndex(result => result.status === "fulfilled" && !result.value);
+        if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null };
+        return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null } : null;
+      }
+      if (await hasRefs(url)) return { url, empty: false, branch: null };
       const repository = githubRemoteRepository(url);
       if (!repository) return { url, empty: true, branch: null };
       try {
-        const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout: 5_000 })).stdout.trim());
+        const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout: bestEffort ? 1_000 : 5_000 })).stdout.trim());
         return { url, empty: true, branch };
       } catch { return { url, empty: true, branch: null }; }
     } catch { return null; }
@@ -122,7 +135,8 @@ export class GitService {
       this.conflictState(), params.includeTracking === false ? { ahead: null, behind: null, upstream: null } : this.tracking(),
       this.probe(["rev-parse", "--is-shallow-repository"]),
     ]);
-    const destination = params.includeFirstPush === true ? await this.pushDestination("origin", true) : undefined;
+    const destination = params.includeFirstPush === true
+      ? await this.pushDestination("origin", { localRefsFirst: true, allowMultiple: true }) : undefined;
     const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
     const firstPush = destination?.branch && githubRemoteRepository(destination.url)?.toLowerCase() === repository.toLowerCase()
       ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
@@ -436,7 +450,14 @@ export class GitService {
       }
       case "git.commit": {
         const message = reqString(params, "message"), files = params.files === undefined ? [] : this.paths(params.files);
-        if (files.length) await this.git(["add", "-A", "--", ...this.literal(files)]);
+        if (files.length) {
+          const status = await this.status({ includeTracking: false });
+          const removed = new Set(status.staged.flatMap(change =>
+            change.oldPath ? [change.oldPath] : change.status === "deleted" ? [change.path] : []));
+          const untracked = new Set(status.untracked);
+          const stage = files.filter(path => !removed.has(path) || untracked.has(path));
+          if (stage.length) await this.git(["add", "-A", "--", ...this.literal(stage)]);
+        }
         await this.assertLfsCommitSupported(files);
         await this.git(["commit", ...(params.amend === true ? ["--amend"] : []), "-F", "-", ...(files.length ? ["--only", "--", ...this.literal(files)] : [])], { input: message + "\n", timeout: 120_000 });
         return { sha: await this.head(), branch: await this.branch() };
@@ -477,7 +498,9 @@ export class GitService {
           return { remoteRef, ahead: 0, behind: 0, publishedFirstCommit: true };
         }
         const remote = await this.remote(params.remote);
-        await this.requirePublishedDestination(remote);
+        const destination = await this.pushDestination(remote, { localRefsFirst: true, allowMultiple: true, bestEffort: true });
+        if (destination?.empty)
+          throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
         const branch = await this.requireBranch();
         await this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);
