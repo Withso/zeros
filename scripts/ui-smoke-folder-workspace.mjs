@@ -284,8 +284,11 @@ export async function runFolderWorkspaceSmoke({ page, check }) {
   ).toBeVisible();
   await tabs.getByRole("tab", { name: "Paths", exact: true }).click();
   await expect(
-    page.getByRole("textbox", { name: "Workspaces path", exact: true }),
+    page.getByRole("heading", { name: "Identity", exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Workspaces path", exact: true }),
+  ).toHaveCount(0);
   await tabs.getByRole("tab", { name: "Files", exact: true }).click();
   await page.evaluate(() => window.setFolderGitState(false));
   await expect(

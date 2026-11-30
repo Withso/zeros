@@ -35,24 +35,18 @@ export async function ensureSettingsTomlMigrated(
 
   const repos = loadProjects()
     .filter((p) => p.repoRoot)
-    .map((p) => ({
-      repoRoot: p.repoRoot,
-      settings: getRepoSettings(p.id) as unknown as Record<string, unknown>,
-    }))
-    .filter((r) => {
-      const s = r.settings as {
-        workspacesPath?: string;
-        remoteOrigin?: string;
-        baseBranch?: string;
-        scripts?: unknown[];
+    .map((p) => {
+      const { remoteOrigin, baseBranch, scripts } = getRepoSettings(p.id);
+      return {
+        repoRoot: p.repoRoot,
+        settings: { remoteOrigin, baseBranch, scripts },
       };
-      return Boolean(
-        s.workspacesPath ||
-        s.remoteOrigin ||
-        s.baseBranch ||
-        (Array.isArray(s.scripts) && s.scripts.length > 0),
-      );
-    });
+    })
+    .filter(({ settings }) =>
+      Boolean(
+        settings.remoteOrigin || settings.baseBranch || settings.scripts.length,
+      ),
+    );
 
   const providers: Record<string, Record<string, unknown>> = {};
   for (const agentId of LEGACY_PROVIDER_AGENT_IDS) {

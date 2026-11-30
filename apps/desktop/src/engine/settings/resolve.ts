@@ -12,9 +12,7 @@ export const DEFAULT_SETTINGS: RawSettingsDoc = {
     remote: "origin",
     base_branch: "main",
   },
-  scripts: {
-    run_mode: "concurrent",
-  },
+  scripts: {},
   browser: {
     enabled: true,
     // External Chrome shares the user's signed-in browser profile, so it is

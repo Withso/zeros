@@ -484,7 +484,6 @@ interface LegacyRepoScript {
   runOnCreate?: boolean;
 }
 interface LegacyRepoSettings {
-  workspacesPath?: string;
   remoteOrigin?: string;
   baseBranch?: string;
   scripts?: LegacyRepoScript[];
@@ -573,18 +572,6 @@ export function opSettingsMigrateLegacy(
     if (Object.keys(shared).length > 0) {
       writeMergeUnder("repo-local", shared, repoRoot);
       migratedRepos.push(repoRoot);
-    }
-
-    if (
-      typeof legacy.workspacesPath === "string" &&
-      legacy.workspacesPath.trim()
-    ) {
-      writeMergeUnder(
-        "repo-local",
-        { workspaces: { path: legacy.workspacesPath.trim() } },
-        repoRoot,
-      );
-      if (!migratedRepos.includes(repoRoot)) migratedRepos.push(repoRoot);
     }
   }
 
