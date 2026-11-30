@@ -914,7 +914,8 @@ export class CloudWorker {
         if (!change.chat && !change.deleted && !change.rows.length && !change.replace) return;
         // A streamed transcript edit is paced; chat rows, replacements and durable boundaries go out at once.
         if (!change.chat && !change.deleted && !change.replace && !change.flush) { messageNotices.changed(change.chatId); return; }
-        if (change.rows.length) messageNotices.announced(change.chatId);
+        // This notice already tells clients the transcript changed, or that it is gone.
+        if (change.rows.length || change.replace || change.deleted) messageNotices.announced(change.chatId);
         void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: [...(change.chat || change.deleted ? ["chats"] : []), ...(change.rows.length || change.replace ? ["messages"] : []), ...(change.replace ? ["conversationContext"] : []), ...(change.deleted ? ["workspaces"] : [])],
           ...(change.deleted ? { workspaceIds: [scope.workspace.id] } : {}),
           ...(change.rows.length || change.replace ? { chatIds: [change.chatId] } : {}),
