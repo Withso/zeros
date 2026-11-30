@@ -60,7 +60,12 @@ describe("cloud workspace rename", () => {
     expect(ApiRenameSchema.parse({ name: "উদ্\u200Cযাপন" })).toEqual({ name: "উদ্\u200Cযাপন" });
   });
 
-  it.each(["a\nb", "a\u200Bb", "\u200D", "\u3164\u115F\u1160\uFFA0\u2800", " "])("rejects invisible or empty API input %#", name => {
+  it.each(["גרסה \u200E12\u200F", "التحديث \u061C12\u200F", "ᠮᠣᠩᠭᠣᠯ\u180Eᠠ"])
+    ("preserves directional or shaping marks in the visible title %s", name => {
+      expect(ApiRenameSchema.parse({ name })).toEqual({ name });
+    });
+
+  it.each(["a\nb", "a\u200Bb", "\u200D", "\u200E\u200F\u061C\u180E", "\u3164\u115F\u1160\uFFA0\u2800", " "])("rejects invisible or empty API input %#", name => {
     expect(ApiRenameSchema.safeParse({ name }).success).toBe(false);
   });
 

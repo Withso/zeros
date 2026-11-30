@@ -21,7 +21,8 @@ export function WorkspaceTitle({ title, onRename }: {
 
   function commit(raw: string) {
     if (!onRename || pending.current || isComposing()) return;
-    if (!raw) {
+    const current = title.normalize("NFC");
+    if (!raw || raw.normalize("NFC") === current) {
       setEditing(null);
       return;
     }
@@ -32,7 +33,7 @@ export function WorkspaceTitle({ title, onRename }: {
       return;
     }
     const next = parsed.title;
-    if (next === title.normalize("NFC")) {
+    if (next === current) {
       setEditing(null);
       return;
     }
