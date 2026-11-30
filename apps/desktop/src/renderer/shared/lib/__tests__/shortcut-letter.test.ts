@@ -3,11 +3,11 @@ import { afterEach, expect, it, vi } from "vitest";
 afterEach(() => vi.unstubAllGlobals());
 
 it("uses the active layout when macOS Option rewrites a letter", async () => {
-  const keyboard = Object.assign(new EventTarget(), {
+  const keyboard = {
     getLayoutMap: vi.fn()
       .mockResolvedValueOnce(new Map([["KeyK", "t"], ["KeyT", "y"]]))
       .mockResolvedValueOnce(new Map([["KeyF", "t"], ["KeyK", "e"]])),
-  });
+  };
   const window = new EventTarget();
   vi.stubGlobal("window", window);
   vi.stubGlobal("navigator", { keyboard });

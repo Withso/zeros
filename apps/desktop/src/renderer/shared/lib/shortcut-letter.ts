@@ -1,5 +1,8 @@
 type LayoutMap = Pick<ReadonlyMap<string, string>, "get">;
-type LayoutKeyboard = EventTarget & { getLayoutMap(): Promise<LayoutMap> };
+type LayoutKeyboard = {
+  getLayoutMap(): Promise<LayoutMap>;
+  addEventListener?: EventTarget["addEventListener"];
+};
 
 const keyboard = typeof navigator === "undefined"
   ? undefined
@@ -18,7 +21,8 @@ function refreshLayout() {
 
 if (keyboard && typeof window !== "undefined") {
   refreshLayout();
-  keyboard.addEventListener("layoutchange", refreshLayout);
+  // Electron's Keyboard can expose getLayoutMap without being an EventTarget.
+  keyboard.addEventListener?.("layoutchange", refreshLayout);
   window.addEventListener("focus", refreshLayout);
   window.addEventListener("keydown", (event) => {
     if (event.key === "Alt" || (event.key === "Meta" && event.altKey)) refreshLayout();
