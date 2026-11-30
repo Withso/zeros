@@ -184,8 +184,8 @@ it.skipIf(process.platform !== "linux")("shows that name in a real shell's promp
   const service = new Terminals(scope, { environment: { PATH: process.env.PATH, HOME: root }, shellArgs: ["--norc", "--noprofile", "-i"] }); services.push(service);
   const a = client("a");
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "named", cwd: root }));
-  // eslint-disable-next-line no-control-regex -- intentional: drop the prompt's color and paste-mode escapes
-  const output = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("").replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]/g, "");
+  // eslint-disable-next-line no-control-regex -- intentional: check visible text without terminal control sequences
+  const output = () => a.frames.map(message => message.type === "PTY_DATA" ? message.data : "").join("").replace(/\x1b\[[0-9;]*m|\x1b\[\?2004[hl]|\x1b\]133;[AC]\x07/g, "");
   await vi.waitFor(() => expect(output()).toContain("zeros@2306-repo:"), { timeout: 10_000 });
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='mine> '\r" }));
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "echo done\r" }));
