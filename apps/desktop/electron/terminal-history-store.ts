@@ -26,6 +26,10 @@ export class TerminalHistoryStore {
   private readonly records = new Map<string, RecordOnDisk>();
   private readonly temporary: string;
   private needsRewrite = false;
+  private encryptedFile = false;
+  private locked = false;
+  private retainedWhileLocked: Set<string> | undefined;
+  private readonly removedWhileLocked = new Set<string>();
 
   constructor(
     private readonly file: string,
@@ -34,22 +38,33 @@ export class TerminalHistoryStore {
   ) {
     this.temporary = `${file}.tmp`;
     rmSync(this.temporary, { force: true });
+    this.load();
+    this.pruneExpired();
+  }
+
+  private load(): void {
     const values = this.readFile();
+    if (this.locked) return;
     for (const value of values) {
       if (isTerminalHistoryKey(value) && isTerminalHistoryOutput(value)) {
         const record = value as RecordOnDisk;
         if (Number.isFinite(record.updatedAt) && Number.isFinite(record.accessedAt)) {
-          this.records.set(terminalHistoryKey(record), record);
-          continue;
+          const key = terminalHistoryKey(record);
+          if (!this.removedWhileLocked.has(key) && (this.retainedWhileLocked?.has(key) ?? true)) {
+            this.records.set(key, record);
+            continue;
+          }
         }
       }
       this.needsRewrite = true;
     }
+    this.retainedWhileLocked = undefined;
+    this.removedWhileLocked.clear();
     this.needsRewrite ||= this.records.size > MAX_RECORDS;
-    this.expire();
   }
 
   private readFile(): unknown[] {
+    this.locked = false;
     try {
       const fd = openSync(this.file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       let bytes: Buffer;
@@ -65,19 +80,29 @@ export class TerminalHistoryStore {
         closeSync(fd);
       }
       const encrypted = bytes[0] === 1;
-      const encryptionAvailable = this.codec.isEncryptionAvailable();
-      if (encrypted && !encryptionAvailable) {
-        this.needsRewrite = true;
-        return [];
-      }
       if (bytes[0] !== 0 && !encrypted) {
         this.needsRewrite = true;
         return [];
       }
-      const value: unknown = JSON.parse(encrypted
-        ? this.codec.decryptString(bytes.subarray(1))
-        : bytes.subarray(1).toString("utf8"));
-      this.needsRewrite ||= !Array.isArray(value) || (!encrypted && encryptionAvailable);
+      this.encryptedFile = encrypted;
+      let plaintext: string;
+      if (encrypted) {
+        try {
+          if (!this.codec.isEncryptionAvailable()) {
+            this.locked = true;
+            return [];
+          }
+          plaintext = this.codec.decryptString(bytes.subarray(1));
+        } catch {
+          this.locked = true;
+          return [];
+        }
+      } else {
+        plaintext = bytes.subarray(1).toString("utf8");
+        this.needsRewrite ||= this.codec.isEncryptionAvailable();
+      }
+      const value: unknown = JSON.parse(plaintext);
+      this.needsRewrite ||= !Array.isArray(value);
       return Array.isArray(value) ? value : [];
     } catch (error) {
       this.needsRewrite ||= (error as NodeJS.ErrnoException).code !== "ENOENT";
@@ -89,11 +114,13 @@ export class TerminalHistoryStore {
     this.needsRewrite = true;
     if (this.records.size === 0) {
       rmSync(this.file, { force: true });
+      this.encryptedFile = false;
       this.needsRewrite = false;
       return;
     }
     const records = [...this.records.entries()].sort(([, a], [, b]) => a.accessedAt - b.accessedAt);
     const encrypt = this.codec.isEncryptionAvailable();
+    if (this.encryptedFile && !encrypt) throw new Error("Terminal history encryption is unavailable.");
     let start = Math.max(0, records.length - MAX_RECORDS);
     let bytes: Buffer;
     do {
@@ -104,12 +131,14 @@ export class TerminalHistoryStore {
     } while (start < records.length);
     if (start === records.length) {
       rmSync(this.file, { force: true });
+      this.encryptedFile = false;
     } else {
       try {
         writeFileSync(this.temporary, Buffer.concat([Buffer.from([encrypt ? 1 : 0]), bytes]), {
           mode: 0o600, flag: "wx",
         });
         renameSync(this.temporary, this.file);
+        this.encryptedFile = encrypt;
       } finally {
         rmSync(this.temporary, { force: true });
       }
@@ -126,9 +155,15 @@ export class TerminalHistoryStore {
     return changed;
   }
 
-  expire(): void {
+  private pruneExpired(): void {
+    if (this.locked) return;
     const cutoff = this.now() - RETENTION_MS;
     if (this.removeWhere(({ updatedAt }) => updatedAt <= cutoff) || this.needsRewrite) this.commit();
+  }
+
+  expire(): void {
+    if (this.locked) this.load();
+    this.pruneExpired();
   }
 
   read(key: TerminalHistoryKey): TerminalHistoryOutput | undefined {
@@ -143,11 +178,23 @@ export class TerminalHistoryStore {
   retain(keys: TerminalHistoryKey[]): void {
     this.expire();
     const retained = new Set(keys.map(terminalHistoryKey));
+    if (this.locked) {
+      for (const key of retained) {
+        if (this.retainedWhileLocked && !this.retainedWhileLocked.has(key)) retained.delete(key);
+      }
+      this.retainedWhileLocked = retained;
+      return;
+    }
     if (this.removeWhere((record) => !retained.has(terminalHistoryKey(record)))) this.commit();
   }
 
   remove(keys: TerminalHistoryKey[]): void {
+    if (this.locked) this.load();
     const removed = new Set(keys.map(terminalHistoryKey));
+    if (this.locked) {
+      for (const key of removed) this.removedWhileLocked.add(key);
+      return;
+    }
     if (this.removeWhere((record) => removed.has(terminalHistoryKey(record))) || this.needsRewrite) this.commit();
   }
 
@@ -156,6 +203,8 @@ export class TerminalHistoryStore {
   }
 
   saveAll(entries: { key: TerminalHistoryKey; output: TerminalHistoryOutput }[]): void {
+    if (this.locked) this.load();
+    if (this.locked) throw new Error("Terminal history encryption is unavailable.");
     const now = this.now();
     let changed = this.removeWhere(({ updatedAt }) => updatedAt <= now - RETENTION_MS);
     for (const { key, output } of entries) {

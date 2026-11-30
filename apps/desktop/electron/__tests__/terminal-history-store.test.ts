@@ -61,6 +61,37 @@ describe("native Local terminal history file", () => {
     expect(reopened.read(retained)?.text).toBe(output.text);
   });
 
+  it.each(["unavailable", "locked"])("keeps encrypted history while Keychain is %s", async (state) => {
+    const key = { folder, id: "kept" };
+    const closed = { folder, id: "closed" };
+    const output = { text: "private history", prefixLength: 0, pid: 1, hasInput: false };
+    const original = await openStore();
+    original.save(key, output);
+    original.save(closed, output);
+    const file = join(directory, "terminal-history");
+    const ciphertext = readFileSync(file);
+
+    let recovered = false;
+    const { TerminalHistoryStore } = await import("../terminal-history-store");
+    const reopened = new TerminalHistoryStore(file, {
+      ...codec,
+      isEncryptionAvailable: () => recovered || state === "locked",
+      decryptString: (value) => {
+        if (!recovered) throw new Error("Keychain locked");
+        return codec.decryptString(value);
+      },
+    }, () => time);
+    reopened.retain([key, closed]);
+    reopened.remove([closed]);
+    expect(() => reopened.save({ folder, id: "new" }, output)).toThrow("encryption is unavailable");
+    expect(reopened.read(key)).toBeUndefined();
+    expect(readFileSync(file)).toEqual(ciphertext);
+
+    recovered = true;
+    expect(reopened.read(key)?.text).toBe(output.text);
+    expect(reopened.read(closed)).toBeUndefined();
+  });
+
   it("evicts least recently read or changed history at both limits", async () => {
     const store = await openStore();
     const hot = { folder, id: "0" };
