@@ -27,6 +27,7 @@ vi.mock("../git-exec", async (original) => {
 });
 
 import { GitError } from "../errors";
+import { WorkspaceService } from "../../workspace/service";
 import {
   checkoutBranch,
   closeState,
@@ -191,6 +192,21 @@ describe("branch ops", () => {
 
     await expect(renameBranch({ workspaceId, newName: ws.branch })).rejects.toMatchObject({ code: "VALIDATION_FAILED" });
     expect(getWorkspace(workspaceId).branch).toBe(ws.branch);
+  });
+
+  it("rejects a Local RPC rename if the checkout changes after the caller's read", async () => {
+    const ws = getWorkspace(workspaceId);
+    const git = async (...args: string[]) => (await execFileAsync("git", args, { cwd: ws.path })).stdout.trim();
+    const expectedBranch = await git("symbolic-ref", "--short", "HEAD");
+    await git("switch", "-c", "feature/other");
+    const branchesBefore = await git("for-each-ref", "--format=%(refname)", "refs/heads/");
+
+    await expect(new WorkspaceService(repoRoot).handle("git.renameBranch", {
+      workspaceId, expectedBranch, newName: "renamed",
+    })).rejects.toMatchObject({ code: "VALIDATION_FAILED", message: "The checked-out branch changed." });
+    expect(await git("symbolic-ref", "--short", "HEAD")).toBe("feature/other");
+    expect(await git("for-each-ref", "--format=%(refname)", "refs/heads/")).toBe(branchesBefore);
+    expect(getWorkspace(workspaceId).branch).toBe(expectedBranch);
   });
 
   it("preserves the Git checkout when a branch name uses an Indic script", async () => {

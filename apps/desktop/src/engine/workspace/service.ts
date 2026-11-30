@@ -4800,7 +4800,11 @@ export class WorkspaceService {
         return { ok: true };
       case "git.renameBranch": {
         const workspaceId = reqStr(params, "workspaceId");
-        const branch = await renameBranch({ workspaceId, newName: reqStr(params, "newName") });
+        const branch = await renameBranch({
+          workspaceId,
+          newName: reqStr(params, "newName"),
+          expectedBranch: optStr(params, "expectedBranch"),
+        });
         return { ok: true, branch };
       }
       case "git.changeTarget":
