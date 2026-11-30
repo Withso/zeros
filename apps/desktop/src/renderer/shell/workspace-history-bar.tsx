@@ -1,7 +1,17 @@
 import React, { useEffect, useState } from "react";
 import { FolderX } from "lucide-react";
 import { ArchiveIcon } from "../shared/ui/archive-icon";
-import { Button } from "../shared/ui/primitives";
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "../shared/ui/primitives";
+import { toast } from "../shared/ui/primitives/elements";
 import { ComposerReplacementBar } from "./composer-replacement-bar";
 import {
   type Workspace,
@@ -23,9 +33,11 @@ import { workspaceHistoryBanner } from "../state/workspace-history";
 import {
   commitConfirmedRestore,
   commitConfirmedRestoreWithFeedback,
+  deleteWorkspacePermanently,
   undoArchiveInFlight,
 } from "../state/archive-actions";
-import { isWorkspaceArchiving } from "../state/pending-workspaces";
+import { isWorkspaceArchiving, useWorkspaceArchiving } from "../state/pending-workspaces";
+import { useWorkspaceStore } from "../state/store";
 import { notifyWorkspacesChanged } from "../state/use-projects";
 
 export function WorkspaceHistoryBar({
@@ -37,6 +49,8 @@ export function WorkspaceHistoryBar({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const deleting = useWorkspaceArchiving(workspace.id);
   const recoveryKey = workspaceRecoveryKey(workspace);
   const connected = useBridgeStatus(workspace.path) === "connected";
   const recovery = useRecoveringRead(
@@ -46,6 +60,10 @@ export function WorkspaceHistoryBar({
     { maxAgeMs: RECOVERY_MAX_AGE_MS, enabled: surfaceActive, connected, folder: workspace.path },
   );
   const banner = workspaceHistoryBanner(workspace, recovery.data);
+  const canDelete = surfaceActive && banner.action === "Delete workspace…";
+  useEffect(() => {
+    if (!canDelete) setConfirming(false);
+  }, [canDelete, workspace.id]);
   useEffect(() => {
     if (!surfaceActive) return;
     let inFlight = false;
@@ -91,6 +109,10 @@ export function WorkspaceHistoryBar({
   }, [workspace, busy, recoveryKey, surfaceActive]);
   const act = async () => {
     if (!surfaceActive || busy || !banner.action) return;
+    if (banner.action === "Delete workspace…") {
+      if (!isWorkspaceArchiving(workspace.id)) setConfirming(true);
+      return;
+    }
     if (banner.action === "Unarchive" && undoArchiveInFlight(workspace)) return;
     setBusy(true);
     setError(null);
@@ -126,9 +148,17 @@ export function WorkspaceHistoryBar({
       setBusy(false);
     }
   };
+  const confirmDelete = async () => {
+    if (!canDelete || isWorkspaceArchiving(workspace.id)) return;
+    setConfirming(false);
+    setError(null);
+    const result = await deleteWorkspacePermanently(workspace, useWorkspaceStore.getState().dispatch);
+    if (result === "deleted") toast.success("Workspace deleted");
+    if (result === "failed") setError("Couldn't delete workspace.");
+  };
   const Icon = workspace.archivedAt == null ? FolderX : ArchiveIcon;
   return (
-    // It takes the composer's place, so it is a dock card like the ones above a live composer.
+    <>
     <ComposerReplacementBar
       icon={<Icon className="text-fg2 size-4 shrink-0" />}
       message={banner.message}
@@ -149,13 +179,32 @@ export function WorkspaceHistoryBar({
       </>}
       actions={banner.action && (
         <Button
-          variant="secondary"
-          disabled={busy}
+          variant={banner.action === "Delete workspace…" ? "destructive-secondary" : "secondary"}
+          disabled={busy || (canDelete && deleting)}
           onClick={() => void act()}
         >
-          {busy ? "Working…" : banner.action}
+          {busy || (canDelete && deleting) ? "Working…" : banner.action}
         </Button>
       )}
     />
+    {canDelete && confirming && (
+      <Dialog open onOpenChange={open => !open && setConfirming(false)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Delete workspace?</DialogTitle>
+          </DialogHeader>
+          <DialogBody>
+            <DialogDescription>
+              This permanently deletes the workspace. The Git branch is kept.
+            </DialogDescription>
+          </DialogBody>
+          <DialogFooter>
+            <Button autoFocus variant="ghost" onClick={() => setConfirming(false)}>Cancel</Button>
+            <Button variant="destructive" onClick={() => void confirmDelete()}>Delete workspace</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    )}
+    </>
   );
 }

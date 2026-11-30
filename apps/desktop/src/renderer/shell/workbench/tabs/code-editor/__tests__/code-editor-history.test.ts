@@ -169,6 +169,23 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("sou
     expect(controls!.dirty).toBe(false);
   });
 
+  it("preserves CRLF on edited and inserted lines through the Files save path", async () => {
+    const view = await renderSource("one\r\ntwo\r\n");
+    insert(view, "three\nfour\n");
+    act(() => view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "s", ctrlKey: true, bubbles: true, cancelable: true,
+    })));
+    await settle();
+    expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\ntwo\r\nthree\r\nfour\r\n");
+  });
+
+  it("preserves original separators in a mixed file when only text changes", async () => {
+    const view = await renderSource("one\r\ntwo\nthree\r\n");
+    act(() => view.dispatch({ changes: { from: 4, to: 7, insert: "second" } }));
+    await act(async () => controls!.save());
+    expect(writes.save).toHaveBeenCalledExactlyOnceWith(cwd, "file.ts", "one\r\nsecond\nthree\r\n");
+  });
+
   it("resets history after explicit discard", async () => {
     const view = await renderSource("base");
     insert(view, " edit");

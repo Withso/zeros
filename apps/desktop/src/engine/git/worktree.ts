@@ -19,6 +19,7 @@ import {
 import path from "node:path";
 import { archiveContext } from "../files/archived-contexts";
 import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-temporary";
+import { installWorkspacePushDefault } from "./workspace-push-default";
 
 import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
 import { GitError, isGitError } from "./errors";
@@ -1843,6 +1844,8 @@ async function createWorkspaceInner(
     throw err;
   }
   const tAdd = Date.now();
+
+  await installWorkspacePushDefault(workspacePath);
 
   // Files-to-copy: seed gitignored files (.env*, …) from the
   // main checkout into the new worktree. LOCAL creates only — a remote create

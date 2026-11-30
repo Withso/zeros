@@ -4,7 +4,7 @@
 //
 // Native shell commands:
 //   shell_open_url          — open an http(s) URL in default browser
-//   reveal_in_finder        — Finder highlight a path
+//   reveal_in_finder        — open a folder or highlight a file in Finder
 //   open_in_terminal        — launch Terminal.app at a directory
 //   open_install_terminal   — run a whitelisted shell command in Terminal
 //
@@ -34,11 +34,16 @@ export const shellOpenUrl: CommandHandler = async (args) => {
   await shell.openExternal(url);
 };
 
-/** Reveal a path in macOS Finder. */
-export const revealInFinder: CommandHandler = (args) => {
+/** Open directories and reveal files in macOS Finder. */
+export const revealInFinder: CommandHandler = async (args) => {
   const p = typeof args.path === "string" ? args.path : "";
   if (!p) throw new Error("reveal_in_finder: missing path");
   if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
+  if (statSync(p).isDirectory()) {
+    const error = await shell.openPath(p);
+    if (error) throw new Error(error);
+    return;
+  }
   shell.showItemInFolder(p);
 };
 

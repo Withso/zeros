@@ -19,6 +19,7 @@ import {
   type CloudWorkspaceTarget,
 } from "../platform/bridge/cloud-workspace-key";
 import { KeyedAsyncCache } from "../shared/lib/keyed-async-cache";
+import { forgetViewedWorkspaces } from "../shell/workbench/tabs/use-viewed-files";
 import { ControlPlaneError } from "../features/team/control-plane";
 import { registerSharingRoleLookup, subscribeWorkspaceReadOnly } from "../platform/team-sharing-registry";
 import type { Project } from "./projects-store";
@@ -177,7 +178,7 @@ export function readCloudWorkspaceByNumber(address: WorkspaceAddress): Promise<C
   return getCloudWorkspaceDocumentByNumber(address);
 }
 
-function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {}): void {
+function rebuild(documentsChanged = false, { pruneRemovedPreferences = true } = {}): void {
   publishCloudGithubPrCapabilities(documents.filter(canReadCloudWorkspace));
   const knownKeys = new Set(
     documents
@@ -282,7 +283,7 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
     newProjects.some((row, i) => row !== projects[i]);
   if (projectsChanged) {
     const retainedIds = new Set(newProjects.map(project => project.id));
-    if (pruneRepositoryFilters) {
+    if (pruneRemovedPreferences) {
       for (const project of projects) {
         const owner = repositoryFilterOwners.get(project.id);
         if (!retainedIds.has(project.id) && owner !== undefined) forgetSidebarRepositoryFilter(project.id, owner);
@@ -292,6 +293,13 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
   }
   repositoryFilterOwners = nextFilterOwners;
   const nextById = new Map(nextRows.map(row => [row.id, row]));
+  const removedWorkspaceIds = [...prior.keys()].filter(id => !nextById.has(id));
+  if (documentsChanged && pruneRemovedPreferences) {
+    forgetViewedWorkspaces([
+      ...removedWorkspaceIds,
+      ...documents.filter(doc => !canReadCloudWorkspace(doc)).map(documentKey),
+    ]);
+  }
   const changed = [...rows.filter(row => nextById.get(row.id) !== row),
     ...nextRows.filter(row => prior.get(row.id) !== row)];
   if (
@@ -302,7 +310,7 @@ function rebuild(documentsChanged = false, { pruneRepositoryFilters = true } = {
   if (changed.length || projectsChanged) {
     const change = {
       workspaceIds: [...new Set(changed.map(row => row.id))],
-      removedWorkspaceIds: [...prior.keys()].filter(id => !nextById.has(id)),
+      removedWorkspaceIds,
       repoSlugs: [...new Set(changed.map(row => row.repoSlug))],
       projectsChanged,
     };
@@ -561,8 +569,8 @@ export function clearCloudWorkspaceCatalog(): void {
   localStopVersions.clear();
   // Account retirement invalidates subscribers even before the first create
   // receipt or list has published any confirmed documents.
-  // Retiring an account's in-memory catalog is not repository deletion.
-  rebuild(true, { pruneRepositoryFilters: false });
+  // Account retirement keeps preferences for when this owner returns.
+  rebuild(true, { pruneRemovedPreferences: false });
 }
 
 const ARCHIVE_UNDONE = "CloudWorkspaceArchiveUndone";
@@ -828,4 +836,3 @@ function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): W
   return entries.every(entry => entry.folder && !entry.folder.includes("/")) && new Set(entries.map(entry => entry.folder)).size === entries.length
     ? entries : undefined;
 }
-
