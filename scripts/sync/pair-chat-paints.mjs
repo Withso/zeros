@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-// Pairs two Macs' Zeros app logs (app-YYYY-MM-DD.jsonl) by the `chat_change_painted` lines both wrote for the same
+// Pairs two Macs' Zeros app logs (app.jsonl and its rotation app.jsonl.1, or a dated app-YYYY-MM-DD.jsonl) by the
+// `chat_change_painted` lines both wrote for the same
 // numbered cloud chat change (worker epoch + sequence), and reports how far apart they painted it and each Mac's
 // receipt-to-paint time. Wall clocks differ between Macs, so the skew includes their offset.
 //
-//   node scripts/sync/pair-chat-paints.mjs <mac-a.jsonl> <mac-b.jsonl>
+//   node scripts/sync/pair-chat-paints.mjs <mac-a.jsonl[,more…]> <mac-b.jsonl[,more…]>
+// Each argument may list several of one Mac's files, comma-separated (for example app.jsonl.1,app.jsonl).
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const PREFIX = "chat_change_painted ";
 
@@ -44,8 +48,10 @@ export function pair(a, b) {
     skewMs: summary(skew), receiptToPaintMsA: summary(receiptA), receiptToPaintMsB: summary(receiptB) };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+const read = files => files.split(",").filter(Boolean).map(file => readFileSync(file, "utf8")).join("\n");
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const [left, right] = process.argv.slice(2);
-  if (!left || !right) { console.error("usage: pair-chat-paints.mjs <mac-a.jsonl> <mac-b.jsonl>"); process.exit(2); }
-  console.log(JSON.stringify(pair(paints(readFileSync(left, "utf8")), paints(readFileSync(right, "utf8"))), null, 2));
+  if (!left || !right) { console.error("usage: pair-chat-paints.mjs <mac-a.jsonl[,more…]> <mac-b.jsonl[,more…]>"); process.exit(2); }
+  console.log(JSON.stringify(pair(paints(read(left)), paints(read(right))), null, 2));
 }

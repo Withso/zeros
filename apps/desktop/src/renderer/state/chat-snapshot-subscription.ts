@@ -9,9 +9,11 @@ import { chatSyncMetrics, LOCAL_CHAT_OWNER, type ChatSyncMetrics } from "./chat-
 import { logEvent } from "../platform/observability/logging/renderer-log";
 
 /** A painted numbered change: the worker run's epoch (first 8 characters) and number pair it across Macs. Times are
- * this Mac's wall clock; `receiptToPaintMs` is measured on its monotonic clock. No titles or chat IDs. */
+ * this Mac's wall clock; `receiptToPaintMs` is measured on its monotonic clock. No titles or chat IDs. Every Mac,
+ * including the one that made the edit, traces from the worker's notice, so pairs compare like with like; the editing
+ * Mac's own optimistic paint, before that notice, is not what is measured. */
 export interface ChatPaintTrace { epoch: string; sequence: number; receivedAtMs: number; paintedAtMs: number; receiptToPaintMs: number }
-interface PendingTrace { epoch: string; sequence: number; at: number; wall: number }
+interface PendingTrace { owner: string; epoch: string; sequence: number; at: number; wall: number }
 const MAX_PENDING_TRACES = 64;
 const MAX_TRACES_PER_MINUTE = 120;
 
@@ -35,6 +37,8 @@ export function subscribeChatSnapshots(options: {
   const trace = options.trace ?? (line => logEvent("chat_change_painted", { ...line }, ["sync", "chats"]));
   // Numbered changes waiting for the first applied snapshot read after them, then for the next frame.
   let traces: PendingTrace[] = [];
+  // Traces applied and waiting for the next frame; one batch, bounded with `traces`.
+  let painting: PendingTrace[] | null = null;
   let traced = { minute: 0, count: 0 };
   let cancelled = false;
   let pullId = 0;
@@ -74,19 +78,27 @@ export function subscribeChatSnapshots(options: {
       if (id === pullId && snapshot.confirmedLocalChats !== false) clearTimeout(localRetry);
       if (!cancelled && id === pullId) {
         options.onSnapshot(snapshot);
-        const ready = traces.filter(pending => pending.at <= startedAt);
+        // Only a change whose workspace this snapshot shows as read at or after it arrived was painted by it.
+        const shown = (pending: PendingTrace) => pending.at <= startedAt && (freshAt.get(pending.owner) ?? -Infinity) >= pending.at;
+        const ready = traces.filter(shown);
         if (ready.length) {
-          traces = traces.filter(pending => pending.at > startedAt);
-          afterPaint(() => {
-            if (cancelled) return;
-            const now = performance.now(), wall = Date.now(), minute = Math.floor(wall / 60_000);
-            if (traced.minute !== minute) traced = { minute, count: 0 };
-            for (const pending of ready) {
-              metrics.painted(now - pending.at);
-              if (traced.count++ < MAX_TRACES_PER_MINUTE)
-                trace({ epoch: pending.epoch, sequence: pending.sequence, receivedAtMs: pending.wall, paintedAtMs: wall, receiptToPaintMs: Math.round(now - pending.at) });
-            }
-          });
+          traces = traces.filter(pending => !shown(pending));
+          if (painting) painting.push(...ready);
+          else {
+            painting = ready;
+            afterPaint(() => {
+              const batch = painting ?? [];
+              painting = null;
+              if (cancelled) return;
+              const now = performance.now(), wall = Date.now(), minute = Math.floor(wall / 60_000);
+              if (traced.minute !== minute) traced = { minute, count: 0 };
+              for (const pending of batch) {
+                metrics.painted(now - pending.at);
+                if (traced.count++ < MAX_TRACES_PER_MINUTE)
+                  trace({ epoch: pending.epoch, sequence: pending.sequence, receivedAtMs: pending.wall, paintedAtMs: wall, receiptToPaintMs: Math.round(now - pending.at) });
+              }
+            });
+          }
         }
       }
     } catch (error) {
@@ -112,8 +124,10 @@ export function subscribeChatSnapshots(options: {
     else if (chatChangeSource === "mirror") metrics.mirrorChange();
     else metrics.change(owners.length ? owners : [LOCAL_CHAT_OWNER], typeof chatChangeAt === "number" ? chatChangeAt : undefined, chatChangeSource === "delta");
     const feed = (chatChangeFeed ?? {}) as { epoch?: unknown; sequence?: unknown };
-    if (chatChangeSource === "delta" && typeof feed.epoch === "string" && Number.isSafeInteger(feed.sequence) && traces.length < MAX_PENDING_TRACES)
-      traces.push({ epoch: feed.epoch.slice(0, 8), sequence: feed.sequence as number, at: typeof chatChangeAt === "number" ? chatChangeAt : performance.now(), wall: Date.now() });
+    if (chatChangeSource === "delta" && owners.length === 1 && typeof feed.epoch === "string" && Number.isSafeInteger(feed.sequence) &&
+        traces.length + (painting?.length ?? 0) < MAX_PENDING_TRACES)
+      traces.push({ owner: owners[0]!, epoch: feed.epoch.slice(0, 8), sequence: feed.sequence as number,
+        at: typeof chatChangeAt === "number" ? chatChangeAt : performance.now(), wall: Date.now() });
     void reconcile(owners.length ? owners : "local");
   });
   const offStatus = options.bridge.onStatusChange((status) => {

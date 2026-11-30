@@ -184,7 +184,10 @@ it("writes back a cloud chat only for fields its worker stores, and a Local chat
 });
 
 it("traces when a numbered cloud change was painted, for pairing two Macs' logs", async () => {
-  vi.spyOn(RuntimeClient.prototype, "request").mockResolvedValue({ type: "WORKSPACE_RESPONSE", result: { chats: [], chatDeletions: [] } } as never);
+  const cloudKey = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  let readAt = -Infinity; // the snapshot's read time for this workspace; a change is painted only by a read at or after it
+  vi.spyOn(RuntimeClient.prototype, "request").mockImplementation(async () =>
+    ({ type: "WORKSPACE_RESPONSE", result: { chats: [], chatDeletions: [], cloudReadAt: { [cloudKey]: readAt } } }) as never);
   const bridge = new RuntimeClient();
   (bridge as unknown as { setStatus(next: string): void }).setStatus("connected");
   const windows: ChatSyncWindow[] = [];
@@ -193,12 +196,20 @@ it("traces when a numbered cloud change was painted, for pairing two Macs' logs"
   const off = subscribeChatSnapshots({ bridge, onSnapshot, onError: vi.fn(), onLocalReadinessChange: vi.fn(),
     metrics: new ChatSyncMetrics(window => windows.push(window)), trace: line => traces.push(line) });
   const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
-  (bridge as unknown as { handleIncoming(message: unknown): void }).handleIncoming({ type: "DB_CHANGED", kinds: ["chats"], cloudWorkspace: cloud,
-    chatChangeSource: "delta", chatChangeAt: performance.now(), chatChangeFeed: { epoch: "0123456789abcdef", sequence: 42 } });
-  await vi.waitFor(() => expect(traces).toHaveLength(1));
+  const incoming = bridge as unknown as { handleIncoming(message: unknown): void };
+  const notice = (sequence: number) => { const at = performance.now(); incoming.handleIncoming({ type: "DB_CHANGED", kinds: ["chats"], cloudWorkspace: cloud,
+    chatChangeSource: "delta", chatChangeAt: at, chatChangeFeed: { epoch: "0123456789abcdef", sequence } }); return at; };
+  // A snapshot whose read of this workspace predates the change did not paint it.
+  notice(41);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(traces).toEqual([]);
+  readAt = Number.MAX_SAFE_INTEGER;
+  notice(42);
+  await vi.waitFor(() => expect(traces.map(line => line.sequence)).toEqual([41, 42]));
+  traces.splice(0, 1);
   expect(traces[0]).toMatchObject({ epoch: "01234567", sequence: 42, receivedAtMs: expect.any(Number), paintedAtMs: expect.any(Number) });
   expect(traces[0]!.receiptToPaintMs).toBeGreaterThanOrEqual(0);
   off();
-  expect(windows.at(-1)).toMatchObject({ paints: 1 });
+  expect(windows.at(-1)).toMatchObject({ paints: 2 });
   bridge.dispose();
 });
