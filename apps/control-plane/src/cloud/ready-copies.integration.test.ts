@@ -1340,6 +1340,50 @@ d("cloud v2 ready copies", () => {
     expect(boat.calls.filter(call => call.op === "inspect" && call.args[0] === forked)).toEqual([]);
   });
 
+  it.each([true, false])("keeps the correct setup configuration on a clean replacement (empty copy: %s)", async empty => {
+    await liveBase();
+    if (empty) {
+      boat.script = (machine, command) => {
+        if (!command.includes(" clone ")) return;
+        machine.files.set("/home/user/zeros/zeros/.git/HEAD", "unborn");
+        return { exitCode: 0, stdout: "zeros-build-branch=main\n", timedOut: false };
+      };
+    }
+    await copyBuilder().tick();
+    const copy = await row(1);
+    expect(copy).toMatchObject({ state: "ready", result: [{ commit: empty ? null : "c".repeat(40) }] });
+    const store = new CloudV2Store(pool);
+    const made = await workspace();
+    const lost = boat.stopped("lost-workspace", {});
+    boat.machine(lost)!.state = "deleted";
+    await pool.query(`UPDATE cloud_v2_workspaces SET state='starting', boat_sandbox_id=$2,
+      backup_probe='clean', backup_probe_generation=stop_generation WHERE id=$1`, [made.id, lost]);
+
+    const prepareRepository = vi.fn(async () => {});
+    await new CloudV2Lifecycle({
+      store, compute: boat, readyCopies: forks(), runtime, prepareRepository, retention: true,
+      restoreSource: readyCopyRestoreSource(copies, () => new Date(clock)),
+      checkpoints: {
+        storage: { uploadUrl: vi.fn(), downloadUrl: vi.fn(), size: vi.fn(), delete: vi.fn(), prune: vi.fn() },
+        seal: vi.fn(), open: vi.fn(),
+      },
+      publicKeys: [generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString()],
+      sealPortToken: () => ({ encrypted: true }), stopWorker: async () => true, bootEnv: () => ({}),
+      sandboxName: () => `zeros-fixture-${made.id}`, sleep: async () => {}, now: () => clock, logger,
+    }).tick();
+
+    const current = await store.get(made.id, member);
+    expect(current.state).toBe("starting");
+    expect(current.boatSandboxId).not.toBe(lost);
+    expect(await copies.forkOf(made.id)).toBeNull();
+    const forked = await copies.isForkSandbox(current);
+    const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked }));
+    expect(config.firstSetup).toEqual(empty ? { setup: "pnpm install" } : {});
+    expect(forked).toBe(!empty);
+    expect(boat.machine(current.boatSandboxId!)!.source).toBe(empty ? null : copy.machineId);
+    expect(prepareRepository).toHaveBeenCalledTimes(empty ? 1 : 0);
+  });
+
   it("keeps a removed project's workspaces working, private ones private, with nothing left on project_id", async () => {
     await liveBase();
     const mine = await project([{ repository: "withso/notes" }], { level: "personal", owner: member, name: "notes" });

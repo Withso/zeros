@@ -261,7 +261,7 @@ export type CloudV2LifecycleDeps = {
   maintenancePerDay?: number;
   /** Retention: the stopped machine of the workspace's project's ready copy a restore may fork,
    * when it is laid out as this workspace is; null to create from the Cloud Computer. */
-  restoreSource?(workspace: CloudV2LifecycleWorkspace): Promise<string | null>;
+  restoreSource?(workspace: CloudV2LifecycleWorkspace, options?: { requireBuiltCommits: boolean }): Promise<string | null>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** `error` carries the alert that a stop is left without a checkpoint. */
@@ -1661,7 +1661,7 @@ export class CloudV2Lifecycle {
   private async cleanReplacement(workspace: CloudV2LifecycleWorkspace, lost: string | null, bootEnv: Record<string, string>): Promise<string | null> {
     const { store, compute } = this.deps, key = `restore-clean:${workspace.id}:${workspace.stopGeneration}`;
     const start = this.deps.now?.() ?? Date.now();
-    const source = this.deps.restoreSource ? await this.deps.restoreSource(workspace).catch(() => null) : null;
+    const source = await this.deps.restoreSource?.(workspace, { requireBuiltCommits: true }).catch(() => null) ?? null;
     let sandboxId: string | null = null;
     let inheritedSetup = false;
     if (source) {
