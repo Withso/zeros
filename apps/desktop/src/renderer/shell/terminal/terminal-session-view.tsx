@@ -330,14 +330,15 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // return true), which is fine — it's a no-op for these chords.
       if (evt.type !== "keydown") return true;
       const mod = evt.metaKey || evt.ctrlKey;
+      const shiftEnter = keyboard.shiftEnterSequence();
       if (
         evt.key === "Enter" && evt.shiftKey && !mod && !evt.altKey &&
         !evt.isComposing && evt.keyCode !== 229 &&
-        !exitedRef.current && keyboard.disambiguates()
+        !exitedRef.current && shiftEnter
       ) {
         evt.preventDefault();
         if (input) noteInput();
-        term.input("\x1b[13;2u", true);
+        term.input(shiftEnter, true);
         return false;
       }
       // App chords use Cmd/Ctrl+Option (⌥⌘B, ⌥⌘T, ⇧⌥⌘T). Returning false keeps xterm from

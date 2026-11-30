@@ -70,13 +70,14 @@ export function registerTerminalKeyboard(term: KeyboardTerminal, reply?: (data: 
       return false;
     }),
     term.parser.registerOscHandler(133, (data) => {
-      if (data === "A" || data.startsWith("A;")) reset();
+      // Fish advertises its own keyboard mode before its annotated prompt mark.
+      if (data === "A") reset();
       return false;
     }),
   ];
 
   return {
-    disambiguates: () => (active().flags & DISAMBIGUATE) !== 0,
+    shiftEnterSequence: () => (active().flags & DISAMBIGUATE) !== 0 ? "\x1b[13;2u" : undefined,
     resetAfterOutput: () => term.write("", reset),
     // Restore both stacks before drawing either screen. The grid serializer
     // puts the cursor and active screen back after this prelude.

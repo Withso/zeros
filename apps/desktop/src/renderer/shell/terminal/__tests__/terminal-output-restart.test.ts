@@ -303,6 +303,15 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     }
   });
 
+  it("keeps fish keyboard mode after its annotated prompt mark", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    write(id, "\x1b]133;A\x07\x1b[=5u\x1b]133;A;click_events=1\x07");
+    await rendered(term);
+    term.pressEnter({ shiftKey: true });
+    expect(transport.replies).toHaveBeenCalledExactlyOnceWith({ sessionId: id, data: "\x1b[13;2u" });
+  });
+
   it("clears queued keyboard negotiation on PTY exit before restarting the shell", async () => {
     const id = createSession(folder);
     const term = await mount(folder, id);
