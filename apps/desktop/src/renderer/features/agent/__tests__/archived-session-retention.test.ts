@@ -42,6 +42,7 @@ it.each([
     useWorkspaceStore: { getState: () => ({ chats }) },
     pendingHydratesRef: { current: new Set() },
     hydrateInFlightRef: mapRef(), reconcileInFlightRef: mapRef(),
+    transcriptRereadsRef: { current: { forget: () => {} } },
     sendQueueRef: { current: queue }, sendingChatsRef: { current: new Set() },
     cloudSendPreparationRef: { current: new Set() },
     queueHeldRef: mapRef(), ensureInFlightRef: mapRef(), retainedChatIdsRef: { current: new Set() },
