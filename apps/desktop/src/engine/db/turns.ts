@@ -308,7 +308,7 @@ export function listUnattributedFinishedTurns(
   // `rev` rides alongside the row rather than on TurnRow itself: turns.list
   // hands TurnRow straight to clients, and the internal sync counter is not
   // part of that wire shape.
-  return rows.map((row) => ({ turn: toTurnRow(row), rev: row.rev }));
+  return rows.map((row) => ({ turn: toTurnRow(row, true), rev: row.rev }));
 }
 
 /** Fill an empty finished turn's authored files exactly once. */
@@ -456,7 +456,10 @@ export function listTurnsForWorkspace(
   const rows = openZerosDb()
     .prepare(
       `SELECT ${SELECT_COLS} FROM turns
-       WHERE ${owner} AND started_at <= ? AND ((files IS NOT NULL AND files <> '[]') OR observation IS NOT NULL)
+       WHERE ${owner} AND started_at <= ? AND (
+         CASE WHEN json_valid(observation) THEN json_array_length(observation, '$.files') > 0
+              ELSE files IS NOT NULL AND files <> '[]' END
+       )
        ${cursor ? "AND (started_at, chat_id, turn_id) < (?, ?, ?)" : ""}
        ORDER BY started_at DESC, chat_id DESC, turn_id DESC LIMIT ? OFFSET ?`,
     )
