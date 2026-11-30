@@ -7,7 +7,8 @@
 
 import { localWorkspaceOrigins } from "../db/local-orchestration";
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import {
   mkdir,
   readdir,
@@ -17,6 +18,7 @@ import {
   lstat,
 } from "node:fs/promises";
 import path from "node:path";
+import { lstatSync } from "node:fs";
 import { archiveContext } from "../files/archived-contexts";
 import { createGitTemporaryDirectory, writeGitTemporaryFile } from "./git-temporary";
 import { installWorkspacePushDefault } from "./workspace-push-default";
