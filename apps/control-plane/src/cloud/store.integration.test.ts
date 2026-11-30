@@ -361,6 +361,71 @@ d("cloud v2 store", () => {
     expect((await pool.query("SELECT count(*)::int AS n FROM cloud_v2_tokens WHERE workspace_id=$1 AND kind='connect'", [workspace.id])).rows[0].n).toBe(0);
   });
 
+  it("normally stops a busy machine at the twelve-hour person activity cap", async () => {
+    const w = await create();
+    await store.transition(w.id, ["creating"], "running");
+    const cutoff = new Date(Date.now() - 20 * 60_000);
+    await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '11 hours' WHERE id=$1", [w.id]);
+    expect((await store.idleSince(cutoff)).map(row => row.id)).not.toContain(w.id);
+    const userMessageId = randomUUID();
+    await store.prompts.enqueue(w.id, creator, { chatId: "busy-chat", userMessageId, agentId: "codex",
+      model: "gpt-6-luna", effort: "low", prompt: [{ type: "text", text: "fixture" }], startedAt: Date.now() });
+    await pool.query(`UPDATE cloud_v2_workspaces
+      SET running_at=now()-interval '13 hours', machine_person_activity_at=now()-interval '12 hours 1 second' WHERE id=$1`, [w.id]);
+    await store.markActive(w.id);
+    expect((await store.idleSince(cutoff)).map(row => row.id)).toContain(w.id);
+    await store.stopIdle(w.id, cutoff);
+    expect(await store.get(w.id, creator)).toMatchObject({ state: "stopping", archivedAt: null });
+    expect((await pool.query("SELECT cancel_requested FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND user_message_id=$2",
+      [w.id, userMessageId])).rows).toEqual([{ cancel_requested: true }]);
+  });
+
+  it("rechecks the cap after an authenticated terminal input report and ignores stale worker activity", async () => {
+    const w = await create(), token = await store.rotateWorkerToken(w.id), boot = randomUUID();
+    await store.acceptWorkerHello(token, boot);
+    await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours' WHERE id=$1", [w.id]);
+    const cutoff = new Date(Date.now() - 20 * 60_000);
+    const app = new Hono();
+    app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: "internal" }, 500));
+    app.route("/", createCloudV2WorkerRoutes({ store, runtimeSha256: "a".repeat(64),
+      config: async () => { throw new Error("unused"); }, githubToken: async () => { throw new Error("unused"); } }));
+    const report = (idle: boolean, time?: number) => app.request("/v2/cloud/worker/activity", { method: "POST", headers: {
+      authorization: `Bearer ${token}`, "x-zeros-worker-boot": boot, "content-type": "application/json",
+      ...(time === undefined ? {} : { "x-zeros-person-activity-at": String(time) }),
+    }, body: JSON.stringify({ idle }) });
+    expect((await report(false)).status).toBe(200);
+    expect((await store.idleSince(cutoff)).map(row => row.id)).toContain(w.id);
+    const typedAt = Date.now() - 1_000;
+    expect((await report(true, typedAt)).status).toBe(200);
+    expect((await report(false, typedAt - 1_000)).status).toBe(200);
+    const readClock = async () => (await pool.query("SELECT machine_person_activity_at FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0].machine_person_activity_at;
+    expect(await readClock()).toEqual(new Date(typedAt));
+    await store.stopIdle(w.id, cutoff);
+    expect((await store.get(w.id, creator)).state).toBe("running");
+
+    await store.acceptWorkerHello(token, randomUUID());
+    expect((await report(true, typedAt + 500)).status).toBe(401);
+    expect(await readClock()).toEqual(new Date(typedAt));
+  });
+
+  it("uses the control plane's client and prompt activity with a worker that sends only busy or idle", async () => {
+    const w = await create();
+    await store.transition(w.id, ["creating"], "running");
+    const cutoff = new Date(Date.now() - 20 * 60_000);
+    const capped = async () => (await store.idleSince(cutoff)).some(row => row.id === w.id);
+    await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours' WHERE id=$1", [w.id]);
+    expect(await capped()).toBe(true);
+    await store.markMachinePersonActivity(w.id, (await store.accessEpoch(w.id))!);
+    expect(await capped()).toBe(false);
+
+    await pool.query("UPDATE cloud_v2_workspaces SET machine_person_activity_at=NULL WHERE id=$1", [w.id]);
+    expect(await capped()).toBe(true);
+    await store.prompts.enqueue(w.id, creator, { chatId: "wake-chat", userMessageId: randomUUID(), agentId: "codex",
+      model: "gpt-6-luna", effort: "low", prompt: [{ type: "text", text: "fixture" }], startedAt: Date.now() });
+    expect(await capped()).toBe(false);
+    expect((await pool.query("SELECT machine_person_activity_at FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0].machine_person_activity_at).toBeInstanceOf(Date);
+  });
+
   it.each([false, true])("records real worker activity through a GitHub outage before an idle-stop race (outbox=%s)", async promptOutbox => {
     const w = await create(), token = await store.rotateWorkerToken(w.id), boot = randomUUID();
     await store.acceptWorkerHello(token, boot);

@@ -22,6 +22,7 @@ export interface TransportHandlers {
 export interface Transport {
   start(handlers: TransportHandlers): void;
   send(frame: CloudV2WorkerFrame, options?: { timeoutMs: number }): Promise<boolean>;
+  personActivity?(at: number): void;
   dispose(): Promise<void>;
   /** push-signals-v1 accepted: the activity pulse and busy repeat move to every 5 min. */
   setPushSignals?(on: boolean): void;

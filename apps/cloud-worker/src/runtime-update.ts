@@ -8,7 +8,7 @@ interface Options {
   permit: RuntimePermit;
   instanceId: string;
   revision(): string | undefined;
-  flush(): Promise<void>;
+  flush(handoffId: string): Promise<void>;
   request(input: CloudRuntimeUpdateRequest, signal?: AbortSignal): Promise<CloudRuntimeUpdateReply>;
 }
 
@@ -70,7 +70,7 @@ export class RuntimeUpdate {
     this.id = prepared.id;
     try {
       if (prepared.sha256 !== target.sha256 || !gate.valid(ticket) || !gate.freeze(ticket)) return;
-      await this.options.flush();
+      await this.options.flush(prepared.id);
       if (!gate.valid(ticket) || this.options.revision() !== revision || this.lifetime.signal.aborted) return;
       const committed = await this.request({ op: "commit", id: prepared.id, revision, generation: ticket.generation });
       if (committed.status !== "committed" || committed.id !== prepared.id || this.options.revision() !== revision ||

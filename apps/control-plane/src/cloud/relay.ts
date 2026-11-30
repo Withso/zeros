@@ -45,7 +45,8 @@ const REROUTE_AFTER_GATEWAY_FAILURES = 3;
 
 export type CloudV2RelayDeps = {
   execution?: CloudExecutionContexts;
-  store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision">;
+  store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
+    Partial<Pick<CloudV2Store, "markMachinePersonActivity">>;
   securityEvents?: Pick<PostgresSecurityEventBroker, "start" | "subscribe">;
   /** proof, when present, comes from this room's current allowed database read. */
   config(workspace: CloudV2Workspace, mode?: "admission" | "continuation", proof?: CloudSourceProof): Promise<ConfigFrame>;
@@ -686,6 +687,8 @@ export class CloudV2Relay {
     if (legacySend && typeof request.id === "string" && request.id.length <= 256) {
       const pending = room.delivered.get(clientId) ?? new Map<string, DeliveredPrompt>();
       if (pending.size >= MAX_QUEUED_FRAMES && !pending.has(request.id)) { room.clients.get(clientId)?.ws.close(1013, "too_many_prompts"); return; }
+      await this.deps.store.markMachinePersonActivity?.(room.workspace.id, epoch);
+      if (room.revoked || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
       pending.set(request.id, { worker, ...(typeof request.agentId === "string" ? { agentId: request.agentId } : {}) });
       room.delivered.set(clientId, pending);
     }
@@ -849,6 +852,8 @@ export class CloudV2Relay {
         if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
         this.armClientExpiry(room, clientId);
       }
+      await this.deps.store.markMachinePersonActivity?.(workspace.id, epoch);
+      if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
       // The window predates this session's expiry; the next app frame re-reads.
       delete room.authorizedUntil;
       if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
@@ -982,6 +987,7 @@ export class CloudV2Relay {
     const client = room.clients.get(clientId); clearTimeout(client?.tokenTimer);
     if (client?.grant?.execution) void this.deps.execution?.clients.close(room.workspace.id, clientId).catch(() => {});
     const attached = room.clients.delete(clientId); room.queued.delete(clientId); room.delivered.delete(clientId);
+    if (attached && !room.revoked) void this.deps.store.markMachinePersonActivity?.(room.workspace.id, room.accessEpoch).catch(() => {});
     if (attached && room.ready) send(room.worker, { t: "close", clientId });
     this.idle(room);
   }

@@ -761,6 +761,28 @@ it("retains a history retry whose timer fires during an earlier configuration re
     await expect.poll(() => f.requests.filter(request => request.path === "history" && request.body.sequence === 2).length).toBe(2);
   } finally { release(); }
 });
+it("reports the latest terminal input without changing the legacy activity body", async () => {
+  const f = await fixture();
+  vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");
+  vi.useFakeTimers({ toFake: ["setTimeout", "Date"] });
+  const reports = () => vi.mocked(f.fetcher).mock.calls.flatMap(([url, init]) => {
+    const at = new Headers(init?.headers).get("x-zeros-person-activity-at");
+    return String(url).endsWith("/activity") && at ? [{ at: Number(at), body: JSON.parse(String(init?.body)) }] : [];
+  });
+  const first = Date.now();
+  f.transport.personActivity(first);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(reports()).toEqual([{ at: first, body: { idle: true } }]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  f.transport.personActivity(Date.now());
+  await vi.advanceTimersByTimeAsync(1_000);
+  const latest = Date.now();
+  f.transport.personActivity(latest);
+  expect(reports()).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(28_000);
+  expect(reports()).toEqual([{ at: first, body: { idle: true } }, { at: latest, body: { idle: true } }]);
+});
+
 it("throttles busy activity and still heartbeats while idle", async () => {
   const f = await fixture();
   vi.spyOn(workerToken, "readWorkerToken").mockResolvedValue("synthetic-worker-token");

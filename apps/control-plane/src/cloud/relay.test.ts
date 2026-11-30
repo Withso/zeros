@@ -245,6 +245,20 @@ describe("cloud v2 relay", () => {
     expect(deps.retireLocalSender).toHaveBeenCalledExactlyOnceWith(workspaceId, workspaceId, "0", ticketSession);
   });
 
+  it("records attach, legacy steer and disconnect on the control plane", async () => {
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const client = await app();
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0"));
+    await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
+    connectedWorkers[0]!.send(JSON.stringify({ t: "ready", loginRevision: "0" }));
+    client.send(JSON.stringify({ type: "AGENT_STEER", id: "legacy-steer", sessionId: "native-execution" }));
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(2));
+    client.close();
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(3));
+    expect(mark).toHaveBeenLastCalledWith(workspaceId, "0");
+  });
+
   it("does not forward legacy work when sender retirement fails", async () => {
     deps.retireLocalSender = vi.fn(async () => { throw new Error("fixture database unavailable"); });
     const frames: any[] = [];
