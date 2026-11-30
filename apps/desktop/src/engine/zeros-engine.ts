@@ -106,6 +106,7 @@ import {
 import { deviceToolRouteForWorkspace } from "./agent-control/simulator-settings";
 import { composeAgentSessionToolFactories } from "./agents/session-tools";
 import { recoverLocalRequestsAtBoot } from "./db/local-orchestration";
+import { isPlanReview } from "./local-orchestration/cards";
 import {
   LocalOrchestrationAdmissions,
   stripInheritedLocalCliEnv,
@@ -922,8 +923,27 @@ export class ZerosEngine {
   >();
   /** The renderer's shared applyUpdate reducer also owns persisted-row coalescing. */
   private readonly sessionMessages = new Map<string, AgentMessage[]>();
-  private readonly sessionUpdateBatcher = new LocalSessionUpdateBatcher((agentId, notification) =>
-    this.deliverSessionUpdate(agentId, notification));
+  private readonly dismissedLocalPlanRequests = new WeakSet<RequestPermissionRequest>();
+  private readonly sessionUpdateBatcher = new LocalSessionUpdateBatcher((agentId, notification) => {
+    const { update } = notification;
+    const executionId = notification.executionId ?? notification.sessionId;
+    if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
+      // A native id can be reused. Only a synthetic row without an engine tool
+      // id needs native correlation, and only until the next prompt is admitted.
+      const stopping = !this.running || this.cancelRequested.has(executionId);
+      const previous = this.sessionMessages.get(executionId)?.find((message) =>
+        message.kind === "tool" && (
+          message.toolCallId === update.toolCallId ||
+          stopping && message.toolCallId.startsWith("dismissed-plan-") &&
+          message.nativeToolCallId === (update.nativeToolCallId ?? update.toolCallId)
+        ),
+      );
+      if (previous?.kind === "tool" && (previous.rawOutput as { zerosInputDismissal?: unknown } | undefined)?.zerosInputDismissal) {
+        return;
+      }
+    }
+    this.deliverSessionUpdate(agentId, notification);
+  });
   /** Record intent before dispatch: cancellation can reject a prompt instead of
    * returning stopReason:"cancelled"; clear it before the next turn to avoid mislabeling failures. */
   private readonly cancelRequested = new Set<string>();
@@ -3034,6 +3054,7 @@ export class ZerosEngine {
       return;
     }
     this.running = false;
+    this.dismissPendingLocalPlans("dismissed when Zeros quit");
     const maintenance = this.startupMaintenance;
     this.startupMaintenance = undefined;
     // Abort immediately, then join before the engine releases its resources.
@@ -5302,6 +5323,7 @@ export class ZerosEngine {
           // that lands while the turn is still being prepared is honoured
           // instead of dispatched-then-forgotten.
           this.markCancelIntent(msg.sessionId);
+          this.dismissPendingLocalPlans("dismissed when the turn stopped", msg.sessionId);
           if (!isLocalOrchestrationReceiver(client)) this.localHumanStop(msg.sessionId);
           await this.agents.cancel(msg.agentId, msg.sessionId);
           return;
@@ -6940,6 +6962,48 @@ export class ZerosEngine {
   }
 
   // ── Transcripts (engine persists on emit) ───────────────
+
+  private dismissPendingLocalPlans(reason: string, sessionId?: string): void {
+    const chats = new Set<string>();
+    for (const [permissionId, { agentId, request }] of this.pendingPermissionRequests) {
+      const executionId = request.sessionId;
+      if (sessionId !== undefined && executionId !== sessionId) continue;
+      const chatId = this.sessionChat.get(executionId);
+      if (!chatId || this.sessionAgent.get(executionId) !== agentId ||
+          !isPlanReview(request) || this.dismissedLocalPlanRequests.has(request)) continue;
+
+      const tool = request.toolCall;
+      const syntheticId = `dismissed-plan-${permissionId}`;
+      const existing = this.sessionMessages.get(executionId)?.slice().reverse().find((message) =>
+        message.kind === "tool" &&
+        (message.toolCallId === tool.toolCallId || message.nativeToolCallId === tool.toolCallId) &&
+        !(message.rawOutput as { zerosInputDismissal?: unknown } | undefined)?.zerosInputDismissal,
+      );
+      const plan = (tool.rawInput as { plan?: unknown } | undefined)?.plan;
+      const update = {
+        toolCallId: existing?.kind === "tool" ? existing.toolCallId : syntheticId,
+        nativeToolCallId: tool.nativeToolCallId ?? tool.toolCallId,
+        title: existing?.kind === "tool" ? existing.title : tool.title,
+        kind: "switch_mode",
+        status: "failed",
+        rawInput: typeof plan === "string" && plan.trim() ? tool.rawInput
+          : existing?.kind === "tool" ? existing.rawInput : tool.rawInput,
+        rawOutput: { zerosInputDismissal: reason },
+      } as const;
+      // Route and persist this engine-owned terminal row directly. The provider
+      // batcher must keep stale tool output from subsequently replacing it.
+      this.deliverSessionUpdate(agentId, {
+        executionId,
+        sessionId: executionId,
+        update: existing ? { sessionUpdate: "tool_call_update", ...update } : { sessionUpdate: "tool_call", ...update },
+      });
+      this.dismissedLocalPlanRequests.add(request);
+      chats.add(chatId);
+    }
+    for (const chatId of chats) {
+      try { flushStreamingChatMessages(chatId); } catch { /* best effort, like persist-on-emit */ }
+    }
+  }
 
   private deliverSessionUpdate(agentId: string, notification: SessionNotification): void {
     const executionId = notification.executionId ?? notification.sessionId;
