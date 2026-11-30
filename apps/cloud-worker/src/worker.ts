@@ -1055,7 +1055,7 @@ export class CloudWorker {
         if (!signal.aborted) this.options.log?.("[environment] Environment files were kept where ownership could not be verified.");
       }
       if (!this.environmentReloadEnabled || signal.aborted) return;
-      selected.replace(environment);
+      selected.replace(environment && { variables: environment.variables, files: environment.files });
       this.environmentUpdates.set(repository, updateId);
     }
   }
@@ -1140,7 +1140,8 @@ export class CloudWorker {
             ? { reportGithubCheckout: value => this.options.transport.reportGithubCheckout!({ ...value, repository: entry.repository }) } : {}),
         });
         const reportRepositorySetup = this.options.transport.reportRepositorySetup?.bind(this.options.transport);
-        if (!this.acting) runtime.application.replace(entry.environment);
+        if (!this.acting && entry.environment)
+          runtime.application.replace({ variables: entry.environment.variables, files: entry.environment.files });
         runtime.setup = new WorkspaceSetup({ directory, workspace: repositoryScope.workspace, gitEnvironment: this.gitEnvironment,
           application: runtime.application, signal: this.environmentLifetime.signal,
           // Its own status, under its name; the first repository's stays the workspace's.
