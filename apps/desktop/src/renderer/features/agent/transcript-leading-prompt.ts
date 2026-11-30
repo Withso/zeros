@@ -1,4 +1,8 @@
-import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
+import type { AgentMessage, AgentTextMessage, AgentUnknownMessage } from "@zeros/protocol/agent-messages";
+
+export type LeadingPrompt = AgentTextMessage | (AgentUnknownMessage & {
+  userTurn: NonNullable<AgentUnknownMessage["userTurn"]>;
+});
 
 // ──────────────────────────────────────────────────────────
 // Leading prompt — the opening prompt of a turn the window starts inside
@@ -16,15 +20,16 @@ import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
 
 export function isUserPromptRow(
   message: AgentMessage | null | undefined,
-): message is AgentTextMessage {
-  return message?.kind === "text" && message.role === "user";
+): message is LeadingPrompt {
+  return (message?.kind === "text" && message.role === "user") ||
+    (message?.kind === "unknown" && message.userTurn != null);
 }
 
 /** The message list the turn grouper should see. A still-valid leading prompt
  * is prepended only while the window starts inside its turn. */
 export function presentLeadingPrompt(
   messages: AgentMessage[],
-  leading: AgentTextMessage | null | undefined,
+  leading: LeadingPrompt | null | undefined,
 ): AgentMessage[] {
   if (!leading || messages.length === 0 || isUserPromptRow(messages[0])) {
     return messages;
@@ -38,12 +43,12 @@ export function presentLeadingPrompt(
  * owner; a steer whose owner is unknown still beats a headless turn. */
 function leadingPromptAfterTrim(
   dropped: readonly AgentMessage[],
-  previous: AgentTextMessage | null,
-): AgentTextMessage | null {
+  previous: LeadingPrompt | null,
+): LeadingPrompt | null {
   for (let index = dropped.length - 1; index >= 0; index -= 1) {
     const message = dropped[index];
     if (!isUserPromptRow(message)) continue;
-    const owner = message.steeredTurnId;
+    const owner = message.kind === "text" ? message.steeredTurnId : message.userTurn.steeredTurnId;
     if (!owner) return message;
     for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
       const candidate = dropped[earlier];
@@ -59,8 +64,8 @@ function leadingPromptAfterTrim(
 export function capMessagesKeepingLeadingPrompt(
   messages: AgentMessage[],
   max: number,
-  previous: AgentTextMessage | null | undefined,
-): { messages: AgentMessage[]; leadingPrompt: AgentTextMessage | null } {
+  previous: LeadingPrompt | null | undefined,
+): { messages: AgentMessage[]; leadingPrompt: LeadingPrompt | null } {
   if (messages.length <= max) {
     return {
       messages,
@@ -84,10 +89,10 @@ export function capMessagesKeepingLeadingPrompt(
  *   replacement without a proposal: unknown. */
 export function settleLeadingPrompt(
   previousMessages: readonly AgentMessage[],
-  previous: AgentTextMessage | null | undefined,
+  previous: LeadingPrompt | null | undefined,
   nextMessages: readonly AgentMessage[],
-  proposed: AgentTextMessage | null | undefined,
-): AgentTextMessage | null {
+  proposed: LeadingPrompt | null | undefined,
+): LeadingPrompt | null {
   const first = nextMessages[0];
   if (!first || isUserPromptRow(first)) return null;
   const prior = previous ?? null;

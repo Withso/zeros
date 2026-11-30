@@ -42,6 +42,7 @@ import { CloudV2HistoryStateSchema, type CloudV2HistoryState } from "@zeros/prot
 import {
   capMessagesKeepingLeadingPrompt,
   isUserPromptRow,
+  type LeadingPrompt,
 } from "../features/agent/transcript-leading-prompt";
 
 /** Rows kept per chat: the engine's hydrate window. */
@@ -86,7 +87,7 @@ export interface CloudTranscriptCachePresentation {
 
 export interface LocalTranscriptWindow {
   messages: AgentMessage[];
-  leadingPrompt: AgentTextMessage | null;
+  leadingPrompt: LeadingPrompt | null;
   /** Presentation provenance only, never runtime or completion authority. */
   source?: "worker" | "control-plane";
   historyState?: CloudV2HistoryState;
@@ -151,10 +152,10 @@ function shortenLongStrings(value: unknown): unknown {
 
 /** Messages as stored: a giant row keeps its structure with long strings
  * shortened (it is provisional; the engine window replaces it). */
-function storedMessage(message: AgentMessage): AgentMessage {
+function storedMessage<Message extends AgentMessage>(message: Message): Message {
   return estimateJsonSize(message, LOCAL_TRANSCRIPT_MESSAGE_BYTES) >
     LOCAL_TRANSCRIPT_MESSAGE_BYTES
-    ? (shortenLongStrings(message) as AgentMessage)
+    ? (shortenLongStrings(message) as Message)
     : message;
 }
 
@@ -185,7 +186,7 @@ function encodeTranscriptWindow(
     window.leadingPrompt,
   );
   const signatures = new Map<string, string>();
-  const stored = (message: AgentMessage): AgentMessage => {
+  const stored = <Message extends AgentMessage>(message: Message): Message => {
     const shortened = storedMessage(message);
     const previous = window.contentSignatures && Object.hasOwn(window.contentSignatures, message.id)
       ? window.contentSignatures[message.id] : undefined;
@@ -208,17 +209,17 @@ function encodeTranscriptWindow(
   kept.reverse();
   if (kept.length === 0 && !(namespace === "cloud" && window.messages.length === 0 && window.historyState?.revision)) return null;
   // The byte cut may land later than the row cut: re-derive the opening.
-  let leadingPrompt = leading as AgentTextMessage | null;
+  let leadingPrompt = leading;
   if (kept.length < capped.messages.length) {
     const dropped = capped.messages.slice(0, capped.messages.length - kept.length);
     leadingPrompt = isUserPromptRow(kept[0])
       ? null
-      : (capMessagesKeepingLeadingPrompt(
+      : capMessagesKeepingLeadingPrompt(
           [...dropped, ...kept],
           kept.length,
           capped.leadingPrompt,
-        ).leadingPrompt as AgentTextMessage | null);
-    if (leadingPrompt) leadingPrompt = stored(leadingPrompt) as AgentTextMessage;
+        ).leadingPrompt;
+    if (leadingPrompt) leadingPrompt = stored(leadingPrompt);
   }
   const serialize = () => {
     if (namespace === "local") return JSON.stringify({ version: RECORD_VERSION, messages: kept, leadingPrompt });

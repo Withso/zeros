@@ -5,8 +5,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { setActiveBridge } from "../../../platform/bridge/active-bridge";
 import { cloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import type { RuntimeClient } from "../../../platform/bridge/ws-client";
+import { decodeCloudTranscriptWindow, decodeLocalTranscriptWindow, decodeNativeCloudTranscriptWindow,
+  encodeCloudTranscriptWindow, encodeLocalTranscriptWindow } from "../../../state/local-transcript-cache";
 import { fromPersistedMessage, windowMessagesSnapshot } from "../agent-history-client";
 import { MessageView, type RendererContext } from "../renderers";
+import { capMessagesKeepingLeadingPrompt, presentLeadingPrompt } from "../transcript-leading-prompt";
 import { groupMessagesIntoTurns } from "../turn-grouping";
 import { partitionTurnSequence } from "../turn-partition";
 
@@ -50,6 +53,35 @@ it("keeps a damaged user prompt and its reply separate from the previous turn", 
     { prompt: first, turnId: first.id, events: [firstAnswer] },
     { prompt: null, turnId: damaged.id, events: [expect.objectContaining({ kind: "unknown", rawPayload: damaged }), secondAnswer] },
   ]);
+});
+
+it("retains a damaged opening outside the transcript page in Local and Cloud", async () => {
+  const opening = { ...message("u1", "user", "Change files"), turnSummary: { files: [null] } };
+  const reply = message("a1", "agent", "Healthy reply");
+  const result = { messages: [wire(reply)], turnOpening: wire(opening) };
+  const request = vi.fn(async () => ({ type: "WORKSPACE_RESULT", result }));
+  setActiveBridge({ request } as unknown as RuntimeClient);
+
+  const local = await windowMessagesSnapshot("personal-local", 1);
+  const cloud = decodeNativeCloudTranscriptWindow({ range: {
+    fromIndex: 1, toIndex: 2, revision: 1, messageCount: 2,
+    rows: [{ ...wire(reply), index: 1 }], turnOpening: wire(opening),
+  }, pending: null }, "fixture-owner", 1);
+  const damaged = { id: opening.id, kind: "unknown", rawPayload: opening, userTurn: {} };
+  expect(local.leadingPrompt).toMatchObject(damaged);
+  expect(cloud?.leadingPrompt).toMatchObject(damaged);
+  expect(capMessagesKeepingLeadingPrompt([fromPersistedMessage(wire(opening))!, ...local.messages], 1, null).leadingPrompt)
+    .toMatchObject(damaged);
+
+  const localRecord = encodeLocalTranscriptWindow({ messages: local.messages, leadingPrompt: local.leadingPrompt ?? null })!;
+  const cloudRecord = encodeCloudTranscriptWindow(cloud!)!;
+  for (const cached of [decodeLocalTranscriptWindow(localRecord.json), decodeCloudTranscriptWindow(cloudRecord.json)]) {
+    expect(cached?.messages).toEqual([reply]);
+    expect(cached?.leadingPrompt).toMatchObject(damaged);
+    const [turn] = groupMessagesIntoTurns(presentLeadingPrompt(cached!.messages, cached!.leadingPrompt));
+    expect(turn.recordedTurnId).toBe(opening.id);
+    expect(turn.events).toEqual([expect.objectContaining(damaged), reply]);
+  }
 });
 
 it.each([

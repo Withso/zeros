@@ -8,7 +8,8 @@ import {
   listContextGraph,
   notifyContextGraphChanged,
 } from "../../platform/context-graph";
-import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
+import type { AgentMessage } from "./use-agent-session";
+import { isUserPromptRow, type LeadingPrompt } from "./transcript-leading-prompt";
 import { decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
 import type {
   ProviderBinding,
@@ -150,16 +151,16 @@ export async function windowMessages(
 export type AgentMessageWindow = Omit<MessageWindowSnapshot, "messages" | "turnOpening"> & {
   messages: AgentMessage[];
   /** The opening prompt of the turn the window starts inside. */
-  leadingPrompt?: AgentTextMessage;
+  leadingPrompt?: LeadingPrompt;
 };
 
 function leadingPromptFromWire(
   row: PersistedMessageWire | undefined,
   messages: readonly AgentMessage[],
-): AgentTextMessage | undefined {
+): LeadingPrompt | undefined {
   if (!row) return undefined;
   const message = fromPersistedMessage(row);
-  return message?.kind === "text" && message.role === "user" && message.id === row.msgId &&
+  return isUserPromptRow(message) &&
     !messages.some((candidate) => candidate.id === message.id)
     ? message
     : undefined;

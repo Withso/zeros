@@ -67,9 +67,10 @@ function knownCloudSummaries(folder: string, rows: readonly ChatSummaryWire[]): 
       cloudTranscriptCache.isOwner(owner) ? cloudTranscriptCache.peek(chat.id) : null;
     if (!window) continue;
     const prompts = window.messages.filter(message => message.kind === "text" && message.role === "user");
-    const first = window.leadingPrompt ?? prompts[0];
+    const opening = window.leadingPrompt?.kind === "text" ? window.leadingPrompt : null;
+    const first = opening ?? prompts[0];
     if (first?.kind !== "text" || first.role !== "user" || !first.text.trim()) continue;
-    const count = prompts.length + (window.leadingPrompt && !prompts.some(prompt => prompt.id === window.leadingPrompt!.id) ? 1 : 0);
+    const count = prompts.length + (opening && !prompts.some(prompt => prompt.id === opening.id) ? 1 : 0);
     added.push({ chatId: chat.id, folder, title: chat.title, summary: first.text.slice(0, PERSIST_SUMMARY_CHARS), summaryAt: 0,
       agentId: chat.agentId, agentName: chat.agentName, userMessageCount: count,
       lastMessageAt: window.messages.reduce((at, message) => Math.max(at, message.createdAt), first.createdAt) });

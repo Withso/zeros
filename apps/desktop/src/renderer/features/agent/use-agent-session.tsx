@@ -36,10 +36,10 @@ import type {
 export * from "@zeros/protocol/agent-messages";
 import type {
   AgentMessage,
-  AgentTextMessage,
   AgentTextMessageAttachment,
   MessageContentSegment,
 } from "@zeros/protocol/agent-messages";
+import type { LeadingPrompt } from "./transcript-leading-prompt";
 
 export interface PendingPermission {
   permissionId: string;
@@ -166,7 +166,7 @@ export interface AgentSessionState {
    *  to, when the resident window begins inside that turn (one turn can be
    *  longer than the window). Presentation only — never a paging cursor or
    *  an edit baseline. See transcript-leading-prompt.ts. */
-  leadingPrompt?: AgentTextMessage | null;
+  leadingPrompt?: LeadingPrompt | null;
   /** True while the user has paged older history into memory (scroll-up
    *  auto-load). Suspends the live-append MAX_MESSAGES_PER_CHAT trim so a
    *  streaming event can't yank loaded history out from under the reader;
