@@ -50,6 +50,7 @@ interface SetupOptions {
   /** setup-status-v1: best effort, never affects the setup itself. */
   report?(status: CloudV2SetupStatus): Promise<void>;
   recordNoop?: boolean;
+  unborn?: boolean;
   beforeRun?(): Promise<void>;
   /** `setup`: a selected setup (or LFS pull) was durably admitted. `noop`: nothing is selected and the recovery
    * no-op proof is durable; that is not a restored boot's completion (see `selected`). */
@@ -140,8 +141,9 @@ export class WorkspaceSetup {
   /** Whether this workspace has a setup to run (a selected script or command, or Git LFS). A workspace without one has
    * no setup admission, so its restore marker is cleared by the restored history delivery instead. */
   selected(): boolean {
-    return !!selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup }) ||
-      usesGitLfs(this.options.workspace.checkoutPath);
+    return !this.options.unborn && (
+      !!selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup }) ||
+      usesGitLfs(this.options.workspace.checkoutPath));
   }
 
   start(createdBranch: boolean): void {
@@ -150,8 +152,10 @@ export class WorkspaceSetup {
     const cloneMarker = join(this.options.workspace.checkoutPath, ".git", "zeros-setup-required");
     if (!createdBranch && !existsSync(cloneMarker)) return;
     this.bootstrap = operationEnvironment.getStore();
-    this.selection = selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
-    this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
+    if (!this.options.unborn) {
+      this.selection = selectRepositorySetup({ setupScript: this.options.workspace.setupScript, inlineCommand: this.options.workspace.setup });
+      this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
+    }
     this.noop = !this.selection && !this.lfs;
     if (this.noop && !this.options.recordNoop) {
       // A later configuration should not turn this completed no-op into setup on wake.

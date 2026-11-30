@@ -11,15 +11,25 @@ afterEach(async () => {
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-async function fixture(script: string, runner?: SetupRunner) {
+async function fixture(script: string, runner?: SetupRunner, unborn?: boolean) {
   const directory = await mkdtemp(join(tmpdir(), "worker-setup-process-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const activity = vi.fn();
   const setup = new WorkspaceSetup({ directory, workspace: { ...config.workspace, checkoutPath: directory, setup: script },
-    gitEnvironment: {}, runner, activity });
+    gitEnvironment: {}, runner, activity, unborn });
   cleanups.push(() => setup.dispose());
   return { directory, setup, activity, statusPath: join(directory, "workspace-setup", `${config.workspace.id}.json`) };
 }
+
+it("records a setup no-op for an unborn checkout even when a setup command is selected", async () => {
+  const runner = vi.fn(async () => 0);
+  const f = await fixture("echo configured", runner, true);
+  f.setup.start(true);
+  await f.setup.done();
+  expect(f.setup.selected()).toBe(false);
+  expect(await f.setup.outcome()).toBe("noop");
+  expect(runner).not.toHaveBeenCalled();
+});
 
 it("fails setup after one hour, joining cancellation before releasing busy", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
