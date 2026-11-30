@@ -1548,6 +1548,20 @@ function AgentChatBody({
           }}
           onChange={(v) => {
             if (conversationStarted && v && chatThread.agentId) {
+              const state = useSessionsStore.getState();
+              const slot = chatId ? state.sessions[chatId] : undefined;
+              if (
+                agentFamily(chatThread.agentId) === "claude" &&
+                (!stagedPick || !isHarnessChange(chatThread.agentId, stagedPick.agentId)) &&
+                slot?.status === "ready" &&
+                chatId && !state.pendingLocalTurns[chatId] &&
+                !slot.cloudPromptPending && !slot.cloudStop && !slot.cloudOutbox?.pendingCount &&
+                agentActivity(slot) === null
+              ) {
+                if (stagedPick) setStagedPickState(null);
+                applyModelInPlace(v);
+                return;
+              }
               stagePick(stagedPick
                 ? { agentId: stagedPick.agentId, agentName: stagedPick.agentName, model: v }
                 : { agentId: chatThread.agentId, agentName: chatThread.agentName, model: v });
@@ -1572,6 +1586,7 @@ function AgentChatBody({
     // Depends on the session slices read above, not the whole session object.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
+    chatId,
     chatThread,
     interactive,
     session.initialize,

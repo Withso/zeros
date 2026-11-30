@@ -2967,6 +2967,19 @@ describe("ClaudeSdkAdapter", () => {
       } finally { await t.adapter.dispose(); }
     });
 
+    it("refreshes context on a model change before another reply", async () => {
+      const read = vi.fn().mockResolvedValueOnce({ ...snapshot(84_000), maxTokens: 1_000_000 })
+        .mockResolvedValueOnce({ ...snapshot(84_000), maxTokens: 200_000 });
+      const t = await setup(read);
+      try {
+        await t.complete();
+        expect(t.readings().at(-1)).toMatchObject({ size: 1_000_000, used: 84_000 });
+        await t.adapter.updateConfig({ sessionId: t.session.sessionId, env: { ANTHROPIC_MODEL: "haiku" } });
+        await flushMicrotasks();
+        expect(t.readings().at(-1)).toMatchObject({ size: 200_000, used: 84_000 });
+      } finally { await t.adapter.dispose(); }
+    });
+
     it("keeps the latest refresh through ordinary init events and out-of-order responses", async () => {
       const older = pendingUsage();
       const newer = pendingUsage();
