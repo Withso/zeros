@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
@@ -132,13 +132,15 @@ it("refreshes the same turn after background edits without attributing the next 
   } finally { await close(); }
 });
 
-it.each(["before", "during checkpoint capture for", "alongside another writer during checkpoint capture for", "during", "after", "alongside another chat's edit", "after another chat has finished editing alongside", "after another chat has settled during"] as const)("records dev-server edits that arrive %s the follow-up turn", async timing => {
+it.each(["before", "during checkpoint capture for", "alongside another writer during checkpoint capture for", "during", "with a metadata-only command during", "after", "alongside another chat's edit", "after another chat has finished editing alongside", "after another chat has settled during"] as const)("records dev-server edits that arrive %s the follow-up turn", async timing => {
   const { root, scope, state, git, store, driver, otherDriver, agents, client, sessionId, frames, send, completed, close } = await setup("claude");
   const concurrentCheckpoint = timing === "alongside another writer during checkpoint capture for";
   const takingCheckpoint = concurrentCheckpoint || timing === "during checkpoint capture for";
   const belongsToOpening = timing === "before" || takingCheckpoint;
   const siblingSettlesDuringFollowUp = timing === "after another chat has settled during";
-  const afterFollowUp = !belongsToOpening && timing !== "during" && !siblingSettlesDuringFollowUp;
+  const metadataOnly = timing === "with a metadata-only command during";
+  const finishesDuring = timing === "during" || siblingSettlesDuringFollowUp || metadataOnly;
+  const afterFollowUp = !belongsToOpening && !finishesDuring;
   const original = "before agent\nkeep one\nkeep two\nbefore manual\n";
   const agentEdit = original.replace("before agent", "after agent");
   const paths = (turnId: string) => store.turnRecord("chat", turnId)?.files.map(file => file.path);
@@ -159,6 +161,11 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
   const finishBackground = async () => {
     await writeFile(join(root, "generated.txt"), "server output after the reply\n");
     if (timing === "after") await writeFile(join(root, "manual-at-completion.txt"), "manual edit while the task was live\n");
+    if (metadataOnly) {
+      const manual = join(root, "readme.txt");
+      await writeFile(manual, "manual change to tracked file\n");
+      await utimes(manual, 1, 1);
+    }
     driver.emit({ sessionUpdate: "background_tasks_update",
       tasks: timing === "before" ? [] : [{ taskId: "other-server", taskType: "local_bash", name: "Still running", startedAt: 1, updatedAt: 1 }],
       waiting: timing !== "before", activity: timing === "before" ? null : { state: "idle", startedAt: 1 } });
@@ -169,7 +176,8 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
     if (timing === "after") await writeFile(join(root, "follow-up.txt"), original);
     await send(); await expect.poll(() => driver.prompts.length).toBe(1);
     driver.emit({ sessionUpdate: "background_tasks_update", tasks: [
-      { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
+      { taskId: "server", taskType: "local_bash", name: "Dev server",
+        command: metadataOnly ? "touch -m readme.txt; printf output > generated.txt" : "npm run dev", startedAt: 1, updatedAt: 1 },
       ...(timing === "before" ? [] : [{ taskId: "other-server", taskType: "local_bash" as const, name: "Still running", startedAt: 1, updatedAt: 1 }]),
     ], waiting: true, activity: { state: "idle", startedAt: 1 } });
     driver.complete(); await expect.poll(completed).toBe(true);
@@ -219,7 +227,7 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
       otherDriver.complete();
       await expect.poll(() => store.turnRecord("other-chat", "other")?.endedAt).toEqual(expect.any(Number));
     }
-    if (timing === "during" || siblingSettlesDuringFollowUp) await finishBackground();
+    if (finishesDuring) await finishBackground();
     driver.complete();
     await expect.poll(() => frames.some(frame => frame.type === "AGENT_PROMPT_COMPLETE" && frame.requestId === next.id)).toBe(true);
     const recordedNext = store.turnRecord("chat", "next");
@@ -240,8 +248,13 @@ it.each(["before", "during checkpoint capture for", "alongside another writer du
 
     expect(paths("next")?.sort()).toEqual(
       belongsToOpening ? ["follow-up.txt"] : ["follow-up.txt", "generated.txt",
-        ...(timing === "after" ? ["manual-at-completion.txt"] : [])],
+        ...(timing === "after" ? ["manual-at-completion.txt"] : []),
+        ...(metadataOnly ? ["readme.txt"] : [])],
     );
+    if (metadataOnly) {
+      expect(store.turnRecord("chat", "next", { resettableOnly: true })?.files.map(file => file.path).sort())
+        .toEqual(["follow-up.txt", "generated.txt"]);
+    }
     if (afterFollowUp) {
       expect(recordedNext?.files.map(file => file.path)).toEqual(["follow-up.txt"]);
       expect(store.turnRecord("chat", "next")).toMatchObject({
