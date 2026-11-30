@@ -9,6 +9,7 @@ import { applyUpdate, readQuestionStamp, type AgentMessage, type AgentTextMessag
 import type { ContentBlock, PromptResponse, SessionNotification } from "@zeros/protocol/agent-events";
 import type { AgentPromptBubble, BridgeAgentFailure, SteerOutcome } from "@zeros/protocol/messages";
 import { CloudV2MessageRowSchema, type CloudV2MessageRow, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
+import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { coerceChat, messageWindow, messageWindowRange, upsertRows, type ChatRow, type MessageWindow } from "./chat-history";
 import { WorkspaceError } from "../workspace/scope";
@@ -120,10 +121,8 @@ const MESSAGE_CHANGE_IDS = 8192;
 const CHAT_MESSAGE_CHANGE_ROWS = 1024;
 /** `stamp` is its latest position in the eviction order; a re-edited (coalesced) change moves to the newest. */
 interface MessageChange { chatId: string; sequence: number; ids: string[]; live: boolean; stamp: number }
-/** A delta reply over this many UTF-8 bytes (the relay frame limit, less framing), or more than this slack over the
- * full window it describes, answers reset. */
-const MESSAGE_CHANGES_MAX_BYTES = 15 * 1024 * 1024;
-const MESSAGE_CHANGES_SLACK_BYTES = 16 * 1024;
+/** Room left in a bridge frame for the envelopes around a delta reply (carrier, response, negotiated history state). */
+const MESSAGE_CHANGES_FRAME_RESERVE = 64 * 1024;
 interface MessageChangeLog {
   /** The newest number that changed this chat's rows. */
   last: number;
@@ -498,14 +497,12 @@ export class SessionStore {
     const messages = inside.filter(row => changed.has(row.msgId));
     const opening = range.opening !== undefined ? session.rows[range.opening] : undefined;
     const sendOpening = !!opening && changed.has(opening.msgId);
-    // UTF-8, as the relay writes it; JSON escaping and field names are covered by the per-row allowance.
-    const size = (rows: readonly CloudV2MessageRow[]) => rows.reduce((total, row) => total + Buffer.byteLength(row.payload) + Buffer.byteLength(row.msgId) + 96, 0);
-    const delta = size(messages) + inside.reduce((total, row) => total + Buffer.byteLength(row.msgId) + 3, 0) + (sendOpening ? size([opening!]) : 0);
-    // At most the full window plus its ID list and some slack, and never past the frame budget: otherwise a whole read.
-    if (delta > MESSAGE_CHANGES_MAX_BYTES || delta > size(inside) + (opening ? size([opening]) : 0) + MESSAGE_CHANGES_SLACK_BYTES)
-      return { messageFeed, reset: true };
-    return structuredClone({ messageFeed, ids: inside.map(row => row.msgId), messages,
-      ...(opening ? { turnOpeningId: opening.msgId, ...(sendOpening ? { turnOpening: opening } : {}) } : {}) });
+    const reply = { messageFeed, ids: inside.map(row => row.msgId), messages,
+      ...(opening ? { turnOpeningId: opening.msgId, ...(sendOpening ? { turnOpening: opening } : {}) } : {}) };
+    // The encoded reply as the relay will carry it (UTF-8, JSON escaping included): sent whenever it fits a frame, even
+    // if a full window would not; only a delta that cannot fit answers reset.
+    if (Buffer.byteLength(JSON.stringify(reply)) > MAX_BRIDGE_FRAME_BYTES - MESSAGE_CHANGES_FRAME_RESERVE) return { messageFeed, reset: true };
+    return structuredClone(reply);
   }
 
   private recordMessageChange(chatId: string, ids: string[], removed: boolean): void {

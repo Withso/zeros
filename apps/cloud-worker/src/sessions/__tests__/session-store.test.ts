@@ -361,8 +361,23 @@ describe("transcript change log memory", () => {
     const stream = (text: string) => store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "big", content: { type: "text", text } } });
     await stream("x");
     const before = store.messageFeed("chat");
-    // Counted in UTF-8 bytes: 6 million CJK characters are 18 MB on the wire, though under 16 million code units.
+    // Counted as encoded: 6 million CJK characters are 18 MB of UTF-8, though under 16 million code units.
     await stream("字".repeat(6 * 1024 * 1024));
     expect(store.messageChangesSince("chat", before.epoch, before.sequence)).toMatchObject({ reset: true });
+  });
+
+  it("counts JSON escaping, and sends a large delta that fits a frame", async () => {
+    const { store } = await setup();
+    const stream = (messageId: string, text: string) => store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId, content: { type: "text", text } } });
+    await stream("quoted", "x");
+    let before = store.messageFeed("chat");
+    // 5 million quotes are 5 MB raw but escape to over 16 MB inside the encoded row: it cannot fit.
+    await stream("quoted", '"'.repeat(5 * 1024 * 1024));
+    expect(store.messageChangesSince("chat", before.epoch, before.sequence)).toMatchObject({ reset: true });
+    await store.fold("chat", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "plain", content: { type: "text", text: "y" } } });
+    before = store.messageFeed("chat");
+    // 10 MB of plain text fits a 16 MiB frame: sent, not reset.
+    await stream("plain", "y".repeat(10 * 1024 * 1024));
+    expect(store.messageChangesSince("chat", before.epoch, before.sequence)).toMatchObject({ ids: expect.any(Array) });
   });
 });
