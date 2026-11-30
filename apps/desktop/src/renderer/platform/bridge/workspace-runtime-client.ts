@@ -86,6 +86,8 @@ function cloudHistoryReadError(response: BridgeMessage, invalidResponseMessage: 
 }
 interface ChatDelta { after: number; chats: WireRecord[]; chatDeletions: unknown[]; feed?: ChatFeed }
 const MAX_CHAT_DELTAS = 256;
+/** Pause before re-reading a chat list whose reply could not be trusted, times the round. */
+const CHAT_LIST_RETRY_MS = 250;
 /** A worker's chat change number (SessionStore.chatFeed): `sequence` within one worker run, `epoch`. */
 interface ChatFeed { epoch: string; sequence: number }
 function chatFeed(value: unknown): ChatFeed | undefined {
@@ -929,7 +931,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const flight = (async () => {
       // Changes can keep arriving past a new gap while one catch-up runs; each round must move the number
       // forward, and a stalled or long one ends in whole-list reads, complete as of a reply it can trust.
+      let retryingFull = false;
       for (let round = 0; round < 10; round++) {
+        // A whole-list read that could not be trusted is retried, never back to back.
+        if (retryingFull) { await new Promise(resolve => setTimeout(resolve, CHAT_LIST_RETRY_MS * round)); this.assertCurrent(entry); }
         const before = entry.snapshot, feed = round < 8 ? entry.chatFeed : undefined;
         let full = !feed;
         if (!feed) await this.readChats(entry);
@@ -960,6 +965,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         }
         if (!reconnect && entry.snapshot !== before) this.changed(key);
         if (this.chatFeedCurrent(entry) || full && !entry.chatFeedDropped) return;
+        retryingFull = full;
       }
     })().finally(() => { if (entry.chatCatchUp === flight) entry.chatCatchUp = undefined; });
     entry.chatCatchUp = flight;
