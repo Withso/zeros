@@ -15,6 +15,7 @@ import {
   readBoundedResponseBody,
   validMutationOrigin,
 } from "./control-plane-policy.mjs";
+import { withPreviewLease } from "./preview-environment.mjs";
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_UPSTREAM_JSON_BYTES = 2 * 1024 * 1024;
@@ -37,7 +38,7 @@ async function upstreamRequest(
   );
   return fetch(`${base}${pathAndSearch}`, {
     method,
-    headers: {
+    headers: withPreviewLease(env, {
       authorization: `Bearer ${accessToken}`,
       accept:
         pathAndSearch.split("?", 1)[0] === "/v1/auth/events"
@@ -45,7 +46,7 @@ async function upstreamRequest(
           : "application/json",
       ...(lastEventId ? { "last-event-id": lastEventId } : {}),
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
-    },
+    }),
     ...(body !== undefined ? { body } : {}),
   });
 }
@@ -64,7 +65,7 @@ export async function proxyControlPlane(
   if (!routeAllowed) {
     return jsonError(404, "not_found", "Not found");
   }
-  if (!validMutationOrigin(request)) {
+  if (!validMutationOrigin(request, env)) {
     return jsonError(403, "invalid_origin", "Invalid request origin");
   }
   const declaredLength = Number(request.headers.get("Content-Length") ?? 0);

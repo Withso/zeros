@@ -1,3 +1,5 @@
+import { publicOrigin } from "./preview-environment.mjs";
+
 const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}";
 
 export function allowedControlPlaneRoute(method, pathname) {
@@ -68,10 +70,10 @@ export function acceptedControlPlaneResponseType(pathname, contentType) {
   return mediaType === "application/json" ? "json" : null;
 }
 
-export function validMutationOrigin(request) {
+export function validMutationOrigin(request, env = {}) {
   if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return true;
   const origin = request.headers.get("Origin");
-  const expected = new URL(request.url).origin;
+  const expected = publicOrigin(request, env);
   const contentType = request.headers.get("Content-Type") ?? "";
   return (
     origin === expected &&
