@@ -1479,11 +1479,12 @@ export async function bridgeGitCreateBranchFrom(
 /** Only the engine knows the retained branch prefix; an older engine's ok-only reply leaves the caller's optimistic guess. */
 export async function bridgeGitRenameBranch(
   bridge: RuntimeClient,
-  args: { workspaceId: string; newName: string },
+  args: { workspaceId: string; newName: string; expectedBranch?: string },
 ): Promise<string | null> {
   const result = (await workspaceOp(bridge, "git.renameBranch", {
     workspaceId: args.workspaceId,
     newName: args.newName,
+    expectedBranch: args.expectedBranch,
   })) as { branch?: unknown } | null;
   return typeof result?.branch === "string" ? result.branch : null;
 }
@@ -1958,8 +1959,9 @@ export async function bridgeWorkspaceGet(
   })) as Workspace;
 }
 
-export async function bridgeWorkspaceRename(bridge: RuntimeClient, workspaceId: string, title: string): Promise<void> {
-  await workspaceOp(bridge, "workspace.rename", { workspaceId, title });
+export async function bridgeWorkspaceRename(bridge: RuntimeClient, workspaceId: string, title: string): Promise<string> {
+  const result = (await workspaceOp(bridge, "workspace.rename", { workspaceId, title })) as { title?: string };
+  return result.title ?? title;
 }
 
 export async function bridgeWorkspaceLifecycleStatus(

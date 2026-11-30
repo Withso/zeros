@@ -7,6 +7,11 @@ import {
 } from "../change-events";
 
 describe("dbChangedKinds", () => {
+  it("refreshes workspace consumers on the Mac that saved the title", () => {
+    expect(dbChangedKinds("workspace.rename")).toEqual(["workspaces"]);
+    expect(dbChangedIncludesOriginator("workspace.rename")).toBe(true);
+  });
+
   it("publishes Local asset insertion notifications", () => {
     expect(dbChangedKinds("design.asset.insert")).toEqual(["workspaces"]);
     expect(dbChangedIncludesOriginator("design.asset.insert")).toBe(false);

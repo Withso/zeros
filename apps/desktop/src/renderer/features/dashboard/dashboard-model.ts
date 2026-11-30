@@ -92,10 +92,11 @@ function matchesQuery(
   query: string,
   fields: readonly (string | number | null | undefined)[],
 ): boolean {
-  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const terms = query.normalize("NFC").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const haystack = fields
     .filter((value) => value != null)
     .join(" ")
+    .normalize("NFC")
     .toLocaleLowerCase();
   return terms.every((term) => haystack.includes(term));
 }
@@ -112,6 +113,7 @@ export function filterDashboardRows(
         (!repoSlug || row.workspace.repoSlug === repoSlug) &&
         matchesQuery(query, [
           row.title,
+          row.workspace.title,
           row.branch,
           row.workspace.branch,
           row.repoName,

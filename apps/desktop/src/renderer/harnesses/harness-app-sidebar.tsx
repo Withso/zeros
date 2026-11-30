@@ -361,6 +361,13 @@ const fixtureBridge = {
     if (shortcutHarness && message.op === "design.status") {
       result = { conflicts: [], paused: false, operation: null };
     }
+    if (shortcutHarness && message.op === "workspace.rename") {
+      const index = rows.findIndex(row => row.id === message.params?.workspaceId);
+      if (index < 0 || typeof message.params?.title !== "string") throw new Error("Invalid fixture workspace rename");
+      const { title } = message.params;
+      rows[index] = { ...rows[index], title };
+      result = { ok: true, title };
+    }
     if (message.op === "workspace.list") {
       if (deferDashboardArchives && message.params?.archived === true)
         await new Promise<void>((resolve, reject) => pendingDashboardArchives.push({ resolve, reject }));

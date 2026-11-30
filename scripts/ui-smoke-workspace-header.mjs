@@ -54,9 +54,10 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   };
 
   // Local: the laptop, then the name.
+  const name = (await nameText.textContent()).trim();
   await expect(identity.locator(".lucide-laptop")).toBeVisible();
   expect(await iconThenName("local")).toBe(true);
-  await expect(identity).toHaveAccessibleName(/, Local workspace$/);
+  await expect(identity).toHaveAccessibleName(`${name}, Local workspace`);
   const [headerBox, identityBox] = await Promise.all([header.boundingBox(), identity.boundingBox()]);
   expect(identityBox.height).toBe(28);
   expect(Math.round(identityBox.y + identityBox.height / 2)).toBe(Math.round(headerBox.y + headerBox.height / 2));
@@ -170,6 +171,7 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   await identity.click();
   await expect(cloudDetails).toBeVisible();
   await expect(cloudDetails.getByRole("paragraph")).toHaveText("cloud-one");
+  await expect(cloudDetails.getByRole("button", { name: "Rename workspace", exact: true })).toBeVisible();
   await expect(cloudDetails.getByText("example/cloud-one", { exact: true })).toBeVisible();
   await expect(cloudDetails.getByRole("button", { name: "Start workspace", exact: true })).toBeVisible();
   await away();
@@ -179,6 +181,20 @@ export async function runWorkspaceHeaderSmoke({ page, check, harnessBase }) {
   check("Workspace header: a cloud workspace reads cloud then name and opens the same cloud details", true);
 
   await page.evaluate(() => window.appSidebarSelectOwner(null));
+  await page.getByRole("button", { name: "Home", exact: true }).focus();
+  await page.keyboard.press("Meta+Digit1");
+  await expect(identity.locator(".lucide-laptop")).toBeVisible();
+  await identity.click();
+  await localDetails.getByRole("button", { name: "Rename workspace", exact: true }).click();
+  const title = "உள்நுழைவு";
+  const editor = localDetails.getByRole("textbox", { name: "Workspace name", exact: true });
+  await expect(editor).toHaveCSS("height", "20px");
+  await editor.fill(title);
+  await editor.press("Enter");
+  await expect(identity).toHaveAccessibleName(`${title}, Local workspace`);
+  await expect(page.locator("[data-workspace-id]").getByText(title, { exact: true })).toBeVisible();
+  check("Workspace header: saving a managed Local workspace title updates the exact header name and sidebar row", true);
+
   await page.evaluate(() => {
     localStorage.clear();
     sessionStorage.clear();

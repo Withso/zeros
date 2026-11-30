@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { Pencil } from "lucide-react";
 import { gitListBranches, gitRenameBranch, isGitErrorShape, workspaceInspectFolder } from "../../platform/git";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
-import { IconButton, Input, Tooltip } from "../../shared/ui/primitives";
+import { Button, IconButton, Input, Tooltip } from "../../shared/ui/primitives";
 import { toast } from "../../shared/ui/primitives/elements";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
+import { useImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { notifyWorkspacesChangedForIds } from "../../state/use-projects";
 import { triggerGitRefresh, useGitRefreshKey } from "../use-git-refresh-key";
 
@@ -43,11 +44,12 @@ export function WorkspaceBranchLabel({ branch, checkedOutBranch, onRename, class
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const pending = useRef(false);
+  const { shouldIgnoreKeyDown, isComposing, ...imeEvents } = useImeEnterGuard();
   const value = checkedOutBranch ?? branch ?? "Detached HEAD";
   const detached = checkedOutBranch === null;
   const canRename = checkedOutBranch && onRename;
   const commit = async (next: string) => {
-    if (!canRename || pending.current) return;
+    if (!canRename || pending.current || isComposing()) return;
     const name = next.trim();
     if (!name || name === value.slice(value.lastIndexOf("/") + 1)) {
       setEditing(null);
@@ -68,11 +70,12 @@ export function WorkspaceBranchLabel({ branch, checkedOutBranch, onRename, class
     }
   };
   if (canRename && editing !== null) return (
-    <Input autoFocus aria-label="Branch name" value={editing}
+    <Input autoFocus appearance="inline" size="compact" className="h-5" aria-label="Branch name" value={editing}
+      {...imeEvents}
       onChange={event => setEditing(event.target.value)}
       onBlur={event => { void commit(event.currentTarget.value); }}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        if (shouldIgnoreKeyDown(event)) return;
         if (event.key === "Enter") {
           event.preventDefault();
           void commit(event.currentTarget.value);
@@ -86,16 +89,16 @@ export function WorkspaceBranchLabel({ branch, checkedOutBranch, onRename, class
   if (canRename) return (
     <div className="flex min-w-0 items-center gap-1">
       <span className={className}>{value}</span>
-      <Tooltip label="Rename branch"><IconButton label="Rename branch" size="compact"
+      <Tooltip label="Rename branch"><IconButton label="Rename branch" size="inline"
         onClick={() => { if (!pending.current) setEditing(value.slice(value.lastIndexOf("/") + 1)); }}><Pencil /></IconButton></Tooltip>
     </div>
   );
-  return (
-    <Tooltip label={detached ? detachedReason : value}>
-      <span className={className} role={detached ? "button" : undefined} tabIndex={detached ? 0 : undefined}
-        aria-disabled={detached || undefined} aria-label={detached ? `${value}. ${detachedReason}` : undefined}>{value}</span>
+  if (detached) return (
+    <Tooltip label={detachedReason}>
+      <Button variant="ghost" size="inline" className={className} aria-disabled aria-label={`${value}. ${detachedReason}`}>{value}</Button>
     </Tooltip>
   );
+  return <Tooltip label={value}><span className={className}>{value}</span></Tooltip>;
 }
 
 export async function renameCheckedOutBranch(folder: string, workspaceId: string, expectedBranch: string, name: string) {
@@ -103,9 +106,10 @@ export async function renameCheckedOutBranch(folder: string, workspaceId: string
   const current = await readCheckedOutBranch(folder, workspaceId);
   if (current !== expectedBranch) {
     checkoutCache.setData(key, current);
+    toast.error("Couldn't rename branch", { description: current === null ? detachedReason : "The checked-out branch changed." });
     return;
   }
-  const renamed = await gitRenameBranch({ workspaceId, newName: name });
+  const renamed = await gitRenameBranch({ workspaceId, newName: name, expectedBranch });
   if (renamed) checkoutCache.setData(key, renamed);
   triggerGitRefresh(folder);
   if (!isCloudWorkspace(folder)) notifyWorkspacesChangedForIds([workspaceId]);

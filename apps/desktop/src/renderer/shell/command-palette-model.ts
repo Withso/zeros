@@ -609,7 +609,8 @@ export function selectPaletteEntries(
   category: PaletteCategory,
   query: string,
 ): PaletteEntry[] {
-  const searching = !!query.trim();
+  const normalizedQuery = query.trim().normalize("NFC");
+  const searching = !!normalizedQuery;
   const counts = new Map<PaletteEntry["category"], number>();
   return entries
     .filter((entry) => category === "all" || entry.category === category)
@@ -620,11 +621,11 @@ export function selectPaletteEntries(
       score:
         !searching || entry.category === "files"
           ? 1
-          : defaultFilter(entry.label, query.trim(), [
+          : defaultFilter(entry.label.normalize("NFC"), normalizedQuery, [
               entry.detail ?? "",
               entry.group,
               ...(entry.keywords ?? []),
-            ]),
+            ].map(value => value.normalize("NFC"))),
     }))
     .filter((row) => row.score > 0)
     .sort((a, b) =>

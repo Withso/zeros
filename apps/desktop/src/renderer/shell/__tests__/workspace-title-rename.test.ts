@@ -30,6 +30,10 @@ const detachedDetails = { branch: rememberedBranch, checkedOutBranch: null };
 const onRename = vi.fn(async (_name: string) => {});
 const onRenameBranch = vi.fn(async (_name: string) => {});
 const placements = ["Local", "Cloud"] as const;
+const indicNames = [
+  "लॉगिन सुधार", "লগইন ঠিক", "உள்நுழைவு", "లాగిన్", "ಲಾಗಿನ್", "ലോഗിൻ", "લૉગિન", "ਲੌਗਇਨ", "ଲଗଇନ",
+  "അവന്\u200D", "উদ্\u200Cযাপন", "क्\u200Dषमा", "සිංහල ශ‍්‍රී",
+];
 
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -79,10 +83,20 @@ function type(input: HTMLInputElement, text: string) {
   });
 }
 
-function enter(input: HTMLInputElement, options?: KeyboardEventInit, timeStamp?: number) {
-  const key = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...options });
-  if (timeStamp !== undefined) Object.defineProperty(key, "timeStamp", { value: timeStamp });
-  input.dispatchEvent(key);
+function enter(input: HTMLInputElement, options?: KeyboardEventInit, type = "keydown") {
+  input.dispatchEvent(new KeyboardEvent(type, { key: "Enter", code: "Enter", bubbles: true, cancelable: true, ...options }));
+}
+
+async function confirmComposition(input: HTMLInputElement) {
+  await act(async () => {
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    enter(input, { isComposing: true });
+    input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    enter(input, undefined, "keyup");
+    enter(input);
+    enter(input, undefined, "keyup");
+  });
+  expect(input.isConnected).toBe(true);
 }
 
 describe.each(placements)("%s workspace header rename", (placement) => {
@@ -90,11 +104,10 @@ describe.each(placements)("%s workspace header rename", (placement) => {
     render(placement);
     const input = edit();
     type(input, "로그인");
-    await act(async () => { enter(input, { isComposing: true }, 100); });
-    await act(async () => { enter(input, { keyCode: 229 } as KeyboardEventInit, 200); });
+    await confirmComposition(input);
     expect(onRename).not.toHaveBeenCalled();
     expect(input.isConnected).toBe(true);
-    await act(async () => { enter(input, undefined, 350); });
+    await act(async () => { enter(input); });
     expect(onRename.mock.calls).toEqual([["로그인"]]);
     expect(onRenameBranch).not.toHaveBeenCalled();
     expect(host.textContent).toContain(rememberedBranch);
@@ -117,13 +130,32 @@ describe.each(placements)("%s workspace header rename", (placement) => {
       dispatchEnter("keydown", 100, true);
       input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
       dispatchEnter("keyup", 100);
-      dispatchEnter("keydown", 100);
+      dispatchEnter("keydown", 101);
       dispatchEnter("keyup", 100.1);
     });
     expect(onRename).not.toHaveBeenCalled();
     expect(input.isConnected).toBe(true);
     await act(async () => dispatchEnter("keydown", 350));
     expect(onRename.mock.calls).toEqual([["로그인"]]);
+  });
+
+  it.each(indicNames)("handles Indic composition in both editors for %s", async name => {
+    render(placement);
+    const title = edit();
+    type(title, name.normalize("NFD"));
+    await confirmComposition(title);
+    expect(onRename).not.toHaveBeenCalled();
+    await act(async () => enter(title));
+    expect(onRename).toHaveBeenCalledExactlyOnceWith(name.normalize("NFC"));
+
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="Rename branch"]')!.click());
+    const branch = host.querySelector<HTMLInputElement>('[aria-label="Branch name"]')!;
+    type(branch, name);
+    await confirmComposition(branch);
+    expect(onRenameBranch).not.toHaveBeenCalled();
+    expect(branch.value).toBe(name);
+    await act(async () => enter(branch));
+    expect(onRenameBranch).toHaveBeenCalledExactlyOnceWith(name);
   });
 
   it("rejects a pasted line break before the input can strip it", () => {
@@ -139,11 +171,22 @@ describe.each(placements)("%s workspace header rename", (placement) => {
     });
   });
 
+  it("rejects a title made entirely of invisible characters", async () => {
+    render(placement);
+    const input = edit();
+    type(input, " \u200C\u200D\uFE0F ");
+    await act(async () => enter(input));
+    expect(onRename).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledExactlyOnceWith("Couldn't rename workspace", {
+      description: "Names can't contain line breaks or invisible characters.",
+    });
+  });
+
   it("explains why the remembered branch has no rename action when detached", () => {
     render(placement, true);
     const branch = host.querySelector('[aria-label*="Not on a branch. Check out a branch to rename it."]');
     expect(branch?.textContent).toBe(rememberedBranch);
-    expect(branch?.querySelector("button, svg")).toBeNull();
+    expect(branch?.tagName).toBe("BUTTON");
     expect(branch?.getAttribute("aria-disabled")).toBe("true");
     expect(host.querySelector('[aria-label="Rename branch"]')).toBeNull();
     expect(onRename).not.toHaveBeenCalled();
@@ -190,5 +233,23 @@ it("drops an in-flight branch rename when the Local checkout becomes detached", 
   expect(inspect.mock.calls).toEqual([[folder], [folder]]);
   expect(gitRenameBranch).not.toHaveBeenCalled();
   expect(host.querySelector('[aria-disabled="true"]')).not.toBeNull();
-  expect(toastError).not.toHaveBeenCalled();
+  expect(toastError).toHaveBeenCalledExactlyOnceWith("Couldn't rename branch", {
+    description: "Not on a branch. Check out a branch to rename it.",
+  });
+});
+
+it("shows the branch returned by a successful rename", async () => {
+  const folder = "/fixtures/success";
+  const id = "ws_branch-success";
+  let branch = rememberedBranch;
+  vi.mocked(workspaceInspectFolder).mockImplementation(async () =>
+    ({ isRepo: true, hasCommits: true, branch }) as Awaited<ReturnType<typeof workspaceInspectFolder>>);
+  vi.mocked(gitRenameBranch).mockImplementation(async () => (branch = "dev/new-branch"));
+  await act(async () => root.render(createElement(TooltipProvider, { children: createElement(Checkout, { folder, id }) })));
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Rename branch"]')!.click());
+  const input = host.querySelector<HTMLInputElement>('[aria-label="Branch name"]')!;
+  type(input, "new-branch");
+  await act(async () => enter(input));
+  expect(gitRenameBranch).toHaveBeenCalledExactlyOnceWith({ workspaceId: id, newName: "new-branch", expectedBranch: rememberedBranch });
+  expect(host.textContent).toContain("dev/new-branch");
 });

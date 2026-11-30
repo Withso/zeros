@@ -80,7 +80,7 @@ export function LocalWorkspaceDetails({ folder, name, title, branch, workspaceId
       <WorkspaceIdentityTrigger name={name} title={title} placement="local" open={shown} />
       <PopoverContent align="start" sideOffset={6} aria-label="Local workspace details">
         <LocalWorkspaceDetailsCard name={name} title={title} branch={branch} checkedOutBranch={checkedOutBranch} folder={folder} onRename={onRename}
-          onRenameBranch={workspaceId && checkedOutBranch && !checkout.error
+          onRenameBranch={!readOnly && workspaceId && checkedOutBranch && !checkout.error
             ? name => renameCheckedOutBranch(folder, workspaceId, checkedOutBranch, name) : undefined} />
       </PopoverContent>
     </Popover>

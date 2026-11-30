@@ -48,7 +48,7 @@ export function WorkspaceTitle({ title, onRename }: {
   }
 
   if (onRename && editing !== null) return (
-    <Input autoFocus appearance="inline" size="compact" className="mb-3" aria-label="Workspace name" value={editing} disabled={busy}
+    <Input autoFocus appearance="inline" size="compact" className="mb-3 h-5" aria-label="Workspace name" value={editing} disabled={busy}
       {...imeEvents}
       onChange={event => setEditing(event.target.value)}
       onBlur={event => commit(event.currentTarget.value)}
@@ -77,9 +77,9 @@ export function WorkspaceTitle({ title, onRename }: {
   );
   if (!onRename) return <p className="text-fg1 mb-3 truncate text-xs leading-4.5 font-medium">{title}</p>;
   return (
-    <div className="mb-3 flex min-h-6 min-w-0 items-center gap-1">
+    <div className="mb-3 flex min-h-5 min-w-0 items-center gap-1">
       <p className="text-fg1 min-w-0 flex-1 truncate text-xs leading-4.5 font-medium">{title}</p>
-      <Tooltip label="Rename workspace"><IconButton size="compact" label="Rename workspace" onClick={() => setEditing(title)}><Pencil /></IconButton></Tooltip>
+      <Tooltip label="Rename workspace"><IconButton size="inline" label="Rename workspace" onClick={() => setEditing(title)}><Pencil /></IconButton></Tooltip>
     </div>
   );
 }
