@@ -825,3 +825,94 @@ it("R1 push-signals-v1: an accepted pushSignals config long-polls 60 s; without 
   await until(() => relay.calls.filter(call => call.op === "pull" && call.body.waitMs === 60_000).length).toBeGreaterThan(0);
   expect(f.worker).toBeDefined();
 });
+
+/** Lets real I/O run under fake setTimeout (setImmediate is not faked) until `done`, never a fixed number of turns. */
+async function ioUntil(done: () => boolean): Promise<void> {
+  for (let turn = 0; !done(); turn++) {
+    if (turn > 100_000) throw new Error("Condition was not reached");
+    await new Promise(resolve => setImmediate(resolve));
+  }
+}
+const chunk = { sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } } as const;
+
+it("announces streamed transcript changes at most every 250 ms per chat, ending with the latest", async () => {
+  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  const notices = () => f.relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[]; chatIds?: string[] })
+    .filter(frame => frame.kinds.length === 1 && frame.kinds[0] === "messages");
+  const updates = () => f.relay.bridge("AGENT_SESSION_UPDATE").length;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const before = notices().length, updatesBefore = updates();
+    for (let i = 0; i < 50; i++) f.driver.emit(chunk);
+    // Each chunk is recorded before its live update is broadcast, so the 50th update means every change is in.
+    await ioUntil(() => updates() - updatesBefore >= 50);
+    expect(notices().length - before).toBe(1);
+    // The rest of the burst waits out the whole window, then is announced once, naming the chat.
+    await vi.advanceTimersByTimeAsync(249);
+    expect(notices().length - before).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(notices().length - before).toBe(2);
+    expect(notices().at(-1)!.chatIds).toEqual(["chat"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(notices().length - before).toBe(2);
+  } finally { vi.useRealTimers(); }
+  f.driver.complete();
+});
+
+it("does not announce a deleted chat's transcript again after its deletion", async () => {
+  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const updates = () => f.relay.bridge("AGENT_SESSION_UPDATE").length;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const updatesBefore = updates();
+    for (let i = 0; i < 20; i++) f.driver.emit(chunk);
+    await ioUntil(() => updates() - updatesBefore >= 20);
+    // A trailing notice is now pending; deleting the chat announces it, so that notice must not follow.
+    const remove = browserFrame("WORKSPACE_REQUEST", { op: "chats.delete", params: { id: "chat" } });
+    void relay.request(CLIENT_A, remove);
+    await ioUntil(() => !!relay.response(remove.id));
+    await vi.advanceTimersByTimeAsync(1000);
+    // Count from the deletion notice itself, so a notice sent while deletion cleanup ran is not missed.
+    const changes = relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[]; chatDeletions?: string[] });
+    const deletion = changes.findIndex(frame => frame.chatDeletions);
+    expect(deletion).toBeGreaterThanOrEqual(0);
+    expect(changes.slice(deletion + 1).filter(frame => frame.kinds.length === 1 && frame.kinds[0] === "messages")).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("still announces the transcript when the notice that covered it fails to send", async () => {
+  const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
+  const f = await setup({ relay });
+  await until(() => f.driver.prompts.length).toBe(1);
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  const notices = () => f.relay.bridge("DB_CHANGED").map(entry => entry.frame as unknown as { kinds: string[] })
+    .filter(frame => frame.kinds.length === 1 && frame.kinds[0] === "messages");
+  const updates = () => f.relay.bridge("AGENT_SESSION_UPDATE").length;
+  // The deletion notice is lost on a socket error that leaves the connection open.
+  const send = relay.send.bind(relay);
+  let dropped = 0;
+  vi.spyOn(relay, "send").mockImplementation(async frame => {
+    if (frame.t === "frame" && (frame.frame as { chatDeletions?: unknown }).chatDeletions) { dropped++; return false; }
+    return send(frame);
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const updatesBefore = updates();
+    for (let i = 0; i < 20; i++) f.driver.emit(chunk);
+    await ioUntil(() => updates() - updatesBefore >= 20);
+    const remove = browserFrame("WORKSPACE_REQUEST", { op: "chats.delete", params: { id: "chat" } });
+    void relay.request(CLIENT_A, remove);
+    await ioUntil(() => !!relay.response(remove.id));
+    expect(dropped).toBe(1);
+    const atDeletion = notices().length;
+    await vi.advanceTimersByTimeAsync(250);
+    // The paced transcript notice it cancelled still goes out. (The chat list recovers a lost deletion through its
+    // change numbers: the next chat change or reconnect finds the gap.)
+    expect(notices().length).toBe(atDeletion + 1);
+  } finally { vi.useRealTimers(); }
+});
