@@ -64,6 +64,18 @@ const result = <T>(response: Awaited<ReturnType<Awaited<ReturnType<typeof fixtur
 };
 
 describe("cloud private review comments", () => {
+  it("removes a deleted comment from both clients' durable listing", async () => {
+    const f = await fixture();
+    const created = result<CodeReviewThread>(await f.op("codeReview.create", input));
+    const params = { workspaceId: WORKSPACE_ID, threadId: created.id, commentId: created.comments[0]!.id };
+    expect(result<CodeReviewListResult>(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID }, CLIENT_B)).threads).toEqual([created]);
+    expect(await f.op("codeReview.deleteComment", params)).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+    expect(result<CodeReviewListResult>(await f.op("codeReview.list", { workspaceId: WORKSPACE_ID }, CLIENT_B)).threads).toEqual([]);
+    expect(f.relay.bridge("DB_CHANGED").at(-1)?.frame).toMatchObject({ kinds: ["codeReview"], workspaceIds: [WORKSPACE_ID] });
+    await f.worker.dispose();
+    const restarted = await f.boot();
+    expect(result<CodeReviewListResult>(await restarted.op("codeReview.list", { workspaceId: WORKSPACE_ID })).threads).toEqual([]);
+  });
   it("keeps an older control plane unavailable without pretending comments are empty", async () => {
     const f = await fixture(false);
     expect(f.relay.bridge("ENGINE_READY")[0].frame).not.toHaveProperty("capabilities", expect.arrayContaining(["code-review-v1"]));

@@ -22,6 +22,7 @@ const operations = {
   create: vi.fn(),
   reply: vi.fn(),
   setResolved: vi.fn(),
+  deleteComment: vi.fn().mockResolvedValue(undefined),
 } as unknown as CodeReviewOperations;
 let root: Root;
 let host: HTMLDivElement;
@@ -36,7 +37,7 @@ afterEach(async () => {
   host.remove();
 });
 
-async function render(thread: CodeReviewThreadItem) {
+async function render(thread: CodeReviewThreadItem, viewerActorId?: string, localViewerActorId?: string) {
   await act(async () =>
     root.render(
       createElement(InlineReviewThread, {
@@ -44,6 +45,8 @@ async function render(thread: CodeReviewThreadItem) {
         operations,
         drafts: new ReviewDraftStore(),
         active: true,
+        viewerActorId,
+        localViewerActorId,
       }),
     ),
   );
@@ -68,6 +71,33 @@ function thread(
 }
 
 describe("comment authors", () => {
+  it("shows You with the original initials for this Mac's signed-out author only", async () => {
+    const localAuthor = { id: "human:local:device", name: "Local reviewer 1A2B3C4D", kind: "human" as const };
+    const item = thread("workspace", localAuthor);
+    const foreign = { ...item.comments[0]!, id: "foreign", author: { ...localAuthor, id: "human:local:another-device" } };
+    const section = await render({ ...item, comments: [...item.comments, foreign] }, "human:signed-in", localAuthor.id);
+    const [mine, other] = section.querySelectorAll("article");
+    expect(mine!.textContent).toContain("You");
+    expect(mine!.textContent).not.toContain(localAuthor.name);
+    expect(mine!.querySelector("[data-slot=avatar]")?.textContent).toBe("LR");
+    expect(other!.textContent).toContain(localAuthor.name);
+  });
+
+  it("places Delete comment immediately after Resolve for the viewer's workspace comment", async () => {
+    const author = { id: "human:viewer", name: "Viewer", kind: "human" as const };
+    const item = thread("workspace", author, { canResolve: true });
+    const section = await render(item, author.id);
+    const button = section.querySelector<HTMLButtonElement>('button[aria-label="Delete comment"]');
+    expect(button?.previousElementSibling?.textContent).toBe("Resolve");
+    await act(async () => button!.click());
+    expect(operations.deleteComment).toHaveBeenCalledWith(item, item.comments[0]!.id);
+  });
+
+  it.each(["human", "agent", "integration"] as const)("keeps Resolve alone for a different %s author", async (kind) => {
+    const section = await render(thread("workspace", { id: "foreign", name: "Other", kind }, { canResolve: true }), "human:viewer");
+    expect(section.querySelector("button")?.textContent).toBe("Resolve");
+    expect(section.querySelector('button[aria-label="Delete comment"]')).toBeNull();
+  });
   it("keeps a GitHub author's sanitised avatar on the thread comment", () => {
     const comment = {
       id: "comment-1",

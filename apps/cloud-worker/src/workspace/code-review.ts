@@ -7,7 +7,8 @@ import path from "node:path";
 import {
   CODE_REVIEW_SCHEMA, CodeReviewAgentToolsCore, CodeReviewError, CodeReviewStoreCore,
   assertCodeReviewPathCore, codeReviewAgentActor, codeReviewHumanActorCore, handleCodeReviewRouteCore,
-  type CodeReviewActor, type CodeReviewDatabase, type CodeReviewOperation, type CodeReviewStoreRuntime,
+  isCodeReviewOperation, type CodeReviewActor, type CodeReviewDatabase, type CodeReviewOperation, type CodeReviewStoreRuntime,
+  type CodeReviewDeleteCommentResult, type CodeReviewDeletion,
 } from "@zeros/protocol/code-review";
 import { isSensitiveWorkspacePath } from "@zeros/protocol/workspace-paths";
 import { unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
@@ -59,7 +60,7 @@ export class WorkerCodeReview {
   private closed = false;
 
   constructor(readonly scope: WorkspaceScope, private readonly directory: string,
-    private readonly changed: () => void, private readonly limits = CLOUD_REVIEW_LIMITS) {}
+    private readonly changed: (deletion?: CodeReviewDeletion) => void, private readonly limits = CLOUD_REVIEW_LIMITS) {}
 
   /** Activated team sharing: no workspace-wide reviewer; each mutation is authored by its requester. */
   private perRequester = false;
@@ -137,7 +138,9 @@ export class WorkerCodeReview {
   private checkBudget(...[db, operation, input]: Parameters<NonNullable<CodeReviewStoreRuntime["beforeWrite"]>>): void {
     const count = (table: "code_review_threads" | "code_review_comments" | "code_review_requests") =>
       Number((db.prepare(`SELECT count(*) AS count FROM ${table}`).get() as { count: number }).count);
-    if (operation === "create" && count("code_review_threads") >= this.limits.threads ||
+    const liveThreads = () => (db.prepare(`SELECT count(*) AS count FROM code_review_threads
+      WHERE EXISTS (SELECT 1 FROM code_review_comments WHERE thread_id = code_review_threads.id)`).get() as { count: number }).count;
+    if (operation === "create" && liveThreads() >= this.limits.threads ||
         operation !== "setResolved" && count("code_review_comments") >= this.limits.comments ||
         input.requestId && count("code_review_requests") >= this.limits.requests ||
         "body" in input && Buffer.byteLength(input.body) > this.limits.bodyBytes) throw capacity();
@@ -172,10 +175,15 @@ export class WorkerCodeReview {
   handle(operation: string, params: Record<string, unknown>): unknown {
     if (!this.enabled) return unsupported();
     this.scope.assertId(params.workspaceId);
-    if (!["codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved"].includes(operation)) return unsupported();
-    const result = this.execute(operation as CodeReviewOperation, { ...params, ...(params.workspaceId !== undefined ? { workspaceId: this.scope.key } : {}) }, this.author(operation)) as Record<string, unknown>;
-    if (operation !== "codeReview.list") this.changed();
+    if (!isCodeReviewOperation(operation)) return unsupported();
+    const result = this.execute(operation, { ...params, ...(params.workspaceId !== undefined ? { workspaceId: this.scope.key } : {}) }, this.author(operation)) as Record<string, unknown>;
     const native = (value: Record<string, unknown>) => ({ ...value, workspaceId: this.scope.workspace.id });
+    if (operation === "codeReview.deleteComment") {
+      const { threadId, commentId, thread } = result as unknown as CodeReviewDeleteCommentResult;
+      this.changed({ threadId, commentId });
+      return { ...native(result), thread: thread && native(thread) };
+    }
+    if (operation !== "codeReview.list") this.changed();
     return { ...native(result), ...(Array.isArray(result.threads) ? { threads: result.threads.map(thread => native(thread)) } : {}) };
   }
 

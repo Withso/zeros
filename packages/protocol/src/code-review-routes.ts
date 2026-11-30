@@ -1,6 +1,6 @@
 import {
   codeReviewCreateInputSchema, codeReviewListInputSchema,
-  codeReviewReplyInputSchema, codeReviewSetResolvedInputSchema,
+  codeReviewReplyInputSchema, codeReviewSetResolvedInputSchema, codeReviewDeleteCommentInputSchema,
   type CodeReviewActor, type CodeReviewOperation,
 } from "./code-review-contract";
 import type { CodeReviewStoreCore } from "./code-review-store";
@@ -14,6 +14,7 @@ export interface CodeReviewRouteHost {
 export interface CodeReviewCoreRouteOptions extends CodeReviewPathPolicy {
   author(): CodeReviewActor;
   viewer: boolean;
+  localViewer?(): CodeReviewActor | undefined;
   assertPath(root: string, relative: string, policy: CodeReviewPathPolicy, creating?: boolean): void;
 }
 
@@ -35,7 +36,9 @@ export function handleCodeReviewRouteCore(
       const result = store.list(input);
       const readablePaths = new Map<string, boolean>();
       const viewer = options.viewer ? author() : undefined;
-      return { ...result, ...(viewer ? { viewerActorId: viewer.id } : {}), threads: result.threads.filter((thread) => {
+      const localViewer = options.localViewer?.();
+      return { ...result, ...(viewer ? { viewerActorId: viewer.id } : {}),
+        ...(localViewer ? { localViewerActorId: localViewer.id } : {}), threads: result.threads.filter((thread) => {
         const known = readablePaths.get(thread.anchor.path);
         if (known !== undefined) return known;
         try { assertCodeReviewPath(root, thread.anchor.path, pathPolicy); readablePaths.set(thread.anchor.path, true); return true; }
@@ -63,6 +66,13 @@ export function handleCodeReviewRouteCore(
       const thread = store.get(input.workspaceId, input.threadId);
       assertCodeReviewPath(root, thread.anchor.path, pathPolicy);
       return store.setResolved(input, author());
+    }
+    case "codeReview.deleteComment": {
+      const input = parseCodeReviewInput(codeReviewDeleteCommentInputSchema, raw);
+      const root = rootFor(input.workspaceId);
+      const path = store.get(input.workspaceId, input.threadId).anchor.path;
+      assertCodeReviewPath(root, path, pathPolicy);
+      return store.deleteComment(input, author(), options.localViewer?.());
     }
   }
 }

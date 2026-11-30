@@ -16,6 +16,7 @@ import {
   Info,
   MessageSquare,
   RotateCcw,
+  Trash2,
   TriangleAlert,
 } from "lucide-react";
 import { shellOpenUrl } from "@/renderer/platform/app";
@@ -191,6 +192,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   drafts,
   active,
   viewerActorId,
+  localViewerActorId,
 }: {
   thread: CodeReviewThreadItem;
   state?: ReviewAnchorState;
@@ -198,6 +200,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   drafts: ReviewDraftStore;
   active: boolean;
   viewerActorId?: string;
+  localViewerActorId?: string;
 }) {
   const [expandedResolved, setExpandedResolved] = useState(false);
   const draftKey = `reply:${reviewThreadKey(thread)}`;
@@ -205,7 +208,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
     const draft = drafts.getSnapshot(draftKey);
     return !!draft.body || draft.busy || !!draft.error;
   });
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"resolve" | "delete" | null>(null);
   const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
@@ -214,27 +217,48 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   const replyAs = thread.replyAs === undefined ? viewer : thread.replyAs;
   const open = !thread.resolved || expandedResolved || replying;
   const first = thread.comments[0];
+  const isViewer = (comment: CodeReviewThreadComment) =>
+    thread.source === "workspace" &&
+    comment.author.kind === "human" &&
+    (comment.author.id === viewerActorId || comment.author.id === localViewerActorId);
+  const authorName = (comment: CodeReviewThreadComment) => isViewer(comment) ? "You" : comment.author.name;
   const range = thread.anchorMissing
     ? "File discussion"
     : reviewRangeLabel(thread.anchor);
-  const setResolved = () => {
+  const runMutation = (kind: "resolve" | "delete", action: () => Promise<void>) => {
     if (!active || busyRef.current) return;
     busyRef.current = true;
-    setBusy(true);
+    setBusy(kind);
     setError(null);
-    void operations
-      .setResolved(thread, !thread.resolved)
-      .then(() => {
-        setExpandedResolved(false);
-        setReplying(false);
-      })
+    void action()
       .catch((failure) =>
         setError(failure instanceof Error ? failure.message : String(failure)),
       )
       .finally(() => {
         busyRef.current = false;
-        setBusy(false);
+        setBusy(null);
       });
+  };
+  const setResolved = () => runMutation("resolve", async () => {
+    await operations.setResolved(thread, !thread.resolved);
+    setExpandedResolved(false);
+    setReplying(false);
+  });
+  const deleteButton = (comment: CodeReviewThreadComment) => {
+    const remove = operations.deleteComment;
+    if (!remove || !thread.canResolve || !isViewer(comment)) return null;
+    return (
+      <Tooltip label="Delete comment">
+        <Button
+          size="icon-compact"
+          aria-label="Delete comment"
+          disabled={!active || busy !== null}
+          onClick={() => runMutation("delete", () => remove(thread, comment.id))}
+        >
+          <Trash2 />
+        </Button>
+      </Tooltip>
+    );
   };
   const headIcon =
     thread.source === "github" ? (
@@ -277,12 +301,8 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   const commentCount = thread.commentCount ?? thread.comments.length;
   const meta = (comment: CodeReviewThreadComment) => (
     <>
-      <span className="text-fg1 truncate font-medium" title={comment.author.name}>
-        {thread.source === "workspace" &&
-        comment.author.kind === "human" &&
-        comment.author.id === viewerActorId
-          ? "You"
-          : comment.author.name}
+      <span className="text-fg1 truncate font-medium" title={authorName(comment)}>
+        {authorName(comment)}
       </span>
       {actorKind(thread, comment.author.kind) && (
         <Badge className="bg-selected-bg h-4.5 px-1.5 text-2xxs">
@@ -395,7 +415,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
             ) : (
               <>
                 <span className="text-fg2 min-w-0 truncate">
-                  {first.author.name}
+                  {authorName(first)}
                 </span>
                 <span className="text-fg3 min-w-0 truncate">
                   {commentCount === 1 ? "1 comment" : `${commentCount} comments`}
@@ -424,14 +444,15 @@ export const InlineReviewThread = memo(function InlineReviewThread({
         {thread.canResolve && (
           <Button
             size="compact"
-            loading={busy}
-            disabled={!active}
+            loading={busy === "resolve"}
+            disabled={!active || busy === "delete"}
             onClick={setResolved}
           >
-            {!busy && (thread.resolved ? <RotateCcw /> : <Check />)}
-            {busy ? "Updating…" : thread.resolved ? "Reopen" : "Resolve"}
+            {busy !== "resolve" && (thread.resolved ? <RotateCcw /> : <Check />)}
+            {busy === "resolve" ? "Updating…" : thread.resolved ? "Reopen" : "Resolve"}
           </Button>
         )}
+        {first && deleteButton(first)}
       </div>
       {open && (
         <div className="flex min-w-0 flex-col gap-4 px-3 py-3.5">
@@ -467,9 +488,10 @@ export const InlineReviewThread = memo(function InlineReviewThread({
                 avatarUrl={comment.author.avatarUrl}
               />
               <div className="min-w-0">
-                <div className="flex h-5 min-w-0 items-center gap-1.5">
+                <div className="flex min-h-5 min-w-0 items-center gap-1.5">
                   {meta(comment)}
                   {time(comment)}
+                  {comment !== first && deleteButton(comment)}
                 </div>
                 <ReviewCommentBody body={comment.body} />
               </div>

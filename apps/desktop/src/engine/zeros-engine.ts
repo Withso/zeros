@@ -8077,6 +8077,12 @@ export class ZerosEngine {
           source: "engine",
           kinds: changed,
           ...(workspaceIds ? { workspaceIds } : {}),
+          ...(op === "codeReview.deleteComment" ? {
+            reviewDeletion: {
+              threadId: (result as import("@zeros/protocol/code-review").CodeReviewDeleteCommentResult).threadId,
+              commentId: (result as import("@zeros/protocol/code-review").CodeReviewDeleteCommentResult).commentId,
+            },
+          } : {}),
         });
         if (dbChangedIncludesOriginator(op, result)) {
           this.router.broadcast(dbChangedMsg);

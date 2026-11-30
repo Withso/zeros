@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import { CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
 import { cloudTargetForValue, cloudWorkspaceKey, type CloudWorkspaceTarget } from "./cloud-workspace-key";
 import { hasCloudGithubPrCapability } from "../cloud-github-pr-capability";
 import { getActiveBridge, onActiveBridgeChange } from "./active-bridge";
@@ -15,13 +16,13 @@ export function codeReviewTarget({ cwd, workspaceId }: ReviewContext): CloudWork
   } catch { return false; }
 }
 
-export function codeReviewAvailable(context: ReviewContext): boolean {
+export function codeReviewAvailable(context: ReviewContext, capability = "code-review-v1"): boolean {
   const target = codeReviewTarget(context);
   if (target === false) return false;
-  return !target || getActiveBridge()?.supportsEngineCapability?.("code-review-v1", cloudWorkspaceKey(target)) === true;
+  return !target || getActiveBridge()?.supportsEngineCapability?.(capability, cloudWorkspaceKey(target)) === true;
 }
 
-export function useCodeReviewAvailable({ cwd, workspaceId }: ReviewContext, active: boolean): boolean {
+export function useCodeReviewAvailable({ cwd, workspaceId }: ReviewContext, active: boolean, capability?: typeof CODE_REVIEW_DELETE_CAPABILITY): boolean {
   const subscribe = useCallback((listener: () => void) => {
     const target = codeReviewTarget({ cwd, workspaceId });
     if (!active || !target) return () => {};
@@ -39,7 +40,7 @@ export function useCodeReviewAvailable({ cwd, workspaceId }: ReviewContext, acti
     const changed = onActiveBridgeChange(attach);
     return () => { stop(); changed(); };
   }, [cwd, workspaceId, active]);
-  const snapshot = useCallback(() => codeReviewAvailable({ cwd, workspaceId }), [cwd, workspaceId]);
+  const snapshot = useCallback(() => codeReviewAvailable({ cwd, workspaceId }, capability), [cwd, workspaceId, capability]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 

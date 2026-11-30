@@ -9,8 +9,10 @@ import type {
   CodeReviewThread,
   CodeReviewListResult,
 } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
 import {
   createCodeReviewThread,
+  deleteCodeReviewComment,
   listCodeReviewThreads,
   replyCodeReviewThread,
   setCodeReviewThreadResolved,
@@ -32,6 +34,7 @@ import {
   codeReviewTargetFromKey,
   publishCodeReviewPage,
   publishCodeReviewThread,
+  removeCachedReviewComment,
   type CodeReviewCollection,
 } from "./review-cache";
 import {
@@ -112,8 +115,11 @@ function startReviewEvents(): void {
           !ids?.length ||
           ids.includes(target) ||
           ids.includes(aliases.get(key) ?? "")
-        )
+        ) {
+          if (message.reviewDeletion && ids?.length)
+            removeCachedReviewComment(codeReviewCache, key, message.reviewDeletion);
           codeReviewCache.invalidate(key);
+        }
       }
     });
   };
@@ -246,6 +252,7 @@ export interface CodeReviewController {
   partial?: boolean;
   nextCursor?: string;
   viewerActorId?: string;
+  localViewerActorId?: string;
   loadMore?: () => Promise<void>;
 }
 
@@ -268,6 +275,7 @@ export function useCodeReview({
 }): CodeReviewController {
   const inheritedExternal = useCodeReviewExternal();
   const workspaceCommentsAvailable = useCodeReviewAvailable({ cwd, workspaceId }, active && comments) && comments;
+  const canDeleteComments = useCodeReviewAvailable({ cwd, workspaceId }, active && comments, CODE_REVIEW_DELETE_CAPABILITY) && workspaceCommentsAvailable;
   const cloudTarget = codeReviewTarget({ cwd, workspaceId });
   const commentsAvailable = comments && (workspaceCommentsAvailable || githubReviewAvailable({ cwd, workspaceId }));
   const external = commentsAvailable
@@ -338,6 +346,7 @@ export function useCodeReview({
         const request = beginReviewCacheRequest(
           codeReviewTargetFromKey(key).cwd,
         );
+        const version = codeReviewCache.peekSnapshot(key).invalidationVersion;
         try {
           const thread = await createCodeReviewThread({
             cwd,
@@ -347,7 +356,8 @@ export function useCodeReview({
             requestId,
           });
           request.assertCurrent();
-          publishCodeReviewThread(codeReviewCache, key, thread, request);
+          if (codeReviewCache.peekSnapshot(key).invalidationVersion === version)
+            publishCodeReviewThread(codeReviewCache, key, thread, request);
           codeReviewCache.invalidate(key);
         } finally {
           request.finish();
@@ -365,6 +375,7 @@ export function useCodeReview({
         const request = beginReviewCacheRequest(
           codeReviewTargetFromKey(key).cwd,
         );
+        const version = codeReviewCache.peekSnapshot(key).invalidationVersion;
         try {
           const result = await replyCodeReviewThread({
             cwd,
@@ -374,7 +385,8 @@ export function useCodeReview({
             requestId,
           });
           request.assertCurrent();
-          publishCodeReviewThread(codeReviewCache, key, result, request);
+          if (codeReviewCache.peekSnapshot(key).invalidationVersion === version)
+            publishCodeReviewThread(codeReviewCache, key, result, request);
           codeReviewCache.invalidate(key);
         } finally {
           request.finish();
@@ -393,6 +405,7 @@ export function useCodeReview({
         const request = beginReviewCacheRequest(
           codeReviewTargetFromKey(key).cwd,
         );
+        const version = codeReviewCache.peekSnapshot(key).invalidationVersion;
         try {
           const result = await setCodeReviewThreadResolved({
             cwd,
@@ -403,12 +416,30 @@ export function useCodeReview({
             requestId: crypto.randomUUID(),
           });
           request.assertCurrent();
-          publishCodeReviewThread(codeReviewCache, key, result, request);
+          if (codeReviewCache.peekSnapshot(key).invalidationVersion === version)
+            publishCodeReviewThread(codeReviewCache, key, result, request);
         } finally {
           if (request.isCurrent()) codeReviewCache.invalidate(key);
           request.finish();
         }
       },
+      ...(canDeleteComments ? { deleteComment: async (thread: CodeReviewThreadItem, commentId: string) => {
+        if (thread.source !== "workspace" || !key || !target)
+          throw new Error("Open a workspace to delete this comment.");
+        const request = beginReviewCacheRequest(cwd ?? codeReviewTargetFromKey(key).cwd);
+        const version = codeReviewCache.peekSnapshot(key).invalidationVersion;
+        try {
+          const result = await deleteCodeReviewComment({ cwd, workspaceId: target, threadId: thread.id, commentId });
+          request.assertCurrent();
+          if (cwd && codeReviewCacheKey(cwd, target) !== key) return;
+          removeCachedReviewComment(codeReviewCache, key, result);
+          if (result.thread && codeReviewCache.peekSnapshot(key).invalidationVersion === version)
+            publishCodeReviewThread(codeReviewCache, key, result.thread, request);
+          codeReviewCache.invalidate(key);
+        } finally {
+          request.finish();
+        }
+      } } : {}),
       loadMoreComments: async (thread) => {
         if (
           !key ||
@@ -424,7 +455,7 @@ export function useCodeReview({
         });
       },
     }),
-    [key, target, cwd],
+    [key, target, cwd, canDeleteComments],
   );
   const refresh = useCallback(() => {
     if (key && active && workspaceCommentsAvailable) {
@@ -454,6 +485,7 @@ export function useCodeReview({
     partial: snapshot.data?.partial,
     nextCursor: snapshot.data?.nextCursor,
     viewerActorId: snapshot.data?.viewerActorId,
+    localViewerActorId: snapshot.data?.localViewerActorId,
     loadMore,
   };
 }

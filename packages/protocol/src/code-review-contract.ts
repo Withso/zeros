@@ -86,12 +86,25 @@ export const codeReviewSetResolvedInputSchema = z.object({
   expectedVersion: z.number().int().safe().positive(),
   requestId,
 }).strict();
+export const codeReviewDeleteCommentInputSchema = z.object({
+  workspaceId: workspaceIdentity,
+  threadId: identity,
+  commentId: identity,
+}).strict();
+export const codeReviewDeleteCommentResultSchema = z.object({
+  workspaceId: workspaceIdentity,
+  threadId: identity,
+  commentId: identity,
+  path: codeReviewPathSchema,
+  thread: codeReviewThreadSchema.nullable(),
+}).strict();
 export const codeReviewListResultSchema = z.object({
   workspaceId: workspaceIdentity,
   threads: z.array(codeReviewThreadSchema),
   partial: z.boolean().optional(),
   nextCursor: z.string().min(1).max(2_048).optional(),
   viewerActorId: identity.optional(),
+  localViewerActorId: identity.optional(),
 }).strict();
 
 export type CodeReviewActor = z.infer<typeof codeReviewActorSchema>;
@@ -102,28 +115,42 @@ export type CodeReviewListInput = z.infer<typeof codeReviewListInputSchema>;
 export type CodeReviewCreateInput = z.infer<typeof codeReviewCreateInputSchema>;
 export type CodeReviewReplyInput = z.infer<typeof codeReviewReplyInputSchema>;
 export type CodeReviewSetResolvedInput = z.infer<typeof codeReviewSetResolvedInputSchema>;
+export type CodeReviewDeleteCommentInput = z.infer<typeof codeReviewDeleteCommentInputSchema>;
+export type CodeReviewDeleteCommentResult = z.infer<typeof codeReviewDeleteCommentResultSchema>;
+export type CodeReviewDeletion = Pick<CodeReviewDeleteCommentResult, "threadId" | "commentId">;
 export type CodeReviewListResult = z.infer<typeof codeReviewListResultSchema>;
 
 export const CODE_REVIEW_OPERATIONS = [
-  "codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved",
+  "codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment",
 ] as const;
+export const CODE_REVIEW_DELETE_CAPABILITY = "code-review-delete-v1";
 export type CodeReviewOperation = typeof CODE_REVIEW_OPERATIONS[number];
 export const isCodeReviewOperation = (op: string): op is CodeReviewOperation =>
   (CODE_REVIEW_OPERATIONS as readonly string[]).includes(op);
 
-/** Pages and mutation previews may overlap. Comment IDs/sequence are immutable;
- * the latest version owns state, while missing history remains explicit. */
+/** Pages and mutation previews may overlap. A deletion can invalidate older
+ * pages and change the positions of remaining comments. */
 export function mergeCodeReviewThreads(previous: readonly CodeReviewThread[], incoming: readonly CodeReviewThread[]): CodeReviewThread[] {
   const threads = new Map(previous.map((thread) => [thread.id, thread]));
   for (const thread of incoming) {
     const prior = threads.get(thread.id);
     if (!prior) { threads.set(thread.id, thread); continue; }
     if (prior.workspaceId !== thread.workspaceId) throw new Error("Review pages belong to different workspaces.");
+    const latest = thread.version >= prior.version ? thread : prior;
+    const older = latest === thread ? prior : thread;
+    if (latest.commentCount !== undefined && older.commentCount !== undefined) {
+      const countChange = latest.commentCount - older.commentCount;
+      // An append increments both totals, a resolve only increments the
+      // version, and a delete increments the version while reducing the count.
+      if (countChange < 0 || latest.version - older.version - countChange >= 2) {
+        threads.set(thread.id, latest);
+        continue;
+      }
+    }
     const commentsById = new Map(prior.comments.map((comment) => [comment.id, comment]));
     for (const comment of thread.comments) if (!commentsById.has(comment.id)) commentsById.set(comment.id, comment);
     const comments = [...commentsById.values()].sort((a, b) =>
       a.sequence !== undefined && b.sequence !== undefined ? a.sequence - b.sequence : a.createdAt - b.createdAt);
-    const latest = thread.version >= prior.version ? thread : prior;
     const commentCount = latest.commentCount ?? comments.length;
     const complete = comments.length >= commentCount;
     const contiguousEnd = (entries: readonly CodeReviewComment[], start = 1) => {

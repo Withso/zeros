@@ -2,6 +2,7 @@ import {
   mergeCodeReviewThreads,
   type CodeReviewThread,
   type CodeReviewListResult,
+  type CodeReviewDeletion,
 } from "@zeros/protocol/code-review";
 import { KeyedAsyncCache } from "@/renderer/shared/lib/keyed-async-cache";
 import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
@@ -29,6 +30,7 @@ export interface CodeReviewCollection {
   partial: boolean;
   nextCursor?: string;
   viewerActorId?: string;
+  localViewerActorId?: string;
   /** Renderer-only identity: opaque cursors can repeat between root reads. */
   listingId?: number;
   /** Invalidations require another root read before pages can publish. */
@@ -97,7 +99,6 @@ export function reconcileCodeReviewCollection(
     next.threads,
     partial,
   );
-  const viewerActorId = next.viewerActorId ?? previous.viewerActorId;
   const sameListing =
     previous.listedThreadIds === listedThreadIds ||
     (previous.listedThreadIds !== undefined &&
@@ -112,12 +113,12 @@ export function reconcileCodeReviewCollection(
     previous.threads === threads &&
     previous.nextCursor === next.nextCursor &&
     previous.partial === next.partial &&
-    previous.viewerActorId === viewerActorId
+    previous.viewerActorId === next.viewerActorId &&
+    previous.localViewerActorId === next.localViewerActorId
     ? previous
     : {
         ...next,
         threads,
-        viewerActorId,
         listedThreadIds: sameListing
           ? previous.listedThreadIds
           : listedThreadIds,
@@ -161,6 +162,31 @@ export function publishCodeReviewThread(
       ? { listedThreadIds: [...listedThreadIds, thread.id] }
       : {}),
   });
+}
+
+export function removeCachedReviewComment(
+  cache: KeyedAsyncCache<CodeReviewCollection>,
+  key: string,
+  { threadId, commentId }: CodeReviewDeletion,
+): void {
+  const previous = cache.peekSnapshot(key).data;
+  if (!previous) return;
+  const thread = previous.threads.find((entry) => entry.id === threadId);
+  if (!thread?.comments.some((comment) => comment.id === commentId)) return;
+  const position = thread.comments.find((comment) => comment.id === commentId)?.sequence;
+  const comments = thread.comments.filter((comment) => comment.id !== commentId).map((comment) =>
+    position !== undefined && comment.sequence !== undefined && comment.sequence > position
+      ? { ...comment, sequence: comment.sequence - 1 }
+      : comment,
+  );
+  cache.setData(key, {
+    ...previous,
+    threads: previous.threads.flatMap((entry) => entry !== thread ? [entry] : comments.length ? [{
+      ...thread, comments, commentCount: (thread.commentCount ?? thread.comments.length) - 1,
+      ...(thread.commentsCursorAfter !== undefined && position !== undefined && thread.commentsCursorAfter >= position
+        ? { commentsCursorAfter: thread.commentsCursorAfter - 1 } : {}),
+    }] : []),
+  }, { reconcile: false });
 }
 
 /** A continuation can overlap a refresh or mutation. Merge immutable history,
@@ -218,7 +244,6 @@ export function publishCodeReviewPage(
       ...(current
         ? { partial: !!page.partial, nextCursor: page.nextCursor }
         : {}),
-      viewerActorId: page.viewerActorId ?? previous.viewerActorId,
     });
   }
 }

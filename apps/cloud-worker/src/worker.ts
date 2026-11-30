@@ -9,6 +9,7 @@ import { CloudV2PromptPullReplySchema } from "@zeros/protocol/cloud-v2-prompts";
 import { createMessage, type BridgeMessage, type ClientOperationFailure } from "@zeros/protocol/messages";
 import { safeParseClientBridgeMessage } from "@zeros/protocol/schemas";
 import { CodeReviewError } from "@zeros/protocol/code-review";
+import { CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { Agents, type AppClient, type DriverFactories } from "./agents";
 import { RECENT_ACTIVITY_MS } from "./activity";
@@ -254,6 +255,8 @@ export class CloudWorker {
 
   /** Activated: a client's mutation runs as the connection's person, from an operation lease retired when the request ends. */
   private async asClient<T>(client: Client, requestId: string, op: string, params: Record<string, unknown>, work: () => Promise<T>): Promise<T> {
+    if (this.acting && op === "codeReview.list" && client.userId)
+      return operationEnvironment.run({ git: {}, zeros: {}, requester: { userId: client.userId } }, work);
     const operation = CloudV2ClientOperationSchema.safeParse(op);
     if (!this.acting || !operation.success || (op === "git.repoBranchCatalog" && params.fetch !== true)) return work();
     if (!this.contexts || !client.userId) throw tagged(new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Reconnect to the workspace to make changes as yourself."), "no_person");
@@ -568,6 +571,7 @@ export class CloudWorker {
     }
     if (frame.type === "WORKSPACE_REQUEST") {
       const mutation = frame.op === "file.write" || frame.op === "workspace.prepareGithub" ||
+        frame.op === "codeReview.deleteComment" ||
         ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "turns.reset", "turns.undoReset", "messages.truncateFrom"].includes(frame.op) || isGitMutation(frame.op, frame.params ?? {});
       let activeMutation = false;
       try {
@@ -784,10 +788,11 @@ export class CloudWorker {
       // so they open meanwhile (0.97 s and 0.63 s one after another on Alpha).
       storeOpening = measureStartup("worker_session_store", () => SessionStore.open(join(this.options.directory, "sessions"), scope.key), timing);
       storeOpening.catch(() => {});
-      reviews = new WorkerCodeReview(scope, this.options.directory, () => {
+      reviews = new WorkerCodeReview(scope, this.options.directory, deletion => {
         if (this.reviews !== reviews) return;
         this.lastMutationAt = Date.now(); void this.reportIdle();
-        void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["codeReview"], workspaceIds: [scope.workspace.id] }));
+        void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["codeReview"], workspaceIds: [scope.workspace.id],
+          ...(deletion ? { reviewDeletion: deletion } : {}) }));
       });
       // Activated: each review mutation is its requester's; no workspace-wide reviewer (config.codeReview is ignored).
       reviewConfiguring = measureStartup("worker_services_review", () => config.actingUser === 1 ? reviews!.configurePerRequester() : reviews!.configure(config.codeReview), timing);
@@ -1173,7 +1178,7 @@ export class CloudWorker {
   private readyFrame(): BridgeMessage {
     return createMessage({ type: "ENGINE_READY", source: "engine", version: "0.0.0", root: "", framework: "cloud", port: 0,
       protocolVersion: PROTOCOL_VERSION, minProtocolVersion: MIN_SUPPORTED_PROTOCOL, instanceId: this.instanceId,
-      capabilities: [...(this.reviews?.enabled ? ["code-review-v1"] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY] });
+      capabilities: [...(this.reviews?.enabled ? ["code-review-v1", CODE_REVIEW_DELETE_CAPABILITY] : []), CLOUD_WORKSPACE_RESOURCES_CAPABILITY, CLOUD_WORKSPACE_RESOURCES_WATCH_CAPABILITY, SYNC_CAPABILITY, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY] });
   }
   private async touchCheckout(): Promise<void> {
     await this.checkoutRefresh?.touch();

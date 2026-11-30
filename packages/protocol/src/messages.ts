@@ -244,6 +244,7 @@ export interface WorkspaceResourcesMessage extends BaseMessage {
 export interface DbChangedMessage extends BaseMessage {
   type: "DB_CHANGED";
   kinds: string[];
+  reviewDeletion?: import("./code-review-contract").CodeReviewDeletion;
   /** For a "workspaces" change: opaque engine workspace ids whose Git/file
    * state changed. Omitted when the producer cannot identify an exact row
    * (for example a rowless primary checkout), which is the deliberate coarse

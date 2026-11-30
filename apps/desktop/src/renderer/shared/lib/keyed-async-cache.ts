@@ -270,9 +270,10 @@ export class KeyedAsyncCache<T> {
   }
 
   /** Publish an authoritative local value and supersede older async reads. */
-  public setData(key: string, data: T): void {
+  public setData(key: string, data: T, options?: { reconcile: false }): void {
     const entry = this.getOrCreate(key);
-    data = this.reconcile?.(entry.snapshot.data, data) ?? data;
+    if (options?.reconcile !== false)
+      data = this.reconcile?.(entry.snapshot.data, data) ?? data;
     entry.generation += 1;
     entry.stale = false;
     this.pending.delete(key);

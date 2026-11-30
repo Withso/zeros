@@ -38,7 +38,7 @@ describe("workspace code review protocol", () => {
       id: "thread", workspaceId: "A", anchor: { ...anchor, side: "new" }, comments: [comments[0]!, comments[3]!],
       resolved: true, version: 5, createdAt: 1, updatedAt: 2, commentCount: 4, commentsComplete: false, commentsCursor: "cursor",
     };
-    const older: CodeReviewThread = { ...first, version: 3, resolved: false, comments: [{ ...comments[0]!, author: { ...author, name: "Changed" } }, comments[1]!] };
+    const older: CodeReviewThread = { ...first, version: 4, resolved: false, comments: [{ ...comments[0]!, author: { ...author, name: "Changed" } }, comments[1]!] };
     const partial = mergeCodeReviewThreads([first], [older]);
     expect(partial[0]).toMatchObject({ resolved: true, version: 5, commentsComplete: false, commentsCursor: "cursor" });
     expect(partial[0]!.comments[0]!.author).toEqual(author);
@@ -47,6 +47,19 @@ describe("workspace code review protocol", () => {
     expect(full[0]).toMatchObject({ resolved: true, version: 5, commentsComplete: true });
     expect(full[0]!.commentsCursor).toBeUndefined();
     expect(() => mergeCodeReviewThreads(full, [{ ...first, workspaceId: "B" }])).toThrow(/workspaces/i);
+  });
+
+  it("never reintroduces deleted comments from older pages, even if an append restores the count", () => {
+    const author = { id: "human:one", name: "Reviewer", kind: "human" as const };
+    const comment = (id: string, sequence: number) => ({ id, author, body: id, sequence, createdAt: 1 });
+    const previous: CodeReviewThread = {
+      id: "thread", workspaceId: "A", anchor: { ...anchor, side: "new" },
+      resolved: false, version: 2, createdAt: 1, updatedAt: 1, commentCount: 2, commentsComplete: true,
+      comments: [comment("gone", 1), comment("kept", 2)],
+    };
+    const current = { ...previous, version: 4, comments: [comment("kept", 1), comment("added", 2)] };
+    expect(mergeCodeReviewThreads([previous], [current])).toEqual([current]);
+    expect(mergeCodeReviewThreads([current], [previous])).toEqual([current]);
   });
 
   it("advances a 200-comment continuation only through contiguous history and preserves preview gaps", () => {

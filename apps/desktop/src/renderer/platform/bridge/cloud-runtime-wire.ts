@@ -243,10 +243,11 @@ export function cloudIncoming(
     }) };
   }
   if (message.result && typeof message.result === "object") {
-    if (["codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved"].includes(String(message.op))) {
+    if (["codeReview.list", "codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment"].includes(String(message.op))) {
       const native = record(message.result);
       if (native.workspaceId !== scope.engineWorkspaceId ||
-          message.op === "codeReview.list" && Array.isArray(native.threads) && native.threads.some(thread => record(thread).workspaceId !== scope.engineWorkspaceId))
+          message.op === "codeReview.list" && Array.isArray(native.threads) && native.threads.some(thread => record(thread).workspaceId !== scope.engineWorkspaceId) ||
+          message.op === "codeReview.deleteComment" && native.thread !== null && record(native.thread).workspaceId !== scope.engineWorkspaceId)
         throw new Error("Invalid cloud review owner.");
     }
     const result = mapFields(scope, record(message.result), "in");
@@ -262,6 +263,8 @@ export function cloudIncoming(
       result.commits = result.commits.map((link) => mapTurnIdentity(scope, link, "in"));
     if (message.op === "codeReview.list" && Array.isArray(result.threads))
       result.threads = result.threads.map((thread) => mapFields(scope, record(thread), "in"));
+    if (message.op === "codeReview.deleteComment" && result.thread !== null)
+      result.thread = mapFields(scope, record(result.thread), "in");
     const workspace = (row: unknown) => ({
       ...record(row),
       id: cloudWorkspaceKey(scope),

@@ -8,6 +8,7 @@ import {
   codeReviewCacheKey,
   publishCodeReviewPage,
   publishCodeReviewThread,
+  removeCachedReviewComment,
   type CodeReviewCollection,
 } from "../review-cache";
 
@@ -50,6 +51,22 @@ function collection(
 }
 
 describe("code review exact-key cache", () => {
+  it("prunes a shared deletion from a loaded later page and fences an older read", async () => {
+    const cache = createCodeReviewCache();
+    const key = codeReviewCacheKey("/a", "w");
+    const first = thread("first");
+    const removed = thread("deleted");
+    const previous = { ...collection([first, removed]), partial: true };
+    cache.setData(key, previous);
+    const pending = deferred<CodeReviewCollection>();
+    const read = cache.load(key, () => pending.promise, { force: true });
+    removeCachedReviewComment(cache, key, { threadId: removed.id, commentId: removed.comments[0]!.id });
+    expect(cache.peekSnapshot(key).data?.threads).toEqual([first]);
+    pending.resolve(previous);
+    await read;
+    expect(cache.peekSnapshot(key).data?.threads).toEqual([first]);
+  });
+
   it("deduplicates concurrent reads and restores A → B → A immediately", async () => {
     const cache = createCodeReviewCache();
     const a = codeReviewCacheKey("/a", "worktree-a");

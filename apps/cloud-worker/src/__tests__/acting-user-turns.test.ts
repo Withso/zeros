@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
+import type { CodeReviewThread } from "@zeros/protocol/code-review";
 import { brokerRequest } from "../credentials/client";
 import { operationEnvironment } from "../sharing/operation-environment";
 import { CloudWorker } from "../worker";
@@ -796,6 +797,35 @@ it("authors each review comment in an activated workspace as the person who made
   await f.relay.request(CLIENT_B, anonymous);
   await until(() => !!f.relay.response(anonymous.id)).toBe(true);
   expect(f.relay.response(anonymous.id)!.type).toBe("WORKSPACE_ERROR");
+});
+
+it("lets only the author delete a comment in an activated workspace", async () => {
+  const f = await setup();
+  for (const [clientId, userId] of [[CLIENT_A, ALEX], [CLIENT_B, SAM]] as const) {
+    f.relay.clientUsers.set(clientId, userId);
+    await f.relay.receive({ t: "open", clientId, userId, contextId: randomUUID() });
+  }
+  await writeFile(join(f.root, "example.ts"), "source\n");
+  const call = async (clientId: string, op: string, params: Record<string, unknown> = {}) => {
+    const request = browserFrame("WORKSPACE_REQUEST", { op, params: { workspaceId: WORKSPACE_ID, ...params } });
+    await f.relay.request(clientId, request);
+    await until(() => !!f.relay.response(request.id)).toBe(true);
+    return f.relay.response(request.id);
+  };
+  const created = await call(CLIENT_A, "codeReview.create", {
+    anchor: { path: "example.ts", side: "new", startLine: 1, endLine: 1, revision: "base" }, body: "from alex",
+  });
+  expect(created?.type).toBe("WORKSPACE_RESPONSE");
+  if (created?.type !== "WORKSPACE_RESPONSE") throw new Error("Fixture comment was not created.");
+  const thread = created.result as CodeReviewThread;
+  const params = { threadId: thread.id, commentId: thread.comments[0]!.id };
+  expect(await call(CLIENT_B, "codeReview.list")).toMatchObject({
+    result: { viewerActorId: `human:${SAM}`, threads: [thread] },
+  });
+  expect(await call(CLIENT_B, "codeReview.deleteComment", params)).toMatchObject({ code: "CODE_REVIEW_AUTHORITY_REJECTED" });
+  expect(await call(CLIENT_A, "codeReview.deleteComment", params)).toMatchObject({ result: { ...params, thread: null } });
+  expect(await call(CLIENT_B, "codeReview.list")).toMatchObject({ result: { threads: [] } });
+  expect(f.relay.bridge("DB_CHANGED").at(-1)?.frame).toMatchObject({ reviewDeletion: params });
 });
 
 it("refuses to start a fresh activated checkout without a bootstrap context: nothing is cloned or set up as nobody", async () => {

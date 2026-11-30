@@ -9,6 +9,7 @@ import { insertWorkspace, setWorkspaceRemoteRestricted } from "../../git/state";
 import type { Workspace } from "../../git/types";
 import { closeZerosDb } from "../../db/database";
 import { upsertRepoByRoot } from "../../db/projects";
+import { CodeReviewAgentTools } from "../../agents/code-review-tools";
 import { codeReviewHumanActor } from "../../code-review/actors";
 import { codeReviewStore } from "../../db/code-review";
 import { dbChangedIncludesOriginator, dbChangedKinds } from "../change-events";
@@ -76,6 +77,37 @@ describe("workspace code review routes and trusted attribution", () => {
     expect(read.threads[0]!.comments[0]!.author.name).toBe("Ada Reviewer");
     expect(codeReviewHumanActor("second-account")).toEqual(second.comments[1]!.author);
     await expect(service.handle("codeReview.create", { ...create(), reviewUserName: "Forged" })).rejects.toMatchObject({ code: "CODE_REVIEW_INVALID" });
+  });
+
+  it("identifies this Mac's existing offline comments after sign-in without rewriting their authors", async () => {
+    const offline = await service.handle("codeReview.create", create()) as CodeReviewThread;
+    const result = await service.handle("codeReview.list", { workspaceId: LOCAL_MAIN_WORKSPACE_ID }, { reviewUserId: "signed-in-account" });
+    expect(result).toMatchObject({
+      viewerActorId: "human:signed-in-account",
+      localViewerActorId: offline.comments[0]!.author.id,
+      threads: [offline],
+    });
+  });
+
+  it("removes an offline comment for every viewer but preserves someone else's reply", async () => {
+    const offline = await service.handle("codeReview.create", create()) as CodeReviewThread;
+    const other = { reviewUserId: "other-account", reviewUserName: "Other reviewer" };
+    const input = { workspaceId: LOCAL_MAIN_WORKSPACE_ID, threadId: offline.id, commentId: offline.comments[0]!.id };
+    const withReply = await service.handle("codeReview.reply", { workspaceId: input.workspaceId, threadId: input.threadId, body: "Keep this reply" }, other) as CodeReviewThread;
+    await expect(service.handle("codeReview.deleteComment", { ...input, commentId: withReply.comments[1]!.id }, { reviewUserId: "signed-in-account" }))
+      .rejects.toMatchObject({ code: "CODE_REVIEW_AUTHORITY_REJECTED" });
+    await expect(service.handle("codeReview.deleteComment", { ...input, author: offline.comments[0]!.author }, other)).rejects.toMatchObject({ code: "CODE_REVIEW_INVALID" });
+    await service.handle("codeReview.deleteComment", input, { reviewUserId: "signed-in-account" });
+    const read = await service.handle("codeReview.list", { workspaceId: input.workspaceId }, other) as CodeReviewListResult;
+    expect(read.threads).toHaveLength(1);
+    expect(read.threads[0]!.comments.map((comment) => comment.id)).toEqual([withReply.comments[1]!.id]);
+    const signal = new AbortController().signal;
+    const scope = service.codeReviewAgentScope({ cwd: root, signal })!;
+    const agent = new CodeReviewAgentTools(scope, { resolveReadCwd: () => root, ownerRoots: () => [root] },
+      { id: "agent:fixture", name: "Fixture agent", kind: "agent" });
+    const listing = await agent.callTool("code_review_list", {}, signal);
+    const agentRead = JSON.parse(listing.content[0]!.text) as CodeReviewListResult;
+    expect(agentRead.threads[0]!.comments).toEqual(read.threads[0]!.comments);
   });
 
   it("isolates every mutation by exact registered workspace and honors remote restriction", async () => {
@@ -147,7 +179,7 @@ describe("workspace code review routes and trusted attribution", () => {
 
   it("classifies narrow review operations and emits exact-key invalidation including the originator", () => {
     expect(service.remoteReadable("codeReview.list")).toBe(true);
-    for (const op of ["codeReview.create", "codeReview.reply", "codeReview.setResolved"]) {
+    for (const op of ["codeReview.create", "codeReview.reply", "codeReview.setResolved", "codeReview.deleteComment"]) {
       expect(service.isWriteOp(op)).toBe(true);
       expect(service.isRemoteAllowed(op)).toBe(true);
       expect(service.lifecycleMutationWorkspaceId(op, { workspaceId: LOCAL_MAIN_WORKSPACE_ID })).toBeNull();

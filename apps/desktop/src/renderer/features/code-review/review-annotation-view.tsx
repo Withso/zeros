@@ -52,6 +52,7 @@ export function ReviewAnnotationView({
           drafts={review.drafts}
           active={active}
           viewerActorId={review.viewerActorId}
+          localViewerActorId={review.localViewerActorId}
         />
       ))}
       {selection &&
@@ -187,6 +188,7 @@ export function ReviewUnplacedThreads({
             drafts={review.drafts}
             active={active}
             viewerActorId={review.viewerActorId}
+            localViewerActorId={review.localViewerActorId}
           />
         </div>
       ))}

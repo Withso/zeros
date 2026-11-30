@@ -82,6 +82,7 @@ export interface CodeReviewOperations {
     thread: CodeReviewThreadItem,
     resolved: boolean,
   ) => Promise<void>;
+  deleteComment?: (thread: CodeReviewThreadItem, commentId: string) => Promise<void>;
   loadMoreComments?: (thread: CodeReviewThreadItem) => Promise<void>;
 }
 
