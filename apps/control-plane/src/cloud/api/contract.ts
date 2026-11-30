@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { parseWorkspaceDisplayName, WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
+import { parseWorkspaceDisplayName, WORKSPACE_NAME_LIMIT } from "../workspace-display-name.js";
 import { HttpError } from "../../authz.js";
 import { CLOUD_V2_MAX_PROMPT_BYTES, CloudV2PromptIdSchema, CloudV2SessionNameSchema } from "../prompt-contract.js";
 import { CloudWorkspaceRepositoryCreateSchema } from "../workspace-create.js";

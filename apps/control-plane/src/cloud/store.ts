@@ -1,5 +1,5 @@
 import { cloudV2BoatSnapshotName } from "./resource-names.js";
-import { WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
+import { WORKSPACE_NAME_LIMIT } from "./workspace-display-name.js";
 import { executionIntentAuthority, type ExecutionAdmission, type ExecutionIntentAuthority } from "./execution/authority.js";
 import { assertNoExecutionTransition, cancelExecutionActivation, clearStoppedExecutionTransition, confirmExecutionStop, failExecutionActivation, needsExecutionStopConfirmation } from "./execution/activation-state.js";
 import { bindExecutionActivationBoot } from "./execution/activation.js";
