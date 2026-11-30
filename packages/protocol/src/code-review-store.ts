@@ -235,6 +235,7 @@ export class CodeReviewStoreCore {
   create(raw: CodeReviewCreateInput, actor: CodeReviewActor): CodeReviewThread {
     const input = parseCodeReviewInput(codeReviewCreateInputSchema, raw);
     return this.mutate("create", input, actor, (db, author) => {
+      this.createReviewMetadata(db);
       const id = this.runtime.uuid();
       const now = Date.now();
       db.prepare("INSERT INTO code_review_threads (id, workspace_id, file_path, anchor_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)")

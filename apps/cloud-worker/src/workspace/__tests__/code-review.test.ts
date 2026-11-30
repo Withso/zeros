@@ -79,6 +79,9 @@ describe("bounded private VM review storage", () => {
     cleanups.push(() => reopened.close());
     await reopened.configure(user);
     expect(reopened.handle("codeReview.list", { workspaceId: f.scope.key })).toMatchObject({ threads: [first] });
+    expect(() => reopened.handle("codeReview.create", { workspaceId: f.scope.key, anchor, body: "Second" }))
+      .toThrow(expect.objectContaining({ code: "CODE_REVIEW_CAPACITY" }));
+    expect(reopened.handle("codeReview.list", { workspaceId: f.scope.key })).toMatchObject({ threads: [first] });
   });
 
   it("enforces the byte budget on an existing database with a different SQLite page size", async () => {
