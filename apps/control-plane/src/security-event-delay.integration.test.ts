@@ -47,6 +47,8 @@ database("security event publisher delay", () => {
     await insert("pending", "30 days", null);
     const both_ = await both();
     // The scan reports the expired event's negative delay; pending-first reports 0. Both mean "now" to the scheduler.
+    expect(both_.indexed).not.toBeNull();
+    expect(both_.scan).not.toBeNull();
     expect(Number(both_.indexed)).toBe(0);
     expect(Number(both_.scan)).toBeLessThan(0);
   });
