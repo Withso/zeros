@@ -18,6 +18,7 @@ import {
   startTurn,
   finishTurn,
   getTurn,
+  listTurnsForWorkspace,
   listUnattributedFinishedTurns,
 } from "../../db/turns";
 import {
@@ -219,6 +220,43 @@ describe("turn-recovery (crash janitor)", () => {
     ]);
     expect(await repairUnattributedFinishedTurns()).toBe(0);
   });
+
+  it.each(["edited again", "reverted", "only changed after the reply"] as const)(
+    "repairs the authored and public file lists when a path is %s",
+    async (timing) => {
+      const chatId = "chat", turnId = "turn";
+      const capture = (phase: "pre" | "post" | "observed") =>
+        snapshotWorkingTree(root, snapshotRef(chatId, turnId, phase));
+      const file = path.join(root, "a.txt");
+      await writeFile(file, "one\n");
+      startTurn({
+        chatId, turnId, workspaceId: "w1", folder: root, agentId: "claude",
+        summary: "change a.txt", startedAt: 1000, preSnapshot: await capture("pre"),
+      });
+      persistedTurnTranscript(chatId, turnId);
+      const lateOnly = timing === "only changed after the reply";
+      if (!lateOnly) await writeFile(file, "one\ntwo\n");
+      const terminal = await capture("post");
+      await writeFile(file, timing === "reverted" ? "one\n" : "one\ntwo\nthree\n");
+      await writeFile(path.join(root, "generated.txt"), "late output\n");
+      const observed = await capture("observed");
+      const generated = { path: "generated.txt", status: "added" as const, additions: 1, deletions: 0 };
+      const observedEdit = { path: "a.txt", status: "modified" as const, additions: 2, deletions: 0 };
+      finishTurn(chatId, turnId, {
+        endedAt: 2000, stopReason: "end_turn", status: "completed", postSnapshot: observed,
+        files: lateOnly ? [observedEdit, generated] : [generated],
+        resetBaseline: { postSnapshot: terminal, files: [] },
+      });
+
+      expect(await repairUnattributedFinishedTurns()).toBe(lateOnly ? 0 : 1);
+      expect(getTurn(chatId, turnId, { resettableOnly: true })).toMatchObject({
+        postSnapshot: terminal, files: lateOnly ? [] : [{ ...observedEdit, additions: 1 }],
+      });
+      const [visible] = listTurnsForWorkspace("w1");
+      expect(visible?.postSnapshot).toBe(observed);
+      expect(visible?.files).toEqual(timing === "reverted" ? [generated] : [observedEdit, generated]);
+    },
+  );
 
   // The rows this repair decides to leave alone are exactly the rows it does
   // not write to, so without a cursor every boot re-reads the same growing

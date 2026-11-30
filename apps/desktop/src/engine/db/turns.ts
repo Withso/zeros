@@ -270,6 +270,7 @@ export function listRunningTurns(): TurnRow[] {
 export interface UnattributedTurn {
   turn: TurnRow;
   rev: number;
+  observation?: TurnObservation;
 }
 
 /** One page of finished turns that retained both snapshots but recorded no
@@ -308,23 +309,26 @@ export function listUnattributedFinishedTurns(
   // `rev` rides alongside the row rather than on TurnRow itself: turns.list
   // hands TurnRow straight to clients, and the internal sync counter is not
   // part of that wire shape.
-  return rows.map((row) => ({ turn: toTurnRow(row, true), rev: row.rev }));
+  return rows.map((row) => ({
+    turn: toTurnRow(row, true), rev: row.rev, observation: readObservation(row.observation),
+  }));
 }
 
-/** Fill an empty finished turn's authored files exactly once. */
+/** Repair both projections only while the captured checkpoints are current. */
 export function repairTurnFiles(
-  chatId: string,
-  turnId: string,
+  { turn, rev }: UnattributedTurn,
   files: TurnFile[],
+  observation: TurnObservation | undefined,
 ): boolean {
-  if (!chatId || !turnId || files.length === 0) return false;
+  if (files.length === 0) return false;
   const result = openZerosDb()
     .prepare(
-      `UPDATE turns SET files = ?, rev = ?
-       WHERE chat_id = ? AND turn_id = ? AND status <> 'running'
+      `UPDATE turns SET files = ?, observation = ?, rev = ?
+       WHERE chat_id = ? AND turn_id = ? AND rev = ?
          AND (files IS NULL OR files = '[]')`,
     )
-    .run(JSON.stringify(files), nextRev(), chatId, turnId);
+    .run(JSON.stringify(files), observation ? JSON.stringify(observation) : null,
+      nextRev(), turn.chatId, turn.turnId, rev);
   return result.changes > 0;
 }
 
