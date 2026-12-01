@@ -171,6 +171,11 @@ describe("arrow shortcut ownership", () => {
     expect(resolveNavigationShortcut({ ...event, isComposing: true })).toBeNull();
   });
 
+  it.each(["ArrowUp", "ArrowDown"])("leaves Shift+Command+%s to text selection in the composer", (code) => {
+    expect(navigationShortcutBlocked(key(code, { shiftKey: true }, new Target(false, true)))).toBe(true);
+    expect(navigationShortcutBlocked(key(code, { shiftKey: true }))).toBe(false);
+  });
+
   it.each(["Home", "End"])("retires the %s message shortcut for Command and Control", key => {
     const event = { key, code: key, altKey: false, metaKey: true, ctrlKey: false, shiftKey: false, isComposing: false };
     expect(resolveNavigationShortcut(event)).toBeNull();

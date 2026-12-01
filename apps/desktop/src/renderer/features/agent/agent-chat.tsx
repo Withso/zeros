@@ -3075,6 +3075,7 @@ function AgentChatBody({
       return true;
     });
   }, [chatId, serializeComposerState, setComposerContent, readOnly, pinDesignFrame]);
+  const { capture: capturePrDesignFrame, consume: consumePrDesignFrame } = designFrameContext;
   useEffect(() => {
     if (readOnly || !chatId) return;
     return registerPrActionDraftOwner(chatId, {
@@ -3084,15 +3085,17 @@ function AgentChatBody({
         if (composerAttachmentsReading()) throw new Error("Wait for the draft attachments to finish loading.");
         return serializeComposerState();
       },
-      clear: (snapshot) => {
+      captureFrame: capturePrDesignFrame,
+      clear: (snapshot, designFrame) => {
         if (editingQueuedRef.current ||
             !isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json)) return false;
         clearComposerEditor();
+        consumePrDesignFrame(designFrame);
         composerLiveRef.current = { text: "", attachments: [], json: null, designFrame: composerLiveRef.current.designFrame };
         return true;
       },
     });
-  }, [chatId, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
+  }, [chatId, capturePrDesignFrame, clearComposerEditor, composerAttachmentsReading, consumePrDesignFrame, readOnly, serializeComposerState]);
   useEffect(() => {
     return () => {
       if (readOnly || !chatId) return;

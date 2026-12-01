@@ -86,6 +86,23 @@ describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-811
     expect(submit).toHaveBeenCalledOnce();
   });
 
+  it("leaves Shift+Command+Up and Down to text selection while the mention picker is open", async () => {
+    await render(cwd);
+    const editor = api.editor!;
+    await act(async () => {
+      editor.commands.selectAll();
+      editor.commands.insertContent("@");
+    });
+    expect(suggestions.getSnapshot().open).toBe(true);
+    for (const key of ["ArrowUp", "ArrowDown"]) {
+      const select = new KeyboardEvent("keydown", {
+        key, metaKey: true, shiftKey: true, bubbles: true, cancelable: true,
+      });
+      act(() => { editor.view.dom.dispatchEvent(select); });
+      expect(select.defaultPrevented).toBe(false);
+    }
+  });
+
   it.each(["cc @alice please fix this", "meet @ 5pm"])("submits prose containing @ with Enter: %s", async text => {
     await render(cwd);
     const editor = api.editor!;

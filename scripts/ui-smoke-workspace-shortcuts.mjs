@@ -31,28 +31,35 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
       return { events, cleanup: () => node.removeEventListener("keydown", listener, true) };
     });
     try {
-      for (const [key, offset] of [
+      for (const [key, offset, shiftKey = false] of [
         ["ArrowLeft", 0], ["ArrowRight", text.length], ["ArrowUp", 0], ["ArrowDown", text.length],
+        ["ArrowUp", 0, true], ["ArrowDown", text.length, true],
       ]) {
+        const chord = `${shiftKey ? "Shift+" : ""}Meta+${key}`;
         // Set the starting caret through ProseMirror so the DOM and editor selections agree.
         await editor.evaluate(node => node.editor.commands.setTextSelection(7));
-        await page.keyboard.press(`Meta+${key}`);
+        if (shiftKey && process.platform === "darwin") {
+          await expect.poll(() => editor.evaluate(() => getSelection().isCollapsed)).toBe(true);
+        }
+        await page.keyboard.press(chord);
         await expect(editor).toBeFocused();
-        expect(await activeChat(), `Command+${key} keeps the active chat`).toBe(chatId);
+        expect(await activeChat(), `${chord} keeps the active chat`).toBe(chatId);
         expect(await probe.evaluate(({ events }) => events.splice(0).map(event => [
           event.key, event.defaultPrevented, event.altKey, event.ctrlKey, event.shiftKey,
-        ])), `Command+${key} reaches the composer uncanceled`)
-          .toEqual([[key, false, false, false, false]]);
+        ])), `${chord} reaches the composer uncanceled`)
+          .toEqual([[key, false, false, false, shiftKey]]);
         // Linux Chromium has no macOS Command-arrow editing bindings.
         if (process.platform === "darwin") {
-          await expect.poll(() => editor.evaluate(node => {
+          await expect.poll(() => editor.evaluate((node, shiftKey) => {
             const selection = getSelection();
-            if (!selection.isCollapsed || !node.contains(selection.anchorNode)) return -1;
+            if (!node.contains(selection.anchorNode) || !node.contains(selection.focusNode)) return -1;
+            if (shiftKey) return !selection.isCollapsed;
+            if (!selection.isCollapsed) return -1;
             const beforeCaret = document.createRange();
             beforeCaret.selectNodeContents(node);
             beforeCaret.setEnd(selection.anchorNode, selection.anchorOffset);
             return beforeCaret.toString().length;
-          }), { message: `Command+${key} moves the composer caret` }).toBe(offset);
+          }, shiftKey), { message: `${chord} changes the composer selection` }).toBe(shiftKey ? true : offset);
         }
       }
     } finally {
@@ -240,6 +247,8 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     await jumpToPrompt(4);
     await expect.poll(() => atPrompt(3)).toBe(true);
     const draft = await composer().textContent();
+    await paneRoot().focus();
+    await expect(paneRoot()).toBeFocused();
     await page.keyboard.press("Shift+Meta+ArrowDown");
     await expect.poll(() => atPanelBoundary("bottom")).toBe(true);
     await expect.poll(() => atPrompt(3)).toBe(false);
@@ -319,13 +328,15 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await expect.poll(selectedSide).toBe(splitSideIndex);
   await expect(twoTabs.locator(".composer-pm:visible")).toBeFocused();
   expect(await paneChat()).toBe(paneStart);
+  await twoTabs.focus();
+  await expect(twoTabs).toBeFocused();
   await page.keyboard.press("Shift+Meta+ArrowUp");
   await expect.poll(() => atPanelBoundary("top")).toBe(true);
   await page.keyboard.press("Shift+Meta+ArrowDown");
   await expect.poll(() => atPanelBoundary("bottom")).toBe(true);
   expect(await neighbor.locator(".zeros-agent-body:visible").evaluate(node => node.scrollTop)).toBe(neighborBefore);
   await expect(neighbor.locator("[data-pane-session-bar]")).toHaveAttribute("data-chat-id", thirdChatId);
-  check("Split panes route keys through the portaled composer without changing the neighboring chat", true);
+  check("Split panes route composer selection and panel scrolling without changing the neighboring chat", true);
 
   await enterPane(neighbor);
   for (const key of ["ArrowLeft", "ArrowRight"]) {

@@ -12,7 +12,7 @@ export function matchesShortcutLetter(event: Pick<KeyboardEvent, "key" | "code">
     : SINGLE_UNICODE_LETTER.test(event.key) && event.code === `Key${letter.toUpperCase()}`;
 }
 
-const layoutByEvent = new WeakMap<KeyboardEvent, Promise<LayoutMap>>();
+const layoutByEvent = new WeakMap<KeyboardEvent, { map: Promise<LayoutMap>; handled: boolean }>();
 
 export function handleShortcutLetter(
   event: KeyboardEvent,
@@ -20,7 +20,8 @@ export function handleShortcutLetter(
   action: () => void,
   signal?: AbortSignal,
 ): void {
-  if (event.defaultPrevented || event.isComposing || signal?.aborted) return;
+  let layout = layoutByEvent.get(event);
+  if ((event.defaultPrevented && !layout) || event.isComposing || signal?.aborted) return;
   if (!event.altKey || LATIN_LETTER.test(event.key)) {
     if (matchesShortcutLetter(event, letter)) {
       event.preventDefault();
@@ -34,15 +35,21 @@ export function handleShortcutLetter(
 
   // Electron can deliver the first Option chord after a layout switch without
   // a modifier keydown. Read the current layout for this event.
-  let layout = layoutByEvent.get(event);
   if (!layout) {
-    layout = keyboard.getLayoutMap();
+    // The native default runs when dispatch ends, before the layout resolves.
+    // Other shortcut listeners may share this claim and check the same map.
+    event.preventDefault();
+    layout = { map: keyboard.getLayoutMap(), handled: false };
     layoutByEvent.set(event, layout);
   }
+  const pending = layout;
   const focused = document.activeElement;
-  void layout.then((map) => {
-    if (signal?.aborted || event.defaultPrevented || focused !== document.activeElement) return;
+  void pending.map.then((map) => {
+    if (signal?.aborted || pending.handled || focused !== document.activeElement) return;
     const key = map.get(event.code);
-    if (key !== undefined && matchesShortcutLetter({ key, code: event.code }, letter)) action();
+    if (key !== undefined && matchesShortcutLetter({ key, code: event.code }, letter)) {
+      pending.handled = true;
+      action();
+    }
   }, () => {});
 }

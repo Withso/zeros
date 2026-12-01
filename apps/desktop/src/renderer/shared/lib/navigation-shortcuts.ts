@@ -77,6 +77,7 @@ export function navigationShortcutBlocked(
   if (target.closest('[inert], [aria-hidden="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-zeros-native-overlay]')) {
     return true;
   }
-  return event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
-    event.key.startsWith("Arrow") && !!target.closest(".composer-pm");
+  return event.metaKey && !event.ctrlKey && !event.altKey &&
+    (event.shiftKey ? event.key === "ArrowUp" || event.key === "ArrowDown" : event.key.startsWith("Arrow")) &&
+    !!target.closest(".composer-pm");
 }

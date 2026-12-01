@@ -59,7 +59,26 @@ beforeEach(() => {
   });
 });
 describe("PR action connection ownership", () => {
-  it.each(["/local/personal", "/local/organization", folder])("forwards one draft from the exact %s chat only after acceptance", async target => {
+  it("clears the Cloud draft when the FIFO accepts without an outbox commit", async () => {
+    fixture.cloudComputerV2 = true;
+    const draft = { text: "Draft forwarded to the Cloud FIFO", attachments: [] };
+    setLiveChatDraft("chat", draft);
+    fixture.sendPrompt.mockImplementationOnce(async (...args) => {
+      expect(getLiveChatDraft("chat")).toBe(draft);
+      expect(args[1]).toContain(draft.text);
+      const accept = args[7] as (() => void) | undefined;
+      accept?.();
+    });
+    const finished = vi.fn();
+    expect(useSendToActiveChat(folder)({
+      text: "Create a pull request", autoAction: "create-pr", onSettled: finished,
+    })).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledOnce());
+    expect(fixture.sendPrompt).toHaveBeenCalledOnce();
+    expect(getLiveChatDraft("chat")).toBeNull();
+  });
+
+  it.each(["/local/personal", "/local/organization", folder])("clears the exact %s draft at the placement's queue-ownership event", async target => {
     fixture.cloudComputerV2 = target === folder;
     fixture.chats = [
       { id: "chat", folder: "/selected-workspace", agentId: "codex", kind: "chat" },
@@ -72,6 +91,12 @@ describe("PR action connection ownership", () => {
     fixture.sendPrompt.mockImplementationOnce(async (...args) => {
       expect(getLiveChatDraft("preview-chat")).toBe(draft);
       const accept = args[7] as (() => void) | undefined;
+      const saved = args[11] as (() => void) | undefined;
+      if (target === folder) {
+        saved?.();
+        expect(getLiveChatDraft("preview-chat")).toBeNull();
+        setLiveChatDraft("preview-chat", selected);
+      }
       accept?.();
     });
     const finished = vi.fn();
@@ -84,7 +109,7 @@ describe("PR action connection ownership", () => {
       "preview-chat", expect.stringContaining(draft.text), "Create a PR", undefined, undefined,
       [{ type: "text", text: draft.text }], "create-pr",
     ]);
-    expect(getLiveChatDraft("preview-chat")).toBeNull();
+    expect(getLiveChatDraft("preview-chat")).toBe(target === folder ? selected : null);
     expect(getLiveChatDraft("chat")).toBe(selected);
   });
 
@@ -137,7 +162,7 @@ describe("PR action connection ownership", () => {
     });
   });
 
-  it("forwards the draft text and retains only the pinned Design frame after acceptance", async () => {
+  it("forwards the draft text and retains the pinned Design frame for Resolve", async () => {
     const target = "/local/personal";
     fixture.chats = [{ id: "chat", folder: target, agentId: "codex", kind: "chat" }];
     const designFrame = { workspaceId: "ws", directoryId: "design", frame: "home.html", intent: "code" as const };
@@ -152,13 +177,13 @@ describe("PR action connection ownership", () => {
         (args[7] as () => void)();
       });
       const onSettled = vi.fn();
-      expect(useSendToActiveChat(target)({ text: "Action text", autoAction: "create-pr", onSettled })).toBe(true);
+      expect(useSendToActiveChat(target)({ text: "Action text", autoAction: "resolve", onSettled })).toBe(true);
       await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
       expect(fixture.sendPrompt.mock.lastCall?.slice(1, 7)).toEqual([
         expect.stringContaining(draft.text), "Action text", undefined, undefined,
-        [{ type: "text", text: draft.text }], "create-pr",
+        [{ type: "text", text: draft.text }], "resolve",
       ]);
-      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot);
+      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot, null);
       expect(getLiveChatDraft("chat")).toMatchObject({ text: "", attachments: [], designFrame });
       expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({
         type: "SET_CHAT_DRAFT", chatId: "chat",
@@ -183,7 +208,7 @@ describe("PR action connection ownership", () => {
       const onSettled = vi.fn();
       useSendToActiveChat(folder)({ text: "Action text", autoAction: "create-pr", onSettled });
       await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
-      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot);
+      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot, null);
       expect(getLiveChatDraft("chat")).toBeNull();
     } finally {
       unregister();
