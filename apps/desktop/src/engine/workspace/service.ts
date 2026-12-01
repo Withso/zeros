@@ -1370,11 +1370,17 @@ function localCreatePullRequest(value: unknown) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "Invalid pull request source" });
   }
   const source = value as Params;
+  const headBranch = optStr(source, "headBranch");
+  const url = optStr(source, "url");
+  const headRepository = optStr(source, "headRepository");
   return {
     number: reqNum(source, "number"),
     remote: reqStr(source, "remote"),
     headSha: optStr(source, "headSha") ?? "",
     targetBranch: reqStr(source, "targetBranch"),
+    ...(headBranch !== undefined ? { headBranch } : {}),
+    ...(url !== undefined && /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/pull\/[1-9][0-9]*$/i.test(url) ? { url } : {}),
+    ...(headRepository !== undefined ? { headRepository } : {}),
   };
 }
 const strArr = (p: Params, k: string): string[] =>
@@ -2887,6 +2893,7 @@ export class WorkspaceService {
           repoSlug: optStr(params, "repoSlug"),
           baseBranch: optStr(params, "baseBranch"),
           basePullRequest: localCreatePullRequest(params.basePullRequest),
+          continueSource: params.continueSource === true,
           prompt: optStr(params, "prompt"),
           setupScript: optStr(params, "setupScript"),
           copyPaths: optStrArr(params, "copyPaths"),

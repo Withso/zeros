@@ -7,6 +7,7 @@
 // subprocess) for fast, structured commit history.
 
 import { hasIndependentHeadRoots } from "@zeros/protocol/git-review-actions";
+import { workspacePushTarget } from "./push-target";
 import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
 import { createHash } from "node:crypto";
@@ -80,6 +81,9 @@ export interface StatusResult {
   behind: number | null;
   /** The upstream tracking ref (e.g. `origin/zeros/foo`), or null when unset. */
   upstream: string | null;
+  /** The remote branch a workspace continuing a branch or PR publishes to,
+   *  when it differs from the local branch name. Local only. */
+  pushBranch?: string;
   /** Cloud setup can fall back to bounded history; probe the current Git state. */
   shallow?: boolean;
   /** Opt-in Local Summary facts. Absent on older engines and cloud workers. */
@@ -397,12 +401,16 @@ export async function status(
         : undefined;
       const committed = destination?.empty && destination.branch && observed.head
         ? Boolean((await runGitRead(ws.path, ["ls-tree", "--name-only", observed.head])).stdout.trim()) : false;
+      // Only an upstream named differently from the branch can be a continued source.
+      const pushTarget = tracking.upstream && observed.branch && tracking.upstream !== `${remote}/${observed.branch}`
+        ? await workspacePushTarget(ws.path, observed.branch).catch(() => null) : null;
       return {
         staged: observed.parsed.staged.filter((entry) => !isInternal(entry.path)),
         unstaged: observed.parsed.unstaged.filter((entry) => !isInternal(entry.path)),
         untracked: observed.parsed.untracked.filter((entry) => !isInternal(entry)),
         conflicted: observed.parsed.conflicted.filter((entry) => !isInternal(entry.path)),
         conflictState, ...tracking,
+        ...(pushTarget && !pushTarget.fork ? { pushBranch: pushTarget.branch } : {}),
         ...(summary === undefined ? {} : { summary }),
         ...(destination === undefined ? {} : {
           firstPush: destination?.branch ? { branch: destination.branch, committed } : null,

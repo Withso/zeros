@@ -217,6 +217,9 @@ it("selects the exact Local fork PR source with a same-named base branch", async
         remote: "origin",
         headSha: forkPr.headSha,
         targetBranch: "main",
+        headBranch: "main",
+        url: forkPr.url,
+        headRepository: "contributor/repo",
       },
     }),
   );
@@ -245,6 +248,9 @@ it("updates the selected Local pull request head and target after its PR list re
         remote: "origin",
         headSha: forkPr.headSha,
         targetBranch: "main",
+        headBranch: "main",
+        url: forkPr.url,
+        headRepository: "contributor/repo",
       },
     },
   };

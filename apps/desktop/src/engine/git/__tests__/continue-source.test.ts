@@ -1,0 +1,174 @@
+// Create from a branch or pull request: a fresh workspace branch that starts
+// at the source, publishes to it and targets the repository default (or the
+// PR's base). Real repositories with a local bare `origin`.
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  closeState,
+  createWorkspace,
+  getWorkspace,
+  setStateRootForTesting,
+  status,
+} from "..";
+import { pull, push } from "../ops";
+import { renameBranch } from "../branch";
+import { workspacePushEnvironment } from "../workspace-push-default";
+
+const execFileAsync = promisify(execFile);
+const identity = ["-c", "user.name=test", "-c", "user.email=test@test"];
+
+describe("continuing a selected branch or pull request", () => {
+  let workdir: string;
+  let repoRoot: string;
+  let origin: string;
+  const git = async (args: string[], cwd = repoRoot) =>
+    (await execFileAsync("git", args, { cwd })).stdout.trim();
+  const commitFile = async (cwd: string, name: string) => {
+    await writeFile(path.join(cwd, name), `${name}\n`);
+    await git(["add", name], cwd);
+    await git([...identity, "commit", "-qm", name], cwd);
+    return git(["rev-parse", "HEAD"], cwd);
+  };
+
+  beforeEach(async () => {
+    workdir = await realpath(await mkdtemp(path.join(tmpdir(), "zeros-continue-")));
+    repoRoot = path.join(workdir, "repo");
+    origin = path.join(workdir, "origin.git");
+    setStateRootForTesting(path.join(workdir, "state"));
+    await mkdir(repoRoot, { recursive: true });
+    await git(["init", "-q", "-b", "main"]);
+    await git(["init", "-q", "--bare", "-b", "main", origin], workdir);
+    await git(["remote", "add", "origin", origin]);
+    await commitFile(repoRoot, "README.md");
+    await git(["push", "-q", "-u", "origin", "main"]);
+    await git(["remote", "set-head", "origin", "main"]);
+    // The PR's branch, already checked out by another worktree.
+    await git(["switch", "-qc", "topic/pr"]);
+    await commitFile(repoRoot, "pr.txt");
+    await git(["push", "-q", "origin", "HEAD:refs/heads/topic/pr", "HEAD:refs/pull/58/head"]);
+    await git(["switch", "-q", "main"]);
+    await git(["worktree", "add", "-q", path.join(workdir, "other"), "topic/pr"]);
+  });
+
+  afterEach(async () => {
+    closeState();
+    setStateRootForTesting(null);
+    await rm(workdir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  it("opens a PR linked on a fresh branch that pushes and pulls the PR's branch", async () => {
+    const headSha = await git(["rev-parse", "topic/pr"]);
+    const url = "https://github.com/acme/repo/pull/58";
+    const created = await createWorkspace({
+      repoRoot,
+      baseBranch: "refs/pull/58/head",
+      continueSource: true,
+      basePullRequest: {
+        number: 58, remote: "origin", headSha, targetBranch: "main", headBranch: "topic/pr", url,
+      },
+    });
+    const workspace = getWorkspace(created.workspaceId);
+    expect(workspace.branch).not.toBe("topic/pr");
+    expect(await git(["rev-parse", "HEAD"], created.path)).toBe(headSha);
+    expect(workspace).toMatchObject({ baseBranch: "main", prNumber: 58, prUrl: url, status: "in-review" });
+    expect(await status(created.workspaceId)).toMatchObject({
+      upstream: "origin/topic/pr", pushBranch: "topic/pr",
+    });
+
+    const mine = await commitFile(created.path, "mine.txt");
+    await expect(push({ workspaceId: created.workspaceId })).resolves.toMatchObject({
+      remoteRef: "origin/topic/pr", ahead: 0, behind: 0,
+    });
+    expect(await git(["rev-parse", "refs/heads/topic/pr"], origin)).toBe(mine);
+    await expect(git(["rev-parse", "--verify", `refs/heads/${workspace.branch}`], origin)).rejects.toThrow();
+
+    // Another workspace pushes to the same PR branch first.
+    const other = path.join(workdir, "other");
+    await git(["pull", "-q", "--ff-only", "origin", "topic/pr"], other);
+    const theirs = await commitFile(other, "theirs.txt");
+    await git(["push", "-q", "origin", "topic/pr"], other);
+    await commitFile(created.path, "second.txt");
+    await expect(push({ workspaceId: created.workspaceId })).rejects.toThrow(
+      "Someone else pushed to topic/pr. Pull their changes, then push again.",
+    );
+    await pull({ workspaceId: created.workspaceId, strategy: "rebase" });
+    expect(await git(["merge-base", "--is-ancestor", theirs, "HEAD"], created.path)).toBe("");
+    await expect(push({ workspaceId: created.workspaceId })).resolves.toMatchObject({ remoteRef: "origin/topic/pr" });
+
+    // A rename keeps the destination.
+    await renameBranch({ workspaceId: created.workspaceId, newName: "renamed-work" });
+    await commitFile(created.path, "third.txt");
+    await expect(push({ workspaceId: created.workspaceId })).resolves.toMatchObject({ remoteRef: "origin/topic/pr" });
+  });
+
+  it("lets an agent's plain git push publish to the source branch", async () => {
+    await git(["fetch", "-q", "origin"]);
+    const created = await createWorkspace({
+      repoRoot, baseBranch: "refs/remotes/origin/topic/pr", continueSource: true, runRepoScripts: false,
+    });
+    const base = {
+      PATH: process.env.PATH ?? "",
+      HOME: workdir,
+      GIT_CONFIG_GLOBAL: path.join(workdir, "global-git-config"),
+      GIT_CONFIG_NOSYSTEM: "1",
+    };
+    const env = await workspacePushEnvironment(created.path, base, getWorkspace(created.workspaceId));
+    const mine = await commitFile(created.path, "mine.txt");
+    await execFileAsync("git", ["push", "-q"], { cwd: created.path, env });
+    expect(await git(["rev-parse", "refs/heads/topic/pr"], origin)).toBe(mine);
+    // The checkout's own config is unchanged; only spawned processes get it.
+    await expect(git(["config", "--get", "push.default"], created.path)).rejects.toThrow();
+  });
+
+  it("refuses to push a fork's pull request elsewhere", async () => {
+    const headSha = await git(["rev-parse", "topic/pr"]);
+    const created = await createWorkspace({
+      repoRoot,
+      baseBranch: "refs/pull/58/head",
+      continueSource: true,
+      basePullRequest: {
+        number: 58, remote: "origin", headSha, targetBranch: "main", headBranch: "topic/pr",
+        headRepository: "contributor/repo",
+      },
+    });
+    expect(await readFile(path.join(created.path, "pr.txt"), "utf8")).toBe("pr.txt\n");
+    await commitFile(created.path, "mine.txt");
+    await expect(push({ workspaceId: created.workspaceId })).rejects.toThrow(
+      "This pull request's branch topic/pr is in contributor/repo.",
+    );
+  });
+
+  it.each([
+    ["remote", "refs/remotes/origin/topic/pr"],
+    ["local", "refs/heads/topic/pr"],
+  ])("continues a %s branch and targets the repository default", async (_, baseBranch) => {
+    await git(["fetch", "-q", "origin"]);
+    const created = await createWorkspace({ repoRoot, baseBranch, continueSource: true });
+    const workspace = getWorkspace(created.workspaceId);
+    expect(workspace.branch).not.toBe("topic/pr");
+    expect(workspace).toMatchObject({ baseBranch: "main", prNumber: null, status: "in-progress" });
+    expect(await git(["rev-parse", "HEAD"], created.path)).toBe(await git(["rev-parse", "topic/pr"]));
+    const mine = await commitFile(created.path, "mine.txt");
+    await push({ workspaceId: created.workspaceId });
+    expect(await git(["rev-parse", "refs/heads/topic/pr"], origin)).toBe(mine);
+  });
+
+  it.each(["refs/remotes/origin/main", "refs/heads/main"])(
+    "starts a plain branch from the default %s",
+    async (baseBranch) => {
+      const created = await createWorkspace({ repoRoot, baseBranch, continueSource: true });
+      const workspace = getWorkspace(created.workspaceId);
+      expect(workspace.baseBranch).toBe("main");
+      expect(await git(["config", "--get-regexp", "^branch\\..*\\.zerospushbranch$"]).catch(() => "")).not.toContain(workspace.branch);
+      await commitFile(created.path, "mine.txt");
+      await expect(push({ workspaceId: created.workspaceId })).resolves.toMatchObject({
+        remoteRef: `origin/${workspace.branch}`,
+      });
+    },
+  );
+});

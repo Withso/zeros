@@ -227,6 +227,7 @@ function GithubCreatePrButton({
         let uncommittedCount: number | null = null;
         let statusKnown = false;
         let hasUpstream: boolean | null = null;
+        let pushBranch: string | undefined;
         let repository = authority?.repository;
         // The blocker facts come from the SAME status read — this path is the
         // recovery the conflict refusal offers, so the brief has to name what
@@ -248,6 +249,7 @@ function GithubCreatePrButton({
           }
           statusKnown = true;
           hasUpstream = Boolean(status.value.upstream);
+          pushBranch = status.value.pushBranch;
           conflictedCount = status.value.conflicted.length;
           operationInProgress = status.value.conflictState;
         }
@@ -278,6 +280,7 @@ function GithubCreatePrButton({
         }
         const text = buildPrInstructions({
           branch: workspace.branch,
+          ...(pushBranch ? { pushBranch } : {}),
           baseBranch: workspace.baseBranch,
           remote,
           repository,

@@ -53,6 +53,7 @@ import {
 import { reserveWorkspaceNumber } from "../db/workspace-numbers";
 import { cachedGithubLogin } from "./github";
 import { emptyPushDestination } from "./first-push";
+import { setWorkspacePushTarget, workspacePushTarget } from "./push-target";
 import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
   beginWorkspaceLifecycle,
@@ -370,10 +371,18 @@ async function currentBranchName(repoRoot: string): Promise<string> {
   return name;
 }
 
+interface WorktreeBase {
+  baseRef: string | null;
+  baseBranch: string;
+  /** The source branch the new branch publishes to. */
+  push?: { remote: string; branch: string; fork?: string };
+  pullRequest?: { number: number; url: string | null };
+}
+
 async function resolvePullRequestBase(
   repoRoot: string,
-  { number, remote, headSha, targetBranch }: NonNullable<CreateWorkspaceInput["basePullRequest"]>,
-): Promise<{ baseRef: string; baseBranch: string }> {
+  { number, remote, headSha, targetBranch, headBranch, url, headRepository }: NonNullable<CreateWorkspaceInput["basePullRequest"]>,
+): Promise<WorktreeBase> {
   if (!Number.isSafeInteger(number) || number < 1) {
     throw new GitError({
       code: "VALIDATION_FAILED",
@@ -414,7 +423,19 @@ async function resolvePullRequestBase(
     if (!(await refExists(repoRoot, targetRef)) && !(await refExists(repoRoot, trackingRef))) {
       await fetchRef(`${targetRef}:${trackingRef}`).catch(() => {});
     }
-    return { baseRef: commit, baseBranch: targetBranch };
+    if (headBranch === undefined) return { baseRef: commit, baseBranch: targetBranch };
+    const head = assertSafeGitRef(headBranch, "pull request head branch");
+    await runGit(repoRoot, ["check-ref-format", `refs/heads/${head}`]);
+    if (!headRepository) {
+      // Track the PR's branch so status counts commits against it at once.
+      await fetchRef(`+refs/heads/${head}:refs/remotes/${remote}/${head}`).catch(() => {});
+    }
+    return {
+      baseRef: commit,
+      baseBranch: targetBranch,
+      push: { remote, branch: head, ...(headRepository ? { fork: headRepository } : {}) },
+      pullRequest: { number, url: url ?? null },
+    };
   } catch {
     throw new GitError({
       code: "VALIDATION_FAILED",
@@ -447,7 +468,7 @@ async function resolvePullRequestBase(
 async function resolveWorktreeBase(
   input: CreateWorkspaceInput,
   internal?: InternalCreateWorkspaceOptions,
-): Promise<{ baseRef: string | null; baseBranch: string }> {
+): Promise<WorktreeBase> {
   if (internal?.exactBaseCommit) {
     const commit = internal.exactBaseCommit.toLowerCase();
     if (
@@ -473,27 +494,50 @@ async function resolveWorktreeBase(
   }
   // The picker uses full refs to distinguish local and remote branches. Store the plain branch name.
   if (input.baseBranch) {
-    if (input.baseBranch.startsWith("refs/heads/")) {
-      return {
-        baseRef: input.baseBranch,
-        baseBranch: input.baseBranch.slice("refs/heads/".length),
-      };
-    }
-    if (input.baseBranch.startsWith("refs/remotes/")) {
-      const { stdout } = await runGit(input.repoRoot, ["remote"]);
-      const remote = stdout.trim().split("\n").filter(Boolean)
-        .sort((a, b) => b.length - a.length)
-        .find((name) => input.baseBranch!.startsWith(`refs/remotes/${name}/`));
-      if (remote) {
+    const selected = await selectedSourceBranch(input.repoRoot, input.baseBranch);
+    if (!selected) return { baseRef: input.baseBranch, baseBranch: input.baseBranch };
+    if (input.continueSource) {
+      // Only the repository default starts a plain new branch. Any other
+      // source is continued: start from it, push to it, target the default.
+      // A repository whose default can't be resolved (e.g. a detached root
+      // with no remote) keeps the selected branch as its target, as before.
+      const fallback = await resolveDefaultWorktreeBase(input, unborn, remote).catch(() => null);
+      if (fallback && selected.branch !== fallback.baseBranch) {
         return {
           baseRef: input.baseBranch,
-          baseBranch: input.baseBranch.slice(`refs/remotes/${remote}/`.length),
+          baseBranch: fallback.baseBranch,
+          push: { remote: selected.remote ?? remote, branch: selected.branch },
         };
       }
     }
-    return { baseRef: input.baseBranch, baseBranch: input.baseBranch };
+    return { baseRef: input.baseBranch, baseBranch: selected.branch };
   }
+  return resolveDefaultWorktreeBase(input, unborn, remote);
+}
 
+/** A picker ref's plain branch name, and its remote for a remote-tracking ref. */
+async function selectedSourceBranch(
+  repoRoot: string,
+  ref: string,
+): Promise<{ branch: string; remote: string | null } | null> {
+  if (ref.startsWith("refs/heads/")) {
+    return { branch: ref.slice("refs/heads/".length), remote: null };
+  }
+  if (ref.startsWith("refs/remotes/")) {
+    const { stdout } = await runGit(repoRoot, ["remote"]);
+    const remote = stdout.trim().split("\n").filter(Boolean)
+      .sort((a, b) => b.length - a.length)
+      .find((name) => ref.startsWith(`refs/remotes/${name}/`));
+    if (remote) return { branch: ref.slice(`refs/remotes/${remote}/`.length), remote };
+  }
+  return null;
+}
+
+async function resolveDefaultWorktreeBase(
+  input: CreateWorkspaceInput,
+  unborn: boolean,
+  remote: string,
+): Promise<WorktreeBase> {
   const {
     baseBranch: settingBase,
     baseBranchExplicit,
@@ -733,7 +777,23 @@ export interface CreateWorkspaceInput extends CreateWorkspaceOptions {
   /** Absolute path to the repo root (the "main" working tree). Required
    *  — the engine doesn't guess the repo location for the caller. */
   repoRoot: string;
-  basePullRequest?: { number: number; remote: string; headSha: string; targetBranch: string };
+  /** A pull request to start from. `headBranch` opts into continuing it: the
+   *  new branch pushes to that head branch, targets `targetBranch` (the PR's
+   *  base) and is linked to the PR. Without it the workspace stacks on the PR
+   *  head and targets `targetBranch`, as older renderers request. */
+  basePullRequest?: {
+    number: number;
+    remote: string;
+    headSha: string;
+    targetBranch: string;
+    headBranch?: string;
+    url?: string;
+    /** `owner/repo` of a fork's head; pushes there are refused, not redirected. */
+    headRepository?: string;
+  };
+  /** With a `baseBranch` other than the repository default, start a fresh
+   *  branch from it that pushes back to that branch and targets the default. */
+  continueSource?: boolean;
   /** Run the repo's resolved `scripts.setup` after the worktree is created.
    *  Defaults to true (local desktop). The REMOTE create path sets this false:
    *  a relay client must not be able to trigger host shell execution from the
@@ -1613,7 +1673,8 @@ async function createWorkspaceInner(
   // Resolve where the new worktree forks from. `baseRef` is the start point
   // (e.g. "origin/main" when a remote exists); `baseBranch` is the plain branch
   // name we persist + export. See resolveWorktreeBase.
-  const { baseRef, baseBranch } = await resolveWorktreeBase(input, internal);
+  const { baseRef, baseBranch, push: pushTarget, pullRequest } =
+    await resolveWorktreeBase(input, internal);
   const tBase = Date.now();
   // baseRef is a bare positional to `git worktree add`. A value starting
   // with "-" would be parsed as a flag (option injection); a NUL is rejected too.
@@ -1749,15 +1810,17 @@ async function createWorkspaceInner(
     branch,
     baseBranch,
     path: workspacePath,
-    status: "in-progress",
+    status: pullRequest ? "in-review" : "in-progress",
     createdAt: now,
     archivedAt: null,
     stashRef: null,
     archivedHead: null,
     archiveSnapshot: null,
-    prNumber: null,
+    // A continued pull request opens linked, so its Review loads at once and
+    // Create PR never offers a duplicate.
+    prNumber: pullRequest?.number ?? null,
     prState: null,
-    prUrl: null,
+    prUrl: pullRequest?.url ?? null,
     // Preserve the legacy Design-kind creation contract: ignore old optimistic
     // agent fields here. Shared Code/Design conversation identity is bound by
     // the normal session lifecycle, independently of workspace view kind.
@@ -1818,6 +1881,7 @@ async function createWorkspaceInner(
         startPoint: baseRef,
       });
       branchCreated = true;
+      if (pushTarget) await setWorkspacePushTarget(input.repoRoot, branch, pushTarget);
       updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
     }
     if (baseRef === null) await addUnbornWorktree(input.repoRoot, branch, workspacePath);
@@ -3716,9 +3780,11 @@ async function resolveRestoreAnchor(
     if (sha) return { ref: sha, label: "its last saved commit" };
   }
   // 3. The remote-tracking branch, if it still exists.
-  const { remote } = resolveRepoGit(ws.repoRoot, ws);
-  if (await refExists(ws.repoRoot, `refs/remotes/${remote}/${ws.branch}`)) {
-    return { ref: `${remote}/${ws.branch}`, label: `${remote}/${ws.branch}` };
+  const pushTarget = await workspacePushTarget(ws.repoRoot, ws.branch).catch(() => null);
+  const remote = pushTarget?.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
+  const remoteBranch = pushTarget?.branch ?? ws.branch;
+  if (await refExists(ws.repoRoot, `refs/remotes/${remote}/${remoteBranch}`)) {
+    return { ref: `${remote}/${remoteBranch}`, label: `${remote}/${remoteBranch}` };
   }
   // 4. The base branch.
   if (

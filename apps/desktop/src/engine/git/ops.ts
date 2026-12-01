@@ -35,6 +35,12 @@ import {
 } from "./git-exec";
 import { refExists } from "./default-branch";
 import { probePushDestination } from "./first-push";
+import {
+  forkPushError,
+  isPushRejected,
+  pushRejectedError,
+  workspacePushTarget,
+} from "./push-target";
 import { withStashLock } from "./stash-lock";
 import { isConflictEntry, parsePorcelainZ } from "./porcelain";
 import { getInProgressState } from "./repo";
@@ -857,18 +863,31 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   if (destination?.empty) throw new GitError({ code: "VALIDATION_FAILED",
     message: `Push the first commit to ${destination.branch ?? "the repository's default branch"} first` });
   const branch = await checkedOutBranch(ws.path, "push");
+  // A workspace created from a branch or PR publishes to that source branch.
+  const target = await workspacePushTarget(ws.path, branch);
+  if (target?.fork) throw forkPushError(target);
+  const pushRemote = opts.remote ?? target?.remote ?? remote;
+  assertSafeGitRef(pushRemote, "push.remote");
+  const remoteBranch = target?.branch ?? branch;
   const args = ["push"];
   if (opts.setUpstream !== false) args.push("-u");
   if (opts.force) args.push("--force-with-lease");
-  args.push(remote, branch);
-  await runGit(ws.path, args, {
-    // Bound the renderer request even if a remote transport wedges.
-    timeoutMs: 60_000,
-    mapErrorCode: (stderr) =>
-      classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
-  });
-  const ahead = await aheadBehind(ws.path, `${remote}/${branch}`, branch);
-  return { remoteRef: `${remote}/${branch}`, ...ahead };
+  args.push(pushRemote, target ? `${branch}:refs/heads/${remoteBranch}` : branch);
+  try {
+    await runGit(ws.path, args, {
+      // Bound the renderer request even if a remote transport wedges.
+      timeoutMs: 60_000,
+      mapErrorCode: (stderr) =>
+        classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
+    });
+  } catch (error) {
+    const stderr = isGitError(error) ? String(error.context?.stderr ?? "") : "";
+    if (target && isPushRejected(stderr)) throw pushRejectedError(remoteBranch, error);
+    throw error;
+  }
+  const remoteRef = `${pushRemote}/${remoteBranch}`;
+  const ahead = await aheadBehind(ws.path, remoteRef, branch);
+  return { remoteRef, ...ahead };
 }
 
 /** Return how many commits `head` is ahead/behind `base`. Both must be
@@ -916,12 +935,13 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
   const branch = await checkedOutBranch(ws.path, "pull");
   const expectedHead = await currentHead(ws.path);
   // Same setting-aware default as push.
-  const remote = opts.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
+  const target = await workspacePushTarget(ws.path, branch);
+  const remote = opts.remote ?? target?.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
   assertSafeGitRef(remote, "pull.remote");
   // Pin the network result first. Fetch mutates refs only, so it cannot
   // overwrite a live Design draft. The preflight below then decides whether
   // integrating this exact FETCH_HEAD is safe before any checkout rewrite.
-  await runGit(ws.path, ["fetch", "--no-tags", remote, branch], {
+  await runGit(ws.path, ["fetch", "--no-tags", remote, target?.branch ?? branch], {
     timeoutMs: 60_000,
     mapErrorCode: (stderr) =>
       classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
