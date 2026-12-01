@@ -21,6 +21,13 @@ describe("relay read classification", () => {
     expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "messages.changes", params: { chatId: "c", epoch: "run", after: 3 } })).toBe(true);
   });
 
+  it("admits the later parts of a bounded transcript read as reads, like its first", () => {
+    const at = { chatId: "c", epoch: "run", after: 3, maxBytes: 1_048_576 };
+    expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "messages.window", params: { chatId: "c", maxBytes: 1_048_576 } })).toBe(true);
+    expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "messages.windowPart", params: { ...at, start: 0, end: 9 } })).toBe(true);
+    expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "messages.rowPart", params: { ...at, msgId: "m", offset: 0 } })).toBe(true);
+  });
+
   it("admits a file's blame as a read", () => {
     expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "git.blame", params: { filePath: "src/a.ts" } })).toBe(true);
   });

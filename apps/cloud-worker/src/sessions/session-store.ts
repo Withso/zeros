@@ -353,6 +353,45 @@ function recoverSavedSession(value: SessionData): "unchanged" | "changed" | "unr
 
 /** One atomic JSON snapshot per chat. The VM disk owns the inbox and native
  * identity; changed canonical rows are also mirrored to the control plane. */
+/** Where a bounded window read continues: `rows.slice(start, end)` as of message change `after` in run `epoch`. */
+export interface WindowCursor { start: number; end: number; epoch: string; after: number }
+/** A row sent without its payload because it is too large for one part; `rowPart` reads it. */
+export type RowStub = Omit<CloudV2MessageRow, "payload"> & { payload: ""; payloadLength: number };
+/** `at`: the read's position, for `rowPart`, whenever a stub is sent. */
+export interface BoundedWindow { messages: (CloudV2MessageRow | RowStub)[]; turnOpening?: CloudV2MessageRow | RowStub; continuation?: WindowCursor;
+  at?: { epoch: string; after: number } }
+
+const encodedBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const rowStub = (row: CloudV2MessageRow): RowStub => ({ msgId: row.msgId, kind: row.kind, createdAt: row.createdAt, payload: "", payloadLength: row.payload.length });
+
+/** The newest rows of `rows.slice(start, end)` (and `opening`) whose encoding fits `budget`, each encoded once and
+ * only the returned ones copied. A row larger than a part goes as a stub, so every part makes progress. */
+function boundedSlice(rows: readonly CloudV2MessageRow[], start: number, end: number, budget: number,
+  position: { epoch: string; after: number }, opening?: CloudV2MessageRow): BoundedWindow {
+  const continuation = { start, end, ...position };
+  // The reply around the rows, with a continuation of the largest size it could take.
+  let size = encodedBytes({ messages: [], continuation: { ...continuation, end: Number.MAX_SAFE_INTEGER }, at: position });
+  let turnOpening: CloudV2MessageRow | RowStub | undefined;
+  if (opening) {
+    const bytes = encodedBytes(opening);
+    turnOpening = bytes > budget / 2 ? rowStub(opening) : structuredClone(opening);
+    size += encodedBytes(turnOpening) + 16;
+  }
+  const messages: (CloudV2MessageRow | RowStub)[] = [];
+  let first = end;
+  while (first > start) {
+    const row = rows[first - 1]!;
+    let item: CloudV2MessageRow | RowStub = row, bytes = encodedBytes(row) + 1;
+    if (bytes > budget - 1024) { item = rowStub(row); bytes = encodedBytes(item) + 1; }
+    if (size + bytes > budget && (messages.length || turnOpening)) break;
+    size += bytes; messages.push(item === row ? structuredClone(row) : item); first--;
+  }
+  messages.reverse();
+  const stubbed = [...messages, ...(turnOpening ? [turnOpening] : [])].some(row => "payloadLength" in row);
+  return { messages, ...(turnOpening ? { turnOpening } : {}), ...(first > start ? { continuation: { ...continuation, end: first } } : {}),
+    ...(stubbed ? { at: position } : {}) };
+}
+
 export class SessionStore {
   private readonly sessions = new Map<string, SessionData>();
   private readonly unreadableFiles = new Set<string>();
@@ -880,26 +919,56 @@ export class SessionStore {
     return index < 0 ? { messages: [] } : messageWindow(rows, limit, index + 1);
   }
 
-  /** Where the rows `window` or `older` returns sit in the transcript: `rows.slice(start, end)`. */
-  windowRange(chatId: string, limit = 200, before?: number): { start: number; end: number } {
-    const { start, end } = messageWindowRange(this.sessions.get(chatId)?.rows ?? [], limit, before);
-    return { start, end };
-  }
-  olderRange(chatId: string, beforeMsgId: string, limit = 200): { start: number; end: number } {
+  /** The first part of a window read bounded to `budget` encoded bytes: the latest window, or the older page
+   * before `beforeMsgId`. It holds the newest rows that fit; `continuation` names the rest (`windowPart`). A row too
+   * large for any part (and a large turn opening) is sent as a stub with its payload length, its payload read by
+   * `rowPart`. */
+  boundedWindow(chatId: string, read: { limit?: number; before?: number; beforeMsgId?: string }, budget: number): BoundedWindow {
+    this.requireReadable(chatId);
     const rows = this.sessions.get(chatId)?.rows ?? [];
-    const index = rows.findIndex((row) => row.msgId === beforeMsgId);
-    return index < 0 ? { start: 0, end: 0 } : this.windowRange(chatId, limit, index + 1);
+    let range: { start: number; end: number; opening?: number } = { start: 0, end: 0 };
+    if (read.beforeMsgId === undefined) range = messageWindowRange(rows, read.limit, read.before);
+    else {
+      const index = rows.findIndex(row => row.msgId === read.beforeMsgId);
+      if (index >= 0) range = messageWindowRange(rows, read.limit, index + 1);
+    }
+    const feed = this.messageFeed(chatId);
+    return boundedSlice(rows, range.start, range.end, budget, { epoch: feed.epoch, after: feed.sequence },
+      range.opening !== undefined ? rows[range.opening] : undefined);
   }
 
-  /** `rows.slice(start, end)` of a window read whose first part was taken at message change `after`, or null when
-   * a row was removed since (positions moved), the worker run or chat changed, or the range is no longer there.
-   * Appends never move older rows. */
-  windowPart(chatId: string, start: number, end: number, epoch: string, after: number): CloudV2MessageRow[] | null {
+  /** The next part of a bounded read, or null when it can no longer be completed consistently: a row was removed
+   * (positions moved) or a row of this range changed since its first part, the change log no longer covers that,
+   * or the worker run or chat changed. Appends and edits of other rows (streaming) do not matter. */
+  windowPart(chatId: string, cursor: WindowCursor, budget: number): BoundedWindow | null {
     this.requireReadable(chatId);
-    const session = this.sessions.get(chatId), log = this.messageLogs.get(chatId);
-    if (!session?.chat || epoch !== this.chatEpoch || after > this.messageFeed(chatId).sequence || (log && log.removedAt > after) ||
-        start < 0 || end < start || end > session.rows.length) return null;
-    return structuredClone(session.rows.slice(start, end));
+    const rows = this.sessions.get(chatId)?.rows, changed = this.changedSince(chatId, cursor);
+    if (!rows || !changed || cursor.start < 0 || cursor.end < cursor.start || cursor.end > rows.length) return null;
+    for (let index = cursor.start; index < cursor.end; index++) if (changed.has(rows[index]!.msgId)) return null;
+    return boundedSlice(rows, cursor.start, cursor.end, budget, cursor);
+  }
+
+  /** Part of one row's payload from `offset` (UTF-16 units) within `budget` encoded bytes, or null as for windowPart
+   * when the row changed. `done` once the payload is complete. */
+  rowPart(chatId: string, msgId: string, offset: number, cursor: Pick<WindowCursor, "epoch" | "after">, budget: number): { chunk: string; done: boolean } | null {
+    this.requireReadable(chatId);
+    const row = this.sessions.get(chatId)?.rows.find(candidate => candidate.msgId === msgId), changed = this.changedSince(chatId, cursor);
+    if (!row || !changed || changed.has(msgId) || offset < 0 || offset > row.payload.length) return null;
+    let end = offset, size = 2;
+    while (end < row.payload.length) {
+      const block = Math.min(8192, row.payload.length - end), bytes = Buffer.byteLength(JSON.stringify(row.payload.slice(end, end + block))) - 2;
+      if (end > offset && size + bytes > budget) break;
+      size += bytes; end += block;
+    }
+    return { chunk: row.payload.slice(offset, end), done: end === row.payload.length };
+  }
+
+  /** Row IDs changed in this chat after `after`, or null when that can no longer be known. */
+  private changedSince(chatId: string, cursor: Pick<WindowCursor, "epoch" | "after">): Set<string> | null {
+    const log = this.messageLogs.get(chatId);
+    if (!this.sessions.get(chatId)?.chat || cursor.epoch !== this.chatEpoch || cursor.after > this.messageFeed(chatId).sequence ||
+        (log && (log.removedAt > cursor.after || log.trimmedAt > cursor.after))) return null;
+    return new Set(log?.entries.filter(entry => entry.sequence > cursor.after).flatMap(entry => entry.ids));
   }
 
   async importMessages(chatId: string, input: unknown[]): Promise<number> {

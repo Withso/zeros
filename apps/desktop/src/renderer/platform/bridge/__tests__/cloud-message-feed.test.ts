@@ -171,6 +171,20 @@ it("delivers a window larger than one bridge frame whole, in replies that each f
   expect(Buffer.byteLength(JSON.stringify(oracle))).toBeGreaterThan(MAX_BRIDGE_FRAME_BYTES);
   w.frames.splice(0);
   expect(await w.read()).toEqual(oracle);
-  expect(w.ops).toEqual(["messages.window", "messages.windowPart"]);
-  expect(Math.max(...w.frames)).toBeLessThanOrEqual(MAX_BRIDGE_FRAME_BYTES);
+  expect(w.ops[0]).toBe("messages.window");
+  expect(new Set(w.ops.slice(1))).toEqual(new Set(["messages.windowPart"]));
+  // Parts stay well below the relay's 4 MiB output queue as well as the frame.
+  expect(Math.max(...w.frames)).toBeLessThanOrEqual(1024 * 1024 + 1024);
+}, 30_000);
+
+it("delivers a natively streamed answer larger than any part, in pieces", async () => {
+  const w = await realWorker();
+  await w.store.importMessages("c", [text("u1", "user", "Go")]);
+  for (let index = 0; index < 3; index++) await w.stream("answer", "語".repeat(400_000));
+  await w.store.flush();
+  const oracle = await w.oracle();
+  w.frames.splice(0);
+  expect(await w.read()).toEqual(oracle);
+  expect(w.ops).toContain("messages.rowPart");
+  expect(Math.max(...w.frames)).toBeLessThanOrEqual(1024 * 1024 + 1024);
 }, 30_000);
