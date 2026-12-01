@@ -14,7 +14,7 @@ import { CodexEventMapper } from "../../../../../../../cloud-worker/src/drivers/
 import type { SessionNotification } from "../../../types";
 
 describe.each([CodexAppServerTranslator, CodexEventMapper])("%p provider notices", (Translator) => {
-  it("logs real warning payloads once across turns without emitting updates", () => {
+  it("persists quiet warning payloads across turns and logs each message once", () => {
     const logs: string[] = [];
     const updates: unknown[] = [];
     const options = { sessionId: "quiet", emit: (event: unknown) => updates.push(event), onLog: (line: string) => logs.push(line) };
@@ -29,7 +29,10 @@ describe.each([CodexAppServerTranslator, CodexEventMapper])("%p provider notices
       translator.startTurn();
       for (const [method, params] of notices) translator.handle(method, params);
     }
-    expect(updates).toEqual([]);
+    expect(updates).toHaveLength(8);
+    expect(updates).toEqual(Array.from({ length: 8 }, () => expect.objectContaining({
+      update: expect.objectContaining({ sessionUpdate: "error_notice", display: "quiet" }),
+    })));
     expect(logs).toHaveLength(4);
     expect(logs[0]).toContain("ultrafast");
     expect(logs[1]).toContain("Using defaults.");
@@ -1405,14 +1408,14 @@ describe("CodexAppServerTranslator", () => {
   });
 
   describe("error + advisory notices", () => {
-    it("shows an actionable model refusal while retaining raw evidence only on the native diagnostic", () => {
+    it("shows an actionable model refusal and retains raw evidence separately", () => {
       const message = "unexpected status 403 Forbidden: Project `proj_fixture` does not have access to model `gpt-6.1-sol`, url: https://proxy.example.test/v2/cloud/proxy/openai/responses, cf-ray: fixture-ray, request id: fixture-request";
       env.t.handle("error", { error: { message, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } }, willRetry: false });
       expect(env.t.terminalFailure).toMatchObject({ category: "model-unavailable", message });
       const notices = env.out.emitted.filter(event => event.update.sessionUpdate === "error_notice");
       expect(notices).toHaveLength(1);
-      expect(notices[0].update).toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
-      expect(JSON.stringify(notices)).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
+      expect(notices[0].update).toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model.",
+        rawMessage: message });
     });
 
     it.each([
@@ -1574,34 +1577,32 @@ describe("CodexAppServerTranslator", () => {
       expect(new Set(ids).size).toBe(2);
     });
 
-    it("filters the benign WebSocket-to-HTTPS fallback advisory", () => {
+    it("marks the benign WebSocket-to-HTTPS fallback advisory quiet", () => {
       env.t.handle("warning", {
         message:
           "Falling back from WebSockets to HTTPS transport. request timed out.",
       });
-      expect(
-        env.out.emitted.some((n) => n.update.sessionUpdate === "error_notice"),
-      ).toBe(false);
+      expect(env.out.emitted[0]?.update).toMatchObject({ sessionUpdate: "error_notice", display: "quiet" });
     });
 
-    it("keeps provider warnings out of the transcript", () => {
+    it("keeps provider warnings in history as quiet notices", () => {
       env.t.handle("warning", {
         message: "The selected model is deprecated",
       });
       const notice = env.out.emitted.find(
         (n) => n.update.sessionUpdate === "error_notice",
       );
-      expect(notice).toBeUndefined();
+      expect(notice?.update).toMatchObject({ display: "quiet", message: "Codex warning: The selected model is deprecated" });
     });
 
-    it("keeps deprecation notices out of the transcript", () => {
+    it("keeps deprecation notices in history as quiet notices", () => {
       env.t.handle("deprecationNotice", {
         message: "feature codex_hooks renamed to hooks",
       });
       const notice = env.out.emitted.find(
         (n) => n.update.sessionUpdate === "error_notice",
       );
-      expect(notice).toBeUndefined();
+      expect(notice?.update).toMatchObject({ display: "quiet" });
     });
   });
 
@@ -1878,9 +1879,11 @@ describe("CodexAppServerTranslator", () => {
       env.t.handle("hook/completed", {
         run: { ...run, status: "completed", statusMessage: "Checked" },
       });
-      expect(env.out.emitted).toEqual([]);
+      const quiet = expect.objectContaining({ sessionUpdate: "error_notice", display: "quiet" });
+      expect(env.out.emitted.map(({ update }) => update)).toEqual([quiet, quiet]);
       env.t.handle("hook/completed", { run: { ...run, status: "blocked", statusMessage: "Raw provider details" } });
       expect(env.out.emitted.map(({ update }) => update)).toEqual([
+        quiet, quiet,
         expect.objectContaining({ sessionUpdate: "error_notice", message: "A Stop hook blocked this action." }),
       ]);
     });
@@ -1899,7 +1902,8 @@ describe("CodexAppServerTranslator", () => {
         reasons: ["verification"],
         showBufferingUi: false,
       });
-      expect(env.out.emitted).toHaveLength(1);
+      expect(env.out.emitted).toHaveLength(2);
+      expect(env.out.emitted[1].update).toMatchObject({ sessionUpdate: "error_notice", display: "quiet" });
       env.t.handle("model/safetyBuffering/updated", {
         model: "gpt-safe",
         reasons: ["verification"],
@@ -1907,6 +1911,7 @@ describe("CodexAppServerTranslator", () => {
       });
       expect(env.out.emitted.map((item) => item.update.sessionUpdate)).toEqual([
         "model_fallback",
+        "error_notice",
         "error_notice",
       ]);
       expect(env.out.emitted.at(-1)?.update).toMatchObject({ message: "Verifying response…" });
@@ -1990,7 +1995,8 @@ describe("CodexAppServerTranslator", () => {
           },
         ],
       });
-      expect(env.out.emitted).toEqual([]);
+      expect(env.out.emitted[0]?.update).toMatchObject({ sessionUpdate: "error_notice", display: "quiet",
+        message: "Codex external agent configuration import completed." });
       const serialized = env.out.logs.join("\n");
       expect(serialized).toBe("Codex external agent configuration import completed.");
       expect(serialized).not.toContain("/private/source");

@@ -321,6 +321,23 @@ it("keeps provider acceptance separate from the inbox ACK and publishes it once"
   await until(() => relay.calls.filter(call => call.op === "outcome" && call.body.state === "completed").length).toBe(1);
 });
 
+it("saves quiet provider notices without accepting the prompt or failing its turn", async () => {
+  const f = await setup();
+  const item = delivery();
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  f.driver.emit({ sessionUpdate: "error_notice", noticeId: "quiet-fixture",
+    display: "quiet", severity: "error", message: "Routine diagnostic." });
+  const outcomes = () => f.relay.calls.filter(call => call.op === "outcome");
+  await until(async () => (await persisted(f.directory)).some(session =>
+    session.rows.some((row: { payload: string }) => JSON.parse(row.payload).display === "quiet"))).toBe(true);
+  expect(outcomes()).toEqual([]);
+  f.driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } });
+  await until(() => outcomes().map(call => call.body.state)).toEqual(["accepted"]);
+  f.driver.complete();
+  await until(() => outcomes().map(call => call.body.state)).toEqual(["accepted", "completed"]);
+});
+
 it("reports a turn's outcomes without re-pulling on every store edit (one pull per server signal)", async () => {
   const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   const f = await setup({ relay });

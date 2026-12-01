@@ -83,6 +83,21 @@ async function setup() {
 }
 
 describe("Codex active-turn settings", () => {
+  it("uses the advertised modern ID and explicitly resets a model with no tier", async () => {
+    native.request.mockImplementation(async (method: string) => method === "model/list" ? { data: [
+      { id: "gpt-6.1-sol", serviceTiers: [{ id: "priority" }], additionalSpeedTiers: ["fast"] },
+      { id: "gpt-6.1-terra", serviceTiers: [], additionalSpeedTiers: ["fast"] },
+    ] } : method === "config/read" ? { config: {} } : {});
+    const f = await setup();
+    await f.update(env("high", true));
+    const first = await f.start();
+    expect(native.runTurn.mock.calls.at(-1)?.[0]).toMatchObject({ serviceTierForTurn: "priority" });
+    await first.finish();
+    await f.update(env("high", true, "gpt-6.1-terra"));
+    const second = await f.start("turn-2");
+    expect(native.runTurn.mock.calls.at(-1)?.[0]).toMatchObject({ serviceTierForTurn: "default" });
+    await second.finish();
+  });
   it("omits Fast from active-turn settings when the runtime provides no tier metadata", async () => {
     native.request.mockImplementation(async (method: string) => {
       if (method === "model/list") return { data: [{ id: "gpt-6.1-sol" }] };

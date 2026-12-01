@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "@zeros/protocol/agent-messages";
-import { turnFailureForCard, turnFailureDisplay } from "../turn-failure";
+import { isDuplicateTerminalProse, turnFailureForCard, turnFailureDisplay } from "../turn-failure";
 import { TurnFailureCard } from "../turn-failure-card";
 import { AgentNoticeText } from "../agent-notice";
 import { metaForEvent } from "../renderers/event-meta";
@@ -20,6 +20,22 @@ const notice: AgentMessage = {
 };
 
 describe("persistent turn failure card", () => {
+  it("gives Claude subscription restrictions one settings-first card", () => {
+    const message = "Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access";
+    const event = { ...notice, message: `Claude Code error: ${message}` };
+    const answer = { kind: "text", id: "duplicate", role: "agent", text: message, createdAt: 1 } as const;
+    expect(isDuplicateTerminalProse(answer, event)).toBe(true);
+    const failure = turnFailureForCard({ events: [answer, event], turnId: "u1", status: "failed", provider: "claude" })!;
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, {
+      failure, onReconnect: vi.fn(), onRetry: vi.fn(), onRetryNewChat: vi.fn(),
+    }));
+    expect(html).toContain("Claude subscription access is turned off for your organization");
+    expect(html).toContain("Use an Anthropic API key, or ask your admin to turn it on.");
+    expect(html).toContain("Use API key");
+    expect(html).toContain("Retry");
+    expect(html).not.toMatch(/Claude Code error|Retry in new chat|font-mono/);
+  });
+
   it("keeps a persisted OpenAI model refusal's private diagnostics out of every chat presentation", () => {
     const message = "Codex: unexpected status 403 Forbidden: Project `proj_fixture` does not have access to model `gpt-6.1-sol`, url: https://proxy.example.test/v2/cloud/proxy/openai/responses, cf-ray: fixture-ray, request id: fixture-request";
     const event = JSON.parse(JSON.stringify({ ...notice, message }));

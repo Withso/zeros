@@ -1,4 +1,4 @@
-import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
+import { distinctProviderLog, quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
 // Ported from apps/desktop/src/engine/agents/adapters/cursor-sdk/translator.ts
 // Source commit: 8f82a98221dba09560a715b7c2f45d0ae54a98c5. Preserve native transcript semantics; Local imports are test-only.
 import { boundedStructuredOutput } from "../shared/tool-content";
@@ -806,7 +806,7 @@ export class CursorSdkTranslator {
             : await transcriptDeadline(this.resolveSubagentFor(entry), deadline, unavailable);
           if (ownsUpdates() && canRead() && identity === JSON.stringify([entry.agentId, entry.transcriptPath])) {
             if (sub?.finalText && !sub.captureIssue) entry.native.recoverFinalAnswer(sub.finalText);
-            if (sub?.captureIssue) this.logSubagentCaptureIssue(sub.captureIssue);
+            if (sub?.captureIssue) this.emitSubagentCaptureIssue(entry.toolCallId, sub.captureIssue);
           }
         }
         if (ownsUpdates()) await entry.native.flushSubagents({ readFinal: false, ownsUpdates });
@@ -838,7 +838,7 @@ export class CursorSdkTranslator {
         );
       }
       if (sub?.captureIssue) {
-        this.logSubagentCaptureIssue(sub.captureIssue);
+        this.emitSubagentCaptureIssue(entry.toolCallId, sub.captureIssue);
       }
       // No result in the final snapshot is not evidence of success. Include
       // the same marker for a missing/unreadable final file after live polls.
@@ -868,10 +868,13 @@ export class CursorSdkTranslator {
     }
   }
 
-  private logSubagentCaptureIssue(issue: "unavailable" | "truncated"): void {
-    this.onLog(issue === "truncated"
+  private emitSubagentCaptureIssue(parentToolId: string, issue: "unavailable" | "truncated"): void {
+    const message = issue === "truncated"
       ? "Subagent details were truncated."
-      : "Some subagent details could not be loaded.");
+      : "Some subagent details could not be loaded.";
+    this.onLog(message);
+    this.emit({ sessionId: this.sessionId,
+      update: quietProviderNotice(`cursor-capture-${parentToolId}-${issue}`, message, parentToolId) });
   }
 
   private syncSubagentTool(

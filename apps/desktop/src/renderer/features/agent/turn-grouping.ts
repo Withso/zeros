@@ -16,7 +16,7 @@
 // ──────────────────────────────────────────────────────────
 
 import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
-import { isLogOnlyTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { isHarnessSwitchMessage } from "./harness-switch";
 import { isLegacyEnvironmentConnection, isRoutineNativeSleep, withoutRedundantAgentTasks } from "./renderers/tool-readiness";
 
@@ -88,13 +88,13 @@ function recordedMetadata(current: Turn | null, prompt: Pick<AgentTextMessage, "
     ...(summary ? { recordedSummary: summary } : {}) };
 }
 
-export function groupMessagesIntoTurns(messages: AgentMessage[]): Turn[] {
+export function groupMessagesIntoTurns(messages: AgentMessage[], { includeQuiet = false } = {}): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
   const moved = new Set<AgentMessage>();
   for (const m of withoutRedundantAgentTasks(uniqueDurableMessages(messages))) {
     if (m.kind === "tool" && isLegacyEnvironmentConnection(m)) continue;
-    if (isLogOnlyTranscriptNotice(m)) continue;
+    if (!includeQuiet && isQuietTranscriptNotice(m)) continue;
     if (m.kind === "text" && m.resumeBoundary) {
       // Session-continuity notices are invisible by design (2026-07-06 user
       // spec: no resume/continuation UI, ever). Newer sessions no longer

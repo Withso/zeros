@@ -1,4 +1,6 @@
 import type { AgentMessage } from "./agent-messages";
+import type { ErrorNoticeUpdate } from "./agent-events";
+import { redactLogSecrets } from "./scrub";
 
 const codexAdvisories = ["warning", "guardianWarning", "configWarning", "deprecationNotice"] as const;
 export type CodexAdvisory = (typeof codexAdvisories)[number];
@@ -58,21 +60,37 @@ export function isQuietClaudeModelFallback(update: { scope?: "session" | "local"
   return update.scope !== "session";
 }
 
+export function quietProviderNotice(noticeId: string, message: string, parentToolId?: string): ErrorNoticeUpdate {
+  return { sessionUpdate: "error_notice", noticeId, severity: "warning", recoverable: true,
+    display: "quiet", message: redactLogSecrets(message), ...(parentToolId ? { parentToolId } : {}) };
+}
+
+export function isQuietProviderUpdate(update: { sessionUpdate: string; display?: unknown }): boolean {
+  return update.display === "quiet" &&
+    (update.sessionUpdate === "error_notice" || update.sessionUpdate === "model_fallback" ||
+      update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update");
+}
+
 const codexAdvisoryId = new RegExp(`^notice-.+-(?:${codexAdvisories.join("|")})-\\d+$`);
 const quietClaudeFeedback = /^(?:Hook [^\n]+ failed\.|Installing Claude plugins…$|Claude plugin installation finished\.$|Claude authentication (?:is in progress|finished)\.$|Claude is (?:using extra usage|nearing its usage limit)\.$|Claude usage is available again\.$|Claude could not (?:persist some session files|synchronize its session details)\.$|.+ completed its external request\.$)/;
 const cursorCaptureIssue = /^(?:Subagent details were truncated\.|Some subagent details could not be loaded\.)$/;
 
-export function isLogOnlyTranscriptNotice(message: AgentMessage): boolean {
+export function isQuietTranscriptNotice(message: AgentMessage): boolean {
+  if ("display" in message && message.display === "quiet") return true;
   if (message.kind === "error_notice") {
     return codexAdvisoryId.test(message.id) || message.code === "mcp_startup_status" ||
       (message.id.startsWith("notice-claude-feedback-") && quietClaudeFeedback.test(message.message));
   }
   if (message.kind === "tool" && message.toolKind === "other") {
-    const input = message.rawInput as { eventName?: unknown; importId?: unknown; type?: unknown } | null;
-    return message.toolCallId.startsWith("model-verification-") ||
-      (message.title === "Import agent configuration" && typeof input?.importId === "string") ||
-      (message.title === "hookPrompt" && input?.type === "hookPrompt") ||
-      (message.title.startsWith("Hook · ") && typeof input?.eventName === "string" && message.status !== "failed");
+    const input = message.rawInput as { eventName?: unknown; importId?: unknown; type?: unknown; id?: unknown } | null;
+    const output = message.rawOutput as { results?: unknown; verifications?: unknown } | null;
+    if (message.title === "hookPrompt" && input?.type === "hookPrompt" &&
+        typeof input.id === "string" && input.id === message.nativeToolCallId) return true;
+    if (message.nativeToolCallId) return false;
+    return (message.title === "Model verification" && message.toolCallId.startsWith("model-verification-") &&
+        Array.isArray(output?.verifications)) ||
+      (message.title === "Import agent configuration" && typeof input?.importId === "string" && Array.isArray(output?.results)) ||
+      (typeof input?.eventName === "string" && message.title === `Hook · ${input.eventName}` && message.status !== "failed");
   }
   if (message.kind === "text" && message.role === "agent") {
     const fallback = message.modelFallback;

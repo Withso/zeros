@@ -439,6 +439,7 @@ interface TurnFooterProps {
   /** Active-turn terminal status before the persisted turn row is fetched. */
   fallbackStatusLabel?: string | null;
   failure?: AgentFailure | null;
+  provider?: string | null;
   recoveryFailure?: AgentTextMessage["recoveryFailure"];
   durablePrompt?: boolean;
   receiptState?: CloudV2PromptState;
@@ -482,6 +483,7 @@ export const TurnFooter = memo(function TurnFooter({
   fallbackStopReason,
   fallbackStatusLabel,
   failure,
+  provider,
   recoveryFailure,
   durablePrompt = false,
   receiptState,
@@ -722,6 +724,7 @@ export const TurnFooter = memo(function TurnFooter({
     events,
     turnId,
     fallback: failure,
+    provider,
     recoveryFailure,
     live,
     retrying,

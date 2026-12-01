@@ -8,7 +8,6 @@ import type { SteerOutcome } from "@zeros/protocol/messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
 import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
-import { isQuietClaudeModelFallback } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { driverTiming } from "../../agent-timings";
 import { persistCompileCache } from "../../compile-cache";
@@ -457,7 +456,11 @@ export class ClaudeDriver implements Driver {
           continue;
         }
         const usage = this.mapper!.turnUsage, effectiveModel = this.active!.model ?? usage?.perModel?.find(entry => entry.model)?.model;
-        this.settle(this.mapper!.terminalError ? this.error(this.mapper!.terminalError) : undefined, {
+        const terminalFailure = this.mapper!.terminalFailure;
+        this.settle(terminalFailure ? Object.assign(
+          retainProviderFailure("claude", terminalFailure, this.redact(terminalFailure.message)),
+          { rawMessage: this.redact(terminalFailure.message) },
+        ) : undefined, {
           stopReason: this.mapper!.stopReason, ...(usage ? { usage } : {}), ...(effectiveModel ? { effectiveModel } : {}),
         });
       }
@@ -561,7 +564,6 @@ export class ClaudeDriver implements Driver {
   }
   private ready(): void { if (!this.input || this.disposed) throw new Error("Claude driver is not ready."); }
   private emit(event: SessionNotification): void {
-    if (event.update.sessionUpdate === "model_fallback" && isQuietClaudeModelFallback(event.update)) return;
     if (event.update.sessionUpdate === "background_tasks_update") this.running = !!event.update.activity && event.update.activity.state !== "idle";
     const clean = redactDriverValue(event, this.input);
     for (const listener of this.listeners) listener(clean);

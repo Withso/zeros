@@ -1,5 +1,5 @@
-import { codexAdvisoryText, codexHookDisposition, distinctProviderLog, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
-import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+import { codexAdvisoryText, codexHookDisposition, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
+import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { boundedStructuredOutput, canonicalToolContent } from "../shared/tool-content";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
 import { CodexTurnUsage } from "./usage-accounting";
@@ -1105,7 +1105,7 @@ export class CodexAppServerTranslator {
         break;
       case "hookPrompt":
       default:
-        this.onLog(`Codex retained item: ${String((item as { type: unknown }).type)}`);
+        this.emitQuiet(`retained-${item.id}-started`, `Codex retained item: ${JSON.stringify(boundedStructuredOutput(item))}`);
     }
   }
 
@@ -1290,7 +1290,7 @@ export class CodexAppServerTranslator {
         break;
       case "hookPrompt":
       default:
-        this.onLog(`Codex retained item: ${String((item as { type: unknown }).type)}`);
+        this.emitQuiet(`retained-${item.id}-completed`, `Codex retained item: ${JSON.stringify(boundedStructuredOutput(item))}`);
     }
   }
 
@@ -1555,8 +1555,12 @@ export class CodexAppServerTranslator {
     const p = params as { run?: { id?: string; eventName?: string; status?: string; statusMessage?: string } };
     if (typeof p?.run?.id !== "string") return;
     const { eventName, status, statusMessage } = p.run;
-    this.onLog(`Codex hook ${eventName ?? "workflow"}: ${status ?? (completed ? "completed" : "started")}${typeof statusMessage === "string" ? `: ${truncate(statusMessage, 2000)}` : ""}`);
-    if (codexHookDisposition(completed, status) === "log") return;
+    const detail = `Codex hook ${eventName ?? "workflow"}: ${status ?? (completed ? "completed" : "started")}${typeof statusMessage === "string" ? `: ${truncate(redactLogSecrets(statusMessage), 2000)}` : ""}`;
+    if (codexHookDisposition(completed, status) === "log") {
+      this.emitQuiet(`hook-${p.run.id}-${completed ? "completed" : "started"}`, detail);
+      return;
+    }
+    this.onLog(detail);
     this.emit({
       sessionId: this.sessionId,
       update: {
@@ -1566,6 +1570,7 @@ export class CodexAppServerTranslator {
         recoverable: true,
         code: "codex_hook_blocked",
         message: "A Stop hook blocked this action.",
+        rawMessage: redactLogSecrets(detail),
       },
     });
   }
@@ -1580,7 +1585,7 @@ export class CodexAppServerTranslator {
     };
     if (typeof p.toModel !== "string" || !p.toModel.trim() || p.toModel.length > 200 || (/\s/.test(p.toModel) || [...p.toModel].some((char) => char.charCodeAt(0) < 32))) return;
     if (this.isChild && p.reason !== "highRiskCyberActivity") {
-      this.onLog(`Codex switched to ${p.toModel} for one response.`);
+      this.emitQuiet(`rerouted-${this.noticeSeq++}`, `Codex switched to ${p.toModel} for one response.`);
       return;
     }
     const key = JSON.stringify([p.threadId, p.turnId, p.fromModel, p.toModel, p.reason]);
@@ -1605,7 +1610,7 @@ export class CodexAppServerTranslator {
     const raw = (params as { verifications?: unknown } | null)?.verifications;
     if (!Array.isArray(raw)) return;
     const verifications = raw.filter((value): value is string => typeof value === "string").slice(0, 20);
-    if (verifications.length) this.onLog(`Codex model verification: ${truncate(verifications.join(", "), 3200)}`);
+    if (verifications.length) this.emitQuiet(`verification-${this.noticeSeq++}`, `Codex model verification: ${truncate(redactLogSecrets(verifications.join(", ")), 3200)}`);
   }
 
   private onSafetyBuffering(params: unknown): void {
@@ -1626,7 +1631,8 @@ export class CodexAppServerTranslator {
   private onExternalConfigImport(params: unknown, completed: boolean): void {
     const p = params as { importId?: string } | null;
     if (typeof p?.importId !== "string") return;
-    this.onLog(`Codex external agent configuration import ${completed ? "completed" : "started"}.`);
+    this.emitQuiet(`import-${p.importId}-${completed ? "completed" : "started"}`,
+      `Codex external agent configuration import ${completed ? "completed" : "started"}.`);
   }
 
   private onMcpOauthCompleted(params: unknown): void {
@@ -1799,6 +1805,7 @@ export class CodexAppServerTranslator {
   }
 
   private emitTerminalNotice({ category, message }: ProviderError): void {
+    this.onLog(message);
     this.emit({
       sessionId: this.sessionId,
       update: {
@@ -1806,6 +1813,7 @@ export class CodexAppServerTranslator {
         noticeId: `${this.turnPrefix}-error-${this.noticeSeq++}`,
         severity: "error",
         failureKind: category,
+        rawMessage: redactLogSecrets(message),
         message: category === "model-unavailable"
           ? codexModelUnavailableMessage(sanitizeProviderDisplayText(message))
           : `Codex: ${sanitizeProviderDisplayText(message) || "The turn failed."}`,
@@ -1815,7 +1823,12 @@ export class CodexAppServerTranslator {
 
   private onAdvisory(params: unknown, method: CodexAdvisory): void {
     const diagnostic = codexAdvisoryText(method, params);
-    if (diagnostic) this.onLog(diagnostic);
+    if (diagnostic) this.emitQuiet(`${method}-${this.noticeSeq++}`, diagnostic);
+  }
+
+  private emitQuiet(id: string, message: string): void {
+    this.onLog(message);
+    this.emit({ sessionId: this.sessionId, update: quietProviderNotice(`${this.turnPrefix}-${id}`, message) });
   }
 
   // ── Helpers ─────────────────────────────────────────────

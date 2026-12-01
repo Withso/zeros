@@ -1,4 +1,4 @@
-import { isLogOnlyTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
 import type { AgentMessage } from "../features/agent/use-agent-session";
@@ -31,7 +31,7 @@ export function sidebarPreviewChat(
 export function sidebarPreviewText(messages: readonly AgentMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
-    if (isLogOnlyTranscriptNotice(message) ||
+    if (isQuietTranscriptNotice(message) ||
         (message.kind === "error_notice" &&
           (message.code === "claude-background-recovered" || message.code === "model_safety_buffering"))) continue;
     if ("parentToolId" in message && message.parentToolId) continue;

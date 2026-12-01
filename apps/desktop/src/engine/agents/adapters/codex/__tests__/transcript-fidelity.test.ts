@@ -36,12 +36,14 @@ describe("Codex transcript fidelity", () => {
     expect(t.messages()).toEqual([settled]);
   });
 
-  it.each(["hookPrompt", "futureItem"])("keeps %s out of live and replayed rows", (type) => {
+  it.each(["hookPrompt", "futureItem"])("keeps %s in quiet history without projecting a tool", (type) => {
     const t = transcript();
     const item = { type, id: "retained", output: "provider diagnostic" };
     t.item(item, false);
     t.item(item);
-    expect(t.messages()).toEqual([]);
+    const quiet = expect.objectContaining({ kind: "error_notice", display: "quiet",
+      message: expect.stringContaining("provider diagnostic") });
+    expect(t.messages()).toEqual([quiet, quiet]);
   });
 
   it("retains function call output with bounded diagnostics and stable replay identity", () => {

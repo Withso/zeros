@@ -197,7 +197,7 @@ describe("Codex driver with an offline app-server process", () => {
     await expect(driver.prompt(content("complete"))).resolves.toMatchObject({ stopReason: "end_turn" });
   });
 
-  it.each(["error", "turn/completed", "rpc"])("keeps model refusal diagnostics out of %s replies and transcript rows", async method => {
+  it.each(["error", "turn/completed", "rpc"])("keeps model refusal diagnostics separate from %s display copy", async method => {
     const { driver, events } = setup();
     const message = "unexpected status 403 Forbidden: Project `proj_fixture` does not have access to model `gpt-6.1-sol`, url: https://proxy.example.test/v2/cloud/proxy/openai/responses, cf-ray: fixture-ray, request id: fixture-request";
     const error = { message, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } };
@@ -206,9 +206,9 @@ describe("Codex driver with an offline app-server process", () => {
     const prompt = method === "rpc" ? `refusal:${JSON.stringify(error)}` : `fixture:${JSON.stringify(frames)}`;
     const failure = await driver.prompt(content(prompt)).catch((value: unknown) => value);
     expect(failure).toMatchObject({ code: "model-unavailable", message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
-    expect(JSON.stringify(events)).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
+    expect((failure as Error).message).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
     if (method === "error") expect(events.find(event => event.update.sessionUpdate === "error_notice")?.update)
-      .toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
+      .toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model.", rawMessage: message });
   });
 
   it("reports native process and turn timing boundaries for cold and reused sends", async () => {

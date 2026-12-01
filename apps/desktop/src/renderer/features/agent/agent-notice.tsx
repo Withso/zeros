@@ -47,10 +47,11 @@ export function AgentNoticeText({ message }: { message: string }) {
  *  (TurnFailureCard) adds its own. */
 export function AgentNotice({
   message,
+  heading,
   children,
   className,
   ...props
-}: ComponentPropsWithoutRef<"div"> & { message: string }) {
+}: ComponentPropsWithoutRef<"div"> & { message: string; heading?: string }) {
   return (
     <div
       role="status"
@@ -62,6 +63,7 @@ export function AgentNotice({
         className,
       )}
     >
+      {heading && <div className="font-medium">{heading}</div>}
       <AgentNoticeText message={message} />
       {children}
     </div>

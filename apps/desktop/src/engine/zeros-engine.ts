@@ -246,7 +246,8 @@ import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
 import { AgentFailureError, type AgentGatewayOptions } from "./agents/types";
-import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import {
   detectFramework,
   findProjectRoot,
@@ -1919,6 +1920,10 @@ export class ZerosEngine {
             executionId,
             sessionId: executionId,
           };
+          if (isQuietProviderUpdate(normalizedNotification.update)) {
+            this.sessionUpdateBatcher.push(agentId, normalizedNotification, true);
+            return;
+          }
           if (notification.update.sessionUpdate === "turn_usage_update") {
             try {
               const update = notification.update;
@@ -5240,6 +5245,9 @@ export class ZerosEngine {
                 this.dismissPendingLocalPlans("dismissed when the agent exited", msg.sessionId);
               }
               const startupCode = msg.agentId === "claude" ? claudeOrganizationStartupCode(failure?.advice) : undefined;
+              const rawMessage = redactLogSecrets((err instanceof AgentFailureError ? err.rawMessage : undefined) ??
+                failure?.message ?? (err instanceof Error ? err.message : String(err)));
+              this.broadcast(createMessage({ type: "AGENT_AGENT_STDERR", source: "engine", agentId: msg.agentId, line: rawMessage }));
               const notification: SessionNotification = {
                 sessionId: msg.sessionId,
                 update: {
@@ -5247,9 +5255,8 @@ export class ZerosEngine {
                   noticeId: `turn-failure-${activePrompt.turnId}-${msg.id}`,
                   severity: "error",
                   recoverable: false,
-                  message: sanitizeProviderDisplayText(
-                    failure?.message ?? (err instanceof Error ? err.message : String(err)),
-                  ).slice(0, 8000) || "The agent stopped before confirming completion.",
+                  message: sanitizeProviderDisplayText(failure?.message ?? rawMessage).slice(0, 8000) || "The agent stopped before confirming completion.",
+                  rawMessage,
                   ...(startupCode ? { code: startupCode } : {}),
                   turnFailure: {
                     turnId: activePrompt.turnId,

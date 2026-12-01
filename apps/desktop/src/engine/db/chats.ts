@@ -21,6 +21,8 @@ import { localLineageIndex } from "./local-orchestration";
 import { openZerosDb } from "./index";
 import { composerModeSchema, type ComposerMode, type ComposerModeSnapshot } from "@zeros/protocol/composer-mode";
 import { WORKSPACE_NAME_LIMIT } from "@zeros/protocol/workspace-display-name";
+import { decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { nextRev, recordTombstone, clearTombstone } from "./sync";
 import {
   coerceProviderBinding,
@@ -919,9 +921,10 @@ export const CHAT_SUMMARIES_SQL = `SELECT chats.id AS chatId, chats.title AS tit
               (SELECT COUNT(*) FROM chat_messages cm
                  WHERE cm.chat_id = chats.id AND cm.kind = 'text'
                    AND json_extract(cm.payload, '$.role') = 'user') AS userMessageCount,
-              (SELECT MAX(cm.created_at) FROM chat_messages cm
-                 WHERE cm.chat_id = chats.id) AS lastMessageAt
+              latest.msg_id AS msgId, latest.kind, latest.payload, latest.created_at AS lastMessageAt
          FROM chats
+         JOIN chat_messages latest ON latest.rowid = (SELECT cm.rowid FROM chat_messages cm
+           WHERE cm.chat_id = chats.id ORDER BY cm.created_at DESC LIMIT 1)
         WHERE chats.folder = ? AND chats.id != ?
           AND EXISTS (SELECT 1 FROM chat_messages cm WHERE cm.chat_id = chats.id
                         AND cm.kind = 'text' AND json_extract(cm.payload, '$.role') = 'user')
@@ -982,7 +985,8 @@ export function summariesForFolder(
   excludeChatId?: string,
 ): ChatSummaryRow[] {
   if (!folder) return [];
-  const rows = openZerosDb()
+  const db = openZerosDb();
+  const rows = db
     .prepare(CHAT_SUMMARIES_SQL)
     .all(folder, excludeChatId ?? "") as {
     chatId: string;
@@ -993,7 +997,19 @@ export function summariesForFolder(
     summary: string | null;
     userMessageCount: number | null;
     lastMessageAt: number | null;
+    msgId: string;
+    kind: string;
+    payload: string;
   }[];
+  const trailingRows = db.prepare("SELECT msg_id AS msgId, kind, payload, created_at AS createdAt FROM chat_messages WHERE chat_id = ? ORDER BY created_at DESC");
+  const lastVisibleAt = (row: typeof rows[number]): number => {
+    const createdAt = row.lastMessageAt ?? 0;
+    if (!isQuietTranscriptNotice(decodeStoredAgentMessage({ ...row, createdAt }, "local"))) return createdAt;
+    for (const tail of trailingRows.iterate(row.chatId) as Iterable<Parameters<typeof decodeStoredAgentMessage>[0]>) {
+      if (!isQuietTranscriptNotice(decodeStoredAgentMessage(tail, "local"))) return tail.createdAt;
+    }
+    return 0;
+  };
   return rows.map((r) => ({
     chatId: r.chatId,
     title: r.title ?? "",
@@ -1005,10 +1021,7 @@ export function summariesForFolder(
     // The EXISTS gate above uses the IDENTICAL predicate, so every row that
     // reaches here has at least one — the pill can never draw a 0.
     userMessageCount: r.userMessageCount ?? 0,
-    // MAX() over zero rows is SQL NULL. Unreachable through the EXISTS clause
-    // today, but a 0 here is a falsy "unknown" the renderer can branch on,
-    // where a NULL would print as "last active 1 Jan 1970".
-    lastMessageAt: r.lastMessageAt ?? 0,
+    lastMessageAt: lastVisibleAt(r),
   }));
 }
 

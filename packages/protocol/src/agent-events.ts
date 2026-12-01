@@ -154,6 +154,7 @@ export type ToolCallStatus = "pending" | "in_progress" | "completed" | "failed";
  *  treat both as absent. */
 export interface ToolCall {
   toolCallId: ToolCallId;
+  display?: "quiet";
   /** The vendor's own id for this call (Claude `toolu_…` tool_use id, Codex
    *  itemId). Translators mint their own `toolCallId` uuids, but blocking
    *  interaction requests (QuestionRequest / permission toolCall) carry the
@@ -188,6 +189,7 @@ export interface ToolCall {
 
 export interface ToolCallUpdate {
   toolCallId: ToolCallId;
+  display?: "quiet";
   /** Late artifacts enrich an existing result without replacing its content.
    * Additive: older peers ignore these links and retain their captured output. */
   resourceLinks?: ResourceLinkContent[];
@@ -699,6 +701,7 @@ export interface ModelFallbackInfo {
 export interface ModelFallbackUpdate extends ModelFallbackInfo {
   sessionUpdate: "model_fallback";
   noticeId: string;
+  display?: "quiet";
   parentToolId?: string;
   /** Originating request clock when the provider can correlate a late notice. */
   turnStartedAt?: number;
@@ -761,6 +764,10 @@ export interface ErrorNoticeUpdate {
   parentToolId?: string;
   severity: "warning" | "error";
   message: string;
+  /** Retained for full transcript export, without contributing UI or turn activity. */
+  display?: "quiet";
+  /** Original provider detail, with credentials redacted before persistence. */
+  rawMessage?: string;
   /** Engine-confirmed terminal failure. Optional for older transcripts and
    * provider retry notices; turn identity prevents late errors crossing turns. */
   turnFailure?: { turnId: string; kind: string };

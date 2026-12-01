@@ -16,6 +16,7 @@ import {
   TRANSCRIPT_TEXT_MAX,
   TRANSCRIPT_TOTAL_MAX,
 } from "../transcript-format";
+import { applyUpdate, decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
 import type {
   AgentMessage,
   AgentTextMessage,
@@ -25,6 +26,104 @@ import type {
 let seq = 0;
 
 describe("provider status in copied transcripts", () => {
+  it.each(["full", "concise", "handoff"] as const)("filters saved diagnostics in %s before assigning transcript sections", mode => {
+    const prompt = text("user", "Inspect the workspace");
+    const child = tool({ title: "Inspect routes", toolKind: "subagent" });
+    const answer = text("agent", "Found two routes.", { phase: "final_answer" });
+    const controls = [
+      prompt,
+      child,
+      text("agent", "Subagent found both routes.", { parentToolId: child.toolCallId }),
+      text("agent", "A hook stopped Claude: approval required.", { messageId: "claude-feedback-gate", phase: "commentary" }),
+      text("agent", "Permission denied for Edit.", { messageId: "claude-feedback-denied", phase: "commentary" }),
+      text("agent", "The model refused this operation.", { messageId: "claude-feedback-refusal", phase: "commentary" }),
+      answer,
+    ];
+    const diagnostics: AgentMessage[] = [
+      { id: "notice-turn-warning-0", kind: "error_notice", severity: "warning", recoverable: true,
+        message: "Configured service tier ultrafast is not advertised.", createdAt: 2 },
+      text("agent", "Claude authentication is in progress.", { messageId: "claude-feedback-informational", phase: "commentary" }),
+      text("agent", "Some subagent details could not be loaded.", { parentToolId: child.toolCallId, phase: "commentary" }),
+    ];
+    const expected = formatTranscript(controls, mode);
+    const actual = formatTranscript([...controls.slice(0, -1), ...diagnostics, answer], mode);
+    if (mode === "full") {
+      expect(actual.text).toContain("### Provider notice\n\nConfigured service tier ultrafast is not advertised.");
+      expect(actual.text).toContain("### Provider notice\n\nClaude authentication is in progress.");
+      expect(actual.text).toContain("Some subagent details could not be loaded.");
+    } else {
+      expect(actual).toEqual(expected);
+    }
+    expect(actual.text).toContain("Found two routes.");
+    if (mode !== "concise") {
+      expect(actual.text).toContain("A hook stopped Claude: approval required.");
+      expect(actual.text).toContain("Permission denied for Edit.");
+      expect(actual.text).toContain("The model refused this operation.");
+    }
+  });
+
+  it.each(["local", "cloud"] as const)("keeps explicit quiet notices in chronological order after a %s history reload", source => {
+    const prompt = text("user", "Inspect the workspace");
+    const call = tool({ title: "Read router" });
+    const answer = text("agent", "Found two routes.", { phase: "final_answer" });
+    const message = "Provider status token=example_fixture_value";
+    const notification = { sessionId: "session", update: {
+      sessionUpdate: "error_notice", noticeId: "durable", severity: "warning", message, recoverable: true, display: "quiet",
+    } } as const;
+    const first = applyUpdate([prompt], notification);
+    expect(applyUpdate(first, notification)).toEqual(first);
+    const rows = [...first, call, answer].map(row => ({
+      msgId: row.id, kind: row.kind, createdAt: row.createdAt, payload: JSON.stringify(row),
+    }));
+    const restored = rows.map(row => decodeStoredAgentMessage(row, source)!);
+    expect(restored[1]).toMatchObject({ id: "notice-durable", display: "quiet" });
+    const full = formatTranscript(restored, "full").text;
+    const quiet = full.indexOf("### Provider notice\n\nProvider status token=[redacted]");
+    expect(quiet).toBeGreaterThan(full.indexOf(prompt.text));
+    expect(quiet).toBeLessThan(full.indexOf("### Tool · Read router"));
+    expect(full).not.toContain("example_fixture_value");
+    for (const mode of ["concise", "handoff"] as const) {
+      expect(formatTranscript(restored, mode)).toEqual(formatTranscript([prompt, call, answer], mode));
+    }
+  });
+
+  it("does not let saved diagnostic tools displace real calls in a handoff", () => {
+    const calls = Array.from({ length: HANDOFF_TOOL_CALLS }, (_, index) => tool({ title: `Read fixture-${index}` }));
+    const verification = tool({ title: "Model verification", toolCallId: "model-verification-saved",
+      toolKind: "other", rawOutput: { verifications: ["provider diagnostic"] } });
+    expect(formatTranscript([...calls, verification], "handoff")).toEqual(formatTranscript(calls, "handoff"));
+  });
+
+  it("keeps the quiet Cloud Chrome setup call as a tool in full copies", () => {
+    const prompt = text("user", "Set up browser access.");
+    const call = tool({ title: "Chrome setup", nativeToolCallId: "chrome-call",
+      display: "quiet", rawInput: { source: "provider" }, rawOutput: {} });
+    const notice: AgentMessage = { id: "notice-chrome", kind: "error_notice", display: "quiet",
+      severity: "warning", recoverable: true, message: "Set up Claude in Chrome.", createdAt: 3 };
+    const full = formatTranscript([prompt, call, notice], "full").text;
+    expect(full).toContain("### Tool · Chrome setup");
+    expect(full).toContain('"source": "provider"');
+    expect(full).toContain("### Provider notice\n\nSet up Claude in Chrome.");
+    expect(formatTranscript([prompt, call, notice], "concise")).toEqual(formatTranscript([prompt], "concise"));
+  });
+
+  it("copies clean direct and terminal failures with their redacted provider detail", () => {
+    const prompt = text("user", "Inspect the workspace");
+    const dirty = (message: string) =>
+      `\u001b[31mAPI Error: 500 ${JSON.stringify({ error: { message }, debug: "provider debug", token: "fixture-secret" })}\u001b[0m\n    at read (/tmp/provider.ts:3:4)`;
+    const direct: AgentMessage = { id: "recoverable", kind: "error_notice", severity: "error", recoverable: true,
+      message: dirty("The provider is reconnecting."), createdAt: 2 };
+    const terminal: AgentMessage = { id: "terminal", kind: "error_notice", severity: "error", recoverable: false,
+      message: dirty("The request expired."), turnFailure: { turnId: prompt.id, kind: "protocol-error" }, createdAt: 3 };
+    const output = formatTranscript([prompt, direct, terminal], "full").text;
+    expect(output).toContain("### Error\n\nThe provider is reconnecting.");
+    expect(output).toContain("### Error\n\nThe request expired.");
+    expect(output).toContain("Provider detail:");
+    expect(output).toContain("provider debug");
+    expect(output).toContain("at read (/tmp/provider.ts:3:4)");
+    expect(output).not.toContain("fixture-secret");
+  });
+
   it("keeps an explicit auth status for legacy failures and resolves it after confirmed work", () => {
     const prompt = text("user", "Inspect the workspace");
     const auth = text("agent", "Failed to authenticate: OAuth session expired and could not be refreshed");
@@ -48,7 +147,7 @@ describe("provider status in copied transcripts", () => {
     expect(output.indexOf("Claude has reached")).toBeLessThan(output.indexOf("Check the renderer too"));
   });
 
-  it("omits routine usage feedback and failures superseded by real work", () => {
+  it("labels routine usage feedback and omits failures superseded by real work", () => {
     const prompt = text("user", "Inspect the workspace");
     const failure: AgentMessage = { id: "retry-error", kind: "error_notice", createdAt: 2, severity: "error", recoverable: false,
       message: "No conversation found with session ID missing", turnFailure: { turnId: prompt.id, kind: "session-expired" } };
@@ -57,9 +156,9 @@ describe("provider status in copied transcripts", () => {
     const output = formatTranscript([prompt, failure, { ...failure, id: "retry-error-again" }, usage, tool({ title: "Read router" }), answer,
       { ...usage, id: "second-usage", messageId: "claude-feedback-second" }], "full").text;
     expect(output).not.toContain("No conversation found");
-    expect(output).not.toContain("Claude is nearing its usage limit.");
+    expect(output.match(/### Provider notice\n\nClaude is nearing its usage limit\./g)).toHaveLength(2);
     expect(output).toContain("Read router");
-    expect(output.trimEnd().endsWith("Confirmed report")).toBe(true);
+    expect(output.indexOf("Confirmed report")).toBeLessThan(output.lastIndexOf("### Provider notice"));
   });
 });
 

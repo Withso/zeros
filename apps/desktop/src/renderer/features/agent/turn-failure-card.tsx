@@ -79,7 +79,7 @@ export function TurnFailureCard({
   const newChatAction = !readOnly && failure.newChatAllowed && (!reason || reason === "session-expired")
     ? reason === "session-expired" ? onStartNewSession ?? onRetryNewChat : onRetryNewChat : undefined;
   const reconnectAction = !readOnly && display.reconnect ? onReconnect : undefined;
-  const modelAction = !readOnly && reason === "model-unavailable" ? onChooseModel : undefined;
+  const modelAction = !readOnly && (reason === "model-unavailable" || failure.remedy === "model") ? onChooseModel : undefined;
   // The turn lane (turn-event-list.tsx) stacks this card between the output
   // and the footer row with no gap, so it keeps an 8px margin of its own —
   // except as the lane's first child, where TurnContainer's gap-4 already
@@ -87,6 +87,7 @@ export function TurnFailureCard({
   return (
     <AgentNotice
       message={display.message}
+      heading={display.message === failure.message ? failure.title : undefined}
       data-turn-failure-card
       className="my-2 first:mt-0"
     >
@@ -101,7 +102,7 @@ export function TurnFailureCard({
             Choose another model <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}
           {reconnectAction && <Button type="button" variant="ghost" disabled={busy}
-            onClick={() => reconnectAction(failure.cloud?.source === "provider" ? failure.cloud.provider : undefined)} className={AGENT_NOTICE_ACTION}>
+            onClick={() => reconnectAction(failure.provider ?? (failure.cloud?.source === "provider" ? failure.cloud.provider : undefined))} className={AGENT_NOTICE_ACTION}>
             {display.reconnectLabel}
             <ArrowRight className="size-3.5" aria-hidden="true" />
           </Button>}
@@ -111,7 +112,7 @@ export function TurnFailureCard({
               variant="ghost"
               disabled={busy}
               onClick={() => void retry(retryAction)}
-              className={AGENT_NOTICE_ACTION}
+              className={reconnectAction || modelAction ? "text-fg2 hover:bg-transparent hover:text-fg1 -mx-1.5 -mb-1" : AGENT_NOTICE_ACTION}
             >
               Retry <ArrowRight className="size-3.5" aria-hidden="true" />
             </Button>

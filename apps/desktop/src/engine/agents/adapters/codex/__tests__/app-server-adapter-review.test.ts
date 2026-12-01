@@ -131,7 +131,7 @@ describe("Codex native review command", () => {
 
   it.each([
     ["gpt-5.6-terra", { serviceTier: "fast" }],
-    ["gpt-5.6-sol", {}],
+    ["gpt-5.6-sol", { serviceTier: null }],
   ] as const)("applies the current model, effort, and eligible tier before native review with %s", async (model, tier) => {
     const instance = adapter();
     const created = await instance.newSession({ cwd: "/tmp/proj" });

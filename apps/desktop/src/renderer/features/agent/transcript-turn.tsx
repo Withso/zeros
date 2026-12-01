@@ -36,6 +36,7 @@ import { isPrAutoAction } from "./auto-action";
 import { TurnContainer, TurnPromptHeader, type EditAgentContext } from "./turn-container";
 import { TurnEventList } from "./turn-event-list";
 import { TurnFooter, turnFooterFailureLabel } from "./turn-footer";
+import { latestTerminalNotice, legacyTerminalProse, turnFailureForCard } from "./turn-failure";
 import type { Turn } from "./turn-grouping";
 import type { AgentMessage, AgentSessionState, AgentTextMessage } from "./use-agent-session";
 import type { SideChatSource } from "./side-chat";
@@ -158,10 +159,19 @@ export const TranscriptTurn = memo(function TranscriptTurn({
   });
   const authRequired = !shared.transcriptReadOnly && authState === "sign-in";
   const authStopped = authState === "stopped" || authState === "signed-in";
-  const visibleEvents = useMemo(
-    () => (authState ? authenticationTurnOutput(turn.events) : turn.events),
-    [authState, turn.events],
-  );
+  const failureTurnId = turn.recordedTurnId;
+  const terminal = failureTurnId && !turnInFlight && (ownsProviderFooter || !isVisualTail)
+    ? latestTerminalNotice(turn.providerEvents, failureTurnId)
+    : undefined;
+  const terminalAuthCard = authRequired && !!failureTurnId && !!shared.chatId && ownsProviderFooter &&
+    !shared.deferContent && !!turnFailureForCard({
+      events: turn.providerEvents, turnId: failureTurnId, fallback: tail?.failure, provider: shared.signInAgentId,
+    })?.remedy;
+  const visibleEvents = useMemo(() => {
+    const events = authState ? authenticationTurnOutput(turn.events) : turn.events;
+    const duplicate = terminal && legacyTerminalProse(turn.providerEvents, terminal);
+    return duplicate ? events.filter(event => event !== duplicate) : events;
+  }, [authState, terminal, turn.events, turn.providerEvents]);
 
   const promptId = prompt?.id;
   const promptText = prompt?.text;
@@ -299,7 +309,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               and also while THIS renderer's own send for it is still pending
               session (re)creation; keyed on the pending TURN, never on
               session status. */}
-          {(!authRequired || visibleEvents.length > 0) && (
+          {(!authRequired || terminalAuthCard || visibleEvents.length > 0) && (
             <TurnEventList
               events={visibleEvents}
               // Known with the same update that ends streaming: the session
@@ -310,7 +320,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                 cancelled: receiptState === "cancelled" || authStopped,
               })}
               usageEvents={turn.providerEvents}
-              failureTurnId={!authRequired && shared.chatId ? turn.recordedTurnId ?? undefined : undefined}
+              failureTurnId={(!authRequired || terminalAuthCard) && shared.chatId ? turn.recordedTurnId ?? undefined : undefined}
               isActive={isActiveProviderSegment}
               isStreaming={turnInFlight && !authStopped}
               showActivity={isActivityTail}
@@ -333,7 +343,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                 // mount turn metadata reads or reset/fork controls until the
                 // transcript has validated.
                 !shared.deferContent &&
-                !authState &&
+                (!authState || terminalAuthCard) &&
                 turn.recordedTurnId &&
                 shared.chatId &&
                 ownsProviderFooter && (!durablePrompt || presentation || promptTerminal(receiptState) || prompt?.recoveryFailure) ? (
@@ -345,6 +355,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                     threadTailKey={threadTailKey}
                     folder={shared.folder}
                     recordedSummary={turn.recordedSummary}
+                    provider={shared.signInAgentId}
                     failure={tail?.failure ?? null}
                     recoveryFailure={prompt?.recoveryFailure}
                     durablePrompt={durablePrompt}
@@ -377,7 +388,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
               }
             />
           )}
-          {(authRequired || authStopped) && (
+          {(!terminalAuthCard && (authRequired || authStopped)) && (
             <AuthenticationNotice
               historical={authStopped}
               resolved={authState === "signed-in"}

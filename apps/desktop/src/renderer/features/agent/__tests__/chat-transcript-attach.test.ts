@@ -309,8 +309,8 @@ describe("loadTranscriptSnapshot", () => {
     await loadTranscriptSnapshot(input({ mode: "concise" }));
     await loadTranscriptSnapshot(input({ mode: "full" }));
     expect(loadFullTranscript).toHaveBeenCalledTimes(2);
-    expect(formatTranscript).toHaveBeenNthCalledWith(1, [{}], "concise", {});
-    expect(formatTranscript).toHaveBeenNthCalledWith(2, [{}], "full", {});
+    expect(formatTranscript).toHaveBeenNthCalledWith(1, [{}], "concise", {}, { includeProviderDetail: false });
+    expect(formatTranscript).toHaveBeenNthCalledWith(2, [{}], "full", {}, { includeProviderDetail: false });
   });
 
   it("keys historical fork snapshots by their exact cutoff turn", async () => {
@@ -355,12 +355,14 @@ describe("loadTranscriptSnapshot", () => {
       messages.slice(0, 2),
       "concise",
       {},
+      { includeProviderDetail: false },
     );
     expect(formatTranscript).toHaveBeenNthCalledWith(
       2,
       messages,
       "concise",
       {},
+      { includeProviderDetail: false },
     );
   });
 

@@ -814,6 +814,22 @@ describe("Zeros DB (unified engine store)", () => {
     );
   });
 
+  it("reloads quiet notices from SQLite without advancing Last active", () => {
+    setZerosDbPathForTesting(tmpDbFile());
+    upsertChat(makeChat("quiet-chat", { folder: "/proj" }));
+    const rows = [
+      { msgId: "prompt", kind: "text", createdAt: 10,
+        payload: JSON.stringify({ id: "prompt", kind: "text", role: "user", text: "Question" }) },
+      { msgId: "notice-quiet", kind: "error_notice", createdAt: 20,
+        payload: JSON.stringify({ id: "notice-quiet", kind: "error_notice", display: "quiet",
+          severity: "warning", recoverable: true, message: "Routine provider diagnostic." }) },
+    ];
+    upsertChatMessagesBulk("quiet-chat", rows);
+    closeZerosDb();
+    expect(windowChatMessages("quiet-chat", 10).map(row => row.msgId)).toContain("notice-quiet");
+    expect(summariesForFolder("/proj")).toMatchObject([{ chatId: "quiet-chat", lastMessageAt: 10 }]);
+  });
+
   it("summariesForFolder: creation order wins over updated_at, and ties fall back to insertion order", () => {
     setZerosDbPathForTesting(tmpDbFile());
     const um = (id: string) => ({

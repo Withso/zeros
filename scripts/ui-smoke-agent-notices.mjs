@@ -214,7 +214,8 @@ export async function runAgentNoticesSmoke({ page, check }) {
       await expect(failure.getByRole("button", { name: "Retry in new chat" })).toBeEnabled();
       // One call is a row, not a group.
       await expect(transcript.locator("[data-working-group]")).toHaveCount(0);
-      await expect(transcript.getByText(`${provider}: Selected model is at capacity.`, { exact: true })).toHaveCount(1);
+      await expect(transcript.getByText("Selected model is at capacity.", { exact: true })).toHaveCount(1);
+      await expect(transcript.getByText(`${provider}: Selected model is at capacity.`, { exact: true })).toHaveCount(0);
       await expect(transcript.locator(".zeros-working-feed [data-agent-notice]")).toHaveCount(0);
       const verify = transcript.getByRole("button", { name: /pnpm verify/ });
       if (await verify.getAttribute("aria-expanded") === "false") await verify.click();

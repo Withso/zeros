@@ -4,7 +4,7 @@ import { useLocalCommandApprovals } from "../../../platform/local-commands";
 import { parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
-import { isLogOnlyTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { generatedImageInputPaths, generatedImagePath, isCodexImageGenerationTool, isImageGenerationTool, structuredToolOutput } from "./tool-artifacts";
 import { FileTag } from "./file-tag";
 import { filePillPath, openFilePill, warmFilePill } from "@/renderer/shell/workbench/file-pill-navigation";
@@ -123,7 +123,7 @@ function readPathOf(tool: AgentToolMessage): string | null {
 
 export const EventRowRenderer: Renderer<AgentMessage> = memo(
   function EventRowRenderer({ message, ctx }) {
-    if (isLogOnlyTranscriptNotice(message)) return null;
+    if (isQuietTranscriptNotice(message)) return null;
     if (message.kind === "error_notice" && message.code === "claude-background-recovered") return null;
     if (message.kind === "tool" && !toolPresentationReady(message)) return null;
     // A streaming thought appears as one unit, name and description together,

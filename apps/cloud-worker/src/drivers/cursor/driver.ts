@@ -255,13 +255,14 @@ export class CursorDriver implements Driver {
   }
   private ready(): void { if (!this.input || this.disposed) throw new Error("Cursor driver is not ready."); }
   private error(error: unknown, terminalStatus = false): Error {
+    if (error instanceof Error && "rawMessage" in error) return error;
     const native = normalizeProviderError("cursor", error);
-    if (terminalStatus && native.category === "protocol-error") {
-      this.onLog(native.message);
-      return retainProviderFailure("cursor", error,
-        sanitizeProviderDisplayText(this.redact(native.message)) || "Cursor stopped without reporting an error.");
+    const detail = this.redact(native.message);
+    if (terminalStatus) {
+      return Object.assign(retainProviderFailure("cursor", error,
+        sanitizeProviderDisplayText(detail) || "Cursor stopped without reporting an error."), { rawMessage: detail });
     }
-    return retainProviderFailure("cursor", error, this.redact(native.message));
+    return retainProviderFailure("cursor", error, detail);
   }
   private redact(message: string): string { return redactDriverMessage(message, this.input); }
   private emit(event: SessionNotification): void {

@@ -114,10 +114,12 @@ export interface AgentFailure {
 
 export class AgentFailureError extends Error {
   readonly failure: AgentFailure;
-  constructor(failure: AgentFailure) {
+  readonly rawMessage?: string;
+  constructor(failure: AgentFailure, rawMessage?: string) {
     super(failure.message);
     this.name = "AgentFailureError";
     this.failure = failure;
+    this.rawMessage = rawMessage;
   }
 }
 

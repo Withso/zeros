@@ -54,7 +54,7 @@ async function setup() {
 }
 
 describe("cloud Codex active-turn settings", () => {
-  it.each([{}, { serviceTiers: [], additionalSpeedTiers: ["fast"] }])("omits an unadvertised Fast tier at turn/start and turn/settings/update (%j)", async tiers => {
+  it.each([{}, { serviceTiers: [], additionalSpeedTiers: ["fast"] }])("requests default when no Fast tier is advertised (%j)", async tiers => {
     native.request.mockImplementation(async (method: string) => method === "model/list"
       ? { data: [{ id: "gpt-6.1-sol", ...tiers }] }
       : method.startsWith("thread/") ? { thread: { id: "thread-settings" }, model: "gpt-6.1-sol" } : {});
@@ -64,8 +64,29 @@ describe("cloud Codex active-turn settings", () => {
     expect(settings()).toEqual([{ threadId: "thread-settings", turnId: "turn-1", effort: "high" }]);
     await turn.finish();
     const next = await start("turn-2");
-    expect(turnParams()).not.toHaveProperty("serviceTierForTurn");
+    expect(turnParams()).toHaveProperty("serviceTierForTurn", "default");
     await next.finish();
+  });
+  it("uses the modern priority ID and retries at the current speed", async () => {
+    native.request.mockImplementation(async (method: string) => {
+      if (method === "model/list") return { data: [{ id: "gpt-6.1-sol",
+        serviceTiers: [{ id: "priority" }], additionalSpeedTiers: ["fast"] }] };
+      if (method.startsWith("thread/")) return { thread: { id: "thread-settings" }, model: "gpt-6.1-sol" };
+      if (method === "turn/start") return { turn: { id: "retry", status: "inProgress" } };
+      return {};
+    });
+    const { driver, start } = await setup();
+    await driver.updateConfig({ fast: true });
+    const turn = await start();
+    expect(turnParams()).toHaveProperty("serviceTierForTurn", "priority");
+    await driver.updateConfig({ fast: false });
+    expect(settings().at(-1)).toMatchObject({ serviceTier: null });
+    const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
+    for (const willRetry of [true, false]) notify("error", { threadId: "thread-settings", turnId: "turn-1", error, willRetry });
+    await vi.waitFor(() => expect(native.request.mock.calls.filter(([method]) => method === "turn/start")).toHaveLength(2), { timeout: 2000 });
+    expect(turnParams()).toHaveProperty("serviceTierForTurn", "default");
+    turn.terminal("retry");
+    await expect(turn.result).resolves.toMatchObject({ stopReason: "end_turn" });
   });
   it("updates the exact active turn, resets Fast with null, and retains both knobs for later turns", async () => {
     const { driver, start } = await setup(), turn = await start();

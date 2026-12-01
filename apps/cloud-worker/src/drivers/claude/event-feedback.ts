@@ -26,6 +26,7 @@ interface Feedback {
 }
 interface Options {
   onLog?: (message: string) => void;
+  emitQuiet: (id: string, message: string, parentToolId?: string) => void;
   emitNotice: (id: string, text: string, code: string) => void;
   emit: (
     id: string,
@@ -103,14 +104,21 @@ export class ClaudeEventFeedback {
     )
       return false;
     const disposition = claudeFeedbackDisposition(kind, event);
-    if (disposition === "log") this.options.onLog?.(feedbackDiagnostic(kind, event));
-    if (disposition !== "render" || this.stopped) return true;
+    if (disposition === "ignore" || this.stopped) return true;
     const uuid = identity(event.uuid);
     if (uuid && this.seen.has(uuid)) return true;
     if (uuid) {
       this.seen.add(uuid);
       if (this.seen.size > MAX_FRAMES)
         this.seen.delete(this.seen.values().next().value!);
+    }
+    if (disposition === "log") {
+      const diagnostic = feedbackDiagnostic(kind, event);
+      const toolId = identity(event.tool_use_id);
+      const owner = toolId ? this.options.owner(toolId, identity(event.parent_tool_use_id)) : undefined;
+      this.options.onLog?.(diagnostic);
+      this.options.emitQuiet(`claude-feedback-${uuid ?? randomUUID()}`, diagnostic, owner?.toolCallId);
+      return true;
     }
     const notice = (
       value: unknown,

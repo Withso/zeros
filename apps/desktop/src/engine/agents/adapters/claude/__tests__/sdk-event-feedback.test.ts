@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { applyUpdate, type AgentMessage } from "@zeros/protocol/agent-messages";
+import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import { ClaudeStreamTranslator } from "../translator";
 import { ClaudeStreamTranslator as CloudClaudeTranslator } from "../../../../../../../cloud-worker/src/drivers/claude/translator";
 import type { SessionNotification } from "../../../types";
@@ -36,6 +38,26 @@ const tool = (id: string, parent?: string) => ({
 });
 
 describe.each([ClaudeStreamTranslator, CloudClaudeTranslator])("%p notice policy", (Translator) => {
+  it.each([undefined, "authentication_failed"])("keeps a native synthetic failure (%s) quiet after partial output", error => {
+    let messages: AgentMessage[] = [];
+    const translator = new Translator({ sessionId: "session", streamPartials: true,
+      emit: event => { messages = applyUpdate(messages, event); } });
+    const text = "Your organization has disabled Claude subscription access for Claude Code.";
+    translator.feed({ type: "assistant", uuid: "normal-frame", message: { id: "normal",
+      model: "claude-sonnet-5", content: [{ type: "text", text }] } });
+    translator.feed({ type: "stream_event", event: { type: "message_start", message: { id: "native-error" } } });
+    translator.feed({ type: "stream_event", event: { type: "content_block_delta",
+      delta: { type: "text_delta", text: text.slice(0, 20) } } });
+    translator.feed({ type: "assistant", uuid: "error-frame", error, message: { id: "native-error",
+      model: error ? "claude-sonnet-5" : "<synthetic>", content: [{ type: "text", text }] } });
+    translator.feed({ type: "result", subtype: "error_during_execution", errors: [`Claude Code error: ${text}`] });
+    expect(messages.filter(message => message.kind === "text" && !message.retracted)).toEqual([
+      expect.objectContaining({ text }),
+    ]);
+    expect(messages).toContainEqual(expect.objectContaining({ kind: "error_notice", display: "quiet", message: text }));
+    expect(translator.terminalError).toContain(text);
+  });
+
   it.each([
     system("informational", { level: "warning", content: "Routine diagnostic" }),
     system("notification", { text: "A provider notification" }),
@@ -50,17 +72,21 @@ describe.each([ClaudeStreamTranslator, CloudClaudeTranslator])("%p notice policy
     system("files_persisted", { failed: ["file"] }),
     system("mirror_error", { error: "Sync diagnostic" }),
     system("elicitation_complete", { elicitation_id: "complete" }),
-  ])("logs $type/$subtype without rendering", (frame) => {
+  ])("keeps $type/$subtype in history and logs it once across turns", (frame) => {
     const updates: unknown[] = [];
     const logs: string[] = [];
     const options = { sessionId: "session", emit: (event: unknown) => updates.push(event), onLog: (line: string) => logs.push(line) };
     const translator = new Translator(options);
     translator.feed(frame);
-    expect(updates).toEqual([]);
+    expect(updates).toEqual([expect.objectContaining({ update: expect.objectContaining({
+      sessionUpdate: "error_notice", display: "quiet",
+    }) })]);
     translator.beginTurn();
     updates.length = 0;
-    translator.feed(frame);
-    expect(updates).toEqual([]);
+    translator.feed({ ...frame, uuid: "next-turn-frame" });
+    expect(updates).toEqual([expect.objectContaining({ update: expect.objectContaining({
+      sessionUpdate: "error_notice", display: "quiet",
+    }) })]);
     expect(logs).toHaveLength(1);
   });
 
@@ -76,7 +102,7 @@ describe.each([ClaudeStreamTranslator, CloudClaudeTranslator])("%p notice policy
 });
 
 describe("Claude SDK lifecycle and feedback events", () => {
-  it("logs a cloud Chrome setup offer without emitting a setup notice", () => {
+  it("logs a cloud Chrome setup offer and keeps the tool and notice as quiet records", () => {
     const updates: SessionNotification["update"][] = [];
     const logs: string[] = [];
     const translator = new CloudClaudeTranslator({
@@ -88,8 +114,11 @@ describe("Claude SDK lifecycle and feedback events", () => {
       type: "assistant",
       message: { id: "chrome", content: [{ type: "tool_use", id: "chrome-call", name: "OfferChromeSetup", input: {} }] },
     });
-    expect(updates.filter(update => update.sessionUpdate === "error_notice")).toEqual([]);
-    expect(logs).toEqual(["Claude offered Chrome setup in a cloud workspace."]);
+    expect(updates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sessionUpdate: "error_notice", display: "quiet" }),
+      expect.objectContaining({ sessionUpdate: "tool_call", display: "quiet", nativeToolCallId: "chrome-call" }),
+    ]));
+    expect(logs).toEqual(["Set up Claude in Chrome in Settings to let Claude use your browser."]);
   });
   it.each([
     system("informational", {
@@ -358,7 +387,7 @@ describe("Claude SDK lifecycle and feedback events", () => {
     });
     t.feed(retry);
     expect(
-      events.filter((e) => e.sessionUpdate === "error_notice"),
+      events.filter((e) => e.sessionUpdate === "error_notice" && !isQuietProviderUpdate(e)),
     ).toHaveLength(1);
   });
 
@@ -385,7 +414,7 @@ describe("Claude SDK lifecycle and feedback events", () => {
 
   it("shows actionable rate-limit transitions once without classifying the whole turn as failed", () => {
     const { t, events } = setup();
-    const notices = () => events.filter(e => e.sessionUpdate === "error_notice");
+    const notices = () => events.filter(e => e.sessionUpdate === "error_notice" && !isQuietProviderUpdate(e));
     const frame = {
       type: "rate_limit_event",
       uuid: "limit-1",
@@ -494,7 +523,10 @@ describe("Claude SDK lifecycle and feedback events", () => {
       }),
     );
     expect(text()).toEqual([]);
-    expect(JSON.stringify(events)).not.toContain("private fixture");
+    expect(events.filter(isQuietProviderUpdate)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ message: "Claude mirror_error: private fixture" }),
+    ]));
+    expect(JSON.stringify(events)).not.toContain("private fixture path");
     expect(t.sawResult).toBe(false);
     expect(events.some((e) => e.sessionUpdate === "tool_call")).toBe(false);
   });

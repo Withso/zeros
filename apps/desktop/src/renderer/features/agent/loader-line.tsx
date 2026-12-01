@@ -2,6 +2,7 @@
 // label as the call's row: name, then its description or file tag.
 
 import { useCallback, useSyncExternalStore } from "react";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { metaForEvent } from "./renderers/event-meta";
 import { FileTag } from "./renderers/file-tag";
 import { localCliPresentation } from "./renderers/local-cli-presentation";
@@ -56,7 +57,7 @@ export function LoaderLineLabel({ subject, source }: {
   if (subject.kind === "status") {
     const event = subject.event;
     const text = isTransientConnectionNotice(event) ? meta.label
-      : event.kind === "error_notice" ? event.message
+      : event.kind === "error_notice" ? sanitizeProviderDisplayText(event.message)
         : event.kind === "text" ? event.text.trim() : meta.label;
     return <span className="text-fg2 min-w-0 truncate text-reading leading-5">{text}</span>;
   }

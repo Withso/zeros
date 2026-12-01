@@ -1,4 +1,4 @@
-import { codexAdvertisesFast } from "@zeros/protocol/codex-service-tiers";
+import { codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 
@@ -343,11 +343,19 @@ export interface PendingApproval {
   params: Record<string, unknown>;
 }
 
+type CodexAdvertisedModel = AdvertisedModel & { fastTier?: CodexFastTier };
+
+function selectedFastTier(session: CodexSession, model: string | undefined): CodexFastTier | null {
+  return session.env?.ZEROS_FAST_MODE === "1" && model
+    ? session.modelState.models?.find(entry => entry.value === model)?.fastTier ?? null
+    : null;
+}
+
 export interface CodexSession {
   exactModelFailure?: Error;
   modelSelection: FallbackModelSelection;
-  readonly modelState: AccountModelState;
-  readonly modelDiscovery: AccountModelDiscovery;
+  readonly modelState: AccountModelState<CodexAdvertisedModel[]>;
+  readonly modelDiscovery: AccountModelDiscovery<CodexAdvertisedModel[]>;
   zerosSessionId: string;
   cwd: string;
   env?: Record<string, string>;
@@ -398,7 +406,7 @@ export interface CodexSession {
     turnId?: string;
     model?: string;
     effort: ReturnType<typeof mapCodexEffortFromEnv>;
-    fast: boolean;
+    fastTier: CodexFastTier | null;
     pending?: Promise<void>;
   };
   /** EVERY in-flight turn in this session's app-server child, keyed
@@ -699,7 +707,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
    *  model/list discovery (discoverModels) populates `_meta.models`. The
    *  gateway re-polls initialize (modelsDynamic) until that lands. */
   private cachedInitialize: InitializeResponse | null = null;
-  private readonly modelDiscovery = new AccountModelDiscovery(
+  private readonly modelDiscovery = new AccountModelDiscovery<CodexAdvertisedModel[]>(
     () => this.ctx.authenticationContext?.() ?? "default",
     { ttlMs: ACCOUNT_MODEL_TTL_MS, timeoutMs: 5_000 },
   );
@@ -1071,7 +1079,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     return session.modelDiscovery.discover(session.modelState, () => this.readModels(session.runtime));
   }
 
-  private async readModels(runtime: CodexAppServerHandle): Promise<AdvertisedModel[]> {
+  private async readModels(runtime: CodexAppServerHandle): Promise<CodexAdvertisedModel[]> {
       type CatalogPage = {
         data?: Array<{
           id?: string;
@@ -1102,7 +1110,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         cursor = resp.nextCursor ?? undefined;
         if (cursor) seen.add(cursor);
       } while (cursor);
-      const models: AdvertisedModel[] = [];
+      const models: CodexAdvertisedModel[] = [];
       for (const m of rows) {
         if (typeof m?.id !== "string" || !m.id.trim() || m.id.length > 256)
           throw new Error("Codex model discovery returned an invalid model");
@@ -1117,13 +1125,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
               .map(mapCodexAdvertisedEffort)
               .filter((e): e is string => typeof e === "string")
           : undefined;
-        const supportsFast = codexAdvertisesFast(m);
+        const fastTier = codexFastTier(m);
         models.push({
           value: m.id,
           // Advisory only — the curated catalog names every codex row.
           label: m.displayName || m.id,
           ...(effortLevels !== undefined ? { effortLevels } : {}),
-          ...(supportsFast !== undefined ? { supportsFast } : {}),
+          ...(fastTier !== undefined ? { supportsFast: fastTier !== null } : {}),
+          ...(fastTier ? { fastTier } : {}),
         });
       }
       return models;
@@ -1462,10 +1471,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // session respawn fixed model but not effort.
     const model = session.env?.OPENAI_MODEL?.trim() || undefined;
     const effort = mapCodexEffortFromEnv(session.env?.ZEROS_THINKING_EFFORT);
-    const fastRequested = session.env?.ZEROS_FAST_MODE === "1";
-    const effectiveModel = model ?? session.threadModel ?? undefined;
-    const fast = fastRequested && session.modelState.models?.some((entry) =>
-      entry.value === effectiveModel && entry.supportsFast === true) === true;
+    const dispatchModel = model ?? session.threadModel ?? undefined;
+    const fastTier = selectedFastTier(session, dispatchModel);
     // Verification breadcrumb: one line per turn echoing the composer knobs
     // sent to the app-server. Tail the engine log and confirm it flips as you
     // toggle the composer (effort / Fast). See the Claude adapter's mirror.
@@ -1473,7 +1480,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     if (isDevRuntime()) {
       console.info(
         `[codex] turn: model=${model ?? "(default)"} effort=${effort ?? "(default)"} ` +
-          `serviceTier=${fast ? "fast" : "(default)"}`,
+          `serviceTier=${fastTier ?? "(default)"}`,
       );
     }
 
@@ -1482,7 +1489,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     // broadcast; the throw below drives the rebuild) rather than an idle
     // reconnecting flip. `childExitedMidTurn` is reset per turn.
     session.turnActive = true;
-    const turnSettings = { runtime: session.runtime, model: model ?? session.threadModel ?? undefined, effort, fast };
+    const turnSettings = { runtime: session.runtime, model: dispatchModel, effort, fastTier };
     session.activeTurnSettings = turnSettings;
     session.childExitedMidTurn = false;
     // Clock starts at the handoff to the app-server, so the number reported
@@ -1532,7 +1539,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
           }
         },
       };
-      const runTurn = () => session.runtime.runTurn(
+      const runTurn = () => {
+        const selectedModel = session.env?.OPENAI_MODEL?.trim() || session.threadModel || undefined;
+        if (selectedModel === dispatchModel) turnSettings.fastTier = selectedFastTier(session, dispatchModel);
+        return session.runtime.runTurn(
             {
               threadId: session.threadId,
               input,
@@ -1546,7 +1556,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
               // Use the per-turn override introduced in Codex 0.153.4 so
               // turning Fast back off cannot inherit a prior thread-level
               // "fast" tier. "default" explicitly requests standard speed.
-              ...(fast ? { serviceTierForTurn: "fast" } : fastRequested ? {} : { serviceTierForTurn: "default" }),
+              serviceTierForTurn: turnSettings.fastTier ?? "default",
               ...(collabModel
                 ? {
                     collaborationMode: {
@@ -1562,13 +1572,14 @@ export class CodexAppServerAdapter implements AgentAdapter {
             },
             turnOptions,
           );
+      };
       const runReview = async () => {
         // review/start uses the thread's live settings.
         await session.runtime.requestTyped("thread/settings/update", {
           threadId: session.threadId,
           model: model ?? session.threadModel ?? null,
           effort: effort ?? null,
-          ...(fast ? { serviceTier: "fast" } : fastRequested ? {} : { serviceTier: null }),
+          serviceTier: fastTier,
         });
         if (model) session.threadModel = model;
         return session.runtime.runReview(
@@ -1982,17 +1993,16 @@ export class CodexAppServerAdapter implements AgentAdapter {
           // A different model's remembered knobs belong to its next turn.
           if (model !== turn.model) return;
           const effort = mapCodexEffortFromEnv(session.env?.ZEROS_THINKING_EFFORT);
-          const fast = session.env?.ZEROS_FAST_MODE === "1" && session.modelState.models?.some((entry) =>
-            entry.value === model && entry.supportsFast === true) === true;
+          const fastTier = selectedFastTier(session, model);
           const effortChanged = effort !== undefined && effort !== turn.effort;
-          const fastChanged = fast !== turn.fast;
+          const fastChanged = fastTier !== turn.fastTier;
           if (!effortChanged && !fastChanged) return;
-          turn.effort = effort; turn.fast = fast;
+          turn.effort = effort; turn.fastTier = fastTier;
           try {
             await turn.runtime.requestTyped("turn/settings/update", {
               threadId: session.threadId, turnId: session.activeTurnId,
               ...(effortChanged ? { effort } : {}),
-              ...(fastChanged ? { serviceTier: fast ? "fast" : null } : {}),
+              ...(fastChanged ? { serviceTier: fastTier } : {}),
             });
           } catch {
             // Native validation owns model/provider support for live effort.
@@ -2736,7 +2746,10 @@ export class CodexAppServerAdapter implements AgentAdapter {
         if (session && this.sessions.get(zerosSessionId) === session && update.sessionUpdate === "model_fallback" && update.scope === "session" && !update.parentToolId &&
             !isCuratedModel(this.agentId, update.toModel)) {
           if (update.reason === "unknown") {
-            onLog(`Codex switched to ${update.toModel} for one response.`);
+            const message = `Codex switched to ${update.toModel} for one response.`;
+            onLog(message);
+            this.ctx.emit.onSessionUpdate(this.agentId, { ...notification,
+              update: { ...update, scope: "local", display: "quiet" } });
           } else {
             this.ctx.emit.onSessionUpdate(this.agentId, { ...notification, update: { ...update, scope: "local" } });
           }

@@ -1,4 +1,4 @@
-import { distinctProviderLog, isQuietClaudeModelFallback } from "@zeros/protocol/provider-notice-policy";
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
@@ -1316,7 +1316,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           const state = this.sessions.get(zerosSessionId);
           if (state && update.sessionUpdate === "model_fallback") {
             if (this.stopUnexpectedExactModel(state, update.toModel)) {
-              if (!isQuietClaudeModelFallback(update)) this.ctx.emit.onSessionUpdate(this.agentId, n);
+              this.ctx.emit.onSessionUpdate(this.agentId, n);
               return;
             }
           }
@@ -1327,7 +1327,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             // next send and narrate the fallback as response-local.
             const selected = state.model ?? state.env?.ANTHROPIC_MODEL?.trim();
             if (selected && selected !== update.toModel) state.pendingModelReapply = { model: selected };
-            this.providerLog(zerosSessionId)(`Claude switched models (${update.reason}): ${update.fromModel ?? "default"} → ${update.toModel}`);
+            const message = `Claude switched models (${update.reason}): ${update.fromModel ?? "default"} → ${update.toModel}`;
+            this.providerLog(zerosSessionId)(message);
+            this.ctx.emit.onSessionUpdate(this.agentId, { ...n,
+              update: { ...update, scope: "local", display: "quiet" } });
             return;
           }
           if (state && update.sessionUpdate === "model_fallback" && update.scope === "session" && !update.parentToolId) {
@@ -1347,9 +1350,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
               state.pendingModelReapply = { model: state.model };
             }
           }
-          if (update.sessionUpdate !== "model_fallback" || !isQuietClaudeModelFallback(update)) {
-            this.ctx.emit.onSessionUpdate(this.agentId, n);
-          }
+          this.ctx.emit.onSessionUpdate(this.agentId, n);
         },
         // Token-by-token live streaming: render text/thinking from
         // `stream_event` deltas (see includePartialMessages below) and skip

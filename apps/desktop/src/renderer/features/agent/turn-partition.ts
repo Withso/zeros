@@ -1,4 +1,4 @@
-import { isLogOnlyTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { toolPresentationReady, withoutRedundantAgentTasks } from "./renderers/tool-readiness";
 import { isHarnessSwitchMessage } from "./harness-switch";
 import { isTurnFailureNotice } from "./turn-failure";
@@ -36,7 +36,7 @@ export interface PartitionOptions {
 /** Replaced legacy fragments retain their durable ids with empty text so a
  * database upsert can retire them. They contribute neither rows nor counts. */
 export function isVisibleTranscriptEvent(event: AgentMessage): boolean {
-  if (isLogOnlyTranscriptNotice(event)) return false;
+  if (isQuietTranscriptNotice(event)) return false;
   // The turn footer still reads this persisted recovery receipt.
   if (event.kind === "error_notice" && event.code === "claude-background-recovered") return false;
   if (event.kind === "tool") return toolPresentationReady(event);

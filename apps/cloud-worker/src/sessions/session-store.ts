@@ -15,6 +15,7 @@ import { coerceChat, messageWindow, messageWindowRange, upsertRows, type ChatRow
 import { WorkspaceError } from "../workspace/scope";
 import { CloudV2PromptCounterSchema, CloudV2PromptStateSchema, type CloudV2ChatEdit, type CloudV2Prompt, type CloudV2PromptDelivery, type CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import type { TurnInfo } from "@zeros/protocol/turns";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { messageSearchInput, MessageSearchIndex, MessageSearchError, boundMessageSearchHits, type MessageSearchDatabase, type MessageSearchHit } from "@zeros/protocol/agent-messages";
 
 const require = createRequire(import.meta.url);
@@ -176,7 +177,7 @@ const persisted = (message: Exclude<AgentMessage, { kind: "unknown" }>): CloudV2
 const transcript = (rows: CloudV2MessageRow[]): AgentMessage[] => rows.map(row => decodeStoredAgentMessage(row));
 
 function isTitleSeedToolReply(message: AgentMessage): boolean {
-  if (message.kind === "tool") return true;
+  if (message.kind === "tool") return !isQuietTranscriptNotice(message);
   if (message.kind !== "unknown") return false;
   // Older tool records can establish a reply even when they lack display fields.
   const payload = message.rawPayload;
@@ -237,6 +238,11 @@ function retainInteractionResult(previous: AgentMessage | undefined, incoming: A
   if (parkedReview(previous)) return previous;
   if (dismissal(previous) || readQuestionStamp(previous.rawOutput)) return { ...incoming, status: previous.status, rawOutput: previous.rawOutput, updatedAt: previous.updatedAt };
   return incoming;
+}
+
+function lastVisibleMessageAt(session: SessionData): number {
+  const quietIds = new Set(session.messages.filter(isQuietTranscriptNotice).map(message => message.id));
+  return session.rows.reduce((latest, row) => quietIds.has(row.msgId) ? latest : Math.max(latest, row.createdAt), 0);
 }
 
 function foldTranscript(previous: AgentMessage[], notification: SessionNotification) {
@@ -756,7 +762,7 @@ export class SessionStore {
         const first = user.find(message => message.kind === "text" && typeof message.text === "string");
         return [{ chatId: chat.id, title: chat.title, folder: chat.folder, summary: first?.kind === "text" ? first.text : "", summaryAt: 0,
           agentId: chat.agentId, agentName: chat.agentName, userMessageCount: user.length,
-          lastMessageAt: session.rows.reduce((latest, row) => Math.max(latest, row.createdAt), 0) }];
+          lastMessageAt: lastVisibleMessageAt(session) }];
       });
   }
 
