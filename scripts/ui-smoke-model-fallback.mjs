@@ -11,17 +11,15 @@ export async function runModelFallbackSmoke({ page, check }) {
     .getByRole("button", { name: "Agent Fallback audit", exact: true })
     .click();
   await expect(
-    fixture
-      .locator("[data-agent-children]")
-      .getByText("Model fallback used Opus 5", { exact: true }),
-  ).toBeVisible();
+    fixture.getByText("Model fallback used Opus 5", { exact: true }),
+  ).toHaveCount(0);
   await expect(selected).toContainText("Fable 5");
   await fixture
     .getByRole("button", { name: "Local fallback", exact: true })
     .click();
   await expect(
     fixture.getByText("Model fallback used Opus 5", { exact: true }),
-  ).toHaveCount(1);
+  ).toHaveCount(0);
   await fixture
     .getByRole("button", { name: "Session fallback", exact: true })
     .click();
@@ -53,7 +51,7 @@ export async function runModelFallbackSmoke({ page, check }) {
   ).toHaveCount(0);
   await expect(fixture.locator("[data-tool-detail]")).toHaveCount(0);
   check(
-    "Fallbacks are plain narration, scoped to the owning response, with the active composer model",
+    "Claude local fallbacks stay hidden while chat-wide model switches and the Codex safety fallback remain visible",
     true,
   );
 }
