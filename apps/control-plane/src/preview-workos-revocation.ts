@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { Hono } from "hono";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import type pg from "pg";
@@ -10,7 +11,7 @@ import { bearerToken, boundedJson } from "./workos-desktop-revocation.js";
 const REVOKE_URL = "https://internal.zeros.build/dev-workos/v1/desktop-revoke";
 const input = z.strictObject({ scope: z.enum(["current", "all"]) });
 const providerSession = z.string().max(512).regex(/^session_[A-Za-z0-9]+$/);
-const prepared = z.strictObject({ session_ids: z.array(providerSession).min(1).max(1_000) });
+const prepared = z.strictObject({ plan_id: z.uuid(), session_ids: z.array(providerSession).min(1).max(1_000) });
 const completed = z.strictObject({ revoked: z.number().int().min(1).max(1_000) });
 
 export function verifyPreviewDesktopBearer(auth: Config["auth"]) {
@@ -67,7 +68,7 @@ export function createPreviewDesktopRevocationRoutes(
     if (!claims) return c.json({ error: "unauthorized" }, 401);
     const { scope } = body.data;
     // The private prepare response carries session IDs solely for this database.
-    const call = (phase: "prepare" | "complete") => fetcher(REVOKE_URL, {
+    const call = (step: { phase: "prepare" } | { phase: "complete"; product_commit: string }) => fetcher(REVOKE_URL, {
       method: "POST",
       headers: {
         authorization: `Bearer ${token}`,
@@ -75,23 +76,27 @@ export function createPreviewDesktopRevocationRoutes(
         "x-zeros-preview-id": preview.id,
         "x-zeros-preview-workos-proof": preview.proof,
       },
-      body: JSON.stringify({ scope, phase }),
+      // Older Internal handlers deny at prepare. Their strict schema rejects version 2.
+      body: JSON.stringify({ version: 2, scope, ...step }),
       credentials: "omit",
       redirect: "error",
       signal: AbortSignal.timeout(12_000),
     });
     try {
-      const plan = await call("prepare");
+      const plan = await call({ phase: "prepare" });
       if (plan.status !== 200) {
         await plan.body?.cancel();
         return plan.status === 403 ? c.json({ error: "unauthorized" }, 401) : c.json({ error: "unavailable" }, 503);
       }
-      const { session_ids: sessions } = prepared.parse(await plan.json());
+      const { plan_id: planId, session_ids: sessions } = prepared.parse(await plan.json());
       if (new Set(sessions).size !== sessions.length || !sessions.includes(claims.sessionId) ||
           (scope === "current" && sessions.length !== 1))
         return c.json({ error: "unavailable" }, 503);
       await block(claims.subject, sessions);
-      const result = await call("complete");
+      const productCommit = createHmac("sha256", Buffer.from(preview.proof, "hex"))
+        .update(JSON.stringify(["workos-desktop-revoke.v2", preview.id, claims.subject, claims.sessionId, scope, planId, sessions.toSorted()]))
+        .digest("hex");
+      const result = await call({ phase: "complete", product_commit: productCommit });
       if (result.status !== 200) {
         await result.body?.cancel();
         return c.json({ error: "unavailable" }, 503);
