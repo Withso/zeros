@@ -8,6 +8,7 @@ import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import type { CloudWorkspaceWakeIntent } from "../../state/cloud-workspace-wake";
 import { relativeWorkspaceFilePath } from "../workspace-file-path";
 import {
+  cloudScopedId,
   cloudWorkspaceKey,
   isCloudOwnedSlug,
   parseCloudWorkspaceKey,
@@ -123,7 +124,12 @@ function overlayChatDeltas(snapshot: WireRecord, deltas: readonly ChatDelta[]): 
     chatDeletions: [...deleted] };
 }
 
+const safeJson = (text: string | undefined): unknown => { try { return JSON.parse(text ?? ""); } catch { return undefined; } };
+
 interface PeerEntry extends CloudPeer {
+  /** An older worker's whole-list repair: at most one in flight, and one more if notices arrived meanwhile. */
+  legacyListRead?: Promise<void>;
+  legacyListDirty?: boolean;
   unsubscribers: Map<string, () => void>;
   stopStatus: () => void;
   snapshot: WireRecord;
@@ -791,9 +797,25 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }
   }
 
-  private invalidateHistory(target: CloudWorkspaceTarget): void {
+  /** Drops cached history reads of a workspace. A worker notice names what changed (`kinds`, and `chatIds` for
+   * transcripts): only reads that depend on it go, so another chat's transcript, older pages of other chats and a
+   * notice about agents or code review leave them alone. Without a scope, every read goes. */
+  private invalidateHistory(target: CloudWorkspaceTarget, scope?: { kinds: readonly string[]; chatIds?: readonly string[] }): void {
     const prefix = `${cloudWorkspaceKey(target)}\0`;
-    for (const key of this.history.keys()) if (key.startsWith(prefix)) this.history.invalidate(key);
+    const list = !scope || scope.kinds.includes("chats") || scope.kinds.includes("workspaces");
+    const messages = !scope || scope.kinds.includes("messages");
+    const chats = scope?.chatIds ? new Set(scope.chatIds) : undefined;
+    for (const key of this.history.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      const [, , op, params] = key.split("\0");
+      const affected = op === "chats.list" ? list
+        // A search can match any chat; a window belongs to one.
+        : op === "messages.search" ? messages
+        : op?.startsWith("messages.") ? messages && (!chats || chats.has(String(record(safeJson(params)).chatId)))
+        : !scope;
+      if (affected) this.history.invalidate(key);
+    }
+    if (!list) return;
     this.listInvalidations++;
     // Invalidation markers live as long as their retained snapshots, never shorter.
     const listKey = this.historyKey(target, "chats.list", {});
@@ -918,7 +940,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         if (type === "DB_CHANGED") {
           // Taken before any read below starts, so that read can show this change.
           const notifiedAt = performance.now();
-          this.invalidateHistory(entry.scope);
+          const kinds = Array.isArray(wire.kinds) ? wire.kinds.filter((kind): kind is string => typeof kind === "string") : undefined;
+          const chatIds = Array.isArray(wire.chatIds) ? wire.chatIds.filter((id): id is string => typeof id === "string").map(id => cloudScopedId(entry.scope, id)) : undefined;
+          this.invalidateHistory(entry.scope, kinds ? { kinds, ...(chatIds?.length ? { chatIds } : {}) } : undefined);
           const { chats, chatDeletions, chatFeed: rawFeed, ...rest } = wire;
           const feed = chatFeed(rawFeed);
           // A late notice the copy already covered (a catch-up got there first) changes nothing to trace.
@@ -934,7 +958,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           if (this.routing.readHistory && Array.isArray(wire.kinds) && wire.kinds.includes("chats")) {
             // A paced repair already waiting covers this notice too; it must not be bypassed by ordinary traffic.
             if (feed && entry.hasChatSnapshot) { if ((!this.chatFeedCurrent(entry) || this.chatRepairNeeded(entry)) && !entry.chatRepairTimer) this.catchUpChats(entry); }
-            else void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
+            else this.repairLegacyList(entry);
           }
         }
         // Scope engine-wide exits to this peer so the same provider's other conversations survive.
@@ -1295,6 +1319,19 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     });
   }
 
+  /** An older worker's unnumbered notice reads the whole list again. A burst shares one read in flight and at
+   * most one after it, and the result republishes the list only. */
+  private repairLegacyList(entry: PeerEntry): void {
+    if (entry.legacyListRead) { entry.legacyListDirty = true; return; }
+    entry.legacyListRead = this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope), ["chats"]), () => {})
+      .finally(() => {
+        entry.legacyListRead = undefined;
+        if (!entry.legacyListDirty || entry.retired) return;
+        entry.legacyListDirty = false;
+        this.repairLegacyList(entry);
+      });
+  }
+
   private async readChats(entry: PeerEntry, warming?: Promise<WireRecord>): Promise<WireRecord> {
     this.assertCurrent(entry);
     const revision = ++entry.snapshotRevision, readAt = performance.now();
@@ -1349,7 +1386,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     // newer read always exists, and waiting for the newest would never refresh.
     if (revision <= (entry.droppedChatDeltaAfter ?? -1) && revision > (entry.appliedSnapshotRevision ?? 0)) {
       // This reply may be older than a delta no longer kept to re-apply over it: read again instead.
-      void this.readChats(entry).then(() => this.changed(cloudWorkspaceKey(entry.scope))).catch(() => {});
+      this.repairLegacyList(entry);
       return entry.snapshot;
     }
     if (revision > (entry.appliedSnapshotRevision ?? 0)) {

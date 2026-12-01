@@ -52,7 +52,13 @@ async function realWorker() {
   const strip = (window: Record<string, unknown>) => ({ messages: window.messages, turnOpening: window.turnOpening, messageFeed: window.messageFeed,
     historyState: window.historyState });
   return {
-    store, ops, replies, setHistoryReplacement: (enabled: boolean) => { historyReplacement = enabled; },
+    store, ops, replies, client, scope,
+    /** A worker notice, as the relay delivers it. */
+    notify: (message: Record<string, unknown>) => handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", ...message }),
+    /** A window read of any chat, without a notice first. */
+    window: async (chat: string) => ((await client.request({ type: "WORKSPACE_REQUEST", op: "messages.window",
+      params: { chatId: cloudScopedId(scope, chat), limit: 50 } })) as unknown as { result: Record<string, unknown> }).result,
+    setHistoryReplacement: (enabled: boolean) => { historyReplacement = enabled; },
     /** The bridge's read, after a messages notice. */
     async read(limit?: number, before?: number) {
       handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["messages"], chatIds: ["c"] });
@@ -158,4 +164,24 @@ it("answers an up-to-date reader without rebuilding, and keeps a long turn's ope
   const reply = w.replies.at(-1)!;
   expect(reply).toMatchObject({ turnOpeningId: "u1" });
   expect(reply).not.toHaveProperty("turnOpening");
+});
+
+it("drops only the cached reads a worker notice names", async () => {
+  const w = await realWorker();
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D" });
+  await w.store.importMessages("c", [text("c1", "user", "Hi")]);
+  await w.store.importMessages("d", [text("d1", "user", "Hi")]);
+  await w.window("c"); await w.window("d");
+  const reread = async () => { w.ops.splice(0); await w.window("c"); await w.window("d"); return [...w.ops]; };
+  expect(await reread()).toEqual([]);
+  // Another chat's transcript changed: only that window is read again.
+  await w.store.importMessages("d", [text("d2", "agent", "Hello")]);
+  w.notify({ kinds: ["messages"], chatIds: ["d"] });
+  expect(await reread()).toEqual(["messages.changes"]);
+  // Notices about agents or code review leave transcripts alone.
+  w.notify({ kinds: ["agents"] }); w.notify({ kinds: ["codeReview"] });
+  expect(await reread()).toEqual([]);
+  // A notice that names nothing drops everything, as before.
+  w.notify({});
+  expect(await reread()).toEqual(["messages.changes", "messages.changes"]);
 });

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { listChatSummariesForFolder, type ChatSummaryWire } from "./agent-history-client";
 import { onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { useBridge } from "../../platform/bridge/use-bridge";
-import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceKey, isCloudWorkspace, parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
 import { getAccountPresentationOwner } from "../../platform/account-presentation-cache";
 import { useCachedRead } from "../../state/use-cached-read";
 import { useWorkspaceStore } from "../../state/workspace-store";
@@ -52,6 +52,15 @@ async function fetchChatTranscriptSummaries(key: string, intent = false): Promis
 
 /** Metadata names alone are not evidence of a transcript. Inspect only already
  * resident windows and memory hits; this synchronous seed performs no I/O. */
+/** Whether a change notice can concern a folder's summaries. A cloud workspace's notice says which workspace it is
+ * about: another one's changes draw nothing here, and neither does a Local change for a cloud folder or the other
+ * way round. */
+export function noticeConcernsFolder(folder: string | null | undefined, notice: { cloudWorkspace?: unknown }): boolean {
+  const noticeWorkspace = typeof notice.cloudWorkspace === "string" ? notice.cloudWorkspace : undefined;
+  const owner = parseCloudWorkspaceKey(folder);
+  return owner ? noticeWorkspace === cloudWorkspaceKey(owner) : noticeWorkspace === undefined;
+}
+
 function knownCloudSummaries(folder: string, rows: readonly ChatSummaryWire[]): readonly ChatSummaryWire[] {
   const owner = getAccountPresentationOwner();
   if (!owner || !isCloudWorkspace(folder)) return rows;
@@ -161,7 +170,8 @@ export function useChatTranscriptSummaries(
     };
 
     const off = bridge?.on("DB_CHANGED", (msg) => {
-      const change = msg as { kinds?: unknown };
+      const change = msg as { kinds?: unknown; cloudWorkspace?: unknown };
+      if (!noticeConcernsFolder(folder, change)) return;
       const kinds = Array.isArray(change.kinds)
         ? (change.kinds as unknown[]).filter(
             (k): k is string => typeof k === "string",

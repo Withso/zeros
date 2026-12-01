@@ -504,3 +504,39 @@ it("gives no change number to a late notice the copy already covers, so it is no
   worker.deliver(late);
   expect(emitted.at(-1)).not.toHaveProperty("chatChangeFeed");
 });
+
+describe("an older worker that does not number chat changes", () => {
+  it("repairs a burst of notices with one whole-list read in flight and one after it, republishing the list only", async () => {
+    vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+    const handlers = new Map<string, (message: unknown) => void>(), ops: string[] = [];
+    let title = "A0", gate: (() => void) | undefined, holding = false;
+    const request = vi.fn(async (message: Record<string, unknown>) => {
+      const op = String(message.op);
+      ops.push(op);
+      if (op !== "chats.list") return { type: "WORKSPACE_RESPONSE", op, result: {} };
+      const reply = { type: "WORKSPACE_RESPONSE", op, result: { chats: [{ id: "a", folder: scope.root, title, updatedAt: 1 }], chatDeletions: [] } };
+      if (holding) await new Promise<void>(resolve => { gate = resolve; });
+      return reply;
+    });
+    const peer = { client: { request, status: "connected" as ConnectionStatus, onStatusChange: () => () => {},
+      on: (type: string, handler: (message: unknown) => void) => { handlers.set(type, handler); return () => handlers.delete(type); } },
+    scope, release: () => {} } as unknown as CloudPeer;
+    const client = new WorkspaceRuntimeClient({ open: async () => peer, workspaces: () => [], readHistory: vi.fn(async () => ({ chats: [], chatDeletions: [] })) });
+    clients.push(client);
+    const published: unknown[] = [];
+    client.on("DB_CHANGED", message => published.push((message as { kinds?: unknown }).kinds));
+    await client.warmWorkspace(scope);
+    await settle();
+    ops.splice(0); published.splice(0); holding = true;
+    for (let index = 1; index <= 5; index++) {
+      title = `A${index}`;
+      handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["chats"] });
+    }
+    await settle();
+    expect(ops.filter(op => op === "chats.list")).toHaveLength(1);
+    gate!(); await settle(); await settle();
+    gate?.(); await settle(); await settle();
+    expect(ops.filter(op => op === "chats.list")).toHaveLength(2);
+    expect(published.filter(kinds => Array.isArray(kinds) && kinds.length > 1)).toEqual([]);
+  });
+});
