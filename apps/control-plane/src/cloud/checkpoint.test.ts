@@ -1036,9 +1036,11 @@ describe("cloud v2 checkpoints", () => {
     const kept = roots.map(root => root + keep.slice("cloud-v2/checkpoints/".length));
     const expired = roots.map(root => root + remove.slice("cloud-v2/checkpoints/".length));
     const reads: unknown[] = [], deleted: unknown[] = [];
+    const listings: { Prefix: unknown; Delimiter: unknown }[] = [];
     const client = { send: async (command: { constructor: { name: string }; input: Record<string, unknown> }) => {
       const { Prefix, Key, Delimiter } = command.input;
       if (command.constructor.name === "ListObjectsV2Command") {
+        listings.push({ Prefix, Delimiter });
         return Delimiter ? { CommonPrefixes: roots.map(root => ({ Prefix: `${root}${workspace}/` })) }
           : { Contents: [remove, ...kept, ...expired].map(Key => ({ Key })) };
       }
@@ -1052,6 +1054,10 @@ describe("cloud v2 checkpoints", () => {
       expect(await storage.workspacePrefixes?.(undefined, 10)).toEqual({ ids: [workspace], unparsed: 0 });
       await storage.prune(workspace, [keep]);
     }
+    expect(listings).toEqual(roots.flatMap(root => [
+      { Prefix: root, Delimiter: "/" },
+      { Prefix: `${root}${workspace}/`, Delimiter: undefined },
+    ]));
     expect(reads).toEqual(kept);
     expect(deleted).toEqual(expired);
   });
