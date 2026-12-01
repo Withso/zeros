@@ -75,7 +75,7 @@ interface Session extends PtyTerminalInfo {
   /** Activated: the opener, the only person who may list, attach, type, resize or close it. */
   userId?: string; contextId?: string;
 }
-interface ProcessActivity extends TerminalProcessScope { working: boolean; command?: symbol }
+interface ProcessActivity extends TerminalProcessScope { sessionId: string; working: boolean; command?: symbol }
 /** What a restorable shell leaves for the next worker on this disk. */
 interface TerminalRecord { version: 1; sessionId: string; cwd: string; cols: number; rows: number; screen: string; savedAt: number }
 const withoutApi = (values: Readonly<Record<string, string>> = {}): Record<string, string> => {
@@ -144,11 +144,12 @@ export class Terminals {
 
   get busy(): boolean {
     const now = Date.now();
-    if (!this.withinKeepAwakeWindow(now)) return false;
-    return this.pending.size > 0 ||
-      [...this.sessions.values()].some(session => !session.exit && now - session.lastActivityAt < RECENT_ACTIVITY_MS) ||
+    return [...this.pending.keys()].some(id => this.withinKeepAwakeWindow(id, now)) ||
+      [...this.sessions.values()].some(session => this.withinKeepAwakeWindow(session.sessionId, now) &&
+        !session.exit && now - session.lastActivityAt < RECENT_ACTIVITY_MS) ||
       (this.processCheckFailedAt === undefined || now - this.processCheckFailedAt < PROCESS_CHECK_MS) &&
-      [...this.trackedProcesses].some(process => process.working || !process.closed && process.command !== undefined);
+      [...this.trackedProcesses].some(process => this.withinKeepAwakeWindow(process.sessionId, now) &&
+        (process.working || !process.closed && process.command !== undefined));
   }
   get runtimeBusy(): boolean { return this.pending.size > 0 || this.retiring.size > 0 || [...this.sessions.values()].some(session => !session.exit || session.pendingBytes > 0 || session.attachments > 0); }
 
@@ -159,14 +160,14 @@ export class Terminals {
     this.signalActivity();
   }
 
-  private withinKeepAwakeWindow(now = Date.now()): boolean {
+  private withinKeepAwakeWindow(_sessionId: string, now = Date.now()): boolean {
     return now - this.lastPersonActivityAt < TERMINAL_KEEP_AWAKE_MS;
   }
 
   sampleCommandActivity(): Promise<void> | undefined {
     if (this.sampling) return this.sampling;
-    if (this.disposed || !this.withinKeepAwakeWindow()) return;
-    const tracked = [...this.trackedProcesses];
+    if (this.disposed) return;
+    const tracked = [...this.trackedProcesses].filter(process => this.withinKeepAwakeWindow(process.sessionId));
     if (!tracked.length) return;
     const snapshot = tracked.map(process => ({ ...process }));
     this.sampling = this.terminalProcesses.sample(snapshot).then(({ working, foreground }) => {
@@ -194,9 +195,15 @@ export class Terminals {
   private armProcessCheck(): void {
     if (this.disposed || this.processCheckTimer || !this.trackedProcesses.size || !this.busy) return;
     const now = Date.now();
-    let delay = Math.min(PROCESS_CHECK_MS, this.lastPersonActivityAt + TERMINAL_KEEP_AWAKE_MS - now);
+    let delay = PROCESS_CHECK_MS;
+    for (const process of this.trackedProcesses) {
+      if (this.withinKeepAwakeWindow(process.sessionId, now)) {
+        delay = Math.min(delay, this.lastPersonActivityAt + TERMINAL_KEEP_AWAKE_MS - now);
+        break;
+      }
+    }
     for (const session of this.sessions.values()) {
-      if (session.exit) continue;
+      if (session.exit || !this.withinKeepAwakeWindow(session.sessionId, now)) continue;
       const remaining = session.lastActivityAt + RECENT_ACTIVITY_MS - now;
       if (remaining > 0) delay = Math.min(delay, remaining);
     }
@@ -411,7 +418,7 @@ export class Terminals {
       }));
       await as("cwd_unavailable", () => this.files.assertDescriptor(descriptor));
       const mirror = await this.mirror(cols, rows, record);
-      const processActivity = { pid: native.pid, tag, closed: false, working: false } satisfies ProcessActivity;
+      const processActivity = { pid: native.pid, tag, sessionId: message.sessionId, closed: false, working: false } satisfies ProcessActivity;
       const session: Session = { sessionId: message.sessionId, workspaceId: this.scope.workspace.id, cwd, createdAt: Date.now(), cols, rows,
         native, descriptor, mirror, processActivity, owner: pending.owner,
         subscribers: new Set(), disposers: [], tail: Promise.resolve(), pendingBytes: 0, paused: false, removed: false,
@@ -462,7 +469,7 @@ export class Terminals {
     if (session.exit) return;
     session.exit = exit;
     session.processActivity.closed = true;
-    if (!this.withinKeepAwakeWindow() && !session.processActivity.working) this.trackedProcesses.delete(session.processActivity);
+    if (!this.withinKeepAwakeWindow(session.sessionId) && !session.processActivity.working) this.trackedProcesses.delete(session.processActivity);
     const inFlight = this.sampling;
     // Sample after closure, even if another check began before the shell exited.
     void Promise.resolve(inFlight).then(() => this.sampleCommandActivity()).then(() => this.signalActivity());
