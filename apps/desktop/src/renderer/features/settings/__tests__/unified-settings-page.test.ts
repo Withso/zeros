@@ -215,6 +215,7 @@ describe("unified Settings rail", () => {
     window.__ZEROS_NATIVE__ = { ...native, invoke } as Window["__ZEROS_NATIVE__"];
     try {
       render();
+      expect(container.textContent).toContain("Clears saved terminal history on this Mac.");
       const clearButton = () => [...container.querySelectorAll("button")]
         .find(button => button.textContent === "Clear terminal history")!;
       const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');

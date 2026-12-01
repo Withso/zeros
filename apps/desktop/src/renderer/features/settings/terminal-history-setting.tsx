@@ -30,7 +30,7 @@ export function TerminalHistorySetting({ surfaceActive }: { surfaceActive: boole
 
   return (
     <Dialog open={retainedDialogOpen(surfaceActive, open)} onOpenChange={value => { if (!clearing) setOpen(value); }}>
-      <SettingsRow label="Saved terminal history" hint="Saved output for workspaces on this Mac.">
+      <SettingsRow label="Saved terminal history" hint="Clears saved terminal history on this Mac.">
         <DialogTrigger asChild>
           <Button variant="secondary">Clear terminal history</Button>
         </DialogTrigger>
