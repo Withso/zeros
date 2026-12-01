@@ -387,6 +387,21 @@ d("cloud v2 ready copies", () => {
     }
   });
 
+  it("invalidates only ready projects that contain the first-pushed repository", async () => {
+    const same = await project([{ repository: "withso/zeros" }], { level: "personal", owner: admin });
+    const other = await project([{ repository: "withso/other" }]);
+    await liveBase();
+    await copyBuilder().queueFirst(org, same);
+    await copyBuilder().tick();
+    await copyBuilder().tick();
+    await copyBuilder().tick();
+    const before = await copies.list(org);
+    expect(before.filter(copy => copy.state === "ready").map(copy => copy.projectId).sort()).toEqual([zeros, same, other].sort());
+    expect(await copies.markStale(org, { repository: "WITHSO/ZEROS" })).toBe(2);
+    const after = await copies.list(org);
+    expect(after.filter(copy => copy.stale).map(copy => copy.projectId).sort()).toEqual([zeros, same].sort());
+  });
+
   it("forks, a promote, stale marking and expiry race on one project without a deadlock or a lost machine", async () => {
     await liveBase();
     await copyBuilder().tick();

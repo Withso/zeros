@@ -81,7 +81,15 @@ export class GitService {
     return this.probe(["remote", "get-url", remote]);
   }
 
-  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false, bestEffort = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null; repository?: string } | null> {
+  private async githubPushRepository(url: string): Promise<string | null> {
+    const direct = githubRemoteRepository(url);
+    if (direct) return direct;
+    const alias = await (this.options.resolveSshAlias?.(url) ??
+      githubSshAliasUrl(url, () => this.git(["config", "--get", "--default", "", "core.sshCommand"], { readOnly: true, timeout: 2_000 })));
+    return alias ? githubRemoteRepository(alias.replace(/^ssh:\/\/git@(?:www\.|ssh\.)github\.com\//, "ssh://git@github.com/")) : null;
+  }
+
+  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false, bestEffort = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null; repository?: string; multiple?: boolean } | null> {
     try {
       const urls = (await this.probe(["remote", "get-url", "--push", "--all", remote]))?.split("\n") ?? [];
       const url = urls[0];
@@ -89,23 +97,19 @@ export class GitService {
       if (urls.length > 1 && !allowMultiple) return null;
       const trackedUrl = localRefsFirst ? await this.trackedPushUrl(remote) : null;
       const list = (args: string[]) => this.git(["ls-remote", ...args], { readOnly: true, timeout: bestEffort ? 1_000 : 5_000 }).then(value => value.trim());
-      const hasRefs = async (destination: string) => {
-        if (destination === trackedUrl) return true;
+      const hasRefs = async (destination: string, repository: string | null) => {
+        if (destination === trackedUrl && !repository) return true;
         if (bestEffort) return Boolean(await list(["--", destination, "HEAD", "refs/*"]));
         return Boolean(await list(["--", destination, "HEAD"]) || await list(["--refs", "--", destination]));
       };
       if (urls.length > 1) {
-        const results = await Promise.allSettled(urls.map(hasRefs));
+        const results = await Promise.allSettled(urls.map(async destination => hasRefs(destination, await this.githubPushRepository(destination))));
         const emptyIndex = results.findIndex(result => result.status === "fulfilled" && !result.value);
-        if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null };
+        if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null, multiple: true };
         return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null } : null;
       }
-      const direct = githubRemoteRepository(url);
-      const alias = direct ? null : await (this.options.resolveSshAlias?.(url) ??
-        githubSshAliasUrl(url, () => this.git(["config", "--get", "--default", "", "core.sshCommand"], { readOnly: true, timeout: 2_000 })));
-      const normalizedAlias = alias?.replace(/^ssh:\/\/git@(?:www\.|ssh\.)github\.com\//, "ssh://git@github.com/");
-      const repository = direct ?? (normalizedAlias ? githubRemoteRepository(normalizedAlias) : null) ?? undefined;
-      if (await hasRefs(url)) return { url, empty: false, branch: null, repository };
+      const repository = await this.githubPushRepository(url);
+      if (await hasRefs(url, repository)) return { url, empty: false, branch: null, ...(repository ? { repository } : {}) };
       if (!repository) return { url, empty: true, branch: null };
       try {
         const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout: bestEffort ? 1_000 : 5_000 })).stdout.trim());
@@ -147,7 +151,8 @@ export class GitService {
       params.checkFirstPushLocally === true ? this.trackedPushUrl("origin") : undefined,
     ]);
     const firstPushProbeNeeded = trackedUrl === undefined ? undefined : !trackedUrl ||
-      (await this.probe(["remote", "get-url", "--push", "--all", "origin"])) !== trackedUrl;
+      (await this.probe(["remote", "get-url", "--push", "--all", "origin"])) !== trackedUrl ||
+      !!await this.githubPushRepository(trackedUrl);
     const destination = params.includeFirstPush === true
       ? await this.pushDestination("origin", { localRefsFirst: true, allowMultiple: true }) : undefined;
     const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
@@ -509,10 +514,12 @@ export class GitService {
           }
           await fetchDefault();
           if (this.baseBranch !== target) await this.options.setBaseBranch?.(target);
-          return { remoteRef, ahead: 0, behind: 0, publishedFirstCommit: true };
+          return { remoteRef, ahead: 0, behind: 0, publishedFirstCommit: true, firstCommitRepository: destination.repository };
         }
         const remote = await this.remote(params.remote);
         const destination = await this.pushDestination(remote, { localRefsFirst: true, allowMultiple: true, bestEffort: true });
+        if (destination?.empty && destination.multiple)
+          throw invalid("Seed each empty push destination's default branch or remove the empty mirror from this remote.");
         if (destination?.empty)
           throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
         const branch = await this.requireBranch();

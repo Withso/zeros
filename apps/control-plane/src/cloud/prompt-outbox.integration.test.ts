@@ -48,9 +48,10 @@ suite("durable cloud prompt delivery", () => {
       method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input),
     });
   }
-  function worker(path: string, body: object = {}, bootId = boot, workerToken = token) {
+  function worker(path: string, body: object = {}, bootId = boot, workerToken = token, features = "") {
     return app().request(`/v2/cloud/worker/prompts/${path}`, { method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${workerToken}`, "x-zeros-worker-boot": bootId },
+      headers: { "content-type": "application/json", authorization: `Bearer ${workerToken}`, "x-zeros-worker-boot": bootId,
+        "x-zeros-worker-features": features },
       body: JSON.stringify(body),
     });
   }
@@ -76,18 +77,25 @@ suite("durable cloud prompt delivery", () => {
   it.each([
     { kind: "workspace_token", createdBySessionId: null, person: false },
     { kind: "api_key", createdBySessionId: "parent-session", person: false },
-    { kind: "api_key", createdBySessionId: null, person: true },
+    { kind: "api_key", createdBySessionId: null, person: false },
+    { kind: null, createdBySessionId: null, person: true },
   ] as const)("renews the machine cap only for person-authenticated prompts ($kind, $createdBySessionId)", async ({ kind, createdBySessionId, person }) => {
     await pool.query(`UPDATE cloud_v2_workspaces SET active_at=now(), running_at=now()-interval '13 hours',
       machine_person_activity_at=now()-interval '13 hours' WHERE id=$1`, [workspace.id]);
     const cutoff = new Date(Date.now() - 20 * 60_000);
     const capped = async () => (await store.idleSince(cutoff)).some(row => row.id === workspace.id);
     expect(await capped()).toBe(true);
-    await store.prompts.enqueueApi(workspace.id, creator, {
+    if (kind === null) expect((await submit()).status).toBe(201);
+    else await store.prompts.enqueueApi(workspace.id, creator, {
       chatId: "api-chat", userMessageId: randomUUID(), agentId: "codex", message: "Continue",
       senderCredential: { kind, credentialId: randomUUID() }, createdBySessionId,
     });
     expect(await capped()).toBe(!person);
+    const deliveries = async (features: string) => (await (await worker("pull", { waitMs: 0, held: [] }, boot, token, features)).json()).prompts;
+    const [capable] = await deliveries("prompt-activity-v1");
+    const [legacy] = await deliveries("");
+    expect(capable.personActivity).toBe(person ? undefined : false);
+    expect(legacy).not.toHaveProperty("personActivity");
   });
 
   it("commits before replying, replays the original receipt after a lost reply, and rejects a changed payload", async () => {

@@ -141,6 +141,12 @@ export class Agents {
     this.fenceReviewConfiguration(config.codeReview);
     this.config = config; this.models.configure(config);
   }
+  async dismissCreatorPlans(): Promise<void> {
+    await this.store.dismissCreatorPlans(async (chatId, notification) => {
+      const route = this.chats.get(chatId);
+      if (route) await this.update(route, notification);
+    });
+  }
   /** The chat a native execution (route) belongs to, if it is still open. */
   /** NotifyUser: the turn an execution is running now. */
   activeTurn(executionId: string): { chatId: string; turnId: string; executionId: string; contextId?: string } | undefined {
@@ -516,7 +522,7 @@ export class Agents {
           const revision = route.modeRevision = (route.modeRevision ?? 0) + 1;
           // Awaited so a refused setMode reaches the AGENT_ERROR reply below. A
           // refusal changed nothing: the running turn keeps its mode for steering.
-          const changed = await this.withModeChange(route, async () => {
+          await this.withModeChange(route, async () => {
             if (!this.idle(route)) {
               await this.ensureDriver(route); this.assertCurrent(route);
               if (route.modeRevision !== revision) return;
@@ -524,12 +530,12 @@ export class Agents {
               await route.driver!.setMode(message.modeId); this.assertCurrent(route);
             }
             if (route.modeRevision !== revision) return;
-            await this.saveMode(route, mode);
+            const dismissed = await this.saveMode(route, mode, true);
             if (mode === "bypass") await route.interactions?.allowPending();
             await this.update(route, { sessionId: route.id, update: { sessionUpdate: "current_mode_update", currentModeId: message.modeId } });
+            if (dismissed) await this.update(route, dismissed);
             await client.send(createMessage({ type: "AGENT_MODE_CHANGED", source: "engine", requestId: message.id, agentId: route.agentId,
               sessionId: route.id, executionId: route.id, modeId: message.modeId }));
-            return true;
           }).catch((error: unknown) => {
             if (route.modeRevision === revision && route.nativeRunning && route.activePermissionMode === undefined) {
               route.activePermissionMode = runningMode;
@@ -539,10 +545,6 @@ export class Agents {
             }
             throw error;
           });
-          if (changed) {
-            const dismissed = await this.store.dismissParkedPlan(route.chatId);
-            if (dismissed) await this.update(route, dismissed);
-          }
           return;
         }
         case "AGENT_SET_MODEL": {
@@ -1496,13 +1498,11 @@ export class Agents {
     return pending;
   }
 
-  private async saveMode(route: Runtime, mode: CloudPermissionMode): Promise<void> {
+  private async saveMode(route: Runtime, mode: CloudPermissionMode, dismissPlan = false): Promise<SessionNotification | undefined> {
+    const dismissed = await this.store.setPermissionMode(route.chatId, mode, cloudModeId(route.agentId, mode),
+      () => this.assertCurrent(route), dismissPlan);
     route.permissionMode = mode;
-    await this.store.update(route.chatId, draft => {
-      this.assertCurrent(route);
-      draft.chat!.permissionMode = mode === "plan" ? "plan" : "danger";
-      draft.chat!.lastModeId = cloudModeId(route.agentId, mode);
-    });
+    return dismissed;
   }
 
   private cancelForInput(route: Runtime, reason: string): void {

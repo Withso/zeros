@@ -289,10 +289,10 @@ function parkPlan(draft: SessionData, value: SavedInteraction): SessionNotificat
   return notification;
 }
 
-function dismissParkedPlan(draft: SessionData): SessionNotification | undefined {
+function dismissParkedPlan(draft: SessionData, reason = INPUT_CANCELLED): SessionNotification | undefined {
   const waiting = draft.parkedPlan;
   if (!waiting) return;
-  const notification = interactionSettled(waiting, cancelledInteraction(waiting), INPUT_CANCELLED);
+  const notification = interactionSettled(waiting, cancelledInteraction(waiting), reason);
   recordNotification(draft, notification);
   delete draft.parkedPlan;
   return notification;
@@ -955,8 +955,24 @@ export class SessionStore {
     return !!this.sessions.get(chatId)?.parkedPlan;
   }
 
-  async dismissParkedPlan(chatId: string): Promise<SessionNotification | undefined> {
-    return this.change(chatId, dismissParkedPlan);
+  async dismissCreatorPlans(publish: (chatId: string, notification: SessionNotification) => Promise<void>): Promise<void> {
+    for (const [chatId, session] of this.sessions) {
+      if (!session.parkedPlan || session.parkedPlan.userId !== undefined) continue;
+      const dismissed = await this.change(chatId, draft => draft.parkedPlan?.userId === undefined
+        ? dismissParkedPlan(draft, "Dismissed because this plan was created before individual execution was enabled. Request a new plan to review it.")
+        : undefined);
+      if (dismissed) await publish(chatId, dismissed);
+    }
+  }
+
+  async setPermissionMode(chatId: string, mode: CloudPermissionMode, modeId: string, current: () => void,
+    dismissPlan: boolean): Promise<SessionNotification | undefined> {
+    return this.change(chatId, draft => {
+      current();
+      draft.chat!.permissionMode = mode === "plan" ? "plan" : "danger";
+      draft.chat!.lastModeId = modeId;
+      return dismissPlan ? dismissParkedPlan(draft) : undefined;
+    });
   }
 
   parkedPlanText(chatId: string, id: string, userId: string | undefined): string {
@@ -1236,13 +1252,21 @@ export class SessionStore {
         await link(path, `${path}.unreadable-${randomUUID()}`);
       }
       await this.save(draft);
+      let rollbackFailure: AggregateError | undefined;
       if (previous && beforePublish) {
         // A review can lose its lease during fsync. Restore the prior snapshot under
         // the same chat lock before exposing the rejected decision to any reader.
         try { beforePublish(); }
         catch (error) {
-          await this.save(previous);
-          throw error;
+          let restored = false;
+          try { await this.save(previous, () => { restored = true; }); }
+          catch (rollbackError) {
+            if (restored) throw new AggregateError([error, rollbackError], "Could not sync the restored session.");
+            // The draft still owns the persisted path. Publish that snapshot
+            // even though the operation must report its failure.
+            rollbackFailure = new AggregateError([error, rollbackError], "Could not restore the previous session.");
+          }
+          if (!rollbackFailure) throw error;
         }
       }
       if (unreadable) this.unreadableFiles.delete(filename);
@@ -1268,6 +1292,7 @@ export class SessionStore {
         chatId, rows: changed, flush: true as const, ...(replace ? { replace: true as const } : {}),
         ...(chatChanged ? { ...(draft.chat ? { chat: draft.chat } : { deleted: true as const }), chatSequence: this.chatSequence } : {}),
       }));
+      if (rollbackFailure) throw rollbackFailure;
       return structuredClone(result);
     });
   }
@@ -1290,7 +1315,7 @@ export class SessionStore {
   }
 
   private filename(chatId: string): string { return `${createHash("sha256").update(chatId).digest("hex")}.json`; }
-  private async save(data: SessionData): Promise<void> {
+  private async save(data: SessionData, onReplace?: () => void): Promise<void> {
     const destination = join(this.directory, this.filename(data.chatId));
     const temporary = `${destination}.${randomUUID()}.tmp`;
     try {
@@ -1298,6 +1323,7 @@ export class SessionStore {
       const { messages: _liveMessages, ...saved } = data;
       try { await file.writeFile(JSON.stringify(saved)); await file.sync(); } finally { await file.close(); }
       await rename(temporary, destination);
+      onReplace?.();
       const directory = await open(this.directory, constants.O_RDONLY);
       try { await directory.sync(); } finally { await directory.close(); }
     } finally { await rm(temporary, { force: true }); }

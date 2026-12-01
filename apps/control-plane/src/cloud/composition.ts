@@ -532,7 +532,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     config: workerConfig,
     workerRoute,
     waitReady: (workspace, signal, ms) => readySignals.wait(workspace.id, Date.parse(workspace.updatedAt), workspace.state !== "running", signal, ms),
-    ...(readyCopies ? { firstCommitPublished: async (workspace: CloudV2Workspace) => { await readyCopies.markStale(workspace.organizationId); } } : {}),
+    ...(readyCopies ? { firstCommitPublished: async (workspace: CloudV2Workspace, repository: string) => {
+      await readyCopies.markStale(workspace.organizationId, { repository });
+    } } : {}),
     workerActivity: async (binding, idle) => {
       const current = await store.relayActivity(binding, idle);
       if (!current) return null;

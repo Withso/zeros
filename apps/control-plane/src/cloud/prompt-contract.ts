@@ -6,6 +6,7 @@ import { CloudRecoveryHintSchema } from "./recovery-quiesce-contract.js";
 export const CLOUD_V2_MAX_PROMPT_BYTES = 8 * 1024 * 1024;
 export const CLOUD_V2_PROMPT_POLL_MS = 25_000;
 export const CLOUD_V2_PROMPT_PUSH_POLL_MS = 60_000;
+export const CLOUD_PROMPT_ACTIVITY_FEATURE = "prompt-activity-v1";
 export const CloudV2PromptIdSchema = z.string().min(1).max(256).regex(/^(?!cloud:)[^\u0000-\u001f]+$/);
 export const CloudV2SessionNameSchema = z.string().max(1024)
   .refine(value => { const trimmed = value.trim(); return trimmed.length >= 1 && trimmed.length <= 120 && !/\p{Cc}/u.test(value); });
@@ -61,7 +62,7 @@ export const CloudV2PromptStopReplySchema = z.object({ chatId: CloudV2PromptIdSc
 export const CloudV2PromptPullSchema = z.object({ waitMs: z.number().int().min(0).max(CLOUD_V2_PROMPT_PUSH_POLL_MS),
   held: z.array(CloudV2PromptIdSchema).max(128).optional() }).strict();
 export const CloudV2PromptDeliverySchema = z.object({ senderUserId: z.uuid().optional(), receipt: CloudV2PromptReceiptSchema, payload: CloudV2PromptSchema,
-  deliveryId: z.string().uuid(), sessionName: CloudV2SessionNameSchema.optional() }).strict();
+  deliveryId: z.string().uuid(), sessionName: CloudV2SessionNameSchema.optional(), personActivity: z.literal(false).optional() }).strict();
 export type CloudV2PromptDelivery = z.infer<typeof CloudV2PromptDeliverySchema>;
 export const CloudV2ChatEditSchema = z.object({ chatId: z.string().min(1).max(256), version: CloudV2PromptCounterSchema,
   title: CloudV2SessionNameSchema.optional(), archived: z.boolean().optional() }).strict();

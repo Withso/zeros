@@ -9,6 +9,7 @@ import { repositoryFixture } from "../../workspace/__tests__/repository-fixture"
 const fixture = vi.hoisted(() => ({
   root: "",
   processes: new Map<string, string>(),
+  commands: new Map<string, string[]>(),
   environment: {} as NodeJS.ProcessEnv,
   detached: new Set<string>(),
   processListUnavailable: false,
@@ -37,6 +38,8 @@ vi.mock("node:fs/promises", async importOriginal => {
         const env = fixture.detached.has(child) ? fixture.environment : {};
         return Promise.resolve(Object.entries(env).map(([key, value]) => `${key}=${value}\0`).join(""));
       }
+      const command = /^\/proc\/(\d+)\/cmdline$/.exec(path)?.[1];
+      if (command) return Promise.resolve((fixture.commands.get(command) ?? []).join("\0") + "\0");
       return fs.readFile(path, ...args);
     },
     realpath: (path: string, ...args: []) => path.startsWith("/proc/self/fd/") ? fs.realpath(fixture.root) : fs.realpath(path, ...args),
@@ -61,6 +64,7 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   fixture.processes.clear();
+  fixture.commands.clear();
   fixture.environment = {};
   fixture.detached.clear();
   fixture.processListUnavailable = false;
@@ -69,6 +73,33 @@ afterEach(async () => {
 });
 
 const foregroundShell = "100 (bash) S 1 100 100 34817 100";
+
+it.each([
+  { comm: "ssh-agent", detached: true },
+  { comm: "git-credential-", detached: true, args: ["git-credential-cache--daemon", "/fixture/socket"] },
+  { comm: "java", detached: false, args: ["/usr/bin/java", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"] },
+  { comm: "java", detached: false, args: ["/usr/bin/java", "com.google.devtools.build.lib.bazel.BazelServer"] },
+  { comm: "java", detached: true, args: ["/usr/bin/java", "-jar", "/fixture/A-server.jar", "--max_idle_secs=10800"] },
+])("allows the workspace to sleep with an idle $comm service", async ({ comm, detached, args }) => {
+  const { at } = await bootTerminal();
+  const commandPid = "101";
+  fixture.processes.set(commandPid, detached
+    ? `${commandPid} (${comm}) S 1 101 101 0 -1`
+    : `${commandPid} (${comm}) S 100 101 100 34817 100`);
+  if (detached) fixture.detached.add(commandPid);
+  if (args) fixture.commands.set(commandPid, args);
+  expect(await at(5 * 60_000)).toBe(true);
+});
+
+it.each([
+  { comm: "git-credential-", args: ["git-credential-manager", "get"] },
+  { comm: "java", args: ["/usr/bin/java", "org.gradle.launcher.GradleMain", "build"] },
+])("keeps the workspace busy with a running $comm command", async ({ comm, args }) => {
+  const { at } = await bootTerminal();
+  fixture.processes.set("101", `101 (${comm}) S 100 101 100 34817 101`);
+  fixture.commands.set("101", args);
+  expect(await at(5 * 60_000)).toBe(false);
+});
 
 async function bootTerminal(sessionId = "terminal", pushSignals = false, runtimeUpdate?: (input: CloudRuntimeUpdateRequest) => Promise<CloudRuntimeUpdateReply>) {
   const { scope, state, root } = await repositoryFixture();

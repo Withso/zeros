@@ -10,7 +10,7 @@ import { repositoryFixture } from "./repository-fixture";
 
 vi.mock("node:fs/promises", async importOriginal => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, rename: vi.fn(actual.rename) };
+  return { ...actual, link: vi.fn(actual.link), rename: vi.fn(actual.rename) };
 });
 
 const material = (): CloudWorkspaceEnvironment => ({ versionId: randomUUID(), repositoryId: "42", variables: { APP_SECRET: "synthetic-app-secret" },
@@ -140,6 +140,73 @@ describe("durable cloud environment seeds", () => {
       resume();
       await save.catch(() => {});
       vi.mocked(rename).mockImplementation(realRename);
+    }
+  });
+
+  it("accepts the same guarded edit from two Files clients while publishing it once", async () => {
+    const f = await fixture(); await f.seed();
+    const file = f.environment.files[0]!;
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let entered!: () => void, resume!: () => void;
+    const firstRename = new Promise<void>(resolve => { entered = resolve; });
+    const allowed = new Promise<void>(resolve => { resume = resolve; });
+    let publications = 0;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (String(from).includes("/.zeros-write-")) {
+        publications++;
+        entered();
+        await allowed;
+      }
+      await actual.rename(from, to);
+    });
+    const save = () => new FileService(f.scope).handle("file.write", {
+      path: file.path, expectedContent: file.content, content: "VALUE=synthetic-shared-edit\n",
+    });
+    const first = save();
+    let second: Promise<unknown> | undefined;
+    try {
+      await Promise.race([firstRename, first]);
+      second = save();
+      await Promise.race([second, vi.waitFor(async () => {
+        expect((await actual.readdir(f.root)).filter(name => name.startsWith(".zeros-write-"))).toHaveLength(2);
+      })]);
+      resume();
+      for (const result of await Promise.all([first, second])) expect(result).toMatchObject({ kind: "success" });
+      expect(publications).toBe(1);
+      expect(await readFile(join(f.root, file.path), "utf8")).toBe("VALUE=synthetic-shared-edit\n");
+    } finally {
+      resume();
+      await Promise.allSettled(second ? [first, second] : [first]);
+      vi.mocked(rename).mockImplementation(actual.rename);
+    }
+  });
+
+  it("keeps a Files save when it creates the path during the initial seed", async () => {
+    const f = await fixture(), file = f.environment.files[0]!;
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let entered!: () => void, resume!: () => void;
+    const pendingLink = new Promise<void>(resolve => { entered = resolve; });
+    const allowed = new Promise<void>(resolve => { resume = resolve; });
+    vi.mocked(link).mockImplementation(async (from, to) => {
+      if (String(to).endsWith(`/${file.path}`)) {
+        entered();
+        await allowed;
+      }
+      await actual.link(from, to);
+    });
+    const seed = f.seed();
+    try {
+      await Promise.race([pendingLink, seed]);
+      await expect(new FileService(f.scope).handle("file.write", {
+        path: file.path, content: "VALUE=synthetic-user-created\n",
+      })).resolves.toMatchObject({ kind: "success" });
+      resume();
+      await expect(seed).rejects.toMatchObject({ code: "cloud_environment_path_conflict" });
+      expect(await readFile(join(f.root, file.path), "utf8")).toBe("VALUE=synthetic-user-created\n");
+    } finally {
+      resume();
+      await seed.catch(() => {});
+      vi.mocked(link).mockImplementation(actual.link);
     }
   });
 

@@ -17,12 +17,15 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function start(directory: string, interactions = true) {
+async function start(directory: string, interactions = true, acting = false) {
   const relay = new FakeRelay(), driver = new FakeDriver();
-  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: { claude: () => driver } });
+  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {},
+    ...(acting ? { runtimeResume: { instanceId: randomUUID() } } : {}),
+    drivers: { claude: () => driver } });
   cleanups.push(() => worker.dispose());
   worker.start();
   await relay.receive({ ...config, ...(interactions ? { agentInteractions: 1 as const } : {}),
+    ...(acting ? { actingUser: 1 as const } : {}),
     agents: { claude: { oauthToken: "offline-review-placeholder" } } });
   await relay.receive({ t: "open", clientId: CLIENT_A });
   const { agents, store } = worker as unknown as { agents: Agents; store: SessionStore };
@@ -112,6 +115,17 @@ it("preserves an undecided plan across workspace sleep and worker restart", asyn
     kind: "tool", toolCallId: "gate", status: "pending",
     rawInput: { plan: "Add a login test" }, rawOutput: { zerosPlanReview: f.permissionId },
   }));
+});
+
+it("dismisses an unowned parked plan with a reason when acting is enabled", async () => {
+  const f = await fixture(true);
+  await f.worker.dispose();
+  const w = await start(f.directory, true, true);
+  expect(w.store.hasParkedPlan("chat")).toBe(false);
+  expect(await f.readPlanRow()).toMatchObject({ status: "failed", rawOutput: {
+    zerosInputDismissal: "Dismissed because this plan was created before individual execution was enabled. Request a new plan to review it.",
+  } });
+  await expect(w.agents.receiveOutbox({ ...reviewDelivery(f.permissionId), senderUserId: randomUUID() })).rejects.toThrow("no longer waiting");
 });
 
 it("advertises answer receipts and runs ordinary prompts with an older control-plane configuration", async () => {
@@ -214,6 +228,47 @@ it("keeps the parked review when the requested mode is invalid", async () => {
   await w.relay.request(CLIENT_A, change);
   expect(w.relay.response(change.id)).toMatchObject({ type: "AGENT_ERROR" });
   expect(await f.readPlanRow()).toMatchObject({ status: "pending", rawOutput: { zerosPlanReview: f.permissionId } });
+});
+
+it("emits one terminal reply when changing mode fails to persist a parked plan dismissal", async () => {
+  const f = await fixture(true);
+  await f.worker.dispose();
+  const w = await start(f.directory);
+  const identity = { agentId: "claude", chatId: "chat", sessionId: f.executionId, executionId: f.executionId };
+  await w.relay.request(CLIENT_A, browserFrame("AGENT_LOAD_SESSION", { ...identity, cwd: config.workspace.checkoutPath }));
+  const store = w.store as unknown as { save(data: unknown): Promise<void> };
+  const save = store.save.bind(store);
+  vi.spyOn(store, "save").mockImplementation(async draft => {
+    if (!(draft as { parkedPlan?: unknown }).parkedPlan) throw new Error("Fixture persistence failed");
+    await save(draft);
+  });
+  const change = browserFrame("AGENT_SET_MODE", { ...identity, modeId: "bypass" });
+  await w.relay.request(CLIENT_A, change);
+  expect(w.relay.bridge("AGENT_MODE_CHANGED").filter(({ frame }) => "requestId" in frame && frame.requestId === change.id)).toHaveLength(0);
+  expect(w.relay.response(change.id)).toMatchObject({ type: "AGENT_ERROR" });
+  expect(w.store.metadata("chat")?.chat?.permissionMode).toBe("plan");
+  expect(w.store.hasParkedPlan("chat")).toBe(true);
+});
+
+it("keeps disk and live review state aligned when the rollback write fails", async () => {
+  const f = await fixture(true);
+  await f.worker.dispose();
+  const w = await start(f.directory);
+  const entry = await w.agents.receiveOutbox(reviewDelivery(f.permissionId));
+  await w.store.acknowledgeOutbox("chat", entry.requestId, "inboxed");
+  const claimed = await w.store.prepareOutboxDispatch("chat", entry.requestId);
+  expect(claimed?.state).toBe("running");
+  const store = w.store as unknown as { save(data: unknown): Promise<void> };
+  const save = store.save.bind(store);
+  vi.spyOn(store, "save").mockImplementation(async draft => {
+    if ((draft as { parkedPlan?: unknown }).parkedPlan) throw new Error("Fixture rollback write failed");
+    await save(draft);
+  });
+  const dispatch = vi.fn(() => { throw new Error("Fixture start failed"); });
+  await expect(w.store.settleParkedPlan("chat", f.executionId, entry.requestId, "bypass", () => true, undefined, dispatch)).rejects.toThrow();
+  expect(dispatch).toHaveBeenCalledOnce();
+  const disk = await f.readPlanRow();
+  expect(w.store.snapshot("chat")?.messages.find(row => row.kind === "tool" && row.toolCallId === "gate")).toMatchObject({ status: disk.status, rawOutput: disk.rawOutput });
 });
 
 it("parks a resumable plan when the native input times out", async () => {

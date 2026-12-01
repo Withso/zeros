@@ -75,14 +75,18 @@ it("publishes only the verified default branch for an empty GitHub origin", asyn
 
 it("determines whether first-push status needs a remote probe without contacting the remote", async () => {
   const { root, scope, git } = await repositoryFixture();
-  const run = vi.fn(commandRunner(root));
+  const command = commandRunner(root);
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (args[0] === "remote" && args[1] === "get-url") return { stdout: await git("config", "--get", args.includes("--push") ? "remote.origin.pushurl" : "remote.origin.url").catch(() => url), code: 0 };
+    return command(program, args, options);
+  });
   const service = new GitService(scope, { run });
   const url = `https://github.com/${scope.workspace.repository}.git`;
   await git("remote", "add", "origin", url);
   const status = () => service.handle("git.status", { checkFirstPushLocally: true });
   expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
   await git("update-ref", "refs/remotes/origin/trunk", "HEAD");
-  expect(await status()).toMatchObject({ firstPushProbeNeeded: false });
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
   await git("remote", "set-url", "--push", "origin", "https://github.com/example/mirror.git");
   expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
   await git("remote", "set-url", "--push", "origin", url);
@@ -147,8 +151,49 @@ it.each([false, true])("lets an ordinary push proceed with a second push URL (in
   const service = new GitService(scope, { run });
   await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
   expect(run.mock.calls.filter(([, args]) => args[0] === "ls-remote"))
-    .toEqual([["git", ["ls-remote", "--", mirror, "HEAD", "refs/*"], { readOnly: true, timeout: 1_000 }]]);
+    .toEqual([origin, mirror].map(url => ["git", ["ls-remote", "--", url, "HEAD", "refs/*"], { readOnly: true, timeout: 1_000 }]));
   expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], expect.any(Object));
+});
+
+it("names the action an operator can take when one of several push destinations is empty", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  const origin = `https://github.com/${scope.workspace.repository}.git`, mirror = "https://github.com/fixture/mirror.git";
+  await git("remote", "add", "origin", origin);
+  await git("remote", "set-url", "--add", "--push", "origin", origin);
+  await git("remote", "set-url", "--add", "--push", "origin", mirror);
+  const command = commandRunner(root);
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (args[0] === "remote" && args[1] === "get-url")
+      return { stdout: args.includes("--all") ? `${origin}\n${mirror}\n` : origin, code: 0 };
+    if (args[0] === "ls-remote") return { stdout: args.includes(mirror) ? "" : "a\trefs/heads/main\n", code: 0 };
+    if (args[0] === "push") throw new Error("Unexpected push to the fixture remote");
+    return command(program, args, options);
+  });
+  const service = new GitService(scope, { run });
+  await expect(service.handle("git.push", {})).rejects.toThrow("Seed each empty push destination's default branch or remove the empty mirror from this remote");
+  expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
+});
+
+it("probes a GitHub SSH alias even when its stale tracking ref still exists", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  const destination = `git@github-work:${scope.workspace.repository}.git`;
+  await git("remote", "add", "origin", destination);
+  await git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const command = commandRunner(root);
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (program === "gh") return { stdout: "trunk\n", code: 0 };
+    if (args[0] === "remote" && args[1] === "get-url") return { stdout: destination, code: 0 };
+    if (args[0] === "ls-remote") return { stdout: "", code: 0 };
+    if (args[0] === "push") throw new Error("Unexpected push to the fixture remote");
+    return command(program, args, options);
+  });
+  const service = new GitService(scope, { run, resolveSshAlias: async () => `ssh://git@github.com/${scope.workspace.repository}.git` });
+  const localStatus = await service.handle("git.status", { checkFirstPushLocally: true });
+  const status = await service.handle("git.status", { includeFirstPush: true });
+  await expect(service.handle("git.push", {})).rejects.toThrow("Push the first commit to trunk first");
+  expect(localStatus).toMatchObject({ firstPushProbeNeeded: true });
+  expect(status).toMatchObject({ firstPushRequired: true, firstPush: { branch: "trunk", committed: true } });
+  expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
 });
 
 it("includes committed, worktree and untracked changes from the fork point", async () => {

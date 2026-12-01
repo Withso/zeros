@@ -712,6 +712,7 @@ export class CloudWorker {
         void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["agents"], workspaceIds: [scope.workspace.id] }));
     }
     if (this.disposed) return;
+    if (this.acting) await this.agents!.dismissCreatorPlans();
     this.applyPushSignals(config.pushSignals === 1);
     this.contexts?.setMessageAuthority(config.messageAuthority === 1);
     if (this.stopping) {
@@ -739,7 +740,8 @@ export class CloudWorker {
           const batch = CloudV2PromptPullReplySchema.safeParse(reply);
           if (batch.success && batch.data.prompts.length) {
             await this.touchCheckout();
-            for (const { receipt } of batch.data.prompts) this.terminals?.personActivity(Date.parse(receipt.acceptedAt));
+            for (const { receipt, personActivity } of batch.data.prompts)
+              if (personActivity !== false) this.terminals?.personActivity(Date.parse(receipt.acceptedAt));
           }
         }
         return reply;
