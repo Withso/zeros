@@ -561,6 +561,20 @@ it("independently gates baseCommit and setup on hello and HTTP config refresh", 
   }
 });
 
+it("continues an existing source branch only on a worker that can, and starts an older one from that branch", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true } });
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    for (const features of ["", "checkout-v2", "checkout-source-v10"]) {
+      const workspace = (await (await f.request(path, body, { "x-zeros-worker-features": features })).json()).config.workspace;
+      expect(workspace).not.toHaveProperty("sourceExisting");
+      expect(workspace).toMatchObject({ branch: "feature/topic", baseBranch: "feature/topic" });
+    }
+    const workspace = (await (await f.request(path, body, { "x-zeros-worker-features": "checkout-v2, checkout-source-v1" })).json()).config.workspace;
+    expect(workspace).toMatchObject({ branch: "feature/topic", baseBranch: "main", sourceExisting: true });
+  }
+});
+
 it("fences refreshed MCP authorization by the exact worker boot and never returns provider errors", async () => {
   const f = fixture(), id = randomUUID();
   f.deps.mcpAuthorization = vi.fn(async () => ({ headers: { Authorization: "Bearer fixture-mcp" }, expiresAt: 5000 }));

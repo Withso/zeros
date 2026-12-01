@@ -465,6 +465,16 @@ export class GitService {
     catch { throw new WorkspaceError("VALIDATION_FAILED", "Invalid Git branch name."); }
     return branch;
   }
+  /** A continued GitHub branch can be pushed from several workspaces (each VM is its own clone), so a refusal
+   * because it moved says so, as Local does. */
+  private async continuedPush(branch: string, push: () => Promise<string>): Promise<void> {
+    try { await push(); }
+    catch (error) {
+      if (error instanceof GitCommandError && error.remoteMoved && this.scope.workspace.sourceExisting && branch === this.scope.workspace.branch)
+        throw new GitCommandError(error.detail, `Someone else pushed to ${branch}. Pull their changes, then push again.`, true);
+      throw error;
+    }
+  }
   private async integration(args: string[]) {
     try { await this.git(args, { timeout: 120_000 }); return { applied: true, conflicts: [] as string[] }; }
     catch (error) {
@@ -495,7 +505,7 @@ export class GitService {
           throw new WorkspaceError("GITHUB_REMOTE_CHANGED", "Origin no longer points to this workspace's GitHub repository. Refresh its connection before publishing.");
         // Capture the commit and destination: a terminal edit of HEAD or origin
         // during the request cannot silently publish a different branch/repo.
-        await this.git(["push", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
+        await this.continuedPush(branch, () => this.git(["push", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 }));
         const currentDestination = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
         if (destination !== currentDestination || branch !== await this.branch() || headSha !== await this.head() || baseBranch !== this.baseBranch ||
           repository !== (this.options.githubRepository?.() ?? this.scope.workspace.repository))
@@ -590,7 +600,7 @@ export class GitService {
         if (destination.empty)
           throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
         const branch = await this.requireBranch();
-        await this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
+        await this.continuedPush(branch, () => this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 }));
         if (!destination.multiple) await this.rememberPush(remote, branch, destination.url);
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);
         return { remoteRef: `${remote}/${branch}`, ahead, behind };

@@ -49,16 +49,18 @@ export function useCloudCreateAvailability(active: boolean) {
   return { organization, cloudOrganization: cloudOrganizationFor(selected), canCreateCloud, reason, warm, checking: readCloud && !capability.data && !capability.error };
 }
 
-/** The v2 worker runs `git switch -c <branch> origin/<baseBranch>`, so a source
- * becomes its plain branch name. No source leaves the default to the server. */
-export function cloudSourceBaseBranch(base: DispatcherBase | null): { baseBranch: string | null; reason: string | null } {
-  if (!base) return { baseBranch: null, reason: null };
+/** The worker checks out origin/<branch>, so a source becomes its plain branch
+ * name (`baseBranch`, as projects still start from it). A pull request's base is
+ * the workspace's target; otherwise, as with no source, the server's default. */
+export function cloudSourceBaseBranch(base: DispatcherBase | null): { baseBranch: string | null; targetBranch: string | null; reason: string | null } {
+  if (!base) return { baseBranch: null, targetBranch: null, reason: null };
   if (base.source === "local")
-    return { baseBranch: null, reason: "Choose a branch from Remote to create it in Cloud. Push local-only work to GitHub first." };
+    return { baseBranch: null, targetBranch: null, reason: "Choose a branch from Remote to create it in Cloud. Push local-only work to GitHub first." };
   const name = base.branch.replace(/^refs\/heads\//, "").replace(/^refs\/remotes\/[^/]+\//, "");
+  const target = base.kind === "pr" && base.targetBranch && isCloudV2BaseBranch(base.targetBranch) ? base.targetBranch : null;
   return isCloudV2BaseBranch(name)
-    ? { baseBranch: name, reason: null }
-    : { baseBranch: null, reason: "This source can't be used in Cloud. Choose a GitHub branch." };
+    ? { baseBranch: name, targetBranch: target, reason: null }
+    : { baseBranch: null, targetBranch: null, reason: "This source can't be used in Cloud. Choose a GitHub branch." };
 }
 
 /** Cloud creation starts from a repository on the organization's live Cloud
@@ -143,6 +145,7 @@ export function useCloudCreate(
     cloudOrganization: availability.cloudOrganization,
     repository,
     baseBranch: source.baseBranch,
+    targetBranch: source.targetBranch,
     computerMode,
     computerOwner: computer.key,
     computerRepository,

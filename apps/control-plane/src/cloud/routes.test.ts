@@ -337,6 +337,35 @@ describe("cloud v2 creation", () => {
     expect(f.installedRepositories).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ sourceBranch: "feature/topic" }, "feature/topic", "master"],
+    [{ sourceBranch: "fix/login", baseBranch: "release" }, "fix/login", "release"],
+  ] as const)("continues a picked source branch under its own name, targeting the default or the pull request's base (%j)", async (body, branch, baseBranch) => {
+    const f = fixture();
+    const response = await f.create(body);
+    expect(response.status).toBe(201);
+    expect(f.remoteHead).toHaveBeenCalledWith(org, member, { repository: "example/project", repositoryId: "42" }, branch);
+    expect(f.remoteHead).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), baseBranch);
+    expect(f.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ branch, baseBranch, sourceExisting: true }));
+  });
+
+  it("starts a fresh workspace branch when the picked source is the base itself", async () => {
+    const f = fixture();
+    expect((await f.create({ sourceBranch: "master" })).status).toBe(201);
+    const created = f.createWorkspace.mock.calls[0]![0];
+    expect(created).toMatchObject({ baseBranch: "master", branch: expect.stringMatching(/^zeros\/project-/) });
+    expect(created).not.toHaveProperty("sourceExisting");
+  });
+
+  it("refuses a missing source branch and a source together with a new branch name", async () => {
+    const f = fixture(); f.remoteHead.mockResolvedValue(null);
+    const missing = await f.create({ sourceBranch: "feature/gone" });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: { code: "repository_branch_not_found", message: "Branch feature/gone does not exist in example/project." } });
+    expect((await f.create({ sourceBranch: "feature/topic", branch: "zeros/mine" })).status).toBe(400);
+    expect(f.createWorkspace).not.toHaveBeenCalled();
+  });
+
   it("refuses an omitted base when the build recorded no usable branch", async () => {
     const f = fixture([{ repository: "example/project", defaultBranch: null }]);
     const response = await f.create();
@@ -380,6 +409,14 @@ describe("cloud v2 creation", () => {
         repository: "Example/Project", baseBranch: "master", name: "Fast", computerBuildId: f.buildId, pendingSource: true }));
       expect(f.createWorkspace.mock.calls[0]![0]).not.toHaveProperty("sourceRepositoryId");
       expect(f.authorizeBuildRepository).not.toHaveBeenCalled();
+      expect(f.remoteHead).not.toHaveBeenCalled();
+    });
+
+    it("records a pending continuation of a picked source branch, targeting the default", async () => {
+      const f = pendingFixture();
+      expect((await f.create({ sourceBranch: "feature/topic" })).status).toBe(201);
+      expect(f.createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ branch: "feature/topic", baseBranch: "master",
+        sourceExisting: true, pendingSource: true }));
       expect(f.remoteHead).not.toHaveBeenCalled();
     });
 

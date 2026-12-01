@@ -75,6 +75,42 @@ it("creates from the on-disk base before fetching, then fast-forwards an untouch
   expect(timing.mock.calls.map(([record]) => record.phase)).toEqual(["worker_checkout_switch", "worker_checkout_fetch"]);
 });
 
+it("continues an existing source branch under its own name, tracking it, and follows it rather than the base", async () => {
+  const { source, checkout, git, workspace, advance } = await fixture();
+  const commit = (message: string) => git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", message);
+  await git(source, "switch", "-c", "feature/topic"); await commit("topic");
+  const topic = await git(source, "rev-parse", "HEAD");
+  await git(source, "switch", "main"); await advance();
+  const continued = { ...workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true as const };
+  // The clone predates the branch: it is fetched under its own name.
+  const result = await prepareCheckout(continued);
+  cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
+  expect(result.createdBranch).toBe(true);
+  expect(await git(checkout, "branch", "--show-current")).toBe("feature/topic");
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(topic);
+  expect(await git(checkout, "rev-parse", "--abbrev-ref", "feature/topic@{upstream}")).toBe("origin/feature/topic");
+  await git(source, "switch", "feature/topic"); await commit("someone else's push");
+  const pushed = await git(source, "rev-parse", "HEAD");
+  await result.refresh!.start();
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(pushed);
+});
+
+it("starts a continued branch from its recorded head and refuses one that is gone", async () => {
+  const { source, checkout, git, workspace } = await fixture();
+  await git(source, "switch", "-c", "feature/topic");
+  await git(source, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "topic");
+  const topic = await git(source, "rev-parse", "HEAD");
+  await git(checkout, "fetch", "origin");
+  const pinned = await prepareCheckout({ ...workspace, branch: "feature/topic", baseBranch: "main", baseCommit: topic, sourceExisting: true });
+  cleanups.push(() => pinned.refresh?.dispose() ?? Promise.resolve());
+  expect(pinned.refresh?.mayFastForward).toBe(true);
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(topic);
+  expect(await git(checkout, "config", "branch.feature/topic.merge")).toBe("refs/heads/feature/topic");
+  await expect(prepareCheckout({ ...workspace, branch: "feature/gone", baseBranch: "main", sourceExisting: true }))
+    .rejects.toMatchObject({ code: "WORKSPACE_UNAVAILABLE" });
+  expect(await git(checkout, "branch", "--list", "feature/gone")).toBe("");
+});
+
 it("opens an empty remote on the workspace branch without creating any commit", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-unborn-")); directories.push(root);
   const source = join(root, "source"), checkout = join(root, "checkout");

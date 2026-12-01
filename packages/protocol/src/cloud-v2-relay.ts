@@ -81,6 +81,9 @@ export const WORKSPACE_REPOSITORIES_FEATURE = "workspace-repositories-v1";
 /** "Fetch submodules" on a project repository: config.workspace.submodules, each fetched into its checkout read-only, and
  * a submodule's repository on GitHub token requests. */
 export const WORKSPACE_SUBMODULES_FEATURE = "workspace-submodules-v1";
+/** config.workspace.sourceExisting: the workspace branch is an existing GitHub branch (a picked branch or pull request
+ * head), checked out from origin under its own name and tracking it. A worker without it gets baseBranch = branch. */
+export const CHECKOUT_SOURCE_FEATURE = "checkout-source-v1";
 /** R1 push, not poll: with config pushSignals: 1 the worker long-polls prompts 60 s, reports busy/idle on change plus
  * every 5 min, sends its activity pulse every 5 min and checks for runtime updates on a pushed hint (15 min fallback). */
 export const PUSH_SIGNALS_FEATURE = "push-signals-v1";
@@ -327,6 +330,9 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       baseBranch: z.string().min(1).max(255),
       /** Delivered only with checkout-v2; the base head recorded at creation. */
       baseCommit: z.string().regex(/^[0-9a-f]{40}$/).optional(),
+      /** Delivered only with checkout-source-v1: a missing branch is created from origin/<branch>, tracking it,
+       * instead of from the base; baseCommit is then that branch's head at creation. */
+      sourceExisting: z.literal(true).optional(),
       /** Delivered only with workspace-setup-v1; runs once after a new checkout. */
       setup: z.string().max(8000).optional(),
       setupScript: RepositorySetupPathSchema.optional(),

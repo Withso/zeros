@@ -1,6 +1,6 @@
 import { ENVIRONMENT_RELOAD_FEATURE } from "./environment-contract.js";
 import WebSocket from "ws";
-import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL } from "./contract.js";
+import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CHECKOUT_SOURCE_FEATURE } from "./contract.js";
 import type { CloudV2Workspace } from "./store.js";
 
 /** Port credentials stay out of ordinary documents; only an authorized sync
@@ -20,6 +20,7 @@ export const workerSupportsMcp = (socket: WebSocket): boolean => peerFeatures.ge
 export const workerSupportsSetup = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("workspace-setup-v1") ?? false;
 export const workerSupportsRepositorySetup = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("repository-setup-v1") ?? false;
 export const workerSupportsCheckout = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("checkout-v2") ?? false;
+export const workerSupportsCheckoutSource = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(CHECKOUT_SOURCE_FEATURE) ?? false;
 export const workerSupportsGithub = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("github-pr-v1") ?? false;
 export const workerSupportsGithubUserTokens = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("github-user-token-v1") ?? false;
 export const workerSupportsHistoryReplacement = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("history-replace-v1") ?? false;

@@ -9,6 +9,8 @@ export interface DispatcherBase {
   source: "local" | "github" | "remote";
   prNumber?: number;
   prUrl?: string;
+  /** Cloud: a pull request's base branch, the target of the workspace that continues its head. */
+  targetBranch?: string;
   localPullRequest?: CreateWorkspaceArgs["basePullRequest"];
 }
 

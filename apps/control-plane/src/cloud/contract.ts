@@ -22,6 +22,8 @@ export const WORKSPACE_REPOSITORIES_FEATURE = "workspace-repositories-v1";
 /** "Fetch submodules" on a project repository: config.workspace.submodules, each fetched into its checkout read-only, and
  * a submodule's repository on GitHub token requests. */
 export const WORKSPACE_SUBMODULES_FEATURE = "workspace-submodules-v1";
+/** config.workspace.sourceExisting: the worker checks out an existing GitHub branch under its own name, tracking it. */
+export const CHECKOUT_SOURCE_FEATURE = "checkout-source-v1";
 export const CLOUD_V2_MAX_HISTORY_BATCH_FRAMES = 50;
 export const BOOT_TIMINGS_FEATURE = "boot-timings-v1";
 /** R2: the worker holds who may act from authority freshness instead of renewing each context. */
@@ -221,6 +223,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       baseBranch: z.string().min(1).max(255),
       /** Delivered only with checkout-v2; the base head recorded at creation. */
       baseCommit: z.string().regex(/^[0-9a-f]{40}$/).optional(),
+      /** Delivered only with checkout-source-v1: the branch exists on GitHub and is checked out from it, tracking it. */
+      sourceExisting: z.literal(true).optional(),
       /** Delivered only with workspace-setup-v1; runs once after a new checkout. */
       setup: z.string().max(8000).optional(),
       setupScript: RepositorySetupPathSchema.optional(),

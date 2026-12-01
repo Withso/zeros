@@ -69,7 +69,7 @@ class BackgroundRefresh implements CheckoutRefresh {
   get runtimeBusy(): boolean { return this.running; }
 
   constructor(readonly mayFastForward: boolean, private readonly run: Git,
-    private readonly branch: string, private readonly baseBranch: string, private readonly startCommit: string | undefined,
+    private readonly branch: string, private readonly follow: string, private readonly startCommit: string | undefined,
     private readonly timing?: StartupTimingObserver) {}
 
   start(): Promise<void> {
@@ -105,7 +105,7 @@ class BackgroundRefresh implements CheckoutRefresh {
     const run = (args: string[]) => this.run(args, this.controller.signal);
     if ((await run(["symbolic-ref", "--quiet", "HEAD"])).trim() !== `refs/heads/${this.branch}`) return;
     if ((await run(["rev-parse", "HEAD"])).trim() !== this.startCommit) return;
-    const target = (await run(["rev-parse", "--verify", `refs/remotes/origin/${this.baseBranch}^{commit}`])).trim();
+    const target = (await run(["rev-parse", "--verify", `refs/remotes/origin/${this.follow}^{commit}`])).trim();
     if (target === this.startCommit || (await run(["status", "--porcelain", "--untracked-files=no"])).trim()) return;
     await run(["merge-base", "--is-ancestor", this.startCommit!, target]);
     if (this.touched || this.controller.signal.aborted) return;
@@ -152,7 +152,7 @@ export async function cloneMissingCheckout(workspace: WorkerConfig["workspace"],
 }
 
 export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv = {}, timing?: StartupTimingObserver): Promise<CheckoutResult> {
-  const run = checkoutGit(workspace.checkoutPath, gitEnvironment), { branch, baseBranch, baseCommit } = workspace;
+  const run = checkoutGit(workspace.checkoutPath, gitEnvironment), { branch, baseBranch, baseCommit, sourceExisting } = workspace;
   // Every Git command below runs in the checkout; without it each fails, which read as an invalid branch name.
   if (!await stat(workspace.checkoutPath).then(found => found.isDirectory(), () => false))
     throw new WorkspaceError("CHECKOUT_MISSING", "The workspace's repository checkout is missing.");
@@ -181,8 +181,11 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
       }
     }
     let pinned = false, startCommit: string | undefined;
+    // An existing GitHub branch (a picked branch or pull request head) is continued under its own name and follows
+    // origin/<branch>, never the base; baseCommit is then that branch's head when the workspace was created.
+    const follow = sourceExisting ? branch : baseBranch;
     if (!exists) {
-      const baseRef = `refs/remotes/origin/${baseBranch}`;
+      const baseRef = `refs/remotes/origin/${follow}`;
       const hasPinned = () => baseCommit !== undefined
         ? run(["cat-file", "-e", `${baseCommit}^{commit}`]).then(() => true, () => false)
         : Promise.resolve(false);
@@ -191,7 +194,7 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
       startCommit = pinned ? baseCommit : await readBase();
       if (!startCommit) {
         await measureStartup("worker_checkout_fetch", () => run(["fetch", "--no-auto-maintenance", "--no-tags", "origin",
-          `+refs/heads/${baseBranch}:${baseRef}`]), timing);
+          `+refs/heads/${follow}:${baseRef}`]), timing);
         pinned = await hasPinned();
         startCommit = pinned ? baseCommit : await readBase();
       }
@@ -202,6 +205,12 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
     await measureStartup("worker_checkout_switch", () => !exists
       ? run(["switch", "--no-track", "-c", branch, startCommit!])
       : current === branchRef ? Promise.resolve("") : run(["switch", "--", branch]), timing);
-    return { createdBranch: !exists, refresh: new BackgroundRefresh(!exists && !pinned, run, branch, baseBranch, startCommit, timing) };
+    // Set directly: the remote-tracking ref may only arrive with the background fetch when the start was pinned.
+    if (!exists && sourceExisting) {
+      await run(["config", `branch.${branch}.remote`, "origin"]);
+      await run(["config", `branch.${branch}.merge`, branchRef]);
+    }
+    // A continued branch may move on GitHub between creation and boot, so it follows its upstream even from a pinned start.
+    return { createdBranch: !exists, refresh: new BackgroundRefresh(!exists && (!pinned || sourceExisting === true), run, branch, follow, startCommit, timing) };
   } catch { throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Could not prepare the workspace branch. Existing work has been retained."); }
 }

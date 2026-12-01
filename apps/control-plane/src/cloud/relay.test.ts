@@ -1368,6 +1368,27 @@ describe("cloud v2 relay", () => {
       }
     });
 
+  it.each(["", "checkout-v2", "checkout-source-v10", "checkout-v2, checkout-source-v1"])(
+    "continues an existing source branch only on a worker that advertises it: %s", async features => {
+      workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+      const original = deps.config;
+      deps.config = async ws => { const value = await original(ws); return { ...value, workspace: { ...value.workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true } }; };
+      const frames: any[] = [];
+      workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+      await app();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+      loginRevision = "1"; await relay.refreshLogins();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+      for (const frame of frames.filter(frame => frame.t === "config")) {
+        if (features.split(",").some(value => value.trim() === "checkout-source-v1"))
+          expect(frame.workspace).toMatchObject({ branch: "feature/topic", baseBranch: "main", sourceExisting: true });
+        else {
+          expect(frame.workspace).not.toHaveProperty("sourceExisting");
+          expect(frame.workspace).toMatchObject({ branch: "feature/topic", baseBranch: "feature/topic" });
+        }
+      }
+    });
+
   it.each(["", "agent-interactions-v10", "mcp-v1, agent-interactions-v1"])("gates interaction config on the actual worker handshake: %s", async features => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const original = deps.config;

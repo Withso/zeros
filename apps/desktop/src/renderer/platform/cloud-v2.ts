@@ -261,6 +261,8 @@ export function isCloudV2BaseBranch(value: string): boolean {
 /** Without a base branch the server uses the branch its Cloud Computer installed. */
 export async function createCloudV2Workspace(input: {
   organizationId: string; repository: string; baseBranch?: string; name?: string;
+  /** An existing GitHub branch to continue under its own name; baseBranch is then its target (default: the repository's). */
+  sourceBranch?: string;
   /** Projects: the project to create from (`repository` is its first), and a base branch for any of its other repositories. */
   projectId?: string; repositories?: readonly { repository: string; baseBranch: string }[];
 }, idempotencyKey: string = key()): Promise<CloudV2Workspace> {
@@ -273,12 +275,13 @@ const CreateReplySchema = CloudV2WorkspaceReplySchema.extend({
 });
 /** The create's whole reply: the workspace, and what it says to the person once. */
 export async function createCloudV2WorkspaceReply(input: Parameters<typeof createCloudV2Workspace>[0], idempotencyKey: string = key()) {
-  if ([input.baseBranch, ...(input.repositories ?? []).map(entry => entry.baseBranch)].some(branch => branch !== undefined && !isCloudV2BaseBranch(branch)))
+  if ([input.baseBranch, input.sourceBranch, ...(input.repositories ?? []).map(entry => entry.baseBranch)].some(branch => branch !== undefined && !isCloudV2BaseBranch(branch)))
     throw new Error("Choose a branch from GitHub for this cloud workspace.");
   const body = {
     organizationId: uuid.parse(input.organizationId), repository: input.repository,
     ...(input.projectId ? { projectId: uuid.parse(input.projectId) } : {}),
     ...(input.baseBranch !== undefined ? { baseBranch: input.baseBranch } : {}),
+    ...(input.sourceBranch !== undefined ? { sourceBranch: input.sourceBranch } : {}),
     ...(input.repositories?.length ? { repositories: input.repositories.map(entry => ({ repository: entry.repository, baseBranch: entry.baseBranch })) } : {}),
     ...(input.name ? { name: input.name } : {}),
   };

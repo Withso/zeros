@@ -5,11 +5,14 @@ import {
 import type { createCloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 
 /** Submit the visible repository, or the visible project whose first repository
- * it is, with a base branch for any other repository chosen on Create. */
+ * it is, with a base branch for any other repository chosen on Create. A picked
+ * repository source is continued under its own name; a project's starts from it. */
 export function cloudCreateRequest(source: {
   organization: Pick<OrganizationSummary, "id"> | null;
   repository: { owner: string; repo: string } | null;
   baseBranch: string | null;
+  /** A picked pull request's base branch. */
+  targetBranch?: string | null;
   project?: { id: string; repositories: readonly { repository: string }[] } | null;
   /** Lowercased `owner/name` → branch, for repositories after the first. */
   projectBases?: Readonly<Record<string, string>>;
@@ -25,7 +28,8 @@ export function cloudCreateRequest(source: {
   return {
     organizationId: source.organization.id,
     repository: { owner: source.repository.owner, name: source.repository.repo },
-    ...(source.baseBranch ? { baseBranch: source.baseBranch } : {}),
+    ...(source.baseBranch && source.project ? { baseBranch: source.baseBranch } : {}),
+    ...(source.baseBranch && !source.project ? { sourceBranch: source.baseBranch, ...(source.targetBranch ? { baseBranch: source.targetBranch } : {}) } : {}),
     ...(source.project ? { projectId: source.project.id } : {}),
     ...(others.length ? { repositories: others } : {}),
     ...(source.project && source.project.repositories.length > 1 ? { severalRepositories: true } : {}),

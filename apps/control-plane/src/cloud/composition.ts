@@ -410,6 +410,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
               workspace: { id: workspace.id, organizationId: workspace.organizationId, repository: workspace.repository,
                 checkoutPath: workspaceCheckoutPath(workspace), branch: workspace.branch, baseBranch: workspace.baseBranch,
                 github: { ...target, previousRepositories: [workspace.repository] }, ...(setup ?? layout.firstSetup ?? {}), ...(baseCommit ? { baseCommit } : {}),
+                ...(workspace.sourceExisting ? { sourceExisting: true as const } : {}),
                 ...repositoriesConfig(layout, { ...target, previousRepositories: [workspace.repository] }), ...workerSubmodules(layout) } } satisfies ConfigFrame;
           }, { serializable: true }));
         } catch (error) {
@@ -456,6 +457,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         github: repositoryBinding,
         ...(setup ?? layout.firstSetup ?? {}),
         ...(baseCommit ? { baseCommit } : {}),
+        ...(workspace.sourceExisting ? { sourceExisting: true as const } : {}),
         ...repositoriesConfig(layout, repositoryBinding, repositoryEnvironments),
         ...workerSubmodules(layout),
       },
@@ -895,7 +897,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       const target = await github.identities.primary(workspace); await actor?.check();
       const userId = actor?.userId ?? workspace.creatorUserId;
       if (!userId) throw new HttpError(409,"workspace_creator_required","This workspace has no execution initiator");
-      const head = await remoteHeads(workspace.organizationId, userId, workspace.repository, workspace.baseBranch, target.repositoryId);
+      // A continued branch starts from its own head, not its target's.
+      const head = await remoteHeads(workspace.organizationId, userId, workspace.repository,
+        workspace.sourceExisting ? workspace.branch : workspace.baseBranch, target.repositoryId);
       await actor?.check(); return head;
     },
     githubToken: async (workspace, repository) => repository ? otherRepositoryToken(workspace, repository)

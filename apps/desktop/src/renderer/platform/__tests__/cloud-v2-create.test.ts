@@ -104,6 +104,16 @@ describe("cloud v2 create", () => {
     expect((fetch.mock.calls[0]![1] as RequestInit).headers).toMatchObject({ "idempotency-key": "create-intent-1" });
     expect(document.repository).toMatchObject({ owner: "Example", name: "Fixture", revision: "feature/ui" });
   });
+  it("sends a continued source branch and its target, refusing an unusable source before any request", async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("release") }, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-source",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/login", baseBranch: "release" });
+    expect(body(fetch)).toEqual({ organizationId, repository: "Example/Fixture", sourceBranch: "fix/login", baseBranch: "release" });
+    await expect(createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-source-bad",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "refs/pull/7/head" })).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it("omits the base branch so the server applies the Cloud Computer's branch", async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("trunk") }, { status: 201 }));
     vi.stubGlobal("fetch", fetch);

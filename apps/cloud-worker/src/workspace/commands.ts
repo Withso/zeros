@@ -36,7 +36,9 @@ export function gitFailureDetail(stderr: string, error: { killed?: boolean; sign
 }
 /** GIT_COMMAND_FAILED with its closed detail, and our own fixed copy when the credential broker refused. */
 export class GitCommandError extends WorkspaceError {
-  constructor(readonly detail: GitFailureDetail, message = "The Git command could not be completed. Check the repository state and try again.") { super("GIT_COMMAND_FAILED", message); }
+  constructor(readonly detail: GitFailureDetail, message = "The Git command could not be completed. Check the repository state and try again.",
+    /** A push Git refused because the remote branch moved (not a server rule's `[remote rejected]`). Stays in the worker. */
+    readonly remoteMoved = false) { super("GIT_COMMAND_FAILED", message); }
 }
 
 const DETAIL_FOR_REASON: Record<CloudGithubUnavailableReason, GitFailureDetail> = {
@@ -49,7 +51,7 @@ const DETAIL_FOR_REASON: Record<CloudGithubUnavailableReason, GitFailureDetail> 
 export function gitCommandError(stderr: string, error: { killed?: boolean; signal?: string | null } | null): GitCommandError {
   const reason = githubFailureReasonIn(stderr);
   return reason ? new GitCommandError(DETAIL_FOR_REASON[reason], githubAuthenticationMessage(githubAuthenticationError(reason)))
-    : new GitCommandError(gitFailureDetail(stderr, error));
+    : new GitCommandError(gitFailureDetail(stderr, error), undefined, /\[rejected\]|non-fast-forward|fetch first|stale info/i.test(stderr));
 }
 
 /** No shell interpolation and no ambient provider/worker credentials. stderr

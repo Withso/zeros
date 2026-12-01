@@ -669,3 +669,24 @@ it("lists the changed files instead of an empty diff when the tracked patch is t
   expect(result.text).toContain("Ask for one file at a time");
   expect(result.text).not.toContain("+changed line");
 });
+
+it("explains a continued branch's push that another clone got to first, and pushes after a pull", async () => {
+  const { directory, git, scope } = await repositoryFixture();
+  const bare = join(directory, "remote.git"), other = join(directory, "other");
+  await git("init", "--bare", "--initial-branch=main", bare);
+  await git("remote", "add", "origin", bare);
+  await git("switch", "-c", "feature/topic");
+  await git("push", "-u", "origin", "main", "feature/topic");
+  // Another workspace's VM holds the same branch and pushes first.
+  const run = commandRunner(directory), elsewhere = (...args: string[]) => commandRunner(other)("git", args);
+  await run("git", ["clone", "--branch", "feature/topic", bare, other]);
+  await elsewhere("-c", "user.name=Other", "-c", "user.email=other@example.invalid", "commit", "--allow-empty", "-m", "theirs");
+  await elsewhere("push");
+  await git("commit", "--allow-empty", "-m", "mine");
+  const continued = new GitService(new WorkspaceScope({ ...scope.workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true }));
+  await expect(continued.handle("git.push", {})).rejects.toMatchObject({
+    code: "GIT_COMMAND_FAILED", message: "Someone else pushed to feature/topic. Pull their changes, then push again.",
+  });
+  await expect(continued.handle("git.pull", { strategy: "rebase" })).resolves.toMatchObject({ applied: true });
+  await expect(continued.handle("git.push", {})).resolves.toMatchObject({ remoteRef: "origin/feature/topic", ahead: 0, behind: 0 });
+});
