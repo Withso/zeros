@@ -380,6 +380,12 @@ it.skipIf(!directory || !adminUrl || !productUrl)(
       const fresh = await connect(await issue(await sign(fixtureA, sessions.fresh)));
       output("after-restart");
       await expect.poll(() => [again, fresh].every(client => client.messages.some(frame => frame.id === "after-restart"))).toBe(true);
+
+      const freshClosed = once(fresh.ws, "close");
+      await reader.end(); pools.splice(pools.indexOf(reader), 1);
+      send(fresh.ws, "unavailable-in");
+      expect((await freshClosed)[0]).toBe(1013);
+      expect(workerFrames.some(frame => frame.frame?.id === "unavailable-in")).toBe(false);
     } finally {
       for (const ws of clients) ws.terminate();
       relay?.close();
