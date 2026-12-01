@@ -1590,6 +1590,17 @@ describe("cloud v2 checkpoint reuse at stop", () => {
   const KEPT = { ...SAVED, reuse: REUSE };
   const UNCHANGED = `zeros-checkpoint-unchanged fingerprint=${REUSE.fingerprint}`;
 
+  it.each([true, false])("includes base history during stop only for an assigned fixture (fixture=%s)", async fixture => {
+    const stopping = workspace("stopping", { boatSandboxId: "bx_abc1" });
+    const f = setup([stopping], { checkpoints: checkpointsFake(),
+      fixtureImage: () => fixture ? { from: null, prune: [], checkout: false } : null });
+    vmCommands(f);
+    await f.lifecycle.tick();
+    const [, command] = vmCommand(f, "zeros-checkpoint-saved")!;
+    expect(/\nbase_commit=[^\n]*\nstep=sessions/.test(command)).toBe(fixture);
+    expect(f.store.saveCheckpoint).toHaveBeenCalled();
+  });
+
   it("keeps the last checkpoint when the VM finds nothing changed, without uploading or retiring anything", async () => {
     const checkpoints = checkpointsFake(), records: { phase: string; checkpoint?: string }[] = [];
     checkpoints.storage.size.mockImplementation(async (_id: string, object: string) => object === SAVED.object ? SAVED.bytes : null);
