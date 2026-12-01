@@ -13,6 +13,13 @@ const slot = "zd-1", lease = "0123456789ab";
 const preview = { id, branch: revision.branch, commit_sha: revision.commit, mode: "standard",
   provisioning_configured: true, railway_slot: slot, lease_generation: "01234567-89ab-4000-8000-000000000000",
   url: `https://dev-api.zeros.build/p/${slot}/${lease}/` };
+const deletedAt = "2026-12-01T21:00:00.000Z";
+const sweepIdentity = { branch: revision.branch, commit: revision.commit, slot, lease, deleted_at: deletedAt };
+const sweepEnvelope = { tool: "zeros_dev_status", environment: "dev", id, status: "deleted", ...sweepIdentity };
+const downReceipt = { ...preview, lease_generation: null, status: "deleted", deleted_at: deletedAt,
+  receipt: [{ state: "deleted", name: "private-resource" }] };
+const zero = { status: "verified", remaining: 0, orphaned: 0 };
+const verifiedSweep = Object.fromEntries(["railway", "planetscale", "boat", "r2", "github", "workos"].map(name => [name, zero]));
 
 it("selects the full scenario offline and requires its own workspace and organization", () => {
   const cli = fileURLToPath(new URL("../dev-acceptance.mjs", import.meta.url));
@@ -34,7 +41,10 @@ function scenario() {
     expect(pair).toEqual(fixture);
     return { home, cloud, close: stop };
   });
-  const call = vi.fn(async (name: string, args: Record<string, string>, _signal?: AbortSignal) => {
+  const providerSweep = vi.fn(async (): Promise<object> => ({ railway: zero, planetscale: zero }));
+  const sweepResponse = vi.fn(async (): Promise<object> =>
+    ({ ...sweepEnvelope, providers: await providerSweep() }));
+  const call = vi.fn(async (name: string, args: Record<string, unknown>, _signal?: AbortSignal) => {
     calls.push(name);
     if (name !== "whoami") expect(args.environment).toBe("dev");
     switch (name) {
@@ -47,10 +57,15 @@ function scenario() {
         return preview;
       case "zeros_dev_status":
         expect(args.id).toBe(id);
+        if (args.sweep) {
+          expect(args.sweep).toEqual(sweepIdentity);
+          expect(_signal).toBeUndefined();
+          return sweepResponse();
+        }
         return { ...preview, status: "ready" };
       case "workos_dev_sign_in_credential": {
         expect(args.preview_id).toBe(id);
-        const key = createPublicKey({ key: Buffer.from(args.public_key!, "base64url"), format: "der", type: "spki" });
+        const key = createPublicKey({ key: Buffer.from(args.public_key as string, "base64url"), format: "der", type: "spki" });
         const encrypted_password = publicEncrypt({ key, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" },
           Buffer.from(fixture.password)).toString("base64url");
         return { preview_id: id, email: args.fixture === "b" ? "zd-test-2@zeros.build" : fixture.email, encrypted_password };
@@ -58,24 +73,81 @@ function scenario() {
       case "zeros_dev_down":
         expect(args.id).toBe(id);
         expect(_signal).toBeUndefined();
-        return { ...preview, status: "deleted", receipt: [{ state: "deleted", name: "private-resource" }] };
+        return downReceipt;
       default: throw new Error("Unexpected call");
     }
   });
   const connect = async () => ({ call, close });
-  return { fixture, calls, call, launch, health, home, cloud, stop, options: { revision, connect, launch, health } };
+  return { fixture, calls, call, launch, health, home, cloud, stop, providerSweep, sweepResponse,
+    options: { revision, connect, launch, health } };
 }
 
 it("verifies the exact preview, decrypts its synthetic fixture, and reports redacted teardown evidence", async () => {
   const s = scenario();
   const report = await acceptDev({ ...s.options, cloudWorkspace: "Cloud fixture", cloudOrganization: "Fixture organization" });
-  expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "workos_dev_sign_in_credential", "zeros_dev_down"]);
+  expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "workos_dev_sign_in_credential", "zeros_dev_down", "zeros_dev_status"]);
   expect(s.home).toHaveBeenCalledOnce();
   expect(s.cloud).toHaveBeenCalledWith("Cloud fixture", "Fixture organization");
   expect(s.stop).toHaveBeenCalledOnce();
   expect(report).toMatchObject({ status: "unverified", steps: { home: { status: "passed" }, cloud: { status: "passed" } },
-    receipts: { down: { preview_id: id, status: "deleted", deleted: 1 }, sweep: { status: "unverified" } } });
+    receipts: { down: { preview_id: id, status: "deleted", deleted: 1 }, sweep: { status: "unverified",
+      providers: { railway: zero, planetscale: zero, boat: { status: "unverified" }, r2: { status: "unverified" },
+        github: { status: "unverified" }, workos: { status: "unverified" } } } } });
   expect(JSON.stringify(report)).not.toMatch(/private-|synthetic-fixture|zd-test-|internal\.zeros|89ab/);
+});
+
+it("passes sweep only when all six complete inventories prove zero", async () => {
+  const s = scenario();
+  s.providerSweep.mockResolvedValue(verifiedSweep);
+  const report = await acceptDev(s.options);
+  expect(report).toMatchObject({ status: "passed", receipts: { sweep: { status: "passed", providers: verifiedSweep } } });
+});
+
+it("fails on a verified orphan even when another provider is unverified and strips extra detail", async () => {
+  const s = scenario();
+  s.providerSweep.mockResolvedValue({
+    railway: { status: "verified", remaining: 1, orphaned: 1, name: "private-orphan" },
+    planetscale: { status: "verified", remaining: 0, orphaned: 1 },
+    unrelated: { status: "verified", remaining: 1, orphaned: 1 },
+  });
+  const report = await acceptDev(s.options);
+  expect(report).toMatchObject({ status: "failed", receipts: { sweep: { status: "failed",
+    providers: { railway: { status: "verified", remaining: 1, orphaned: 1 }, planetscale: { status: "unverified" } } } } });
+  expect(JSON.stringify(report)).not.toMatch(/private-|unrelated|0123456789ab/);
+});
+
+it("rejects sweep evidence from a different deletion and keeps inventory unverified", async () => {
+  const s = scenario();
+  s.sweepResponse.mockResolvedValue({ ...sweepEnvelope, lease: "ffffffffffff", providers: verifiedSweep });
+  const report = await acceptDev(s.options);
+  expect(report).toMatchObject({ status: "failed", receipts: { sweep: { status: "failed",
+    providers: { railway: { status: "unverified" } } } } });
+});
+
+it("skips inventory reads after an incomplete deletion receipt", async () => {
+  const s = scenario();
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
+    name === "zeros_dev_down" ? { ...downReceipt, receipt: [{ state: "created" }] } : s.call(name, args, signal);
+  const report = await acceptDev({ ...s.options, timeout: 0, connect: async () => ({ call, close: async () => {} }) });
+  expect(s.sweepResponse).not.toHaveBeenCalled();
+  expect(report).toMatchObject({ status: "failed", steps: { down: { status: "failed" }, sweep: { status: "unverified" } } });
+});
+
+it("keeps sweep unverified when the deployed gateway only supports recorded status", async () => {
+  const s = scenario();
+  s.sweepResponse.mockRejectedValue(new Unverified());
+  const report = await acceptDev(s.options);
+  expect(report).toMatchObject({ status: "unverified", steps: { down: { status: "passed" }, sweep: { status: "unverified" } },
+    receipts: { sweep: { providers: { railway: { status: "unverified" } } } } });
+});
+
+it("rejects a deletion receipt for a different slot before reading inventory", async () => {
+  const s = scenario();
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) =>
+    name === "zeros_dev_down" ? { ...downReceipt, railway_slot: "zd-2" } : s.call(name, args, signal);
+  const report = await acceptDev({ ...s.options, connect: async () => ({ call, close: async () => {} }) });
+  expect(s.sweepResponse).not.toHaveBeenCalled();
+  expect(report).toMatchObject({ status: "failed", receipts: { down: { status: "unverified" }, sweep: { status: "unverified" } } });
 });
 
 function fullScenario() {
@@ -302,7 +374,7 @@ it("rejects a mismatched health lease before sign-in and still tears down", asyn
   const s = scenario();
   s.health.mockResolvedValue({ ok: true, development: { kind: "preview", id, slot, lease: "ffffffffffff", commit: revision.commit } });
   const report = await acceptDev(s.options);
-  expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "zeros_dev_down"]);
+  expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "zeros_dev_down", "zeros_dev_status"]);
   expect(s.launch).not.toHaveBeenCalled();
   expect(report).toMatchObject({ status: "failed", steps: { ready: { status: "failed" }, down: { status: "passed" } } });
 });
@@ -333,7 +405,7 @@ it("withholds provider errors and still sends down after an interrupted native c
     throw new Error("private-provider-error");
   });
   const report = await acceptDev({ ...s.options, signal: abort.signal });
-  expect(s.calls.at(-1)).toBe("zeros_dev_down");
+  expect(s.calls.slice(-2)).toEqual(["zeros_dev_down", "zeros_dev_status"]);
   expect(s.stop).toHaveBeenCalledOnce();
   expect(report).toMatchObject({ status: "failed", steps: { home: { status: "failed" }, down: { status: "passed" } } });
   expect(JSON.stringify(report)).not.toContain("private-provider-error");
