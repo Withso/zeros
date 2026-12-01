@@ -1,6 +1,8 @@
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
+import type { PreviewDevelopmentIdentity } from "../development-environment.js";
+import { cloudV2PreviewResourceScope } from "./resource-names.js";
 import { runtimeObjectMissing, runtimeStorageClient } from "./runtime-source.js";
 import { cloudV2RuntimeKey, type CloudV2RuntimeStore } from "./runtime.js";
 import type { CloudStorage } from "./storage-credentials.js";
@@ -21,13 +23,33 @@ export const runtimeCapabilitiesKey = (sha256: string) => `cloud-v2/runtime/capa
 export type RuntimeCapabilitiesClient = {
   send(command: GetObjectCommand | HeadObjectCommand | PutObjectCommand, options?: { abortSignal?: AbortSignal }): Promise<unknown>;
 };
-type RuntimeObject = { Body?: AsyncIterable<Uint8Array>; ContentLength?: number };
+type RuntimeObject = { Body?: AsyncIterable<Uint8Array>; ContentLength?: number; Metadata?: Record<string, string> };
+
+async function headRuntimeArchive(sha256: string, bucket: string, client: RuntimeCapabilitiesClient,
+  request?: { abortSignal: AbortSignal }, previewScope?: string) {
+  const Key = cloudV2RuntimeKey(sha256, previewScope);
+  const archive = await client.send(new HeadObjectCommand({ Bucket: bucket, Key }), request) as RuntimeObject;
+  if (!archive.ContentLength || archive.ContentLength > 1024 ** 3) throw new Error();
+  return archive;
+}
 
 export async function readRuntimeCapabilities(sha256: string, store: CloudStorage, provided?: RuntimeCapabilitiesClient,
-  signal?: AbortSignal): Promise<RuntimeCapabilities | null> {
+  signal?: AbortSignal, preview?: PreviewDevelopmentIdentity): Promise<RuntimeCapabilities | null> {
   const owned = provided ? undefined : runtimeStorageClient(store), client = provided ?? owned!;
   const request = signal ? { abortSignal: signal } : undefined;
   try {
+    if (preview) {
+      // The Dev storage grant allows only the published archive. Qualification
+      // uses its immutable metadata under that same lease instead of a sidecar.
+      const { Metadata } = await headRuntimeArchive(sha256, store.bucket, client, request, cloudV2PreviewResourceScope(preview));
+      const features = Metadata?.["worker-features-v1"];
+      if (!features) return null;
+      if (Metadata.sha256 !== sha256 || Metadata.commit !== preview.commit) throw new Error();
+      return RuntimeCapabilitiesSchema.parse({
+        version: 1, sha256, commit: preview.commit, sourceSha256: Metadata["source-sha256"],
+        features: features.split(","),
+      });
+    }
     const object = await client.send(new GetObjectCommand({ Bucket: store.bucket, Key: runtimeCapabilitiesKey(sha256) }), request) as RuntimeObject;
     if (!object.Body || (object.ContentLength ?? 0) > 16_384) throw new Error();
     const parts: Buffer[] = []; let bytes = 0;
@@ -36,8 +58,7 @@ export async function readRuntimeCapabilities(sha256: string, store: CloudStorag
     }
     const record = RuntimeCapabilitiesSchema.parse(JSON.parse(Buffer.concat(parts).toString("utf8")));
     if (record.sha256 !== sha256) throw new Error();
-    const archive = await client.send(new HeadObjectCommand({ Bucket: store.bucket, Key: cloudV2RuntimeKey(sha256) }), request) as RuntimeObject;
-    if (!archive.ContentLength || archive.ContentLength > 1024 ** 3) throw new Error();
+    await headRuntimeArchive(sha256, store.bucket, client, request);
     return record;
   } catch (error) {
     if (runtimeObjectMissing(error)) return null;
@@ -69,14 +90,14 @@ const unavailable = () => new HttpError(409, "worker_update_required", "Update t
 /** A signed release canary substitutes only for its not-yet-earned release
  * receipt. Its create scope and one-use grant are checked by the create path. */
 export function activeRuntimeQualification(channel: string | undefined,
-  runtime: { sha256: string; release?: RuntimeRelease; store: CloudStorage }) {
+  runtime: { sha256: string; release?: RuntimeRelease; store: CloudStorage }, preview?: PreviewDevelopmentIdentity) {
   const records = new Map<string, Promise<RuntimeCapabilities | null>>();
   return async (canary?: RuntimeCanaryAdmission, developmentSha256?: string): Promise<RuntimeCapabilities> => {
     if (developmentSha256 !== undefined && channel !== "development") throw unavailable();
     const sha256 = canary?.runtimeSha256 ?? developmentSha256 ?? runtime.sha256;
     let pending = records.get(sha256);
     if (!pending) {
-      pending = readRuntimeCapabilities(sha256, runtime.store);
+      pending = readRuntimeCapabilities(sha256, runtime.store, undefined, undefined, preview);
       if (records.size >= 16) records.delete(records.keys().next().value!);
       records.set(sha256, pending);
     }

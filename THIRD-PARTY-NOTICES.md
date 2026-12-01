@@ -47,6 +47,13 @@ The desktop and control-plane dependency graphs include [cross-spawn](https://gi
 7.1.2 under the MIT license. Its copyright and license text are included in
 `THIRD-PARTY-LICENSES.txt`.
 
+## WebSocket transport
+
+The root workspace and standalone control-plane dependency graphs resolve
+[`ws` 8.23.1](https://github.com/websockets/ws) under the MIT license. The
+desktop engine, Cloud worker, and control plane use it for WebSocket transport.
+Its copyright and license text are included in `THIRD-PARTY-LICENSES.txt`.
+
 ## Native cloud SSH transport
 
 - **Component:** [`ssh2`](https://github.com/mscdex/ssh2), pinned to `1.17.0` in
