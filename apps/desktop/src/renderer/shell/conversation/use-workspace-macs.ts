@@ -10,7 +10,8 @@ import type { ConnectedMac, ThisMacSync } from "./connected-macs";
 export function toConnectedMac(mac: LocalCommandMac, thisDeviceId: string | null): ConnectedMac {
   return { deviceId: mac.deviceId, name: mac.name, thisMac: mac.deviceId === thisDeviceId, reachable: mac.reachable,
     state: mac.active && mac.connected ? "active" : mac.connected ? "connected" : "available", ...(mac.expiresAt ? { expiresAt: Date.parse(mac.expiresAt) } : {}),
-    ...(mac.syncing ? { syncing: true } : {}), ...(mac.syncWanted !== undefined ? { syncWanted: mac.syncWanted } : {}) };
+    ...(mac.syncing ? { syncing: true } : {}), ...(mac.syncWanted !== undefined ? { syncWanted: mac.syncWanted } : {}),
+    ...(mac.machineId ? { machineId: mac.machineId } : {}), ...(mac.online !== undefined ? { online: mac.online } : {}) };
 }
 
 /** Read only while the popup is open (no polling, no VM wake), keyed by

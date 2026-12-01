@@ -1,12 +1,14 @@
 import type { ReactNode } from "react";
-import { ChevronDown, Laptop } from "lucide-react";
+import { ChevronDown, ChevronRight, Laptop } from "lucide-react";
 import { Button } from "../../shared/ui/primitives/button";
 import { IconButton } from "../../shared/ui/primitives/icon-button";
 import { Switch } from "../../shared/ui/primitives/switch";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "../../shared/ui/primitives/dropdown-menu";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "../../shared/ui/primitives/elements";
 import { cn } from "../../shared/ui/cn";
 import type { WorkspaceSyncStatus } from "../../../../shared/workspace-sync";
 import { workspaceSyncLabel } from "../../platform/workspace-sync";
+import { groupMacMachines, type MacRowModel } from "./mac-machines";
 
 /** One of the signed-in person's own Macs, as the control plane reports it for
  * this workspace. Nobody else's devices are ever listed. */
@@ -24,6 +26,10 @@ export interface ConnectedMac {
   syncing?: boolean;
   /** 12.z: the person wants that Mac to sync it (absent from a control plane without 12.z). */
   syncWanted?: boolean;
+  /** The same physical Mac across installs; null or absent when unknown. */
+  machineId?: string | null;
+  /** That registration's app is running now; absent from an older control plane. */
+  online?: boolean;
 }
 
 /** This Mac's sync controls; main keeps the folder (the default one unless another was chosen). */
@@ -50,7 +56,9 @@ const stateText = (mac: ConnectedMac, now: number) => mac.state === "available" 
   : (mac.state === "active" ? "Active" : `Connected · ${mac.expiresAt === undefined ? "for 12 h" : formatExpiresIn(mac.expiresAt, now)}`) + (mac.reachable ? "" : " · offline");
 
 /** The cloud details popup's list of Macs that may run this workspace's local
- * commands. Connect works also when the workspace is not open on that Mac. */
+ * commands. This Mac and connected Macs are listed; the rest wait under Other
+ * machines, one row per machine. Connect works also when the workspace is not
+ * open on that Mac. */
 export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable }: {
   macs: readonly ConnectedMac[];
   now: number;
@@ -63,38 +71,63 @@ export function ConnectedMacs({ macs, now, busyDeviceId, onConnect, onDisconnect
   /** Why this workspace cannot sync to a Mac: said once, in place of every sync switch. */
   syncUnavailable?: string;
 }) {
+  const { primary, other } = groupMacMachines(macs);
+  const row = (model: MacRowModel) => <MacRow key={model.key} model={model} now={now} busyDeviceId={busyDeviceId} onConnect={onConnect}
+    onDisconnect={onDisconnect} sync={sync} onSetWanted={onSetWanted} syncUnavailable={syncUnavailable} />;
   return (
     <section aria-label="Connected Macs" className="mt-3 flex flex-col gap-2">
       <h3 className="text-fg2 text-xs leading-4.5 font-medium">Connected Macs</h3>
       {macs.length === 0 ? <p className="text-fg3 text-xs leading-4.5">No Macs signed in to this account.</p> : (
-        <ul className="flex flex-col gap-1.5">
-          {macs.map(mac => (
-            <li key={mac.deviceId} className="flex min-w-0 flex-col gap-1">
-              <div className="flex min-w-0 items-center gap-2">
-              <Laptop size={14} strokeWidth={1.5} className="text-fg2 shrink-0" aria-hidden="true" />
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="text-fg1 flex min-w-0 items-center gap-1.5 text-xs leading-4.5">
-                  <span className="truncate">{mac.name}</span>
-                  {mac.thisMac && <span className="text-fg3 shrink-0">This Mac</span>}
-                </span>
-                <span className="text-fg3 text-xs leading-4.5">{stateText(mac, now)}</span>
-              </div>
-              {/* Connect is issued by that Mac itself; another Mac connects from its own app. */}
-              {mac.state === "available"
-                ? mac.thisMac && <Button size="compact" variant="secondary" disabled={busyDeviceId === mac.deviceId} onClick={() => onConnect(mac.deviceId)}
-                    aria-label={`Connect ${mac.name}`}>Connect</Button>
-                : <Button size="compact" variant="ghost" disabled={busyDeviceId === mac.deviceId} onClick={() => onDisconnect(mac.deviceId)}
-                    aria-label={`Disconnect ${mac.name}`}>Disconnect</Button>}
-              </div>
-              {/* 12.z: a connected Mac's sync switch, as Conductor shows it under each Mac. */}
-              {mac.state !== "available" && !syncUnavailable && (mac.thisMac ? sync && <ThisMacSyncRow mac={mac} sync={sync} />
-                : onSetWanted && <OtherMacSyncRow mac={mac} busy={busyDeviceId === mac.deviceId} onSetWanted={onSetWanted} />)}
-            </li>
-          ))}
-        </ul>
+        <ul className="flex flex-col gap-1.5">{primary.map(row)}</ul>
+      )}
+      {other.length > 0 && (
+        <Collapsible>
+          <CollapsibleTrigger asChild>
+            <Button variant="ghost" size="compact" className="text-fg2 group px-0">
+              {`Other machines (${other.length})`}<ChevronRight className="group-data-[state=open]:rotate-90" aria-hidden="true" />
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="pt-1.5"><ul className="flex flex-col gap-1.5">{other.map(row)}</ul></CollapsibleContent>
+        </Collapsible>
       )}
       {syncUnavailable && macs.length > 0 && <p className="text-fg3 text-xs leading-4.5">{syncUnavailable}</p>}
     </section>
+  );
+}
+
+const ANOTHER_APP = "Another Zeros app";
+
+function MacRow({ model, now, busyDeviceId, onConnect, onDisconnect, sync, onSetWanted, syncUnavailable }: {
+  model: MacRowModel; now: number; busyDeviceId?: string; onConnect(deviceId: string): void; onDisconnect(deviceId: string): void;
+  sync?: ThisMacSync; onSetWanted?(deviceId: string, wanted: boolean): void; syncUnavailable?: string;
+}) {
+  // Rows of one machine share its name; the accessible names tell them apart.
+  const mac = model.anotherApp ? { ...model.mac, name: `${model.mac.name} (${ANOTHER_APP.toLowerCase()})` } : model.mac;
+  const busy = busyDeviceId === mac.deviceId;
+  return (
+    <li className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 items-center gap-2">
+      <Laptop size={14} strokeWidth={1.5} className="text-fg2 shrink-0" aria-hidden="true" />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <span className="text-fg1 flex min-w-0 items-center gap-1.5 text-xs leading-4.5">
+          <span className="truncate">{model.mac.name}</span>
+          {model.online && <span data-mac-online="" className="bg-green-text size-1.5 shrink-0 rounded-full" role="img" aria-label="Online" />}
+          {mac.thisMac && <span className="text-fg3 shrink-0">This Mac</span>}
+          {model.anotherApp && <span className="text-fg3 shrink-0" aria-hidden="true">{ANOTHER_APP}</span>}
+        </span>
+        <span className="text-fg3 text-xs leading-4.5">{stateText(mac, now)}</span>
+      </div>
+      {/* Connect is issued by that Mac itself; another Mac connects from its own app. */}
+      {mac.state === "available"
+        ? mac.thisMac && <Button size="compact" variant="secondary" disabled={busy} onClick={() => onConnect(mac.deviceId)}
+            aria-label={`Connect ${mac.name}`}>Connect</Button>
+        : <Button size="compact" variant="ghost" disabled={busy} onClick={() => onDisconnect(mac.deviceId)}
+            aria-label={`Disconnect ${mac.name}`}>Disconnect</Button>}
+      </div>
+      {/* 12.z: a connected Mac's sync switch, as Conductor shows it under each Mac. */}
+      {mac.state !== "available" && !syncUnavailable && (mac.thisMac ? sync && <ThisMacSyncRow mac={mac} sync={sync} />
+        : onSetWanted && <OtherMacSyncRow mac={mac} busy={busy} onSetWanted={onSetWanted} />)}
+    </li>
   );
 }
 

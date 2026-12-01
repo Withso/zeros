@@ -52,7 +52,7 @@ function harness(options: { journalRoot?: string; alwaysAllow?: boolean; run?: L
     events,
     journal: async () => LocalCommandJournal.open(options.journalRoot!, account),
     run: options.run ?? (async (input, signal) => { running.set(input.command, signal); calls.push(`run ${input.command}`); return { outcome: "completed", code: 0, stdout: "hi\n", stderr: "", cwd: "/Users/alex/src" }; }),
-    identity: { deviceId: () => deviceId, name: async () => "Studio" },
+    identity: { deviceId: () => deviceId, name: async () => "Studio", machineId: async accountId => `machine:${accountId}` },
     settings: { alwaysAllow: () => always, setAlwaysAllow: (_accountId, value) => { always = value; calls.push(`always ${value}`); } },
     session: async () => ({ accountId: account, sessionId: "s1" }),
     publish: approvals => { published.push(approvals.map(approval => approval.requestId)); },
@@ -70,6 +70,12 @@ async function setup(options: Parameters<typeof harness>[0] = {}) {
   return { ...h, service, root };
 }
 const until = (read: () => unknown) => vi.waitFor(() => expect(read()).toBeTruthy());
+
+it("registers with this Mac's machine id for the signed-in account", async () => {
+  const s = await setup();
+  expect(vi.mocked(s.deps.control.register).mock.calls[0]![2]).toBe(`machine:${account}`);
+  await s.service.stop();
+});
 
 describe("local command service", () => {
   it("asks, journals before claiming, runs once after the claim, reports the result and acknowledges the terminal notice", async () => {

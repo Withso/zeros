@@ -16,7 +16,7 @@ export interface LocalCommandServiceDeps {
   events(device: LocalCommandDevice, signal: AbortSignal): AsyncIterable<DeviceEvent>;
   journal(accountId: string): Promise<LocalCommandJournal>;
   run(input: { command: string; cwd?: string; timeoutMs: number }, signal: AbortSignal): Promise<LocalCommandMacResult>;
-  identity: { deviceId(accountId: string): string; name(): Promise<string> };
+  identity: { deviceId(accountId: string): string; name(): Promise<string>; machineId?(accountId: string): Promise<string | null> };
   /** Per signed-in account: one person's consent never covers another's agents. */
   settings: { alwaysAllow(accountId: string): boolean; setAlwaysAllow(accountId: string, value: boolean): void };
   session(): Promise<{ accountId: string; sessionId: string } | null>;
@@ -162,7 +162,8 @@ export class LocalCommandService {
     while (!signal.aborted) {
       // Register (same request id on retry); a changed registration needs a new one.
       try {
-        const reply = await this.deps.control.register(this.deps.identity.deviceId(accountId), { ...registration, name: await this.deps.identity.name() });
+        const reply = await this.deps.control.register(this.deps.identity.deviceId(accountId), { ...registration, name: await this.deps.identity.name() },
+          await this.deps.identity.machineId?.(accountId));
         if (signal.aborted) return;
         this.device = reply.device; attempt = 0;
         // Closed diagnostics only: how many capabilities this registration carries (device-liveness-v1 is the 3rd).

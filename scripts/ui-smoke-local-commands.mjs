@@ -68,8 +68,21 @@ export async function runLocalCommandsSmoke({ page, harnessBase, check }) {
     await page.keyboard.press("Enter");
     await popup.getByRole("button", { name: "Disconnect Studio" }).click();
     expect(await calls()).toEqual(["connect:d1", "disconnect:d2"]);
-    await shoot(popup, `connected-macs-${theme}`);
     check(`Connected Macs connects and disconnects from the keyboard and pointer in ${theme}`, true);
+
+    // One row per machine: This Mac's second install folds into it; unconnected machines wait collapsed.
+    await expect(popup.getByText("Alex's MacBook Pro", { exact: true })).toHaveCount(1);
+    await expect(popup.getByText("Spare", { exact: true })).toHaveCount(0);
+    const others = popup.getByRole("button", { name: "Other machines (3)" });
+    await others.focus(); await page.keyboard.press("Enter");
+    await expect(others).toHaveAttribute("aria-expanded", "true");
+    await expect(popup.getByText("Apple Virtual Machine 1", { exact: true })).toHaveCount(2);
+    await expect(popup.getByText("Spare", { exact: true })).toBeVisible();
+    const online = popup.getByRole("img", { name: "Online" });
+    await expect(online).toHaveCount(3);
+    expect(await color(online.first(), "backgroundColor")).toBe(await token("--green-text"));
+    await shoot(popup, `connected-macs-${theme}`);
+    check(`Connected Macs merges a machine's installs, marks online machines and expands Other machines from the keyboard in ${theme}`, true);
 
     await open("view=setting", theme);
     const toggle = page.getByRole("switch", { name: "Always allow local commands" });

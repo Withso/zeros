@@ -9,7 +9,7 @@ import { agentNotificationsEnabled, onAgentNotificationsDisabled } from "../noti
 import { IS_LOCAL_DEVELOPMENT } from "../runtime-mode";
 import { controlPlaneBaseUrl } from "../workos-desktop-account";
 import { DeviceControl, parseEventStream } from "./control";
-import { alwaysAllowFor, computerName, deviceIdFor, setAlwaysAllowFor } from "./device-identity";
+import { alwaysAllowFor, computerName, deviceIdFor, machineIdFor, setAlwaysAllowFor } from "./device-identity";
 import { LocalCommandJournal } from "./journal";
 import { runLocalCommand } from "./runner";
 import { LocalCommandService, type LocalCommandApprovalView, type LocalCommandDecision } from "./service";
@@ -55,7 +55,7 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     events: async function* (device, signal) { yield* parseEventStream(await control.events(device, signal)); },
     journal: accountId => LocalCommandJournal.open(app.getPath("userData"), accountId),
     run: (input, signal) => runLocalCommand(input, { signal }),
-    identity: { deviceId: accountId => deviceIdFor(appSettings, accountId), name: () => computerName() },
+    identity: { deviceId: accountId => deviceIdFor(appSettings, accountId), name: () => computerName(), machineId: accountId => machineIdFor(accountId) },
     settings: { alwaysAllow: accountId => alwaysAllowFor(appSettings, accountId), setAlwaysAllow: (accountId, value) => setAlwaysAllowFor(appSettings, accountId, value) },
     session: async () => { const user = getSessionUserForMain(); return user ? { accountId: user.accountId, sessionId: user.sessionId } : null; },
     publish: approvals => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { alwaysAllowFor, cleanDeviceName, computerName, deviceIdFor, setAlwaysAllowFor } from "../local-commands/device-identity";
+import { alwaysAllowFor, cleanDeviceName, computerName, deviceIdFor, machineIdFor, setAlwaysAllowFor } from "../local-commands/device-identity";
 
 describe("local command device identity", () => {
   it("keeps one id per account and install, and never shares it between accounts", () => {
@@ -29,5 +29,22 @@ describe("local command device identity", () => {
     expect(cleanDeviceName(" a\u0007b ")).toBe("ab");
     expect(cleanDeviceName("x".repeat(200))!.length).toBe(128);
     expect(cleanDeviceName("\u0001")).toBeUndefined();
+  });
+
+  it("hashes the hardware UUID per account, so every install on one Mac shares it and accounts cannot be linked", async () => {
+    const ioreg = (uuid: string) => async (file: string, args: string[]) => {
+      expect([file, args]).toEqual(["/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"]]);
+      return `+-o J314sAP  <class IOPlatformExpertDevice>\n    "IOPlatformSerialNumber" = "SERIAL"\n    "IOPlatformUUID" = "${uuid}"\n`;
+    };
+    const uuid = "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9";
+    const a = await machineIdFor("account-a", { platform: "darwin", run: ioreg(uuid) });
+    expect(a).toMatch(/^[0-9a-f]{64}$/);
+    expect(a).not.toContain(uuid.toLowerCase().replaceAll("-", ""));
+    expect(await machineIdFor("account-a", { platform: "darwin", run: ioreg(uuid.toLowerCase()) })).toBe(a);
+    expect(await machineIdFor("account-b", { platform: "darwin", run: ioreg(uuid) })).not.toBe(a);
+    expect(await machineIdFor("account-a", { platform: "darwin", run: ioreg("1A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9") })).not.toBe(a);
+    expect(await machineIdFor("account-a", { platform: "darwin", run: async () => { throw new Error("no ioreg"); } })).toBeNull();
+    expect(await machineIdFor("account-a", { platform: "darwin", run: async () => "no uuid here" })).toBeNull();
+    expect(await machineIdFor("account-a", { platform: "linux", run: ioreg(uuid) })).toBeNull();
   });
 });

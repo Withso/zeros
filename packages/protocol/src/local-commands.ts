@@ -8,6 +8,11 @@ export const LOCAL_COMMANDS_FEATURE = "local-commands-v1";
 export const LOCAL_COMMANDS_REASON_FEATURE = "local-commands-reason-v1";
 /** A capable registration uses stream liveness with the fallback interval named by ready. */
 export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
+/** X-Zeros-Client-Features opt-in: Macs rows carry machineId and online. */
+export const MAC_MACHINES_FEATURE = "mac-machines-v1";
+/** Registration header (ignored by older control planes): this Mac's per-account machine hash. */
+export const LOCAL_COMMAND_MACHINE_HEADER = "X-Zeros-Machine-Id";
+export const LocalCommandMachineIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
 const heartbeatIntervalMs = z.union([z.literal(25_000), z.literal(300_000)]);
 export const LOCAL_COMMAND_LIMITS = {
   commandChars: 16_384, cwdChars: 4096, textChars: 1000, reasonChars: 280, macChars: 128,
@@ -102,7 +107,11 @@ export const LocalCommandMacSchema = z.object({ deviceId: uuid, name: deviceName
   /** Optional for older backends: the Mac is mirroring the workspace. */
   syncing: z.boolean().optional(),
   /** Sent only when the client requests X-Zeros-Sync-Wanted: 1. */
-  syncWanted: z.boolean().optional() }).strict();
+  syncWanted: z.boolean().optional(),
+  /** Sent only on the Macs list to a client declaring mac-machines-v1; null from a desktop that predates it. */
+  machineId: LocalCommandMachineIdSchema.nullable().optional(),
+  /** Same opt-in: that registration's app holds a live device stream now. */
+  online: z.boolean().optional() }).strict();
 export type LocalCommandMac = z.infer<typeof LocalCommandMacSchema>;
 export const LocalCommandMacsReplySchema = z.object({ macs: z.array(LocalCommandMacSchema).max(20) }).strict();
 export const LocalCommandConnectReplySchema = z.object({ mac: LocalCommandMacSchema, presence: LocalCommandPresenceSchema }).strict();
