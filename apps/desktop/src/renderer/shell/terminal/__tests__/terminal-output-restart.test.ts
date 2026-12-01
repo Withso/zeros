@@ -208,6 +208,19 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     expect(transport.openUrl.mock.calls).toEqual([[url], ["https://example.org/docs"]]);
   });
 
+  it("shows the destination of an OSC 8 link while hovering", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id, { pid: 1, prompt: "" });
+    const handler = (term.options as unknown as { linkHandler: ILinkHandler }).linkHandler;
+    const range = { start: { x: 1, y: 1 }, end: { x: 4, y: 1 } };
+    const url = "https://example.org/real-destination";
+    flushSync(() => handler.hover?.(new MouseEvent("mousemove"), url, range));
+    expect(document.body.textContent).toContain(url);
+    expect(transport.openUrl).not.toHaveBeenCalled();
+    flushSync(() => handler.leave?.(new MouseEvent("mousemove"), url, range));
+    expect(document.body.textContent).not.toContain(url);
+  });
+
   it("uses legacy Enter until the program enables disambiguation, and restores it on pop", async () => {
     const id = createSession(folder);
     const term = await mount(folder, id);
@@ -469,12 +482,24 @@ describe("Local terminal output at app restart", () => {
     write(id, "\r\ncurrent shell output\r\n");
     await quit();
 
-    const visible = await rendered(await mount(local, id, {
+    const invoke = vi.mocked(window.__ZEROS_NATIVE__!.invoke);
+    const originalInvoke = invoke.getMockImplementation()!;
+    let releaseHistory!: () => void;
+    const historyGate = new Promise<void>((resolve) => { releaseHistory = resolve; });
+    invoke.mockImplementation(async (...args) => {
+      if (args[1]?.action === "read") await historyGate;
+      return originalInvoke(...args);
+    });
+    const term = await mount(local, id, {
       pid: 2,
       replay: "current shell output\r\ncurrent shell prompt $",
-    }));
-    expect(visible).toContain(`old shell output\n${restoreLine}\ncurrent shell output`);
-    expect(visible.match(/current shell output/g)).toHaveLength(1);
+    });
+    releaseHistory();
+    await vi.waitFor(async () => {
+      const visible = await rendered(term);
+      expect(visible).toContain(`old shell output\n${restoreLine}\ncurrent shell output`);
+      expect(visible.match(/current shell output/g)).toHaveLength(1);
+    });
   });
 
   it("does not add another copy of a multiline prompt after an idle restart", async () => {

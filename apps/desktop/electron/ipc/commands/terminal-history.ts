@@ -20,7 +20,10 @@ function store(): TerminalHistoryStore {
       try { history?.expire(); } catch { /* disk unavailable */ }
     }, 60 * 60 * 1000);
     expiry.unref();
-    app.once("will-quit", () => clearInterval(expiry));
+    app.once("will-quit", () => {
+      clearInterval(expiry);
+      history?.flushRecency();
+    });
   }
   return history;
 }
@@ -42,6 +45,9 @@ export const terminalHistory: CommandHandler = (args, event) => {
     throw new Error("Terminal history requires the main renderer.");
   }
   switch (args.action) {
+    case "clear":
+      if (validKeys(args.keys)) return store().clear(args.keys);
+      break;
     case "read":
       if (isTerminalHistoryKey(args.key)) return store().read(args.key);
       break;

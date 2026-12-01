@@ -750,7 +750,7 @@ function ToolText({ tool, text: rawText }: { tool: AgentToolMessage; text: strin
 }
 
 // eslint-disable-next-line no-control-regex -- Match terminal OSC and CSI escape sequences.
-const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x1b[\x20-\x2f]*[\x30-\x7e]/g;
+const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c|(?=[\x1b\r\n]|$))|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x1b[\x20-\x2f]*[\x30-\x7e]|\x08/g;
 
 function cleanCommandOutput(text: string): string {
   const plain = text.replace(TERMINAL_ESCAPE, "").replaceAll("\r\n", "\n");

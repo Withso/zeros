@@ -227,6 +227,13 @@ export function retainLocalTerminalOutputs(keys: TerminalHistoryKey[]): void {
   void nativeInvoke("terminal_history", { action: "retain", keys }).catch(() => {});
 }
 
+export async function clearLocalTerminalOutputs(keys: TerminalHistoryKey[]): Promise<void> {
+  if (await nativeInvoke<boolean>("terminal_history", { action: "clear", keys }) !== true) {
+    throw new Error("Could not clear terminal history.");
+  }
+  purgeLegacyOutput();
+}
+
 export function removeLocalTerminalOutput(folder: string, id: string): void {
   const key = { folder, id };
   if (!isElectron() || !isTerminalHistoryKey(key)) return;

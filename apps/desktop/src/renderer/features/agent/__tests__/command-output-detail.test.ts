@@ -56,6 +56,16 @@ describe.each(PLACEMENTS)("expanded command output (%s)", (_placement, cwd) => {
     expect(html).not.toMatch(/Starting 0%|Running 50%/);
   });
 
+  it.each(["\x1b]", "\x9d"])("drops an incomplete OSC at a line boundary (%j)", (osc) => {
+    const html = run("pnpm test", `first${osc}8;;https://example.org/cut-off\r\nsecond${osc}0;cut-off title`);
+    expect(html).toContain('<pre data-lang="text">first\nsecond</pre>');
+  });
+
+  it("keeps the label from a complete OSC link and strips backspaces", () => {
+    const html = run("pnpm test", "\x1b]8;;https://example.org/docs\x1b\\Docs\x1b]8;;\x07\b\nnext");
+    expect(html).toContain('<pre data-lang="text">Docs\nnext</pre>');
+  });
+
   it("renders a comparison's differences although its exit code 1 marked the tool failed", () => {
     const plain = "--- old.txt\t2026-01-01\n+++ new.txt\t2026-01-02\n@@ -1 +1 @@\n-a\n+b";
     expect(run("diff -u old.txt new.txt", plain, "failed", 1)).toContain('<output data-diff="new.txt">');

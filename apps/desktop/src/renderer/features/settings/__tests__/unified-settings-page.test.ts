@@ -206,6 +206,35 @@ afterEach(() => {
 });
 
 describe("unified Settings rail", () => {
+  it.each([null, ORGANIZATION])("confirms before clearing saved Mac terminal history under %o", async (owner) => {
+    state.organization = owner;
+    state.saved.set(`${owner ? ORGANIZATION_OWNER : "local"}:section`, "user:general");
+    const invoke = vi.fn().mockResolvedValue(true);
+    const clears = () => invoke.mock.calls.filter(([command, args]) => command === "terminal_history" && args?.action === "clear");
+    const native = window.__ZEROS_NATIVE__;
+    window.__ZEROS_NATIVE__ = { ...native, invoke } as Window["__ZEROS_NATIVE__"];
+    try {
+      render();
+      const clearButton = () => [...container.querySelectorAll("button")]
+        .find(button => button.textContent === "Clear terminal history")!;
+      const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+      expect(clearButton()).toBeDefined();
+      act(() => clearButton().click());
+      expect(dialog()?.textContent).toContain("this Mac");
+      const descriptionId = dialog()?.getAttribute("aria-describedby");
+      expect(document.getElementById(descriptionId!)?.closest('[data-slot="dialog-body"]')).not.toBeNull();
+      const confirmationButton = (label: string) => [...dialog()!.querySelectorAll("button")]
+        .find(button => button.textContent === label)!;
+      act(() => confirmationButton("Cancel").click());
+      expect(clears()).toEqual([]);
+      act(() => clearButton().click());
+      await act(async () => confirmationButton("Clear history").click());
+      expect(clears()).toEqual([["terminal_history", { action: "clear", keys: [] }]]);
+    } finally {
+      window.__ZEROS_NATIVE__ = native;
+    }
+  });
+
   it.each([["member", false], ["owner", true]] as const)("uses Cloud edit permission for a %s on the matched Mac folder page", (role, canEdit) => {
     matchedMacProject(role, canEdit);
     render();

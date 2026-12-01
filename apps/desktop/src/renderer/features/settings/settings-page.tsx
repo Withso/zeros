@@ -22,6 +22,7 @@ import { projectForRepository, shareCloudProject, type CloudProject } from "../.
 import { EnvironmentPanel } from "./environment-panel";
 import { KeepAwakeSetting } from "./keep-awake-setting";
 import { AgentNotificationsSetting } from "./agent-notifications-setting";
+import { TerminalHistorySetting } from "./terminal-history-setting";
 
 import React, {
   useCallback,
@@ -1061,7 +1062,7 @@ function GeneralPanel({ surfaceActive = true, unified = false }: { surfaceActive
   const organization = useActiveOrganization();
   // useActiveOrganization re-renders this panel on every team-store change.
   const cloudAccess = !!organization && hasCloudWorkspaceAccountAccess(organization.id);
-  if (unified) return <PersonalGeneralPanel />;
+  if (unified) return <PersonalGeneralPanel surfaceActive={surfaceActive} />;
   if (organization ? !organization.isPersonal : Boolean(getActiveOrganizationIdSnapshot())) {
     const sections = organizationGeneralSections(organization, cloudAccess);
     return (
@@ -1086,6 +1087,7 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
         <ShowHiddenWorkspacesRow />
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
+        <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
       <ComputerUseSettingsSection surfaceActive={surfaceActive} />
       <PrivacyGroup surfaceActive={surfaceActive} />
@@ -1095,7 +1097,7 @@ function LocalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
 }
 
 /** The same page under every owner: personal rows, then this Mac's. */
-function PersonalGeneralPanel() {
+function PersonalGeneralPanel({ surfaceActive }: { surfaceActive: boolean }) {
   return (
     <div className="flex flex-col gap-8">
       <SettingsGroup>
@@ -1108,6 +1110,7 @@ function PersonalGeneralPanel() {
         <AgentNotificationsSetting />
         <RestartOnUpdateRow />
         <AnalyticsRow />
+        <TerminalHistorySetting surfaceActive={surfaceActive} />
       </SettingsGroup>
       <PersonalCloudRetentionRule />
     </div>
