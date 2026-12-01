@@ -34,6 +34,23 @@ export async function runCloudWorkspaceDetailsSmoke({ page, harnessBase, check }
   await page.route(endpoint, handle);
   try {
     for (const theme of ["dark", "light"]) {
+      await open("view=header&disk=90", theme);
+      const header = page.getByRole("button", { name: /Cloud workspace, Disk almost full/ });
+      await expect(header).toBeVisible();
+      await expect(header).toHaveAttribute("aria-expanded", "false");
+      const warning = header.locator("svg.lucide-triangle-alert");
+      await expect(warning).toBeVisible();
+      expect(await color(warning, "color")).toBe(await token("--yellow-text"));
+      if (shots) await page.screenshot({ path: join(shots, `disk-warning-header-${theme}.png`), fullPage: true });
+      await header.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("dialog", { name: "Cloud workspace details" })
+        .getByText("Disk almost full. Agents may fail soon.")).toBeVisible();
+      await open("view=header&disk=89", theme);
+      await expect.poll(() => page.evaluate(() => window.__detailsFixture.calls())).toContain("workspace.resources");
+      await expect(page.getByRole("button", { name: /Cloud workspace, Disk almost full/ })).toHaveCount(0);
+      check(`The Cloud header shows a yellow disk warning at 90 percent with details closed in ${theme}`, true);
+
       await open("state=running", theme);
       const popup = page.getByRole("dialog", { name: "Cloud workspace details" });
       await expect(popup).toBeVisible();

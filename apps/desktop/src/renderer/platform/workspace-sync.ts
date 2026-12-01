@@ -73,6 +73,10 @@ export const removeArchivedSyncFiles = (workspaceId: string) =>
 export const keepArchivedSyncFiles = (workspaceId: string) =>
   nativeInvoke<boolean>("workspace_sync_keep_archived_files", { workspaceId });
 
+export function archivedSyncCleanupMessage({ removed, kept }: ArchivedSyncCleanupResult): string {
+  return `Removed ${removed} synced ${removed === 1 ? "file" : "files"}. Kept ${kept} changed or older ${kept === 1 ? "file" : "files"}.`;
+}
+
 export type ChooseSyncResult = { ok: true } | { ok: false; reason: string };
 export const chooseWorkspaceSyncFolder = (workspaceId: string) => nativeInvoke<ChooseSyncResult>("workspace_sync_choose", { workspaceId });
 export const stopWorkspaceSync = (workspaceId: string) => nativeInvoke<boolean>("workspace_sync_stop", { workspaceId });

@@ -21,25 +21,50 @@ async function main() {
   const React = await import("react"), { createRoot } = await import("react-dom/client");
   const { TooltipProvider } = await import("../shared/ui/primitives");
   const { Popover, PopoverAnchor, PopoverContent } = await import("../shared/ui/primitives/popover");
-  const { CloudWorkspaceDetailsCard } = await import("../shell/conversation/cloud-workspace-details");
+  const { CloudWorkspaceDetails, CloudWorkspaceDetailsCard } = await import("../shell/conversation/cloud-workspace-details");
   const { WorkspaceApiAccessSetting } = await import("../features/settings/workspace-api-access-setting");
   const { acceptOrganizationSnapshot } = await import("../features/team/team-store");
+  const { CloudWorkspaceDocumentSchema } = await import("../platform/cloud-workspace-contract");
   const membership = [{ id: organizationId, slug: "fixture", name: "Organization A", logo: null, role: "owner" as const, isPersonal: false, defaultTeamId: null,
     workspaceCapabilities: { local: true, cloud: true }, teamCapabilities: { multiple: false as const, canCreate: false as const } }];
   acceptOrganizationSnapshot({ user: { id: userId, email: "fixture@example.test", displayName: "Fixture", staffRole: null }, organizations: membership, teams: membership });
   const running = params.get("state") !== "stopped";
-  const workspace = {
+  const workspace = CloudWorkspaceDocumentSchema.parse({
     id: "33333333-3333-4333-8333-333333333333", organizationId, name: "w-7", status: running ? "ready" : "stopped",
+    teamId: organizationId, title: "Fix login", createdBy: userId, placement: "cloud", version: 1, error: null, deletedAt: null,
     createdAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+    updatedAt: new Date().toISOString(),
+    generation: { number: 1, architecture: "arm64", resources: { cpuMillicores: 4000, memoryMiB: 8192, storageMiB: 65536 },
+      observedState: running ? "running" : "stopped", lastObservedAt: null },
     repository: { forge: "github.com", owner: "example", name: "repo", revision: "refs/heads/main" },
     capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null },
     ...(running ? { setup: { state: "succeeded", startedAt: Date.now() - 60_000, finishedAt: Date.now() - 30_000, exitCode: 0 }, agentCost: { totalUsd: 1.234, estimated: true } } : {}),
-  } as unknown as import("../platform/cloud-workspaces").CloudWorkspaceDocument;
+  });
   const resources = running ? { cpu: { cores: 4, usedPercent: 12 }, memory: { totalBytes: 8 * 2 ** 30, usedPercent: 50 },
-    disk: { totalBytes: 64 * 2 ** 30, usedPercent: 10 }, sampledAt: Date.now() } : null;
+    disk: { totalBytes: 64 * 2 ** 30, usedPercent: Number(params.get("disk") ?? 10) }, sampledAt: Date.now() } : null;
+  const folder = `cloud://${organizationId}/${workspace.id}`;
+  if (params.get("view") === "header") {
+    const { setActiveBridge } = await import("../platform/bridge/active-bridge");
+    const { WorkspaceRuntimeClient } = await import("../platform/bridge/workspace-runtime-client");
+    const { restoreCloudWorkspaceCatalog } = await import("../state/cloud-workspace-catalog");
+    const { CLOUD_WORKSPACE_RESOURCES_CAPABILITY } = await import("@zeros/protocol/cloud-v2-relay");
+    restoreCloudWorkspaceCatalog([workspace]);
+    setActiveBridge(Object.assign(Object.create(WorkspaceRuntimeClient.prototype), {
+      statusForWorkspace: () => running ? "connected" : "disconnected",
+      onWorkspaceStatusChange: () => () => {},
+      supportsEngineCapability: (capability: string, key: string) => capability === CLOUD_WORKSPACE_RESOURCES_CAPABILITY && key === folder,
+      requestConnected: async () => {
+        calls.push("workspace.resources");
+        return { type: "WORKSPACE_RESPONSE", op: "workspace.resources", result: resources };
+      },
+    }));
+  }
   function Harness() {
     if (params.get("view") === "setting") return <main className="bg-bg1 min-h-screen p-8"><div className="mx-auto max-w-2xl">
       <WorkspaceApiAccessSetting organizationId={organizationId} surfaceActive /></div></main>;
+    if (params.get("view") === "header") return <main className="bg-bg1 min-h-screen p-8">
+      <CloudWorkspaceDetails folder={folder} workspace={workspace} title="Fix login" name="w-7" />
+    </main>;
     return <main className="bg-bg1 min-h-screen p-8">
       <Popover open>
         <PopoverAnchor asChild><span data-details-anchor="" className="inline-block size-1" /></PopoverAnchor>

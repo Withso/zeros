@@ -5,10 +5,12 @@ import type { CloudWorkspaceDocument } from "../../platform/cloud-workspaces";
 import type { Project } from "../../state/projects-store";
 import type { RepoBranchCatalog, Workspace } from "../../platform/git";
 import { createBranchCatalogCache } from "../../state/read-caches";
+import type { CloudWorkspaceResources } from "@zeros/protocol/cloud-v2-relay";
 
 const state = vi.hoisted(() => ({
   documents: {} as Record<string, CloudWorkspaceDocument>, reads: [] as string[], activePage: "workspace",
   projects: {} as Record<string, Project>, cloudAccess: true, renderCloudDetails: false,
+  resources: null as CloudWorkspaceResources | null, resourceMode: "off",
 }));
 vi.mock("../../shared/ui/primitives/popover", async importOriginal => {
   const actual = await importOriginal<typeof import("../../shared/ui/primitives/popover")>();
@@ -22,6 +24,15 @@ vi.mock("../../shared/ui/primitives/popover", async importOriginal => {
 });
 vi.mock("../../features/team/team-store", () => ({ getOrganizationStoreGeneration: () => 1, getTeamStoreState: () => ({ me: null }), subscribeOrganizationSnapshots: () => () => {} }));
 vi.mock("../../features/team/cloud-workspace-account-access", () => ({ useCloudWorkspaceAccountAccess: () => state.cloudAccess, useSignedInUserName: () => null }));
+vi.mock("../../platform/cloud-workspace-resources", () => ({
+  useCloudWorkspaceResources: (target: { organizationId: string } | null, mode: string) => {
+    state.resourceMode = mode;
+    return target?.organizationId === "11111111-1111-4111-8111-111111111111" && mode !== "off" ? state.resources : null;
+  },
+}));
+vi.mock("../../state/workbench-availability", () => ({
+  useWorkbenchAvailability: () => ({ availability: { connection: "connected" } }),
+}));
 vi.mock("../conversation/use-cloud-workspace-surface", () => ({ useCloudWorkspaceSurfaceActive: (active: boolean) => active }));
 vi.mock("../../state/cloud-workspace-catalog", () => ({
   cloudCatalogGeneration: () => 2, subscribeCloudWorkspaces: () => () => {}, manageCloudWorkspace: async () => {},
@@ -71,12 +82,29 @@ beforeEach(() => {
   }) as CloudWorkspaceDocument;
   state.documents = { [first]: document("Cloud feature"), [second]: document("Other organization") };
   state.reads = []; state.activePage = "workspace"; state.cloudAccess = true; state.renderCloudDetails = false;
+  state.resources = null; state.resourceMode = "off";
   state.projects = Object.fromEntries([local, organizationLocal].map(folder => [folder, {
     id: folder, repoRoot: folder, name: "Repository", repoSlug: "example/repo",
     originUrl: "https://github.com/example/repo.git", isGitRepository: true, addedAt: 0,
   }]));
 });
 describe("workspace column header", () => {
+  it("warns about disk pressure in the running Cloud header with details closed", () => {
+    state.resources = { sampledAt: 0, cpu: { cores: 4, usedPercent: 12 },
+      memory: { totalBytes: 8 * 2 ** 30, usedPercent: 50 }, disk: { totalBytes: 64 * 2 ** 30, usedPercent: 89 } };
+    expect(identity(render()).html).not.toContain("Disk almost full");
+    expect(state.resourceMode).toBe("header");
+    state.resources.disk.usedPercent = 90;
+    const html = identity(render()).html;
+    expect(html).toContain("Disk almost full");
+    expect(html).toContain("text-yellow-text");
+    for (const folder of [local, organizationLocal, second]) {
+      expect(identity(render({ folder })).html).not.toContain("Disk almost full");
+    }
+    state.documents[first]!.status = "stopped";
+    expect(identity(render()).html).not.toContain("Disk almost full");
+    expect(state.resourceMode).toBe("off");
+  });
   it.each([null, local, organizationLocal, first, second])(
     "gives %s native titlebar behavior on its first render",
     folder => {
