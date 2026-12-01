@@ -162,18 +162,16 @@ export class DesignCodeToolAdmissions {
         input.signal.throwIfAborted();
         assertOwner();
         if (revoked) throw new Error("Session tools were retired.");
-        const snapshot = mode.get();
-        if (!nativeAllowed && snapshot.mode === "design")
-          throw new Error(`Design tools are unavailable. ${reason}`);
         const assertCurrent = () => {
           input.signal.throwIfAborted();
           assertOwner();
-          if (revoked || mode.get().revision !== snapshot.revision) throw new Error("Conversation changed before dispatch.");
+          mode.get(); // Validates the bound conversation even without an MCP transport.
+          if (revoked) throw new Error("Session tools were retired.");
         };
-        const context = nativeAllowed ? await designPromptContext(() => (this.options.resolveTarget ?? ((value) => resolveCodeDesignTarget(value, this.options)))(input), snapshot.mode, assertCurrent) : reason;
+        const context = nativeAllowed ? await designPromptContext(() => (this.options.resolveTarget ?? ((value) => resolveCodeDesignTarget(value, this.options)))(input), assertCurrent) : reason;
         assertCurrent();
         const notice = this.options.cloudWorker ? ` ${CLOUD_EXECUTION_NOTICE}` : "";
-        return wrapSystemInstruction(`${composerModeInstruction(snapshot.mode, snapshot.revision, "native")}${notice} ${context} Design API tools are unavailable in this execution. Select modes with the composer. ${reason}`);
+        return wrapSystemInstruction(`${composerModeInstruction("code")}${notice} ${context} Design API tools are unavailable in this execution. ${reason}`);
       },
       revoke: () => { revoked = true; },
       dispose: async () => { revoked = true; },

@@ -248,7 +248,7 @@ describe("native Code prompts across Design directory transitions", () => {
       expect.objectContaining({
         prompt: expect.arrayContaining([
           expect.objectContaining({
-            text: expect.stringContaining("Current composer mode: Code"),
+            text: expect.stringContaining("Follow the user's request"),
           }),
         ]),
       }),

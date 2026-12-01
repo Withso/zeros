@@ -11,11 +11,9 @@ import {
   DesignCodeToolAdmissions,
 } from "../code-tool-admission";
 import {
-  parseDesignManifest,
   serializeDesignManifest,
   serializeDesignRegistration,
 } from "../manifest";
-import { decodeCanvasFile } from "../canvas-file";
 import { useLegacyDesignStorage } from "./storage-fixtures";
 import { DESIGN_AGENT_CAPABILITY_ENV, DesignAgentMcpServer } from "../design-agent-mcp";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -98,7 +96,7 @@ describe("Code Design target admission", () => {
       try {
         if (stage === "prompt") conflictManifest();
         expect(await tools!.preparePrompt!()).toContain(
-          "Current composer mode: Code",
+          "Follow the user's request",
         );
         mode = "design";
         await expect(tools!.preparePrompt!()).resolves.toContain("repair");
@@ -132,7 +130,7 @@ describe("Code Design target admission", () => {
     try {
       conflictManifest();
       expect(await tools!.preparePrompt!()).toContain(
-        "Current composer mode: Code",
+        "Follow the user's request",
       );
       workspace = null;
       await expect(tools!.preparePrompt!()).rejects.toThrow("workspace owning");
@@ -273,7 +271,7 @@ describe("Code Design target admission", () => {
     );
   });
 
-  it("keeps Code inspection observational and migrates legacy metadata before a Design prompt", async () => {
+  it("preserves legacy metadata in chats with either persisted mode", async () => {
     const { id, document } = useLegacyDesignStorage(root, DESIGN_DIRECTORY_NAME, ".zeros/design-dir.toml");
     await rm(path.join(root, ".zeros"), { recursive: true });
     const manifestFile = path.join(root, DESIGN_DIRECTORY_NAME, "design.toml");
@@ -287,9 +285,7 @@ describe("Code Design target admission", () => {
       expect(await readFile(manifestFile, "utf8")).toBe(legacy);
       mode = "design";
       expect(await tools!.preparePrompt!()).toContain("normal Read, Write, Edit");
-      expect(parseDesignManifest(await readFile(path.join(root, DESIGN_DIRECTORY_NAME, "meta/design.toml"), "utf8"))).toEqual({ version: 3, id, canvas: "canvas.json" });
-      expect(JSON.parse(await readFile(path.join(root, DESIGN_DIRECTORY_NAME, "meta/canvas.json"), "utf8")).version).toBe(2);
-      await expect(readFile(manifestFile)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(manifestFile, "utf8")).toBe(legacy);
     } finally { await tools!.dispose(); }
   });
 
@@ -300,8 +296,8 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       await tools!.preparePrompt!();
-      const canvas = decodeCanvasFile(await readFile(path.join(root, DESIGN_DIRECTORY_NAME, "meta/canvas.json"), "utf8"));
-      expect(canvas.frame_info).toMatchObject({ "page-1/old.html": { title: "Legacy title" } });
+      expect(await readFile(path.join(root, DESIGN_DIRECTORY_NAME, "old.html"), "utf8")).toContain("Legacy title");
+      await expect(readFile(path.join(root, DESIGN_DIRECTORY_NAME, "meta/canvas.json"))).rejects.toMatchObject({code:"ENOENT"});
     } finally { await tools!.dispose(); }
   });
 
@@ -406,9 +402,9 @@ describe("Code Design target admission", () => {
     try {
       expect(tools).not.toBeNull();
       expect(tools!.mcpServers).toEqual([]);
-      expect(await tools!.preparePrompt!()).toContain("Current composer mode: Code");
+      expect(await tools!.preparePrompt!()).toContain("Follow the user's request");
       mode = "design";
-      await expect(tools!.preparePrompt!()).rejects.toThrow("Design tools are unavailable");
+      await expect(tools!.preparePrompt!()).resolves.toContain("Design API tools are unavailable");
     } finally {
       await tools?.dispose();
     }

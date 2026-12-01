@@ -108,13 +108,7 @@ describe("shared conversation Design tools over MCP", () => {
         title: "Landing",
       }),
     ).rejects.toThrow(/Create or select/);
-    const selected = await call("design_mode_set", {
-      mode: "design",
-      expectedRevision: 0,
-    });
-    expect(selected.systemInstruction).toContain(
-      "Current composer mode: Design",
-    );
+    expect(catalog.tools.map(tool => tool.name)).not.toContain("design_mode_set");
     await initializeDesignDocument(root);
     const capabilities = await call("design_capabilities");
     expect(capabilities.designWritesEnabled).toBe(true);
@@ -174,7 +168,6 @@ describe("shared conversation Design tools over MCP", () => {
       (await readDesignWebDocumentState(root, created.file)).files,
     ).toEqual(initial.files);
     expect(changed).toHaveBeenCalledTimes(3); // Create, edit and undo invalidate canvas reads; receipt replay does not.
-    await call("design_mode_set", { mode: "code", expectedRevision: 1 });
     expect((await call("design_document_list")).frames).toHaveLength(1);
     await expect(call("design_proposal_create", {})).rejects.toThrow(
       "unavailable",
@@ -182,17 +175,16 @@ describe("shared conversation Design tools over MCP", () => {
     expect(await client.listTools()).toEqual(catalog);
   });
 
-  it("rejects stale switches and refreshes instructions after each selection", async () => {
-    expect(await handler.preparePrompt()).toContain("Current composer mode: Code");
-    await call("design_mode_set", { mode: "design", expectedRevision: 0 });
-    await expect(
-      call("design_mode_set", { mode: "code", expectedRevision: 0 }),
-    ).rejects.toThrow("changed");
-    expect(await handler.preparePrompt()).toContain("Current composer mode: Design");
+  it("prepares the same prompt for legacy Design and Code conversations", async () => {
+    const initial = await handler.preparePrompt();
+    mode = { mode: "design", revision: 19 };
+    expect(await handler.preparePrompt()).toBe(initial);
+    expect(initial).not.toMatch(/Current composer mode|expectedRevision|design_mode_set/i);
+    await expect(call("design_mode_set", { mode: "code", expectedRevision: 19 })).rejects.toThrow(/unavailable|not found/i);
   });
 
   it.each(["invalid canvas", "competing manifests"])(
-    "retains mode inspection and switching with %s",
+    "retains inspection and repair instructions with %s",
     async (failure) => {
       await initializeDesignDocument(root);
       const initial = await call("design_capabilities");
@@ -211,20 +203,13 @@ describe("shared conversation Design tools over MCP", () => {
       const capabilities = await call("design_capabilities");
       expect(capabilities).toMatchObject({
         directoryId: initial.directoryId,
-        composerMode: { mode: "code", revision: 0 },
         pages: null,
         pagesError: expect.stringMatching(/canvas|competing|conflict|JSON/i),
       });
-      const selected = await call("design_mode_set", {
-        mode: "design",
-        expectedRevision: 0,
-      });
-      expect(selected.composerMode).toEqual({ mode: "design", revision: 1 });
-      expect(selected.systemInstruction).toMatch(
+      expect(await handler.preparePrompt()).toMatch(
         /pages? (?:catalog )?(?:is |are )?unavailable/i,
       );
       expect(await call("design_capabilities")).toMatchObject({
-        composerMode: mode,
         pages: null,
       });
       const cold = new ConversationDesignTools({
@@ -241,8 +226,7 @@ describe("shared conversation Design tools over MCP", () => {
         expect(first?.type).toBe("text");
         const metadata = JSON.parse((first as { text: string }).text);
         expect(metadata).toMatchObject({
-          composerMode: mode,
-          pages: null,
+            pages: null,
           pagesError: expect.any(String),
         });
         if (failure === "competing manifests") {
@@ -272,7 +256,7 @@ describe("shared conversation Design tools over MCP", () => {
     expect(mode).toEqual({ mode: selected, revision: 3 });
   });
 
-  it("keeps API authoring available after switching a cloud conversation to Design", async () => {
+  it("keeps API authoring available without a mode switch", async () => {
     await initializeDesignDocument(root);
     const cloud = new ConversationDesignTools({
       ...options,
@@ -289,19 +273,6 @@ describe("shared conversation Design tools over MCP", () => {
       return JSON.parse(first.text);
     };
     try {
-      await expect(invoke("design_frame_create", {
-        requestId: "cloud-before-mode",
-        createdAt: Date.now(),
-        title: "Cloud frame",
-      })).rejects.toThrow("Design mode");
-      const selected = await invoke("design_mode_set", {
-        mode: "design",
-        expectedRevision: 0,
-      });
-      expect(selected.systemInstruction).toContain("design_transaction_apply");
-      expect(selected.systemInstruction).not.toContain(
-        "Use your normal Read, Write, Edit",
-      );
       const caps = await invoke("design_capabilities", {});
       const created = await invoke("design_frame_create", {
         requestId: "cloud-frame",
@@ -315,7 +286,7 @@ describe("shared conversation Design tools over MCP", () => {
     }
   });
 
-  it.each(["cancel", "owner", "mode"])(
+  it.each(["cancel", "owner"])(
     "does not hide a %s change behind an optional Design lookup failure",
     async (change) => {
       let reject!: (error: Error) => void;
@@ -334,7 +305,6 @@ describe("shared conversation Design tools over MCP", () => {
       try {
         if (change === "cancel") guarded.cancel();
         if (change === "owner") ownerValid = false;
-        if (change === "mode") mode = { mode: "design", revision: 1 };
         reject(new Error("Discovery failed"));
         await expect(pending).rejects.toThrow(
           change === "cancel" ? /abort/i : /changed/,
@@ -347,7 +317,6 @@ describe("shared conversation Design tools over MCP", () => {
 
   it("returns Capture as a normal MCP image and bounded metadata, including in Code mode", async () => {
     await initializeDesignDocument(root);
-    await call("design_mode_set", { mode: "design", expectedRevision: 0 });
     const caps = await call("design_capabilities");
     const frame = await call("design_frame_create", {
       requestId: "capture-frame",
@@ -355,7 +324,6 @@ describe("shared conversation Design tools over MCP", () => {
       title: "Capture",
     });
     const { revision } = await readDesignWebDocumentState(root, frame.file);
-    await call("design_mode_set", { mode: "code", expectedRevision: 1 });
     const result = await client.callTool({
       name: "design_capture",
       arguments: {
@@ -429,7 +397,7 @@ describe("Design prompt preparation across a directory transition", () => {
       await unsettled();
       expect(outcome).not.toHaveBeenCalled();
       resume();
-      await expect(pending).resolves.toContain("Current composer mode: Code");
+      await expect(pending).resolves.toContain("Follow the user's request");
     } finally {
       handler.dispose();
     }
@@ -452,7 +420,7 @@ describe("Design prompt preparation across a directory transition", () => {
       resume();
       await vi.waitFor(() => expect(lookups).toHaveLength(2));
       lookups[1]!(null);
-      await expect(pending).resolves.toContain("Current composer mode: Code");
+      await expect(pending).resolves.toContain("Follow the user's request");
     } finally {
       handler.dispose();
     }
