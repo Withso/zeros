@@ -74,7 +74,7 @@ async function bootTerminal(sessionId = "terminal", pushSignals = false, runtime
   const { scope, state, root } = await repositoryFixture();
   fixture.root = root;
   fixture.processes.set("100", foregroundShell);
-  const relay = Object.assign(new FakeRelay(), { runtimeUpdate, personActivity: vi.fn() }), log = vi.fn();
+  const relay = Object.assign(new FakeRelay(), { runtimeUpdate }), log = vi.fn();
   const worker = new CloudWorker({ directory: state, transport: relay, log, prepareCheckout: async () => {},
     ...(runtimeUpdate ? { runtimePermit: { arm: vi.fn(), revoke: vi.fn() } } : {}) });
   workers.push(worker);
@@ -121,19 +121,15 @@ it("renews the terminal budget on person activity without letting output extend 
   expect(await f.at(299 * 60_000 + 1_000)).toBe(true);
 });
 
-it("delivers automatic, user, and legacy terminal writes while reporting only user and legacy input", async () => {
-  const { relay, start } = await bootTerminal();
+it("delivers automatic, user, and legacy terminal writes in order", async () => {
+  const { relay } = await bootTerminal();
   const auto = "\x1b[1;1R";
   const user = "\x1b[200~入力\x1b[201~";
   const legacy = "x";
-  vi.setSystemTime(start + 1_000);
   await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: auto, inputSource: "auto" }));
-  vi.setSystemTime(start + 2_000);
   await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: user, inputSource: "user" }));
-  vi.setSystemTime(start + 3_000);
   await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: legacy }));
   expect(fixture.writes).toEqual([auto, user, legacy]);
-  expect(relay.personActivity.mock.calls).toEqual([[start + 2_000], [start + 3_000]]);
 });
 
 it.each([

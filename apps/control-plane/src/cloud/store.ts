@@ -1458,9 +1458,9 @@ export class CloudV2Store {
     });
   }
 
-  async relayActivity(binding: CloudV2WorkerBinding, idle: boolean, personAt?: Date): Promise<(CloudV2WorkerSession & { promptsPending: boolean }) | null> {
+  async relayActivity(binding: CloudV2WorkerBinding, idle: boolean): Promise<(CloudV2WorkerSession & { promptsPending: boolean }) | null> {
     type ActivityRow = Row & { execution_mode: "legacy" | "prepared" | "active"; access_epoch: string; login_revision: string; prompts_pending: boolean };
-    const { rows } = idle && !personAt ? await withSystemStatement<ActivityRow>(this.pool, sql`
+    const { rows } = idle ? await withSystemStatement<ActivityRow>(this.pool, sql`
       SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, access_epoch::text, login_revision::text, ${PENDING_WORKER_PROMPTS_SQL} AS prompts_pending
       FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(binding.workspaceId)}
         AND worker_boot_id=${SqlFragment.uuid(binding.bootId)}
@@ -1471,14 +1471,12 @@ export class CloudV2Store {
         // Membership and boot are read in a fresh statement after the row lock.
         await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [binding.workspaceId]);
         return tx.query<ActivityRow>(`UPDATE cloud_v2_workspaces w SET active_at=CASE
-          WHEN NOT $5::boolean AND state='running' AND coalesce(active_at,'-infinity')<clock_timestamp()-interval '30 seconds'
-          THEN clock_timestamp() ELSE active_at END,
-          machine_person_activity_at=CASE WHEN $6::timestamptz IS NOT NULL AND state='running'
-            THEN greatest(machine_person_activity_at, least($6, statement_timestamp())) ELSE machine_person_activity_at END
+          WHEN state='running' AND coalesce(active_at,'-infinity')<clock_timestamp()-interval '30 seconds'
+          THEN clock_timestamp() ELSE active_at END
           WHERE id=$1 AND worker_boot_id=$2 AND access_epoch=$3::bigint AND worker_token_hash=decode($4,'hex')
             AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}
           RETURNING ${COLUMNS}, execution_mode, access_epoch::text, login_revision::text, ${PENDING_WORKER_PROMPTS_SQL.text} AS prompts_pending`,
-        [binding.workspaceId, binding.bootId, binding.accessEpoch, binding.workerTokenHash, idle, personAt ?? null]);
+        [binding.workspaceId, binding.bootId, binding.accessEpoch, binding.workerTokenHash]);
       });
     const row = rows[0];
     return row ? { ...workspace(row), executionMode: row.execution_mode, accessEpoch: row.access_epoch, loginRevision: row.login_revision, promptsPending: row.prompts_pending } : null;

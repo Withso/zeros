@@ -933,8 +933,7 @@ export class CloudWorker {
         zerosEnvironment: () => workspaceApi.variables(), redact: text => application.text(text),
         ...(config.actingUser === 1 && this.contexts ? { people: this.terminalPeople(this.contexts, application) } : {}),
         ...(this.options.log ? { log: this.options.log } : {}),
-        records: join(this.options.directory, "terminals"), broadcast: frame => this.broadcast(frame), activity: () => { this.runtimeGate.activity("terminal"); void this.reportIdle(); },
-        personInput: at => this.options.transport.personActivity?.(at) });
+        records: join(this.options.directory, "terminals"), broadcast: frame => this.broadcast(frame), activity: () => { this.runtimeGate.activity("terminal"); void this.reportIdle(); } });
       if (this.options.runtimeResume?.handoffId)
         await terminals.restoreDetachedActivity(join(this.options.directory, "terminal-activity.json"), this.options.runtimeResume.handoffId);
       const chats = new ChatService(store, rootScope, (chatId) => agents!.closeChat(chatId), agents.turns, {

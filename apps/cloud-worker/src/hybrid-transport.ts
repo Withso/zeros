@@ -85,9 +85,6 @@ export class HybridTransport implements Transport {
   private retry?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setTimeout>;
   private busyTimer?: ReturnType<typeof setTimeout>;
-  private personActivityTimer?: ReturnType<typeof setTimeout>;
-  private pendingPersonActivityAt?: number;
-  private lastPersonReportAt = -Infinity;
   private attempt = 0;
   private idle = true;
   private pendingCompletionAt?: number;
@@ -266,7 +263,6 @@ export class HybridTransport implements Transport {
   async dispose(): Promise<void> {
     if (this.stopped && !this.listening) return;
     this.stopped = true; clearTimeout(this.retry); clearTimeout(this.heartbeat); clearTimeout(this.busyTimer); clearTimeout(this.eventsTimer);
-    clearTimeout(this.personActivityTimer);
     const stopped = new Error("Worker stopped.");
     for (const queued of [...this.queuedEvents.splice(0), ...(this.pendingHistory && "frames" in this.pendingHistory ? this.pendingHistory.events ?? [] : [])])
       settleEvent(queued, undefined, stopped);
@@ -563,7 +559,6 @@ export class HybridTransport implements Transport {
         if (this.bootTimings) this.sendTimings(); else this.pendingTimings.length = 0;
       }
       this.attempt = 0; this.options.onStatus?.("connected"); this.scheduleHeartbeat();
-      if (this.pendingPersonActivityAt !== undefined) this.personActivity(this.pendingPersonActivityAt);
     })().catch(error => this.failed(error)).finally(() => {
       this.recovering = undefined;
       if (this.recoverRequested) { this.recoverRequested = false; this.recover(); }
@@ -668,15 +663,6 @@ export class HybridTransport implements Transport {
     });
     await this.applying;
   }
-  personActivity(at: number): void {
-    if (this.stopped) return;
-    this.pendingPersonActivityAt = Math.max(this.pendingPersonActivityAt ?? at, at);
-    this.personActivityTimer ??= setTimeout(() => {
-      this.personActivityTimer = undefined;
-      void this.activity();
-    }, Math.max(0, this.lastPersonReportAt + ACTIVITY_WRITE_WINDOW_MS - Date.now()));
-    this.personActivityTimer.unref();
-  }
   private async activity(): Promise<void> {
     if (this.stopped || !this.registered) return;
     this.activityRequested = true;
@@ -688,14 +674,8 @@ export class HybridTransport implements Transport {
         const refreshingCompletion = completedAt !== undefined && Date.now() - completedAt >= ACTIVITY_WRITE_WINDOW_MS;
         const idle = this.idle && !refreshingCompletion;
         if (!idle) this.lastBusy = Date.now();
-        const personAt = Date.now() - this.lastPersonReportAt >= ACTIVITY_WRITE_WINDOW_MS ? this.pendingPersonActivityAt : undefined;
-        if (personAt !== undefined) {
-          this.lastPersonReportAt = Date.now();
-          clearTimeout(this.personActivityTimer); this.personActivityTimer = undefined;
-        }
-        const pushed = personAt === undefined ? await this.listener.activity(idle) : undefined;
-        const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle), undefined, undefined, personAt));
-        if (personAt !== undefined && this.pendingPersonActivityAt === personAt) this.pendingPersonActivityAt = undefined;
+        const pushed = await this.listener.activity(idle);
+        const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle)));
         if (refreshingCompletion && this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (pushed?.prompts) await this.handlers!.frame({ t: "prompts" });
         if (["stopped", "failed", "deleting", "deleted"].includes(reply.state)) { this.options.onStatus?.("stopped"); return; }
@@ -723,7 +703,7 @@ export class HybridTransport implements Transport {
     this.retry = setTimeout(() => { this.retry = undefined; this.recover(); }, delay);
     this.retry.unref();
   }
-  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000, personAt?: number): Promise<Record<string, unknown>> {
+  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000): Promise<Record<string, unknown>> {
     const deadline = Date.now() + timeoutMs;
     if (this.stopped) throw new Error("Worker stopped.");
     const controller = new AbortController(); this.requests.add(controller);
@@ -749,7 +729,6 @@ export class HybridTransport implements Transport {
           // An HTTP header is ignored by older control planes; adding a JSON
           // field would break their strict hello schema before configuration.
           ...WORKER_FEATURES_HEADER,
-          ...(personAt === undefined ? {} : { "X-Zeros-Person-Activity-At": String(personAt) }),
           ...(this.options.runtimeHandoff ? { "X-Zeros-Runtime-Handoff": this.options.runtimeHandoff.id } : {}) },
         ...(payload === undefined ? {} : { body: payload }), redirect: "error", signal: controller.signal,
       });

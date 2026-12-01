@@ -250,13 +250,51 @@ describe("cloud v2 relay", () => {
     deps.store.markMachinePersonActivity = mark;
     const client = await app();
     await vi.waitFor(() => expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0"));
-    await vi.waitFor(() => expect(connectedWorkers).toHaveLength(1));
-    connectedWorkers[0]!.send(JSON.stringify({ t: "ready", loginRevision: "0" }));
     client.send(JSON.stringify({ type: "AGENT_STEER", id: "legacy-steer", sessionId: "native-execution" }));
     await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(2));
     client.close();
     await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(3));
     expect(mark).toHaveBeenLastCalledWith(workspaceId, "0");
+  });
+
+  it("records user and legacy PTY writes at the relay and forwards all three byte sequences", async () => {
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.frame?.type === "PTY_WRITE") frames.push(item.frame);
+    }));
+    const client = await app();
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0"));
+    for (const [fields, count] of [
+      [{ id: "auto", data: "\x1b[1;1R", inputSource: "auto" }, 1],
+      [{ id: "user", data: "入力", inputSource: "user" }, 2],
+      [{ id: "legacy", data: "x" }, 3],
+    ] as const) {
+      const frame = { source: "browser", timestamp: 1, type: "PTY_WRITE", sessionId: "terminal", ...fields };
+      client.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+      expect(mark).toHaveBeenCalledTimes(count);
+    }
+  });
+
+  it("does not record a relay-initiated disconnect", async () => {
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const attached = Promise.withResolvers<void>(), detached = Promise.withResolvers<void>();
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const type = JSON.parse(String(raw)).t;
+      if (type === "open") attached.resolve();
+      if (type === "close") detached.resolve();
+    }));
+    const client = await app();
+    await attached.promise;
+    const closed = new Promise<number>(resolve => client.once("close", resolve));
+    client.send("not-json");
+    expect(await closed).toBe(4003);
+    await detached.promise;
+    expect(mark).toHaveBeenCalledTimes(1);
   });
 
   it("does not forward legacy work when sender retirement fails", async () => {

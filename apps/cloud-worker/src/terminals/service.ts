@@ -52,7 +52,6 @@ interface Options {
   shellArgs?: string[];
   broadcast?: (frame: BridgeMessage) => void | Promise<void>;
   activity?: () => void;
-  personInput?(at: number): void;
   /** Private directory where restorable shells leave their last screen and
    * directory for the next worker on this disk. Without it nothing is kept. */
   records?: string;
@@ -256,10 +255,7 @@ export class Terminals {
         const session = this.access(client, frame.sessionId);
         if (session && !session.exit && frame.data) try {
           session.native.write(frame.data);
-          if (frame.inputSource !== "auto") {
-            if (!isRunSessionId(session.sessionId)) this.personActivity();
-            this.options.personInput?.(Date.now());
-          }
+          if (frame.inputSource !== "auto" && !isRunSessionId(session.sessionId)) this.personActivity();
           this.activity(session);
         } catch { /* Exit owns the final status. */ }
         return;

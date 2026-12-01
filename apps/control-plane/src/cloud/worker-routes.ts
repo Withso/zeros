@@ -52,7 +52,7 @@ export type CloudV2WorkerRouteDeps = {
     hello(token: string, bootId: string, runtime: string, capable: boolean, id: string): Promise<boolean>;
     setup(token: string, bootId: string, id: string, report: z.infer<typeof CloudV2SetupStatusSchema>): Promise<void>;
   };
-  store: Pick<CloudV2Store, "beginWorkerHello" | "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts" | "workerHelloIdentity" | "chatEdits" | "reportWorkerSetup" | "workerHistoryDigests" | "refuseWorkerRuntime" | "writeWorkerHistoryBatch" | "relayActivity">>;
+  store: Pick<CloudV2Store, "beginWorkerHello" | "acceptWorkerHello" | "workerSession" | "accessEpoch" | "loginRevision" | "markActive" | "writeWorkerHistory" | "failWorkerCheckout"> & Partial<Pick<CloudV2Store, "prompts" | "workerHelloIdentity" | "chatEdits" | "reportWorkerSetup" | "workerHistoryDigests" | "refuseWorkerRuntime" | "writeWorkerHistoryBatch">>;
   runtimeSha256: string;
   /** R2: new active boots that advertise message-authority-v1 take it (CLOUD_V2_MESSAGE_AUTHORITY_ENABLED). */
   messageAuthority?: boolean;
@@ -607,18 +607,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     // Activity releases no source or credential. Its current worker/boot proof
     // still applies, but a GitHub outage must never turn a busy VM into idle.
     const auth = await session(c, deps), { idle } = await body(c, CloudV2WorkerActivitySchema);
-    const reportedAt = c.req.header("x-zeros-person-activity-at");
-    let workspace = auth.workspace;
-    if (reportedAt !== undefined && deps.store.relayActivity) {
-      if (!/^\d{1,13}$/.test(reportedAt)) throw new HttpError(400, "invalid_request", "Invalid person activity time");
-      const current = await deps.store.relayActivity({ workspaceId: workspace.id, accessEpoch: workspace.accessEpoch,
-        bootId: auth.bootId, workerTokenHash: hashCloudV2Token(auth.token).toString("hex") }, idle, new Date(Number(reportedAt)));
-      if (!current) throw unauthorized();
-      workspace = current;
-    } else if (!idle) await deps.store.markActive(workspace.id);
-    const loginRevision = workspace.executionMode === "active"
-      ? await deps.execution?.deps.logins.refreshAvailability(workspace.id) : null;
-    return c.json({ loginRevision: loginRevision ?? workspace.loginRevision, state: workspace.state });
+    if (!idle) await deps.store.markActive(auth.workspace.id);
+    const loginRevision = auth.workspace.executionMode === "active"
+      ? await deps.execution?.deps.logins.refreshAvailability(auth.workspace.id) : null;
+    return c.json({ loginRevision: loginRevision ?? auth.workspace.loginRevision, state: auth.workspace.state });
   });
   app.post(`${CLOUD_V2_WORKER_API}/environment-reload`, async c => {
     const reload = deps.environmentReload;

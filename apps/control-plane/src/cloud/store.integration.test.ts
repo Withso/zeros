@@ -1,4 +1,5 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import pg from "pg";
 import { Hono } from "hono";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -380,7 +381,31 @@ d("cloud v2 store", () => {
       [w.id, userMessageId])).rows).toEqual([{ cancel_requested: true }]);
   });
 
-  it("rechecks the cap after an authenticated terminal input report and ignores stale worker activity", async () => {
+  it("gives existing creating, starting, and running machines twelve hours of deployment grace", async () => {
+    const workspaces = await Promise.all([create(), create(), create(), create()]);
+    const states = ["creating", "starting", "running", "stopped"];
+    for (const [index, w] of workspaces.entries()) {
+      await pool.query("UPDATE cloud_v2_workspaces SET state=$2, running_at=now()-interval '13 hours' WHERE id=$1",
+        [w.id, states[index]]);
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("ALTER TABLE cloud_v2_workspaces DROP COLUMN machine_person_activity_at");
+      await client.query(readFileSync(new URL("../../migrations/0278_cloud_v2_machine_person_activity.sql", import.meta.url), "utf8"));
+      const { rows } = await client.query(`SELECT state, machine_person_activity_at = now() AS fresh
+        FROM cloud_v2_workspaces WHERE id=ANY($1::uuid[]) ORDER BY state`, [workspaces.map(w => w.id)]);
+      expect(rows).toEqual([
+        { state: "creating", fresh: true }, { state: "running", fresh: true },
+        { state: "starting", fresh: true }, { state: "stopped", fresh: null },
+      ]);
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+  });
+
+  it("rechecks the cap after trusted relay activity and ignores worker activity headers", async () => {
     const w = await create(), token = await store.rotateWorkerToken(w.id), boot = randomUUID();
     await store.acceptWorkerHello(token, boot);
     await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours' WHERE id=$1", [w.id]);
@@ -395,17 +420,19 @@ d("cloud v2 store", () => {
     }, body: JSON.stringify({ idle }) });
     expect((await report(false)).status).toBe(200);
     expect((await store.idleSince(cutoff)).map(row => row.id)).toContain(w.id);
-    const typedAt = Date.now() - 1_000;
-    expect((await report(true, typedAt)).status).toBe(200);
-    expect((await report(false, typedAt - 1_000)).status).toBe(200);
     const readClock = async () => (await pool.query("SELECT machine_person_activity_at FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0].machine_person_activity_at;
-    expect(await readClock()).toEqual(new Date(typedAt));
+    expect((await report(true, Date.now())).status).toBe(200);
+    expect(await readClock()).toBeNull();
+    expect((await store.idleSince(cutoff)).map(row => row.id)).toContain(w.id);
+    await store.markMachinePersonActivity(w.id, (await store.accessEpoch(w.id))!);
+    const typedAt = await readClock();
+    expect(typedAt).toBeInstanceOf(Date);
     await store.stopIdle(w.id, cutoff);
     expect((await store.get(w.id, creator)).state).toBe("running");
 
     await store.acceptWorkerHello(token, randomUUID());
-    expect((await report(true, typedAt + 500)).status).toBe(401);
-    expect(await readClock()).toEqual(new Date(typedAt));
+    expect((await report(true, Date.now())).status).toBe(401);
+    expect(await readClock()).toEqual(typedAt);
   });
 
   it("uses the control plane's client and prompt activity with a worker that sends only busy or idle", async () => {
