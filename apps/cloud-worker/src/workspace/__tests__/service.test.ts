@@ -1,4 +1,4 @@
-import { realpath, writeFile } from "node:fs/promises";
+import { readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
@@ -226,6 +226,58 @@ it("can check an unborn checkout for manual archive without deleting a branch", 
   await service.archiveBranch();
   expect(await git("symbolic-ref", "--short", "HEAD")).toBe("unborn");
 });
+
+it.each(["created", "updated", "rejected"] as const)(
+  "keeps destination proof separate from archive ownership after an ordinary push (%s)", async outcome => {
+    const { directory, root, state, scope: fixtureScope, git } = await repositoryFixture();
+    const scope = new WorkspaceScope({ ...fixtureScope.workspace, checkoutPath: await realpath(root),
+      github: { repository: "fixture/repo", repositoryId: "42", previousRepositories: [] },
+      behavior: { delete_branch_on_archive: true } });
+    const branch = scope.workspace.branch, ref = `refs/heads/${branch}`;
+    const pushUrl = "https://github.com/fixture/repo.git", remote = join(directory, "push.git");
+    await git("init", "--bare", "--initial-branch=main", remote);
+    await git("remote", "add", "origin", join(directory, "fetch.git"));
+    await git("remote", "set-url", "--push", "origin", remote);
+    await git("push", "--", remote, "main");
+    const original = await git("rev-parse", "HEAD");
+    if (outcome !== "created") await git("push", "--", remote, `HEAD:${ref}`);
+    await git("commit", "--allow-empty", "-m", "new workspace commit");
+    const head = await git("rev-parse", "HEAD");
+    if (outcome === "rejected") await writeFile(join(remote, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+    const command = commandRunner(scope.root, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+    const run = vi.fn<typeof command>(async (program, args, options) => {
+      if (program === "gh") return { code: 0, stdout: args.includes("repos/fixture/repo/pulls") ?
+        "[]" : JSON.stringify({ id: 42, fork: false, default_branch: "main" }) };
+      if (args.join(" ") === "remote get-url --push --all origin") return { code: 0, stdout: pushUrl };
+      return command(program, args.map(arg => arg === pushUrl ? remote : arg), options);
+    });
+    const service = await WorkspaceService.open(scope, state, { watch: false, createdBranch: true, lookupPr: noPr, run });
+    services.push(service);
+    const push = service.handle("git.push", {});
+    if (outcome === "rejected") await expect(push).rejects.toMatchObject({ code: "GIT_COMMAND_FAILED" });
+    else await expect(push).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
+    const proof = await git("config", "--local", "--list");
+    if (outcome === "rejected") expect(proof).not.toContain("remote.origin.zerospublished");
+    else {
+      expect(proof).toContain(`remote.origin.zerospublished=${branch} `);
+      await expect(service.handle("git.status", { checkFirstPushLocally: true }))
+        .resolves.toMatchObject({ firstPushProbeNeeded: false });
+    }
+    const pushCommands = () => run.mock.calls.flatMap(([program, args]) => program === "git" && args[0] === "push" ? [args] : []);
+    expect(pushCommands()).toEqual([["push", "--porcelain", "-u", "origin", branch]]);
+    const metadata = JSON.parse(await readFile(join(state, "workspace.json"), "utf8"));
+    if (outcome === "created") expect(metadata.publishedBranch).toEqual({ branch, repository: "fixture/repo", id: "42" });
+    else expect(metadata).not.toHaveProperty("publishedBranch");
+
+    await service.archiveBranch(outcome === "rejected" ? head : undefined);
+    expect(await git("show-ref", "--verify", "--hash", `refs/zeros/archived/${branch}`)).toBe(head);
+    const remoteBranch = await git("ls-remote", "--heads", "--", remote, ref);
+    expect(remoteBranch).toBe(outcome === "created" ? "" : `${outcome === "updated" ? head : original}\t${ref}`);
+    expect(pushCommands()).toHaveLength(outcome === "created" ? 2 : 1);
+  },
+);
+
 
 it("keeps unconfirmed unpublished branches and restores the approved archived tip", async () => {
   const { scope, state, git } = await repositoryFixture();

@@ -6,6 +6,7 @@
 // just need to parse hunk headers. `log` uses isomorphic-git's log (no
 // subprocess) for fast, structured commit history.
 
+import { hasIndependentHeadRoots } from "@zeros/protocol/git-review-actions";
 import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
 import { createHash } from "node:crypto";
@@ -1391,9 +1392,11 @@ async function headOrEmptyTree(worktreePath: string): Promise<string> {
   return head ?? emptyTree(worktreePath);
 }
 
-// undefined is the empty-remote case; null is a resolved base with no distinct floor, or an unavailable base.
-function worktreeFloor(worktreePath: string, point: string | null | undefined): string | null | Promise<string> {
-  return point === undefined ? emptyTree(worktreePath) : point;
+// No tracking refs can mean either a new repository or an established one before its first fetch.
+async function worktreeFloor(worktreePath: string, point: string | null | undefined): Promise<string | null> {
+  if (point !== undefined) return point;
+  const independent = await hasIndependentHeadRoots(async args => (await runGitRead(worktreePath, args)).stdout);
+  return independent ? emptyTree(worktreePath) : null;
 }
 
 async function emptyTree(worktreePath: string): Promise<string> {

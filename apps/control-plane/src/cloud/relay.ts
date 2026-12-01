@@ -89,6 +89,8 @@ type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; pro
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
 type Authority = "allowed" | "revoked" | "unavailable";
 type ClientReadProof = { worker: WebSocket; contextId: string; revision: number; until: number };
+type RelayClient = { ws: WebSocket; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
+  rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof; openedOn?: WebSocket; opening?: Promise<boolean> };
 type Room = {
   workspace: CloudV2Workspace; accessEpoch: string; revoked: boolean; acting?: boolean;
   worker: WebSocket | null; ready: boolean; loginRevision: string | null; configAt: number;
@@ -103,7 +105,7 @@ type Room = {
   /** Ends a connect retry wait early; a hint that lands outside the wait is kept. */
   retryNow?: () => void; readyHinted?: boolean;
   readyWaitAbort?: AbortController;
-  clients: Map<string, { ws: WebSocket; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout; rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof }>; queued: Map<string, unknown[]>;
+  clients: Map<string, RelayClient>; queued: Map<string, unknown[]>;
   admitting: Map<string, WebSocket>;
   delivered: Map<string, Map<string, DeliveredPrompt>>;
   forwarding?: Map<string, Promise<void>>;
@@ -573,8 +575,10 @@ export class CloudV2Relay {
       if (typeof requestId === "string") room.delivered.get(frame.clientId)?.delete(requestId);
       const response = frame.frame as { type?: string; op?: string; result?: { publishedFirstCommit?: boolean; firstCommitRepository?: unknown } } | null;
       if (response?.type === "WORKSPACE_RESPONSE" && response.op === "git.push" && response.result?.publishedFirstCommit === true) {
-        const repository = response.result.firstCommitRepository;
-        void this.deps.firstCommitPublished?.(room.workspace, typeof repository === "string" ? repository : room.workspace.repository)
+        const named = response.result.firstCommitRepository;
+        // Older workers omit the destination. Only a single-checkout workspace identifies it unambiguously.
+        const repository = typeof named === "string" ? named : named === undefined && !room.workspace.folder ? room.workspace.repository : null;
+        if (repository) void this.deps.firstCommitPublished?.(room.workspace, repository)
           .catch(() => this.deps.logger?.warn("[cloud-v2] could not mark ready copies stale after first push"));
       }
       if (frame.clientId === "*") for (const { ws: client } of room.clients.values()) send(client, frame.frame);
@@ -659,7 +663,7 @@ export class CloudV2Relay {
     if (!client || room.revoked || room.worker !== worker) return;
     if (room.acting && this.deps.execution) {
       try {
-        if (!client.contextId && !await this.openClient(room, worker, clientId)) return;
+        if (client.openedOn !== worker && !await this.openClient(room, worker, clientId)) return;
         const read = cloudClientReadFrame(frame);
         if (read && !this.currentRead(room, clientId, worker)) {
           const waited = this.clock();
@@ -886,7 +890,7 @@ export class CloudV2Relay {
       clearTimeout(room.idleTimer); delete room.idleTimer;
       if (room.worker && workspace.state !== "running") { room.worker.terminate(); room.worker = null; room.ready = false; }
       if (!room.worker) room.workspace = workspace;
-      const client: Room["clients"] extends Map<string, infer C> ? C : never = { ws, sessionId, ...(grant ? { grant } : {}),
+      const client: RelayClient = { ws, sessionId, ...(grant ? { grant } : {}),
         rollover: rollover && !!grant?.execution?.clientInstanceId };
       room.clients.set(clientId, client);
       this.metrics.count(workspace.id, "attaches"); this.metrics.max(workspace.id, "clients", room.clients.size);
@@ -895,8 +899,6 @@ export class CloudV2Relay {
         if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
         this.armClientExpiry(room, clientId);
       }
-      // Never await this write here: the client is already in room.clients, so a worker that becomes ready
-      // meanwhile opens it, and a second open makes the worker close the whole leg (4003).
       this.recordPersonActivity(room, epoch);
       // The window predates this session's expiry; the next app frame re-reads.
       delete room.authorizedUntil;
@@ -977,7 +979,23 @@ export class CloudV2Relay {
   private async openClient(room: Room, worker: WebSocket, clientId: string): Promise<boolean> {
     const client = room.clients.get(clientId);
     if (!client || client.ws.readyState !== WebSocket.OPEN || room.worker !== worker || room.revoked) return false;
-    if (!room.acting) { send(worker, { t: "open", clientId }); return true; }
+    if (client.openedOn === worker) return true;
+    if (client.opening) {
+      await client.opening;
+      return this.openClient(room, worker, clientId);
+    }
+    const opening = this.openOnWorker(room, worker, clientId, client);
+    client.opening = opening;
+    try { return await opening; }
+    finally { delete client.opening; }
+  }
+
+  private async openOnWorker(room: Room, worker: WebSocket, clientId: string, client: RelayClient): Promise<boolean> {
+    if (!room.acting) {
+      if (!send(worker, { t: "open", clientId })) return false;
+      client.openedOn = worker;
+      return true;
+    }
     try {
       if (!client.grant?.execution || !this.deps.execution || !workerSupportsActingUser(worker)) throw new HttpError(409, "actor_changed", "Client authority is no longer current");
       const revision = this.securityRevision;
@@ -995,8 +1013,10 @@ export class CloudV2Relay {
         client.contextId = context.contextId;
         until = context.expiresAt;
       }
+      if (room.clients.get(clientId) !== client || client.ws.readyState !== WebSocket.OPEN || room.worker !== worker || room.revoked) return false;
+      if (!send(worker, { t: "open", clientId, userId: client.grant.userId, contextId: client.contextId })) return false;
+      client.openedOn = worker;
       this.rememberRead(room, clientId, worker, { contextId: client.contextId, revision, until });
-      send(worker, { t: "open", clientId, userId: client.grant.userId, contextId: client.contextId });
       if (client.rollover && !client.authSent) {
         send(client.ws, { type: "CLOUD_CONNECTION_AUTH", ...clientAuthenticationSchedule(client.grant.execution.tokenEnd) });
         client.authSent = true;

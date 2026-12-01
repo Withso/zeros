@@ -130,7 +130,10 @@ const actions = {
   getSendGeneration: () => 0,
   prepareForSend: () => null,
   listAgents: async () => agents,
-  hydrateChat: async () => {},
+  hydrateChat: async (chatId, options) => {
+    if (options?.retry && chatId === chats[0].id)
+      useSessionsStore.getState().patchSession(chatId, { transcriptRetryAt: Date.now() + 3_000 });
+  },
   ensureSession: async () => { preparations++; },
   refreshModelCatalog: () => { modelRefreshes++; },
   setModel: (chatId, model) => { controls.push({ chatId, model }); },
