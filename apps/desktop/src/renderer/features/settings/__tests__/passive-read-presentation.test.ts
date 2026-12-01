@@ -66,7 +66,11 @@ it.each([undefined, true] as const)("shows only eligible Cloud GitHub controls (
   }
 });
 
-it.each([undefined, true] as const)("shows eligible Cloud Environment repositories (fixtureOnly=%s)", fixtureOnly => {
+it.each([
+  { fixtureOnly: undefined, requiresRepositoryConfiguration: true, showsRepositories: true },
+  { fixtureOnly: true, requiresRepositoryConfiguration: true, showsRepositories: false },
+  { fixtureOnly: true, requiresRepositoryConfiguration: false, showsRepositories: true },
+] as const)("shows eligible Cloud repositories (%o)", ({ fixtureOnly, requiresRepositoryConfiguration, showsRepositories }) => {
   cloud.data = {
     generation: "a".repeat(64), selectedMethod: "github-app", appAvailable: true, fixtureOnly, installUrl: null,
     methods: { "github-app": { configured: true, health: "connected", login: "fixture" },
@@ -75,9 +79,10 @@ it.each([undefined, true] as const)("shows eligible Cloud Environment repositori
   try {
     const html = renderToStaticMarkup(createElement(CloudRepositoryPicker, {
       userId: "member", organizationId: "organization",
+      requiresRepositoryConfiguration,
     }));
-    expect(html.includes("Cloud Environment settings")).toBe(!!fixtureOnly);
-    expect(html.includes("Search repositories on this page")).toBe(!fixtureOnly);
+    expect(html.includes("Cloud Environment settings")).toBe(!showsRepositories);
+    expect(html.includes("Search repositories on this page")).toBe(showsRepositories);
   } finally {
     cloud.data = undefined;
   }
