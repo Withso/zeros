@@ -3,6 +3,7 @@ import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zer
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
+import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
 
@@ -148,10 +149,11 @@ export function turnFailureForCard(input: {
   if (!cloud && provider === "claude") {
     const bedrock = /\bAmazon Bedrock\b/i.test(raw);
     const credentials = bedrock && (kind === "auth-required" || kind === "cloud-credentials-unavailable") ||
-      /\b(?:ExpiredToken(?:Exception)?|UnrecognizedClientException|InvalidClientTokenId|InvalidSignatureException|CredentialsProviderError)\b|security token included in the request is (?:invalid|expired)|(?:refresh|load|invalid|expired) (?:your )?(?:AWS|Bedrock) credentials|could not load credentials from any providers|(?:config )?profile [^\n]*could not be found/i.test(raw);
-    const access = /\bValidationException\b.*(?:model identifier is invalid|inference profile)/is.test(raw) ||
-      (/(?:AccessDeniedException|access denied|not authorized|not supported|access to (?:the |this )?model)/i.test(raw) &&
-       /\b(?:bedrock|inference profile|AccessDeniedException.*model)\b/i.test(raw));
+      isBedrockCredentialError(raw);
+    const access =
+      /\bAccessDeniedException\b[^\n]{0,1024}(?:\bmodel\b|inference profile|bedrock:(?:InvokeModel|Converse))/i.test(raw) ||
+      /\bValidationException\b[^\n]{0,1024}(?:\bmodel (?:id|identifier)\b|inference profile|anthropic\.claude-)/i.test(raw) ||
+      (bedrock && /(?:does not have|don't have|no|denied|not authorized to have) access to (?:the |this )?model\b/i.test(raw));
     if (credentials || access) return {
       kind, provider, remedy: "bedrock", newChatAllowed: false,
       title: credentials ? "Amazon Bedrock credentials need attention" : "Amazon Bedrock model access denied",
@@ -162,6 +164,7 @@ export function turnFailureForCard(input: {
   const disabledSubscription = /your organization has disabled Claude subscription access for Claude Code/i.test(raw);
   const invalidKey = /\b(?:invalid|incorrect|expired|missing|revoked) (?:[\w-]+ )?API key\b|\bAPI key (?:is |was )?(?:invalid|incorrect|expired|missing|revoked)\b/i.test(raw);
   const modelAccess = kind === "model-unavailable" || (cloud?.source === "provider" && cloud.reason === "model-unavailable") ||
+    (!cloud && provider === "claude" && raw.includes(BEDROCK_UNMAPPED_MODEL_MESSAGE)) ||
     /(?:does not have|don't have|no) access to (?:the )?model\b/i.test(raw);
   const apiError = /(?:API Error\b|unexpected status|HTTP)\s*:?\s*[45]\d\d\b/i.test(raw) && raw.includes("{");
   const remedy = disabledSubscription || invalidKey ? "api-key" :

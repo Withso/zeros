@@ -8,7 +8,7 @@ import type { SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
 import { isCuratedModel } from "../shared/curated-models";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
-import { bedrockCatalogModel, claudeSdkModel } from "@zeros/protocol/claude-bedrock";
+import { bedrockCatalogModel, claudeSdkModel, claudeUsesBedrock, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
 import { exactModelFallbackError, requireExplicitModel } from "../shared/exact-model-selection";
 import { isZerosControlShellCommand } from "./zeros-control-commands";
 import {
@@ -791,11 +791,16 @@ const SDK_SESSION_FILE = "claude-sdk.json";
 
 function normalizeClaudeError(error: unknown, env?: Record<string, string>) {
   const normalized = normalizeProviderError("claude", error);
+  if (!claudeUsesBedrock(env?.CLAUDE_CODE_USE_BEDROCK)) return normalized;
   // Bedrock's HTTP body may omit AWS and its exception name. Keep the route
   // with the failure so persisted history still offers the correct repair.
-  return env?.CLAUDE_CODE_USE_BEDROCK === "1"
-    ? { ...normalized, message: `Amazon Bedrock: ${normalized.message}` }
-    : normalized;
+  return {
+    ...normalized,
+    category: normalized.category === "cloud-credentials-unavailable" ||
+      isBedrockCredentialError(`${error instanceof Error ? error.name : ""} ${normalized.code ?? ""} ${normalized.message}`)
+      ? "auth-required" as const : normalized.category,
+    message: `Amazon Bedrock: ${normalized.message}`,
+  };
 }
 
 export class ClaudeSdkAdapter implements AgentAdapter {
@@ -1093,7 +1098,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       const infos = await q.supportedModels();
       const models: AdvertisedModel[] = (infos ?? []).map((mi) => {
         const wire = mi.resolvedModel?.trim() || mi.value;
-        const value = state.env?.CLAUDE_CODE_USE_BEDROCK === "1" ? bedrockCatalogModel(wire) : wire;
+        const value = claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK) ? bedrockCatalogModel(wire) : wire;
         const baseValue = value.replace(/\[1m\]$/i, "").replace(/-\d{8}$/, "");
         const curated = modelCatalogJson.families.claude.find(
           (model) => model.value.replace(/\[1m\]$/i, "") === baseValue,
@@ -1324,7 +1329,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         onLog: this.providerLog(zerosSessionId),
         emit: (n) => {
           const state = this.sessions.get(zerosSessionId);
-          if (n.update.sessionUpdate === "model_fallback" && state?.env?.CLAUDE_CODE_USE_BEDROCK === "1") {
+          if (n.update.sessionUpdate === "model_fallback" && claudeUsesBedrock(state?.env?.CLAUDE_CODE_USE_BEDROCK)) {
             n = { ...n, update: { ...n.update, toModel: bedrockCatalogModel(n.update.toModel),
               ...(n.update.fromModel ? { fromModel: bedrockCatalogModel(n.update.fromModel) } : {}) } };
           }
@@ -2419,6 +2424,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           if (terminalError) {
             reportedStartupFailure = typeof m.startup_failure_reason === "string" && m.startup_failure_reason.trim().length > 0;
             const native = normalizeClaudeError(state.translator.terminalFailure, state.env);
+            if (native.category === "auth-required" && claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK)) {
+              // Rerun the AWS credential chain on Retry, including external processes.
+              state.pendingRestart = true;
+            }
             if (native.category === "session-expired") {
               state.query = null;
               state.translator.endActivity();
@@ -2661,7 +2670,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   // ── cancel / setMode ──────────────────────────────────
 
   private stopUnexpectedExactModel(state: SdkSession, model: string): boolean {
-    const observed = state.env?.CLAUDE_CODE_USE_BEDROCK === "1" ? bedrockCatalogModel(model) : model;
+    const observed = claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK) ? bedrockCatalogModel(model) : model;
     const failure = exactModelFallbackError(state.env, "ANTHROPIC_MODEL", observed);
     if (!failure) return false;
     state.exactModelFailure ??= failure;
@@ -4507,7 +4516,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
               ),
           }
         : {}),
-      ...(this.oauthTokenProvider && state.env?.CLAUDE_CODE_USE_BEDROCK !== "1" && !hasExplicitClaudeCredential(state.env) &&
+      ...(this.oauthTokenProvider && !claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK) && !hasExplicitClaudeCredential(state.env) &&
         (!state.env?.CLAUDE_CONFIG_DIR || state.env.CLAUDE_CONFIG_DIR === process.env.CLAUDE_CONFIG_DIR)
         ? {
             // The pinned CLI emits this control request only when it needs an

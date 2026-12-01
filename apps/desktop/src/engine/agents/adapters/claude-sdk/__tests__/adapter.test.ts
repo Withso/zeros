@@ -398,7 +398,7 @@ describe("Claude fallback model persistence", () => {
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
     try {
       const { session } = await adapter.newSession({ cwd: "/tmp", env: {
-        CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", ANTHROPIC_MODEL: "claude-haiku-4-5",
+        CLAUDE_CODE_USE_BEDROCK: "yes", AWS_REGION: "eu-west-1", ANTHROPIC_MODEL: "claude-haiku-4-5",
       } });
       void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
       await tick();
@@ -406,6 +406,34 @@ describe("Claude fallback model persistence", () => {
       await adapter.setModel({ sessionId: session.sessionId, model: "claude-opus-4-8[1m]" });
       expect(control.models).toContain("eu.anthropic.claude-opus-4-8[1m]");
       await expect(adapter.setModel({ sessionId: session.sessionId, model: "unknown-model" })).rejects.toThrow(/Bedrock/);
+    } finally { await adapter.dispose(); }
+  });
+  it.each(["ExpiredTokenException: The security token included in the request is expired",
+    "UnrecognizedClientException: The security token included in the request is invalid"])(
+    "reports Bedrock credential rejection as auth-required and restarts on Retry: %s", async message => {
+      const { queryFn, captured } = makeScriptedQuery([[initMsg("bedrock-auth"), {
+        type: "result", subtype: "error_during_execution", is_error: true,
+        errors: [message], uuid: "bedrock-auth-denied",
+      }], [initMsg("bedrock-refreshed"), assistantText("Ready"), resultOk("bedrock-refreshed")]], { keepAliveAfterResult: true });
+      const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+      try {
+        const { session } = await adapter.newSession({ cwd: "/tmp", env: { CLAUDE_CODE_USE_BEDROCK: "on" } });
+        await expect(adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] }))
+          .rejects.toMatchObject({ failure: { kind: "auth-required" } });
+        await expect(adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("Retry")] }))
+          .resolves.toMatchObject({ response: { stopReason: "end_turn" } });
+        expect(captured).toHaveLength(2);
+      } finally { await adapter.dispose(); }
+    });
+  it("explains why an unmapped saved model cannot be used on Bedrock", async () => {
+    const mock = makeScriptedQuery([[]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        CLAUDE_CODE_USE_BEDROCK: "1", ANTHROPIC_MODEL: "unknown-model",
+      } });
+      await expect(adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] }))
+        .rejects.toMatchObject({ failure: { message: expect.stringContaining("This model is unavailable on Amazon Bedrock.") } });
     } finally { await adapter.dispose(); }
   });
   it("rejects a different model reported at native initialization", async () => {

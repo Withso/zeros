@@ -1,38 +1,47 @@
 import { useState } from "react";
+import { AWS_PROFILE_PATTERN, AWS_REGION_PATTERN } from "@zeros/protocol/claude-bedrock";
 import { Button, Input } from "../../shared/ui";
 import { toast } from "../../shared/ui/primitives/elements";
+import { Field } from "../../shared/ui/primitives/field";
 
-export function BedrockConnectionFields({ region, profile, onSave }: {
+export function BedrockConnectionFields({ region, profile, needsAttention, onSave }: {
   region?: string;
   profile?: string;
+  needsAttention: boolean;
   onSave: (region?: string, profile?: string) => Promise<void>;
 }) {
   const [regionDraft, setRegion] = useState(region ?? "");
   const [profileDraft, setProfile] = useState(profile ?? "");
   const [saving, setSaving] = useState(false);
+  const nextRegion = regionDraft.trim();
+  const nextProfile = profileDraft.trim();
+  const regionError = nextRegion && !AWS_REGION_PATTERN.test(nextRegion)
+    ? "Enter an AWS region such as us-east-1." : undefined;
+  const profileError = nextProfile && !AWS_PROFILE_PATTERN.test(nextProfile)
+    ? "Use letters, numbers, spaces, or _ + = , . @ -." : undefined;
   return (
     <form className="flex flex-col items-start gap-3" onSubmit={async event => {
       event.preventDefault();
-      if (saving) return;
+      if (saving || regionError || profileError) return;
       setSaving(true);
       try {
-        await onSave(regionDraft.trim() || undefined, profileDraft.trim() || undefined);
+        await onSave(nextRegion || undefined, nextProfile || undefined);
         toast.success("Provider settings saved");
       } catch { toast.error("Could not save Bedrock settings."); }
       finally { setSaving(false); }
     }}>
       <p className="text-fg2 text-xs">Uses AWS credentials from this computer. Leave fields empty to use your AWS configuration.</p>
-      <label className="flex w-full flex-col gap-1 text-xs">
-        AWS region
-        <Input value={regionDraft} placeholder="us-east-1" maxLength={64} pattern="[a-z]{2}(-[a-z0-9]+)+-[0-9]+"
+      {needsAttention && <p role="status" className="text-red-text text-xs">Refresh your AWS credentials and check the selected profile.</p>}
+      <Field label="AWS region" optional error={regionError} className="w-full">
+        <Input value={regionDraft} placeholder="us-east-1" maxLength={64}
           autoComplete="off" spellCheck={false} onChange={event => setRegion(event.target.value)} />
-      </label>
-      <label className="flex w-full flex-col gap-1 text-xs">
-        AWS profile
+      </Field>
+      <Field label="AWS profile" optional error={profileError} className="w-full">
         <Input value={profileDraft} placeholder="default" maxLength={128}
           autoComplete="off" spellCheck={false} onChange={event => setProfile(event.target.value)} />
-      </label>
-      <Button type="submit" variant="secondary" disabled={saving || (regionDraft === (region ?? "") && profileDraft === (profile ?? ""))}>Save</Button>
+      </Field>
+      <Button type="submit" variant="secondary" disabled={saving || !!regionError || !!profileError ||
+        (nextRegion === (region ?? "") && nextProfile === (profile ?? ""))}>Save</Button>
     </form>
   );
 }

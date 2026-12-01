@@ -316,6 +316,16 @@ function LocalProvidersPanel({
     listAgentsRef.current = listAgents;
   }, [listAgents]);
 
+  const refreshingBedrock = visible && !cloud && activeId === "claude" &&
+    agents?.some(agent => agent.id === "claude" && agent.bedrockRegion && agent.authenticated === false);
+  useEffect(() => {
+    if (!refreshingBedrock) return;
+    const interval = window.setInterval(() => {
+      if (documentIsVisible()) void loadAgents(listAgentsRef.current, 5_000).catch(() => {});
+    }, 10_000);
+    return () => window.clearInterval(interval);
+  }, [refreshingBedrock]);
+
   // A sibling app may change shared credentials while this panel is hidden.
   useEffect(() => {
     if (!visible) return;
@@ -892,6 +902,7 @@ function ProviderCard({
               selected: bedrockSelected,
               onSelect: () => void handleAuthMethod("cli", true),
               fields: <BedrockConnectionFields key={JSON.stringify([prefs.awsRegion, prefs.awsProfile])}
+                needsAttention={!!agent.bedrockRegion && agent.authenticated === false}
                 region={prefs.awsRegion} profile={prefs.awsProfile} onSave={async (awsRegion, awsProfile) => {
                   writePrefs({ awsRegion, awsProfile });
                   await flushAgentPreferences();

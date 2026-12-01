@@ -103,7 +103,13 @@ export async function runSubscriptionSmoke({ page, check }) {
     ).toBeVisible();
     if (provider === "claude") {
       await dialog.getByRole("button", { name: "Amazon Bedrock" }).click();
+      await dialog.getByLabel("AWS region").fill("invalid");
+      await expect(dialog.getByText("Enter an AWS region such as us-east-1.")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
       await dialog.getByLabel("AWS region").fill("eu-west-1");
+      await dialog.getByLabel("AWS profile").fill("invalid/profile");
+      await expect(dialog.getByText("Use letters, numbers, spaces, or _ + = , . @ -.")).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
       await dialog.getByLabel("AWS profile").fill("fixture");
       await dialog.getByRole("button", { name: "Save", exact: true }).click();
       await page.keyboard.press("Escape");

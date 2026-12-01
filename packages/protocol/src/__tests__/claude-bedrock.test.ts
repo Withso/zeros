@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { bedrockCatalogModel, bedrockSupportsModel, claudeSdkModel } from "../claude-bedrock";
+import { bedrockCatalogModel, bedrockSupportsModel, claudeSdkModel, claudeUsesBedrock } from "../claude-bedrock";
 import catalog from "../../../../catalogs/models-v1.json";
 
 describe("Claude Bedrock model identifiers", () => {
+  it.each(["1", "true", "yes", "on", "TRUE", " YeS ", true, 1])("accepts Claude's Bedrock flag %s", flag => {
+    expect(claudeUsesBedrock(flag)).toBe(true);
+  });
+  it.each([undefined, "", "0", "false", "off", "no", "enabled", false, 0, {}])("rejects the Bedrock flag %s", flag => {
+    expect(claudeUsesBedrock(flag)).toBe(false);
+  });
   it.each(catalog.families.claude)("maps curated $value to an inference profile and back", model => {
     const mapped = claudeSdkModel(model.value, { CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1" });
     expect(bedrockSupportsModel(model.value)).toBe(true);
