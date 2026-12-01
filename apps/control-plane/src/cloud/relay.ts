@@ -909,10 +909,11 @@ export class CloudV2Relay {
       // Terminal writes as sent, before coalescing, by who wrote them: a person, or the terminal itself answering a
       // query (inputSource "auto"). A write can be one key or a paste; bytes are UTF-8.
       // Units: terminal{User,Auto}Writes count writes as sent. Writes typed while one waits are coalesced into one
-      // frame, and each frame has exactly one outcome: terminal{Acting,Legacy}Forwarded (handed to the worker
-      // socket), terminalDropped (that socket's guard dropped it), terminalQueued (held while no worker is
-      // connected), terminalRefused (execution admission refused it) or terminalRejected (a full queue closed the
-      // app socket instead). So writes >= outcomes; the difference is coalescing.
+      // frame. A frame's final outcome is one of terminal{Acting,Legacy}Forwarded (handed to the worker socket),
+      // terminalDropped (that socket's guard dropped it), terminalRefused (execution admission refused it) or
+      // terminalRejected (a full queue closed the app socket instead). terminalQueued is an event, not an outcome:
+      // a frame held while no worker is connected is counted again when its successor worker receives it. These
+      // counters do not sum to the writes.
       if (write) {
         const by = write.inputSource === "auto" ? "Auto" : "User";
         this.metrics.count(room.workspace.id, `terminal${by}Writes`);
