@@ -297,7 +297,10 @@ describe("UI smoke CLI without Vite or Chromium", () => {
 });
 
 function fakeRun(shard?: number, crashId?: string,
-  { retries, flaky = {}, failCheck = {}, scenarios }: { retries?: number; flaky?: Record<string, number>; failCheck?: Record<string, number>; scenarios?: string[] } = {}) {
+  { retries, flaky = {}, failCheck = {}, scenarios, abandonedPageError }: {
+    retries?: number; flaky?: Record<string, number>; failCheck?: Record<string, number>;
+    scenarios?: string[]; abandonedPageError?: string;
+  } = {}) {
   const pages: (EventEmitter & {
     viewport: { width: number; height: number };
     goto: ReturnType<typeof vi.fn>;
@@ -350,7 +353,13 @@ function fakeRun(shard?: number, crashId?: string,
               calls.push({ id: scenario.id, phase, page, regression });
               if (scenario.id === crashId) throw new Error("scenario crashed");
               if ((flaky[scenario.id] ?? 0) > 0) { flaky[scenario.id]--; throw new Error(`${scenario.id} timed out`); }
-              if ((failCheck[scenario.id] ?? 0) > 0) { failCheck[scenario.id]--; report(`${scenario.id} check`, false, "first attempt"); return; }
+              if ((failCheck[scenario.id] ?? 0) > 0) {
+                failCheck[scenario.id]--;
+                if (abandonedPageError === scenario.id)
+                  page.close.mockImplementationOnce(async () => page.emit("pageerror", new Error("late error from the first attempt")));
+                report(`${scenario.id} check`, false, "first attempt");
+                return;
+              }
               report(`${scenario.id} check`, true);
             };
           }
@@ -554,6 +563,36 @@ describe("UI smoke single retry in CI", () => {
       const failed = fakeRun(2, undefined, { retries: 1, failCheck: { "design-canvas-refinements": 2 } });
       await failed.run();
       expect(failed.check).toHaveBeenCalledWith("design-canvas-refinements check", false, "first attempt");
+    });
+  });
+
+  it.each([1, 2])("reports the authored-frame result after %i failed attempts", async (failures) => {
+    await withSummary(async (file, lines) => {
+      const id = "design-authored-frame";
+      const fixture = fakeRun(undefined, undefined, {
+        retries: 1, scenarios: [id], failCheck: { [id]: failures },
+      });
+      await fixture.run();
+      const passedOnRetry = failures === 1;
+      expect(fixture.check.mock.calls.filter(([name]) => name === `${id} check`))
+        .toEqual([passedOnRetry ? [`${id} check`, true] : [`${id} check`, false, "first attempt"]]);
+      expect(lines.some((line) => line.startsWith(`::warning::UI smoke scenario ${id} passed on retry`)))
+        .toBe(passedOnRetry);
+      expect(readFileSync(file, "utf8").includes(id)).toBe(passedOnRetry);
+    });
+  });
+
+  it("keeps an abandoned authored-frame page error out of a successful retry", async () => {
+    await withSummary(async (file) => {
+      const id = "design-authored-frame";
+      const fixture = fakeRun(undefined, undefined, {
+        retries: 1, scenarios: [id], failCheck: { [id]: 1 }, abandonedPageError: id,
+      });
+      await fixture.run();
+      expect(fixture.calls).toHaveLength(2);
+      expect(fixture.check).toHaveBeenCalledWith(`${id} check`, true);
+      expect(fixture.check).toHaveBeenCalledWith("no uncaught page errors", true, "");
+      expect(readFileSync(file, "utf8")).toContain(`${id}`);
     });
   });
 

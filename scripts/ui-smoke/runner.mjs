@@ -82,14 +82,17 @@ export async function runSmokeScenarios({
     await page.close();
     livePages.delete(page);
   };
-  // Failed checks are held until the attempt ends; passing checks print now.
+  // Only a failed check from the final attempt counts against the run.
   const attempt = async (id, run, limit = retries) => {
     for (let tries = 0; ; tries++) {
       const held = [];
       const errorsBefore = pageErrors.length;
-      const attemptCheck = (...args) => args[1] ? check(...args) : held.push(args);
+      const attemptCheck = (...args) => {
+        if (!args[1]) held.push(args);
+        if (args[1] || tries >= limit) check(...args);
+      };
       let crash;
-      try { await run(tries < limit ? attemptCheck : check, tries); }
+      try { await run(attemptCheck); }
       catch (error) { crash = error; }
       const passed = !crash && held.length === 0 && pageErrors.length === errorsBefore;
       if (passed && tries > 0) reportRetried(id);
@@ -142,27 +145,31 @@ export async function runSmokeScenarios({
         // Phases share one page's history, and a full run shares pages across
         // scenarios: retry only independent shard scenarios.
         const independent = isolated && !scenario.phases;
-        let state;
-        await attempt(id, async (report, tries) => {
-          // A retry always starts from a fresh page.
-          if (tries > 0 && pages.has(key)) { await closePage(pages.get(key).page); pages.delete(key); }
-          state = pages.get(key);
+        await attempt(id, async (report) => {
+          let state = pages.get(key);
           if (!state) {
             state = await createPage(scenario);
-            pages.set(key, state);
+            if (!independent) pages.set(key, state);
           }
-          if (isolated && phaseConfig)
-            await state.page.setViewportSize(phaseConfig.viewport);
-          await module[phaseConfig?.run ?? scenario.run]({
-            ...state,
-            check: report,
-            waitFor,
-            harnessBase,
-            pageUrl,
-          });
+          try {
+            if (isolated && phaseConfig)
+              await state.page.setViewportSize(phaseConfig.viewport);
+            await module[phaseConfig?.run ?? scenario.run]({
+              ...state,
+              check: report,
+              waitFor,
+              harnessBase,
+              pageUrl,
+            });
+          } finally {
+            // Include errors delivered while closing the page in this attempt.
+            if (independent) await closePage(state.page);
+          }
         }, independent ? retries : 0);
         remaining.set(key, remaining.get(key) - 1);
+        const state = pages.get(key);
         if (
+          state &&
           remaining.get(key) === 0 &&
           (isolated || scenario.fixture.page !== "main")
         ) {
