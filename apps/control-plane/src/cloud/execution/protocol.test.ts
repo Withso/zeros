@@ -20,6 +20,10 @@ describe("acting-user standalone protocol parity", () => {
       { dispatch: true, state: "dispatching", actingUser: actor, contextId: uuid, parentContextId: uuid, mode: "steer" },
       { dispatch: true, state: "dispatching", actingUser: actor, contextId: uuid, parentContextId: other, mode: "steer" },
       { dispatch: true, state: "dispatching", actingUser: actor, contextId: uuid, parentContextId: uuid, mode: "prompt" },
+      { dispatch: true, state: "dispatching", actingUser: actor, contextId: uuid, parentContextId: uuid, mode: "follow-up" },
+      { dispatch: true, state: "dispatching", actingUser: actor, contextId: uuid, parentContextId: other, mode: "follow-up" },
+      { dispatch: true, state: "dispatching", actingUser: actor, contextId: uuid, parentContextId: uuid, mode: "follow-up",
+        lease: { ...base, generation: "1", agents: { claude: { apiKey: "synthetic-credential" } } } },
     ]],
     ["CloudV2TurnLeaseRequestSchema", [
       { chatId: "chat", userMessageId: "message", dispatchId: uuid, contextId: other, generation: "1" },

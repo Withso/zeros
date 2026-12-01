@@ -7,7 +7,7 @@ import type { ReportGithubCheckout } from "./workspace/github-checkout";
 import type { EnvironmentReloadReply } from "@zeros/protocol/cloud-v2-relay";
 
 export type PromptOperation = "pull" | "ack" | "begin" | "outcome" | "stop-ack" | "stop";
-export type PromptRequest = (operation: PromptOperation, body: unknown, signal?: AbortSignal) => Promise<unknown>;
+export type PromptRequest = (operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string) => Promise<unknown>;
 
 export interface TransportHandlers {
   open(): void | Promise<void>;

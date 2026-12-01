@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { CloudV2PromptPullReplySchema } from "@zeros/protocol/cloud-v2-prompts";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -54,5 +55,180 @@ database("begin-time actors through the real desktop and worker routes", () => {
     expect(JSON.stringify(lease)).not.toContain(b.secret);
     const actor = (await pool.query("SELECT acting_user_id,acting_generation::text FROM cloud_v2_prompt_chats WHERE workspace_id=$1", [f.workspace.id])).rows[0];
     expect(actor).toEqual({ acting_user_id: f.creator.id, acting_generation: "1" });
+  });
+
+  it.each(["same", "same batched", "steer", "failed", "cancelled", "different", "legacy"] as const)("fences retained background leases for a %s follow-up", async placement => {
+    const creator = await f.login(f.creator), viewer = await f.login(f.viewer);
+    await f.activate();
+    const features = placement === "legacy" ? f.features : `${f.features},begin-lease-v1,shared-turn-follow-ups-v1${placement === "same batched" ? ",history-batch-v1,turn-events-v1" : ""}`;
+    expect((await f.hello(features)).status).toBe(200);
+    const first = await f.dispatch(f.prompt());
+    expect((await f.worker("turn-lease", first.lease)).status).toBe(200);
+    const outcome = { userMessageId: first.input.userMessageId, dispatchId: first.begin.dispatchId, state: "completed" };
+    if (placement === "same batched") {
+      const response = await f.worker("history/batch", { bootId: f.boot, sequence: 1, frames: [], events: [{ t: "outcome", outcome }] }, { features });
+      expect(response.status).toBe(200);
+      expect((await response.json()).events).toEqual([{ ok: true, value: { state: "completed" } }]);
+    } else expect((await f.worker("prompts/outcome", outcome, { features })).status).toBe(200);
+    const context = async () => (await pool.query("SELECT state, material IS NOT NULL AS has_material FROM cloud_v2_execution_contexts WHERE id=$1",
+      [first.begun.contextId])).rows[0];
+    expect(await context()).toEqual({ state: placement === "legacy" ? "revoked" : "active", has_material: placement !== "legacy" });
+    if (placement !== "legacy") {
+      const renewed = await f.worker("execution-leases/renew", { contextIds: [first.begun.contextId] }, { features });
+      expect(renewed.status).toBe(200);
+      expect((await renewed.json()).leases).toEqual([{ contextId: first.begun.contextId, expiresAt: expect.any(Number) }]);
+    }
+
+    const input = f.prompt(undefined, placement === "steer" ? { mode: "steer" } : {});
+    expect((await f.send(input, placement === "different" ? f.viewer : f.creator)).status).toBe(201);
+    const { prompts } = await (await f.worker("prompts/pull", { waitMs: 0 })).json();
+    const deliveryId = prompts[0].deliveryId;
+    expect((await f.worker("prompts/ack", { userMessageId: input.userMessageId, deliveryId })).status).toBe(200);
+    const begin = { userMessageId: input.userMessageId, deliveryId, dispatchId: randomUUID() };
+    const withReuse = { features, reuseContextId: first.begun.contextId };
+    expect((await f.worker("prompts/begin", begin)).status).toBe(409);
+    const attempted = await f.worker("prompts/begin", begin, withReuse);
+
+    const followsUp = placement !== "different" && placement !== "legacy";
+    if (followsUp) {
+      expect(attempted.status, attempted.ok ? undefined : (await attempted.clone().json()).error?.code).toBe(200);
+      const reused = await attempted.json();
+      expect(reused).toMatchObject({ mode: "follow-up", contextId: first.begun.contextId, parentContextId: first.begun.contextId,
+        actingUser: { userId: f.creator.id, generation: first.begun.actingUser.generation, userMessageId: input.userMessageId } });
+      expect(reused).not.toHaveProperty("lease");
+      expect(await (await f.worker("prompts/begin", begin, withReuse)).json()).toEqual(reused);
+      expect((await f.worker("turn-lease", { ...first.lease, userMessageId: begin.userMessageId, dispatchId: begin.dispatchId }, { features })).status).toBe(409);
+      const state = placement === "failed" || placement === "cancelled" ? placement : "completed";
+      expect((await f.worker("prompts/outcome", { userMessageId: input.userMessageId, dispatchId: begin.dispatchId, state }, { features })).status).toBe(200);
+      expect(await context()).toEqual({ state: "active", has_material: true });
+      const renewed = await f.worker("execution-leases/renew", { contextIds: [first.begun.contextId] }, { features });
+      expect((await renewed.json()).leases).toEqual([{ contextId: first.begun.contextId, expiresAt: expect.any(Number) }]);
+    } else {
+      expect(attempted.status).toBe(409);
+      const refusal = await attempted.json();
+      expect(refusal).toMatchObject({ error: { code: "actor_busy" } });
+      expect(refusal).not.toHaveProperty("lease");
+    }
+
+    if (placement === "different") {
+      const renewed = await f.worker("execution-leases/renew", { contextIds: [first.begun.contextId] }, { features });
+      expect((await renewed.json()).leases).toEqual([{ contextId: first.begun.contextId, refused: "actor_changed" }]);
+      const premature = await f.worker(`execution-leases/${first.begun.contextId}/retired`,
+        { retirementId: randomUUID(), reason: "outcome", processes: 1 });
+      expect(premature.status).toBe(409);
+      expect((await f.worker("prompts/begin", begin, withReuse)).status).toBe(409);
+    }
+    const retirement = { retirementId: randomUUID(), reason: "outcome", processes: 0 };
+    expect((await f.worker(`execution-leases/${first.begun.contextId}/retired`, retirement)).status).toBe(200);
+    expect(await context()).toEqual({ state: "retired", has_material: false });
+    if (followsUp) return;
+    if (placement === "different") expect((await f.worker("prompts/begin", begin, withReuse)).status).toBe(409);
+    const fresh = await f.worker("prompts/begin", begin, { features });
+    expect(fresh.status).toBe(200);
+    const assigned = await fresh.json();
+    expect(assigned.contextId).not.toBe(first.begun.contextId);
+    if (placement === "different") expect(assigned.actingUser.generation).not.toBe(first.begun.actingUser.generation);
+    const leased = await (await f.worker("turn-lease", { chatId: input.chatId, userMessageId: input.userMessageId, dispatchId: begin.dispatchId,
+      contextId: assigned.contextId, generation: assigned.actingUser.generation })).json();
+    expect(leased.userId).toBe(placement === "different" ? f.viewer.id : f.creator.id);
+    // In organization workspaces the Creator pays for the provider login; each actor still has a separate lease.
+    expect(leased.agents.claude.apiKey === creator.secret).toBe(true);
+    expect(leased.agents.claude.apiKey === viewer.secret).toBe(false);
+  });
+
+  it.each([
+    { reason: "model", options: { model: "other-model" } },
+    { reason: "effort", options: { effort: "high" } },
+    { reason: "permission mode", options: { permissionMode: "plan" } },
+    { reason: "incompatible steer", options: { mode: "steer", effort: "high" } },
+    { reason: "plan review", options: { planReview: { id: randomUUID(), decision: "approve" } } },
+    { reason: "sender binding", changeBinding: true },
+    { reason: "idle cap", cap: true },
+    { reason: "different sender on an authority-pull boot", authorityPull: true },
+    { reason: "idle cap on an authority-pull boot", authorityPull: true, cap: true },
+  ])("revokes a completed context at the next authority check ($reason)", async ({ options, changeBinding, cap, authorityPull }) => {
+    await f.login();
+    await f.activate();
+    const features = `${f.features},shared-turn-follow-ups-v1${authorityPull ? ",message-authority-v1" : ""}`;
+    expect((await f.hello(features)).status).toBe(200);
+    const first = await f.dispatch(f.prompt());
+    const contextId = first.begun.contextId;
+    expect((await f.worker("turn-lease", first.lease, { features })).status).toBe(200);
+    expect((await f.worker("prompts/outcome", { userMessageId: first.input.userMessageId, dispatchId: first.begin.dispatchId, state: "completed" }, { features })).status).toBe(200);
+    if (authorityPull) await f.cp.authorityBarrier.tick();
+    const check = async () => authorityPull
+      ? (await (await f.worker("execution-leases/authority", { acked: "0", contextIds: [contextId], check: true }, { features })).json()).ended
+      : (await (await f.worker("execution-leases/renew", { contextIds: [contextId] }, { features })).json()).leases;
+    expect(await check()).toEqual(authorityPull ? [] : [{ contextId, expiresAt: expect.any(Number) }]);
+
+    if (cap) {
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET terminal_at=clock_timestamp()-interval '2 hours' WHERE workspace_id=$1 AND user_message_id=$2",
+        [f.workspace.id, first.input.userMessageId]);
+    } else {
+      const waiting = f.prompt(undefined, options);
+      const sent = await f.send(waiting, authorityPull ? f.viewer : f.creator);
+      expect(sent.status, sent.ok ? undefined : await sent.text()).toBe(201);
+      if (changeBinding) await pool.query(`UPDATE cloud_v2_prompt_outbox SET sender_device_id=$3,sender_registration_id=$4,sender_binding_generation=1
+        WHERE workspace_id=$1 AND user_message_id=$2`, [f.workspace.id, waiting.userMessageId, randomUUID(), randomUUID()]);
+    }
+    expect(await check()).toEqual([authorityPull ? { contextId, reason: "actor_changed" } : { contextId, refused: "actor_changed" }]);
+    expect((await pool.query("SELECT state FROM cloud_v2_execution_contexts WHERE id=$1", [contextId])).rows[0].state).toBe("revoked");
+  });
+
+  it.each([
+    { authority: "renewal", waits: true }, { authority: "poll", waits: true },
+    { authority: "renewal", waits: false }, { authority: "poll", waits: false },
+  ])("keeps a running follow-up through $authority (another sender waits: $waits)", async ({ authority, waits }) => {
+    await f.login();
+    await f.activate();
+    const poll = authority === "poll";
+    const features = `${f.features},shared-turn-follow-ups-v1${poll ? ",message-authority-v1" : ""}`;
+    expect((await f.hello(features)).status).toBe(200);
+    const first = await f.dispatch();
+    const contextId = first.begun.contextId;
+    const outcome = async (begin: typeof first.begin, state: "accepted" | "completed") => {
+      expect((await f.worker("prompts/outcome", { userMessageId: begin.userMessageId, dispatchId: begin.dispatchId, state }, { features })).status).toBe(200);
+    };
+    const claim = async (userMessageId: string) => {
+      const { prompts } = CloudV2PromptPullReplySchema.parse(await (await f.worker("prompts/pull", { waitMs: 0 })).json());
+      const deliveryId = prompts.find(prompt => prompt.payload.userMessageId === userMessageId)?.deliveryId;
+      if (!deliveryId) throw new Error("Expected the worker to be offered the queued prompt");
+      expect((await f.worker("prompts/ack", { userMessageId, deliveryId })).status).toBe(200);
+      return { userMessageId, deliveryId, dispatchId: randomUUID() };
+    };
+    const check = async () => poll
+      ? (await (await f.worker("execution-leases/authority", { acked: "0", contextIds: [contextId], check: true }, { features })).json()).ended
+      : (await (await f.worker("execution-leases/renew", { contextIds: [contextId] }, { features })).json()).leases;
+    const live = poll ? [] : [{ contextId, expiresAt: expect.any(Number) }];
+    const revoked = [poll ? { contextId, reason: "actor_changed" } : { contextId, refused: "actor_changed" }];
+    const age = (userMessageId: string) => pool.query(`UPDATE cloud_v2_prompt_outbox SET terminal_at=clock_timestamp()-interval '2 hours'
+      WHERE workspace_id=$1 AND user_message_id=$2`, [f.workspace.id, userMessageId]);
+    expect((await f.worker("turn-lease", first.lease, { features })).status).toBe(200);
+    await outcome(first.begin, "completed");
+    if (poll) await f.cp.authorityBarrier.tick();
+    const followUp = f.prompt();
+    expect((await f.send(followUp)).status).toBe(201);
+    const followUpBegin = await claim(followUp.userMessageId);
+    const reused = await f.worker("prompts/begin", followUpBegin, { features, reuseContextId: contextId });
+    expect(await reused.json()).toMatchObject({ mode: "follow-up", contextId });
+
+    const waiting = f.prompt();
+    if (waits) expect((await f.send(waiting, f.viewer)).status).toBe(201);
+    else await age(first.input.userMessageId);
+    expect(await check()).toEqual(live); // dispatching
+    await outcome(followUpBegin, "accepted");
+    expect(await check()).toEqual(live); // accepted
+    await outcome(followUpBegin, "completed");
+    if (!waits) {
+      expect(await check()).toEqual(live);
+      await age(followUp.userMessageId);
+    }
+    expect(await check()).toEqual(revoked);
+    if (waits) {
+      expect((await f.worker(`execution-leases/${contextId}/retired`, { retirementId: randomUUID(), reason: "revoked", processes: 0 }, { features })).status).toBe(200);
+      const begin = await claim(waiting.userMessageId);
+      const next = await f.worker("prompts/begin", begin, { features });
+      expect(await next.json()).toMatchObject({ mode: "prompt", actingUser: { userId: f.viewer.id } });
+    }
   });
 });

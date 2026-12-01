@@ -7,6 +7,7 @@ import { HttpError } from "../authz.js";
 import type { Tx } from "../db.js";
 import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerActivitySchema, CloudV2WorkerHelloSchema, CloudV2WorkerHistorySchema, CloudV2WorkerTimingRequestSchema, CloudV2RenewRequestSchema, CloudV2TurnLeaseRequestSchema, CloudV2TerminalLeaseRequestSchema, CloudV2ClientLeaseRequestSchema, CloudV2BootstrapLeaseRequestSchema, CloudV2RetiredRequestSchema, CloudV2BootCleanRequestSchema, CloudV2AuthorityRequestSchema, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, MESSAGE_AUTHORITY_FEATURE, HISTORY_DIGEST_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, WORKSPACE_SUBMODULES_FEATURE, CloudV2WorkerHistoryBatchSchema, type CloudV2TurnEvent, type CloudV2ControlFrame } from "./contract.js";
 import type { AuthorityPull } from "./execution/authority-pull.js";
+import { SHARED_TURN_CONTEXT_HEADER, SHARED_TURN_FOLLOW_UPS_FEATURE } from "./contract.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
 import { HotPathMetrics } from "./hot-path-metrics.js";
 import type { CloudV2Store, CloudV2WorkerSession, CloudV2Workspace } from "./store.js";
@@ -245,7 +246,7 @@ async function applyTurnEvents(deps: CloudV2WorkerRouteDeps, tx: Tx, auth: { tok
     await tx.query("SAVEPOINT turn_event");
     try {
       let value: Record<string, unknown>;
-      if (event.t === "outcome") value = await deps.store.prompts!.outcomeIn(tx, auth.token, auth.bootId, event.outcome);
+      if (event.t === "outcome") value = await deps.store.prompts!.outcomeIn(tx, auth.token, auth.bootId, event.outcome, features.has(SHARED_TURN_FOLLOW_UPS_FEATURE));
       else {
         if (!deps.execution) throw new HttpError(404, "not_found", "Not found");
         if (!features.has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
@@ -322,7 +323,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const auth = await session(c, deps);
       if (!workerFeatures(c).has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
       const input = await body(c, CloudV2RenewRequestSchema);
-      return c.json(await execution.renew(auth, input.contextIds));
+      return c.json(await execution.renew(auth, input.contextIds, workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE)));
     });
     app.post(`${CLOUD_V2_WORKER_API}/bootstrap-lease`, async c => {
       const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
@@ -486,7 +487,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (!workerFeatures(c).has(MESSAGE_AUTHORITY_FEATURE) || !deps.authority) throw new HttpError(404, "not_found", "Authority freshness is unavailable.");
     const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
     if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
-    const reply = await deps.authority.reply(token, bootId, await body(c, CloudV2AuthorityRequestSchema));
+    const reply = await deps.authority.reply(token, bootId, await body(c, CloudV2AuthorityRequestSchema), workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE));
     // Not yet in this instance's barrier (a new boot, a restarted instance): no freshness, never a database read.
     return c.json(reply ?? { sequence: "0", fresh: false, ageMs: 0, untilMs: 0, ended: [] });
   });
@@ -743,10 +744,14 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       // Both begins verify the worker in their own first transaction (worker-credentials.integration.test.ts).
       const auth = credentials(c);
       const input = await body(c, CloudV2PromptBeginSchema);
+      const features = workerFeatures(c);
       if (deps.execution) {
         try {
-          if (!workerFeatures(c).has(BEGIN_LEASE_FEATURE)) return c.json(await deps.execution.begin(auth, input));
-          const { reply, missed } = await deps.execution.beginWithLease(auth, input);
+          const reuseContextId = features.has(SHARED_TURN_FOLLOW_UPS_FEATURE) ? c.req.header(SHARED_TURN_CONTEXT_HEADER) : undefined;
+          if (reuseContextId !== undefined && !z.uuid().safeParse(reuseContextId).success) throw new HttpError(400, "invalid_request", "Invalid worker request");
+          const attempt = reuseContextId ? { ...input, reuseContextId } : input;
+          if (!features.has(BEGIN_LEASE_FEATURE)) return c.json(await deps.execution.begin(auth, attempt));
+          const { reply, missed } = await deps.execution.beginWithLease(auth, attempt);
           // A begin that could not carry its lease costs the old path plus a wasted attempt: make that visible.
           if (missed) busy.record("begin_lease", missed.workspaceId, missed.code);
           return c.json("lease" in reply && reply.lease ? { ...reply, lease: leaseReply(c, reply.lease) } : reply);
@@ -759,7 +764,8 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/outcome`, async c => {
       const auth = credentials(c);
-      return c.json(await outbox.outcome(auth.token, auth.bootId, await body(c, CloudV2PromptOutcomeSchema)));
+      return c.json(await outbox.outcome(auth.token, auth.bootId, await body(c, CloudV2PromptOutcomeSchema),
+        workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE)));
     });
     app.post(`${CLOUD_V2_WORKER_API}/prompts/stop-ack`, async c => {
       const auth = credentials(c);

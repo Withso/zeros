@@ -441,18 +441,21 @@ export type CloudV2WorkerTimingRequest = z.infer<typeof CloudV2WorkerTimingReque
 // ── Team sharing phase 2, slice B: leases (team-sharing-2-wire.md "Slice B shapes") ──
 const epochMs = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const contextApi = z.object({ url: z.url({ protocol: /^https$/ }).max(2048), token: z.string().regex(/^zw2x_[A-Za-z0-9_-]{43}$/) }).strict();
-/** The active parent turn's person, generation and user message. */
+export const SHARED_TURN_FOLLOW_UPS_FEATURE = "shared-turn-follow-ups-v1";
+export const SHARED_TURN_CONTEXT_HEADER = "x-zeros-turn-context";
+/** The dispatch's person, generation and user message (the parent message for a steer). */
 export const CloudV2ActorSchema = z.object({ userId: z.uuid(), generation: CloudV2GenerationSchema, userMessageId: CloudV2PromptIdSchema }).strict();
 export type CloudV2Actor = z.infer<typeof CloudV2ActorSchema>;
 /** prompts/begin reply: the legacy shape, or an activated dispatch with its actor and context. */
 export const CloudV2BeginLegacyReplySchema = z.object({ state: CloudV2PromptStateSchema, dispatch: z.boolean() }).strict();
 export const CloudV2BeginActiveReplySchema = z.object({
   dispatch: z.literal(true), state: CloudV2PromptStateSchema, actingUser: CloudV2ActorSchema, contextId: z.uuid(),
-  mode: z.enum(["prompt", "steer"]), parentContextId: z.uuid().optional(),
+  mode: z.enum(["prompt", "steer", "follow-up"]), parentContextId: z.uuid().optional(),
   /** begin-lease-v1: a new turn's lease, issued in the same request. Absent: lease with turn-lease as before. */
   lease: z.lazy(() => CloudV2TurnLeaseSchema).optional(),
-}).strict().refine(value => value.mode === "steer" ? value.parentContextId === value.contextId : value.parentContextId === undefined,
-  "A steer reuses its parent's context; a prompt has none");
+}).strict().refine(value => value.mode === "prompt" ? value.parentContextId === undefined : value.parentContextId === value.contextId,
+  "A reused context must match the parent context")
+  .refine(value => value.mode !== "follow-up" || !value.lease, "A follow-up uses the lease already held by the worker");
 /** Exactly one agent key: the active turn's. */
 const oneAgent = CloudV2AgentLoginsSchema.refine(value => Object.keys(value).length === 1, "Exactly one agent");
 export const CloudV2TurnLeaseRequestSchema = z.object({ chatId: CloudV2PromptIdSchema, userMessageId: CloudV2PromptIdSchema, dispatchId: z.uuid(),

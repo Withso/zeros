@@ -4,7 +4,7 @@ import { mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFi
 import { join } from "node:path";
 import { createMessage, type BridgeMessage, type PtyCreateMessage, type PtySpawnFailure, type PtyTerminalInfo } from "@zeros/protocol/messages";
 import type { AppClient } from "../agents";
-import { RECENT_ACTIVITY_MS } from "../activity";
+import { RECENT_ACTIVITY_MS, WORKSPACE_IDLE_KEEP_AWAKE_MS } from "../activity";
 import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { CheckedFiles, descriptorPath } from "../workspace/checked-files";
 import type { WorkspaceScope } from "../workspace/scope";
@@ -128,7 +128,6 @@ const nativeSpawn = async ({ shell, args, cwd, cols, rows, env }: TerminalSpawnO
 /** Shared shells survive app disconnects. Each shell has a serialized screen
  * and subscription queue so replay and live bytes never overlap on reattach. */
 const TERMINAL_OUTPUT_MAX_BYTES = 256 * 1024;
-const TERMINAL_KEEP_AWAKE_MS = 2 * 60 * 60_000;
 const PROCESS_CHECK_MS = 15_000;
 
 export class Terminals {
@@ -168,7 +167,7 @@ export class Terminals {
   }
 
   private withinKeepAwakeWindow(_sessionId: string, now = Date.now()): boolean {
-    return now - this.lastPersonActivityAt < TERMINAL_KEEP_AWAKE_MS;
+    return now - this.lastPersonActivityAt < WORKSPACE_IDLE_KEEP_AWAKE_MS;
   }
 
   sampleCommandActivity(): Promise<void> | undefined {
@@ -205,7 +204,7 @@ export class Terminals {
     let delay = PROCESS_CHECK_MS;
     for (const process of this.trackedProcesses) {
       if (this.withinKeepAwakeWindow(process.sessionId, now)) {
-        delay = Math.min(delay, this.lastPersonActivityAt + TERMINAL_KEEP_AWAKE_MS - now);
+        delay = Math.min(delay, this.lastPersonActivityAt + WORKSPACE_IDLE_KEEP_AWAKE_MS - now);
         break;
       }
     }
