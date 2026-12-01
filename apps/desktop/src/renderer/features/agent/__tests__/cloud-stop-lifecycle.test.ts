@@ -111,6 +111,7 @@ function harness(cwd = CLOUD, chat = CHAT) {
   const account = { value: 1 };
   const context = vm.createContext({
     cloudPrompts: { available: () => false }, migrateCloudSends: vi.fn(async () => {}),
+    listAgents: vi.fn(),
     ...lifecycle, cloudPromptHasLegacyActivity, definitiveCloudStopFailure, isCloudWorkspace, parseCloudScopedId, parseCloudWorkspaceKey, cloudScopedId, hasBackgroundAgentWork, loadedBackgroundTaskState, agentSessionHasActiveWork,
     WorkspaceRuntimeClient: RecoveryBridge, lastUserPrompt, classifyRpcError, Error,
     reconcileChatMessagesRef: { current: reconcile },

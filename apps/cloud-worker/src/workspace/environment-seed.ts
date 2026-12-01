@@ -57,6 +57,25 @@ async function readBounded(file: FileHandle, maximum: number): Promise<Buffer> {
   return buffer.subarray(0, offset);
 }
 
+// Recovery may reopen a captured entry after the worker restarts. A symlink,
+// an oversized file or a changing read is user content, never replacement proof.
+async function matchesSeed(path: string, identity: Pick<Stats, "dev" | "ino">, digest: string | undefined, held?: FileHandle): Promise<boolean> {
+  if (!digest) return false;
+  const file = held ?? await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    .catch((error: NodeJS.ErrnoException) => {
+      if (["ENOENT", "ELOOP", "EACCES", "ENXIO"].includes(error.code ?? "")) return undefined;
+      throw error;
+    });
+  if (!file) return false;
+  try {
+    if (!owns(identity, await file.stat())) return false;
+    return bytesDigest(await readBounded(file, CLOUD_ENVIRONMENT_LIMITS.fileBytes)) === digest;
+  } catch (error) {
+    if (error instanceof EnvironmentSeedError) return false;
+    throw error;
+  } finally { if (!held) await file.close(); }
+}
+
 async function save(directory: FileHandle, journal: Journal | ReloadIntent, name = "manifest.json"): Promise<void> {
   const temporary = `${descriptorPath(directory)}/${randomUUID()}`;
   const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
@@ -336,6 +355,41 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
             // Recheck the saved bytes on the next poll before deciding to keep the file.
             if (!releaseFile) throw new Error("A file save is in progress.");
             const target = `${descriptorPath(parent)}/${name}`;
+            const previousPath = staged + "-previous", displacedPath = staged + "-displaced";
+            const linkIfAbsent = async (source: string) => {
+              try { await link(source, target); return true; }
+              catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return false; throw error; }
+            };
+            // The staged link is the publication point. Check the captured inode *after* it:
+            // an already-open shell writer can still finish between capture and publication.
+            // Both captures survive a crash and are retired only after the target is durable.
+            const reconcile = async (replacement: Extract<ReloadIntent, { kind: "replace" }>, held?: FileHandle) => {
+              const previous = await noEntry(previousPath);
+              if (!previous) return;
+              const current = await noEntry(target);
+              if (!owns(replacement, previous)) {
+                let displaced = await noEntry(displacedPath);
+                if ((!displaced || owns(previous, displaced)) && current && owns(replacement, current) &&
+                    !await matchesSeed(previousPath, previous, entry.sha256, held)) {
+                  // Reserve a non-directory destination so a concurrent directory swap stays in place.
+                  if (!displaced) await link(previousPath, displacedPath);
+                  await state.sync();
+                  await rename(target, displacedPath).catch(error => {
+                    if (!missing(error) && (error as NodeJS.ErrnoException).code !== "ENOTDIR" && (error as NodeJS.ErrnoException).code !== "EISDIR") throw error;
+                  });
+                  await state.sync();
+                  displaced = await noEntry(displacedPath);
+                }
+                if (displaced && !owns(previous, displaced) && !await matchesSeed(displacedPath, replacement, replacement.sha256))
+                  await linkIfAbsent(displacedPath); // A newer shell save won the rollback race.
+                await linkIfAbsent(previousPath);
+                await parent!.sync();
+                if (displaced) await discard(displacedPath);
+              }
+              await parent!.sync();
+              await discard(previousPath);
+            };
+            if (intent?.kind === "replace") await reconcile(intent);
             const current = await noEntry(target);
             const captured = await noEntry(staged);
             if (intent?.kind === "remove") {
@@ -368,8 +422,9 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
             const removedBySettings = intent?.kind === "removed";
             if (removedBySettings && current) { await keepReplacement(); continue; }
             if (removedBySettings ? content === undefined : digest === entry.sha256) continue;
-            const publish = async (previous: Stats | undefined, verifyTarget: () => Promise<boolean>) => {
+            const publish = async (previous: Stats | undefined, verifyTarget: () => Promise<boolean>, held?: FileHandle) => {
               const restore = previous === undefined;
+              let replacement: Extract<ReloadIntent, { kind: "replace" }>;
               const output = await open(staged, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
               try {
                 await output.writeFile(content!);
@@ -382,16 +437,28 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
                   await output.chmod(previous.mode & 0o777);
                 }
                 await output.sync();
-                await saveIntent({ kind: "replace", sha256: digest!, dev: info.dev, ino: info.ino, restore });
+                replacement = { kind: "replace", sha256: digest!, dev: info.dev, ino: info.ino, restore };
+                await saveIntent(replacement);
               } finally { await output.close(); }
               await checked.assertDescriptor(parent!);
               await assertOwned();
               signal.throwIfAborted();
               if (!await verifyTarget()) return false;
-              if (restore) {
-                try { await link(staged, target); }
-                catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return false; throw error; }
-              } else await rename(staged, target);
+              if (previous && held) {
+                await link(staged, previousPath);
+                try {
+                  try { await rename(target, previousPath); }
+                  catch (error) {
+                    if (missing(error) || ["ENOTDIR", "EISDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+                    throw error;
+                  }
+                  await state.sync();
+                  if (!owns(previous, await lstat(previousPath))) return false;
+                  if (!await linkIfAbsent(staged)) return false;
+                } finally { await reconcile(replacement, held); }
+                const published = await noEntry(target);
+                if (!published || !owns(replacement, published)) return false;
+              } else if (!await linkIfAbsent(staged)) return false;
               await parent!.sync();
               entry.sha256 = digest;
               await save(state, journal);
@@ -441,7 +508,7 @@ export async function reloadSeededEnvironment(scope: WorkspaceScope, stateDirect
                 await parent.sync();
                 await saveIntent({ kind: "removed" });
                 await discard(staged);
-              } else if (!await publish(info, unchanged)) {
+              } else if (!await publish(info, unchanged, file)) {
                 await discard(staged);
                 await discard(intentPath);
                 kept++;

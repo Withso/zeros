@@ -3,6 +3,7 @@ import { z } from "zod";
 import { foldRetiredAgentControl } from "./retired-agent-control";
 import { personalPreferencesSchema } from "@zeros/protocol/personal-preferences";
 import { GITHUB_AUTH_METHODS } from "@zeros/protocol/github-auth";
+import { AWS_PROFILE_PATTERN, AWS_REGION_PATTERN } from "@zeros/protocol/claude-bedrock";
 import { SIMULATOR_IDLE_SHUTDOWN_CHOICES } from "@zeros/protocol/simulators";
 import {
   DESIGN_DIRECTORY_ID_PATTERN,
@@ -136,6 +137,9 @@ const providerSchema = z
       .describe("How this agent authenticates."),
     executable_path: z.string().describe("Override the agent executable path."),
     base_url: z.string().describe("Gateway/base-URL override (non-secret)."),
+    bedrock: z.boolean().describe("Use Amazon Bedrock for Local Claude chats."),
+    aws_region: z.string().regex(AWS_REGION_PATTERN).max(64),
+    aws_profile: z.string().trim().min(1).max(128).regex(AWS_PROFILE_PATTERN),
   })
   .partial();
 

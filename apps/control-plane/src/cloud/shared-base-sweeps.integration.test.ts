@@ -3,7 +3,7 @@ import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetMigratedTestDatabase } from "../test-database.js";
 import { FakeBoat } from "./__fixtures__/boat-fake.js";
-import { cloudV2SnapshotName } from "./resource-names.js";
+import { cloudV2SharedBaseName, cloudV2SnapshotName } from "./resource-names.js";
 import { checkMissingSharedBases, claimSharedBaseBuild, CloudV2SharedBases, CloudV2SharedBaseSweeper, dailySnapshotInventory,
   deleteSupersededSharedBases, repointOrganizations, sharedBaseState, type SharedBaseSweepDeps } from "./shared-base.js";
 
@@ -115,8 +115,8 @@ d("cloud v2 shared base sweeps", () => {
       // Another deployment's rows are never read.
       expect(await sharedBaseState(bases, { channel: "production", runtimeSha256: A })).toEqual({ state: "building" });
       // A Local control plane builds none unless asked: off, never "building".
-      expect(await sharedBaseState(bases, { channel: "development", localOwner: "a".repeat(24), runtimeSha256: A })).toEqual({ state: "off" });
-      expect(await sharedBaseState(bases, { channel: "development", localOwner: "a".repeat(24), runtimeSha256: A, override: { kind: "auto" } })).toEqual({ state: "building" });
+      expect(await sharedBaseState(bases, { channel: "development", owner: "a".repeat(24), runtimeSha256: A })).toEqual({ state: "off" });
+      expect(await sharedBaseState(bases, { channel: "development", owner: "a".repeat(24), runtimeSha256: A, override: { kind: "auto" } })).toEqual({ state: "building" });
     });
   });
 
@@ -316,14 +316,29 @@ d("cloud v2 shared base sweeps", () => {
       boat.foreignSnapshots.add(`zeros-local-${owner}-base-aaaaaaaaaaaa`).add(`zeros-local-${"b".repeat(24)}-base-aaaaaaaaaaaa`).add("zeros-alpha-base-aaaaaaaaaaaa");
       boat.includedSnapshots = 10;
       const lines0 = lines.length;
-      expect(await dailySnapshotInventory(deps(A, { scope: { channel: "development", localOwner: owner } })))
+      expect(await dailySnapshotInventory(deps(A, { scope: { channel: "development", owner } })))
         .toMatchObject({ listed: 1, unaccounted: [`zeros-local-${owner}-base-aaaaaaaaaaaa`], allowance: { extra: 0 } });
       expect(lines.slice(lines0).some(line => line.includes("allowance"))).toBe(false);
+    });
+
+    it("builds and inventories only the current preview lease in a shared Boat account", async () => {
+      const scopes = ["0123456789ab", "fedcba987654"].map(lease => ({
+        channel: "development", owner: { kind: "preview" as const, id: "ab12cd34", slot: "zd-1", lease, commit: "a".repeat(40) },
+      }));
+      const names = scopes.map(scope => cloudV2SharedBaseName(scope.channel, A, 0, scope.owner));
+      for (const [index, scope] of scopes.entries())
+        expect(await claimSharedBaseBuild(deps(A, { scope }))).toMatchObject({ code: "shared_base_ready", name: names[index] });
+      boat.foreignSnapshots.add(cloudV2SharedBaseName("development", A));
+      for (const scope of scopes)
+        expect(await dailySnapshotInventory(deps(A, { scope }))).toMatchObject({ listed: 1, accounted: 1, unaccounted: [] });
+      await expect(pool.query("UPDATE cloud_v2_shared_bases SET name = $1 WHERE name = $2",
+        ["zeros-dev-ab12cd34-0123456789AB-base-aaaaaaaaaaaa", names[0]]))
+        .rejects.toMatchObject({ code: "23514", constraint: "cloud_v2_shared_bases_name_check" });
     });
   });
 
   it("on a Local control plane builds no shared base unless asked, and runs its other hooks only once it has rows", async () => {
-    const local = { channel: "development", localOwner: "a".repeat(24) };
+    const local = { channel: "development", owner: "a".repeat(24) };
     const quiet = new CloudV2SharedBaseSweeper({ ...deps(A), scope: local });
     await quiet.tick(); await quiet.settled();
     expect(boat.calls).toEqual([]);

@@ -3,6 +3,7 @@ import { CloudProviderError } from "./provider-error.js";
 import { describe, expect, it, vi } from "vitest";
 import { GithubTemporaryError } from "../github-availability.js";
 import type { CloudV2Compute } from "./boat.js";
+import { cloudV2SandboxName } from "./resource-names.js";
 import { CLOUD_V2_IDLE_STOP_MS, CLOUD_V2_WORKER_TOKEN_PATH, CloudV2Lifecycle, checkoutWarmupCommand, deliverWorkerTokenCommand, type CloudV2LifecycleDeps } from "./lifecycle.js";
 import type { CloudV2CheckpointFork, CloudV2CheckpointRetry, CloudV2Workspace, CloudV2LifecycleWorkspace } from "./store.js";
 import { generateKeyPairSync } from "node:crypto";
@@ -60,7 +61,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
   authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; logs?: true;
   readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
   checkouts?: CloudV2LifecycleDeps["checkouts"]; submoduleToken?: CloudV2LifecycleDeps["submoduleToken"];
-  claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true } = {}) {
+  claimExecutionRestore?: CloudV2LifecycleDeps["claimExecutionRestore"]; wakeBreaker?: true; sandboxName?: CloudV2LifecycleDeps["sandboxName"] } = {}) {
   const retries = [...options.retries ?? []];
   const compute: CloudV2Compute = {
     create: vi.fn(async () => ({ sandboxId: "bx_new1" })),
@@ -150,7 +151,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     bootEnv: options.bootEnv ?? (ws => ({ CLOUD_V2_API_URL: "https://api.example.test", ZEROS_WORKSPACE_ID: ws.id })),
     ...(options.runtimeForWorkspace ? { runtimeForWorkspace: options.runtimeForWorkspace } : {}),
     ...(options.previousRuntimeSha256 ? { previousRuntimeSha256: options.previousRuntimeSha256 } : {}),
-    sandboxName: ws => `zeros-alpha-${ws.id.slice(0, 8)}`,
+    sandboxName: options.sandboxName ?? (ws => `zeros-alpha-${ws.id.slice(0, 8)}`),
     ...(options.checkpoints ? { checkpoints: options.checkpoints } : {}),
     ...(options.remoteHead ? { remoteHead: options.remoteHead } : {}),
     ...(options.prepareRepository ? { prepareRepository: options.prepareRepository } : {}),
@@ -1470,6 +1471,21 @@ describe("cloud v2 lifecycle", () => {
     expect(store.revoke).not.toHaveBeenCalledWith(idle.id, false);
     expect(compute.delete).toHaveBeenCalledWith("bx_def1");
     expect(store.revoke).toHaveBeenCalledWith("7f2b7c1e-3b0a-4f7e-9d43-8a0b2b9c6d11", true);
+  });
+
+  it("creates one preview VM and wakes that same VM", async () => {
+    const rows = [workspace("creating")];
+    const owner = { kind: "preview" as const, id: "ab12cd34", slot: "zd-1", lease: "0123456789ab", commit: "a".repeat(40) };
+    const f = setup(rows, { stock: true, sandboxName: ws => cloudV2SandboxName("development", "ws", ws.id, owner) });
+    await f.lifecycle.tick();
+    expect(f.compute.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      key: WS, name: "zeros-dev-ab12cd34-0123456789ab-ws-6f2b7c1e",
+    }));
+    rows[0] = workspace("starting", { boatSandboxId: "bx_new1" });
+    await f.lifecycle.tick();
+    expect(f.compute.resume).toHaveBeenCalledExactlyOnceWith("bx_new1");
+    expect(f.compute.create).toHaveBeenCalledOnce();
+    expect(f.compute.fork).not.toHaveBeenCalled();
   });
 
   it("resumes a stopped VM and delivers a fresh credential on every retry", async () => {

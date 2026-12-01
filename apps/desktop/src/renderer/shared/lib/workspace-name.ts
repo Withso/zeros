@@ -3,9 +3,8 @@ import {
   workspaceNumberLabel,
 } from "@zeros/protocol/local-orchestration";
 
-/** A new workspace's name until one of its chats is first named; the
- * engine and control plane keep that first title on the workspace. */
-export const UNTITLED_WORKSPACE_TITLE = "Untitled";
+import { UNTITLED_WORKSPACE_TITLE } from "../../../../shared/workspace-title";
+export { cloudWorkspaceDocumentTitle, UNTITLED_WORKSPACE_TITLE } from "../../../../shared/workspace-title";
 
 /** Titles a chat carries before it is named. The first other title one of a
  * workspace's chats receives becomes the workspace's title. */
@@ -35,14 +34,4 @@ export function workspaceNumberName(
   return workspace && isWorkspaceNumber(workspace.number)
     ? workspaceNumberLabel(workspace.number)
     : null;
-}
-
-/** A cloud workspace document's title by the sidebar's rule: "Untitled" until
- * its first chat is named; a control plane without titles keeps its name. */
-export function cloudWorkspaceDocumentTitle(document: {
-  name: string;
-  title?: string | null;
-}): string {
-  if (document.title === undefined) return document.name;
-  return document.title?.trim() || UNTITLED_WORKSPACE_TITLE;
 }

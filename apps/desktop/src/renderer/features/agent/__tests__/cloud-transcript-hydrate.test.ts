@@ -441,9 +441,12 @@ describe("cloud transcript retries", () => {
     await vi.advanceTimersByTimeAsync(3_000);
     if (retryAfterMs) {
       await h.hydrate(id, { retry: true });
+      expect(slot()?.transcriptRetryAt).toBe(Date.now() + retryAfterMs);
       expect(h.read).toHaveBeenCalledTimes(3);
-      await vi.advanceTimersByTimeAsync(retryAfterMs);
+      await vi.advanceTimersByTimeAsync(retryAfterMs - 1);
       expect(h.read).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(h.read).toHaveBeenCalledTimes(4);
     }
     const manual = h.hydrate(id, { retry: true });
     expect(h.read).toHaveBeenCalledTimes(4);

@@ -1481,7 +1481,12 @@ describe("cloud v2 relay", () => {
     expect(await reply).toEqual({ type: "WORKSPACE_RESPONSE", requestId: "r1" });
   });
 
-  it("invalidates ready copies when the worker confirms a first publication", async () => {
+  it.each([false, true])("invalidates ready copies only for an identifiable first publication (several=%s)", async several => {
+    if (several) {
+      const multi = { ...workspace("running"), folder: "project", checkoutFolder: "project/primary" };
+      vi.mocked(deps.store.get).mockResolvedValue(multi);
+      vi.mocked(deps.workerRoute).mockResolvedValue({ workspace: multi, accessEpoch, url: workerUrl, token: "synthetic-port-token", bootId: workspaceId });
+    }
     deps.firstCommitPublished = vi.fn(async () => {});
     const w = await worker();
     const openFrame = nextMessage(w);
@@ -1496,9 +1501,9 @@ describe("cloud v2 relay", () => {
       expect(await reply).toEqual(frame);
     }
     const source = workspace("running");
-    expect(deps.firstCommitPublished).toHaveBeenCalledTimes(2);
+    expect(deps.firstCommitPublished).toHaveBeenCalledTimes(several ? 1 : 2);
     expect(deps.firstCommitPublished).toHaveBeenNthCalledWith(1, expect.objectContaining({ organizationId: source.organizationId }), "example/secondary");
-    expect(deps.firstCommitPublished).toHaveBeenNthCalledWith(2, expect.objectContaining({ organizationId: source.organizationId }), source.repository);
+    if (!several) expect(deps.firstCommitPublished).toHaveBeenNthCalledWith(2, expect.objectContaining({ organizationId: source.organizationId }), source.repository);
   });
 
   it("revalidates an already-open app socket before forwarding once the authority window passes after membership removal", async () => {

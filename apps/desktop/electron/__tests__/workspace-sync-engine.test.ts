@@ -8,7 +8,7 @@ import { SyncChangedError, SyncEngine, SyncRootError, type SyncSource } from "..
 
 vi.mock("node:fs/promises", async importOriginal => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...fs, rmdir: vi.fn(fs.rmdir) };
+  return { ...fs, rmdir: vi.fn(fs.rmdir), unlink: vi.fn(fs.unlink) };
 });
 
 const cleanups: string[] = [];
@@ -69,6 +69,26 @@ describe("sync root", () => {
 });
 
 describe("sync engine", () => {
+  it.each(["first.txt", ".zeros-sync/state.json", ".zeros-sync/root.json"])("continues cleanup when %s cannot be removed", async blocked => {
+    const { unlink } = await import("node:fs/promises");
+    const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const { root } = await sandbox();
+    const engine = await open(root);
+    await engine.pull(cloud({ "first.txt": "first", "last.txt": "last" }).source);
+    vi.mocked(unlink).mockImplementation(async path => {
+      if (path === join(root, blocked)) throw Object.assign(new Error("locked"), { code: "EACCES" });
+      await fs.unlink(path);
+    });
+    try {
+      expect(await engine.removeArchivedFiles(() => true)).toMatchObject({ removed: blocked === "first.txt" ? 1 : 2, failed: 1 });
+      await expect(lstat(join(root, "last.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(lstat(join(root, blocked))).resolves.toBeDefined();
+    } finally { vi.mocked(unlink).mockImplementation(fs.unlink); }
+    const reopened = await open(root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: blocked === "first.txt" ? 1 : 0, kept: 0 });
+    await expect(readdir(root)).resolves.toEqual([]);
+  });
+
   async function replaceWithSameContents(path: string, temporary: string) {
     const original = await openFile(path, "r");
     const { mode, atime, mtime } = await original.stat().finally(() => original.close());

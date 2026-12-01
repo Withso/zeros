@@ -167,7 +167,7 @@ d("cloud v2 shared base builds", () => {
     expect(await execute()).toMatchObject({ code: "shared_base_ready", name: `${NAME}-r1` });
     expect(await bases.row(NAME)).toMatchObject({ state: "failed", error_code: "shared_base_interrupted", failures: 0, interruptions: 1 });
     // A Local database names its own.
-    expect(await bases.plan({ channel: "development", localOwner: "a".repeat(24) }, sha256))
+    expect(await bases.plan({ channel: "development", owner: "a".repeat(24) }, sha256))
       .toMatchObject({ kind: "claimed", row: { name: `zeros-local-${"a".repeat(24)}-base-1a2b3c4d5e6f` } });
   });
 

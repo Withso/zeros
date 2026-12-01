@@ -7,6 +7,7 @@ let statuses: readonly WorkspaceSyncStatus[] = [];
 const listeners = new Set<() => void>();
 let started: Promise<() => void> | null = null;
 let generation = 0;
+let consumers = 0;
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 function syncStatus(value: unknown): WorkspaceSyncStatus | null {
   if (!value || typeof value !== "object") return null;
@@ -37,9 +38,13 @@ export function startWorkspaceSyncStatus(): () => void {
       return stop;
     });
   }
-  const listening = started;
+  consumers++;
+  let released = false;
   return () => {
-    if (started !== listening) return;
+    if (released) return;
+    released = true;
+    if (--consumers > 0) return;
+    const listening = started!;
     generation++; started = null;
     void listening.then(stop => stop());
     accept([]);
@@ -73,8 +78,11 @@ export const removeArchivedSyncFiles = (workspaceId: string) =>
 export const keepArchivedSyncFiles = (workspaceId: string) =>
   nativeInvoke<boolean>("workspace_sync_keep_archived_files", { workspaceId });
 
-export function archivedSyncCleanupMessage({ removed, kept }: ArchivedSyncCleanupResult): string {
-  return `Removed ${removed} synced ${removed === 1 ? "file" : "files"}. Kept ${kept} changed or older ${kept === 1 ? "file" : "files"}.`;
+export function archivedSyncCleanupMessage({ removed, kept, failed }: ArchivedSyncCleanupResult): string {
+  const summary = `Removed ${removed} synced ${removed === 1 ? "file" : "files"}.`;
+  const retained = `Kept ${kept} changed or older ${kept === 1 ? "file" : "files"}.`;
+  if (failed) return `${summary} Couldn't remove ${failed}.${kept ? ` ${retained}` : ""}`;
+  return `${summary} ${retained}`;
 }
 
 export type ChooseSyncResult = { ok: true } | { ok: false; reason: string };

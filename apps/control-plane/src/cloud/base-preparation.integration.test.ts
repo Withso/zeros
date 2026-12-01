@@ -291,7 +291,7 @@ d("ready copies: a safe switch-on", () => {
     });
 
     it("on a Local control plane not asked to build one: no shared base is building, so the organization's own base is claimed at once", async () => {
-      const owner = "a".repeat(24), local = { channel: "development", localOwner: owner };
+      const owner = "a".repeat(24), local = { channel: "development", owner };
       const withResolver = (override: { kind: "auto" } | null) => new CloudV2Computers(pool, pool, resolveRepository, resolveRepository, {
         readyCopies: true, runtimeSha256: runtime.sha256,
         sharedBase: new CloudV2SharedBaseResolver(new CloudV2SharedBases(pool), { ...local, runtimeSha256: runtime.sha256, override }),

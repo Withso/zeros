@@ -7,13 +7,14 @@ import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import type { AgentSessionState } from "../features/agent/use-agent-session";
 import { toast } from "../shared/ui/primitives/elements";
+import { cloudWorkspaceDocumentTitle } from "../shared/lib/workspace-name";
 import { workspaceLabel } from "../shell/workspace-tabs";
-import { cloudWorkspaceDocumentById, refreshCloudWorkspaceCatalog } from "../state/cloud-workspace-catalog";
+import { cloudWorkspaceDocumentById, getCloudWorkspaceRows, refreshCloudWorkspaceCatalog } from "../state/cloud-workspace-catalog";
 import { withFolderWorkspaces } from "../state/local-main-workspace";
 import { loadProjects } from "../state/projects-store";
 import { peekLiveWorkspaceUnion } from "../state/use-projects";
 import { findWorkspaceForFolder } from "../state/workspace-resolution";
-import { cloudScopedId, isCloudWorkspace, parseCloudScopedId } from "./bridge/cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./bridge/cloud-workspace-key";
 import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./local-links";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
 import { myUserId } from "./team-sharing-state";
@@ -52,6 +53,14 @@ function claimActiveTurn(chatId: string, turnId?: string): boolean {
   return !chatAgentActivity(slot, pendingLocalTurns[chatId]) || !!claimTurn(chatId);
 }
 
+function cloudNotificationWorkspaceLabel(workspaceId: string): string {
+  const doc = cloudWorkspaceDocumentById(workspaceId);
+  if (!doc) return "";
+  const key = cloudWorkspaceKey({ organizationId: doc.organizationId, workspaceId });
+  const row = getCloudWorkspaceRows().find(workspace => workspace.id === key);
+  return (row ? workspaceLabel(row) : cloudWorkspaceDocumentTitle(doc)).slice(0, 120);
+}
+
 /** The renderer marks the chat unread; main decides whether the attached worker update merits an OS notification. */
 export function noteAttention(scopedChatId: string, update: unknown): boolean {
   if (!isAttentionUpdate(update)) return false;
@@ -60,7 +69,7 @@ export function noteAttention(scopedChatId: string, update: unknown): boolean {
   noteChatsFinished([scopedChatId]);
   if (isElectron() && claimActiveTurn(scopedChatId, update.turnId)) {
     void nativeInvoke("notify_user_attention", { notificationId: update.notificationId, organizationId: chat.organizationId, workspaceId: chat.workspaceId, chatId: chat.id,
-      kind: update.kind, workspaceName: cloudWorkspaceDocumentById(chat.workspaceId)?.name ?? "",
+      kind: update.kind, workspaceName: cloudNotificationWorkspaceLabel(chat.workspaceId),
       ...(update.turnId ? { turnId: update.turnId } : {}) }).catch(() => {});
   }
   return true;
@@ -113,7 +122,7 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
   claim.pending = pending;
   const target = notificationTarget(chatId);
   const workspaceName = target.workspaceId
-    ? cloudWorkspaceDocumentById(target.workspaceId)?.name
+    ? cloudNotificationWorkspaceLabel(target.workspaceId)
     : localNotificationWorkspaceLabel(cwd);
   const { sessions, pendingLocalTurns } = useSessionsStore.getState();
   const turnId = target.workspaceId ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;

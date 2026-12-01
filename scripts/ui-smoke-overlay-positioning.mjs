@@ -101,9 +101,50 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
         .poll(async () => Math.round((await box(menu)).y - before.y))
         .toBe(40);
       await page.getByText("Copy path", { exact: true }).click();
-      await expect(page.getByTestId("result")).toHaveText("copy:file-00.ts");
+      await expect(page.getByTestId("result")).toHaveText("copy:/overlay-positioning-fixture/file-00.ts");
     },
   );
+
+  await verify("Files opens the right-clicked item with a submenu number", async () => {
+    await page.evaluate(() => {
+      window.__itemLaunches = [];
+      window.__ZEROS_NATIVE__ = {
+        on: () => () => {},
+        invoke: async (command, args) => {
+          if (command === "resolve_open_item") {
+            return new Promise(resolve => { window.__finishItemProbe = () => resolve(args.path); });
+          }
+          if (command === "detect_open_apps")
+            return [{ id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null }];
+          window.__itemLaunches.push([command, args]);
+        },
+      };
+    });
+    try {
+      for (const [key, label, command] of [["1", "Finder", "reveal_in_finder"], ["2", "Cursor", "open_in_app"]]) {
+        await page.locator('[data-item-path="file-01.ts"]').click({ button: "right" });
+        await page.keyboard.press(key);
+        const trigger = page.getByRole("menuitem", { name: "Open in", exact: true });
+        const copyPath = page.getByRole("menuitem", { name: "Copy path", exact: true });
+        const copyOffset = await copyPath.evaluate(el => el.offsetTop);
+        await expect(trigger).toHaveCount(0);
+        await expect.poll(() => page.evaluate(() => typeof window.__finishItemProbe)).toBe("function");
+        await page.evaluate(() => { const finish = window.__finishItemProbe; delete window.__finishItemProbe; finish(); });
+        await expect(trigger).toBeVisible();
+        expect(await copyPath.evaluate(el => el.offsetTop)).toBe(copyOffset);
+        await trigger.focus();
+        await page.keyboard.press("ArrowRight");
+        await expect(page.getByRole("menuitem", { name: new RegExp(label) }).locator('[data-slot="kbd"]')).toHaveText(key);
+        await page.keyboard.press(key);
+        await expect(page.getByRole("menu")).toHaveCount(0);
+        const target = { path: "file-01.ts", root: { kind: "local", folder: "/overlay-positioning-fixture" }, item: true };
+        await expect.poll(() => page.evaluate(cmd => window.__itemLaunches.filter(([c]) => c === cmd), command))
+          .toEqual([[command, key === "1" ? target : { ...target, appId: "cursor" }]]);
+      }
+    } finally {
+      await page.evaluate(() => { delete window.__ZEROS_NATIVE__; delete window.__itemLaunches; delete window.__finishItemProbe; });
+    }
+  });
 
   for (const kind of ["context", "dropdown", "popover", "select"]) {
     await verify(
@@ -243,12 +284,68 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
       await expect(page.getByRole("menu", { name: "File actions" })).toBeFocused();
       await page.keyboard.press("End");
       await expect(
-        page.getByRole("menuitem", { name: "Copy path", exact: true }),
+        page.getByRole("menuitem", { name: "Copy relative path", exact: true }),
       ).toBeFocused();
       await page.keyboard.press("Enter");
       await expect(page.getByTestId("result")).toHaveText("copy:file-01.ts");
     },
   );
+  for (const owner of ["personal", "organization", "cloud"]) {
+    await verify(`${owner} file tab opens the exact item available on this Mac`, async () => {
+      const editor = await page.context().browser().newPage();
+      try {
+        await editor.goto(`${harnessBase}/harness-file-editor.html?owner=${owner}&reset`);
+        await editor.getByRole("tab", { name: "Files", exact: true }).waitFor();
+        await editor.evaluate(() => {
+          window.__fileEditor.open("notes.md");
+          window.__ZEROS_NATIVE__ = {
+            on: (event, receive) => {
+              if (event === "workspace-sync:status") window.__itemSync = receive;
+              return () => {};
+            },
+            invoke: async (command, args) => {
+              if (command === "workspace_sync_statuses") return [];
+              if (command === "resolve_open_item") return args.path;
+              if (command === "reveal_in_finder") window.__revealedItem = args;
+            },
+          };
+        });
+        await editor.getByRole("tab", { name: "notes.md", exact: true }).click({ button: "right" });
+        const openIn = editor.getByRole("menuitem", { name: "Open in", exact: true });
+        if (owner === "cloud") {
+          await expect(editor.getByRole("menuitem", { name: "Copy relative path" })).toBeVisible();
+          await expect(editor.getByRole("menuitem", { name: "Copy path", exact: true })).toHaveCount(0);
+          await expect(openIn).toHaveCount(0);
+          await expect.poll(() => editor.evaluate(() => typeof window.__itemSync)).toBe("function");
+          await editor.evaluate(() => window.__itemSync([{
+            workspaceId: "22222222-2222-4222-8222-222222222222",
+            state: "paused", problems: 0, folder: "/this-mac/replica",
+          }]));
+          await expect(openIn).toBeVisible();
+          await editor.evaluate(() => window.__itemSync([{
+            workspaceId: "22222222-2222-4222-8222-222222222222",
+            state: "error", problems: 0, folder: "/old-copy", reason: "access_revoked",
+          }]));
+          await expect(openIn).toHaveCount(0);
+          await editor.evaluate(() => window.__itemSync([{
+            workspaceId: "22222222-2222-4222-8222-222222222222",
+            state: "in_sync", problems: 0, folder: "/this-mac/new-copy",
+          }]));
+        }
+        await openIn.hover();
+        await editor.getByRole("menuitem", { name: /^Finder/ }).click();
+        expect(await editor.evaluate(() => window.__revealedItem)).toEqual({
+          path: "notes.md",
+          item: true,
+          root: owner === "cloud"
+            ? { kind: "cloud", workspaceId: "22222222-2222-4222-8222-222222222222", relativePath: "" }
+            : { kind: "local", folder: `/${owner}/project` },
+        });
+      } finally {
+        await editor.close();
+      }
+    });
+  }
   failures.push(...await runOverlayDismissalSmoke({ page, check, harnessBase }));
   await runDesignContextMenuPositioningSmoke({ page, check, harnessBase });
   await runTooltipSmoke({ page, check, harnessBase });

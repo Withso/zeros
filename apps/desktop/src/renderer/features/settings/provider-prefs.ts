@@ -15,6 +15,9 @@ export interface ProviderPrefs {
   cursorSubscription?: true;
   binaryPath?: string;
   gatewayBaseUrl?: string;
+  bedrock?: boolean;
+  awsRegion?: string;
+  awsProfile?: string;
 }
 
 // Preserve this persisted preference prefix; API key values live in the keychain.
@@ -37,6 +40,11 @@ function providerTable(prefs: ProviderPrefs, agentId: string) {
           : "cli",
     executable_path: prefs.binaryPath?.trim() || null,
     base_url: prefs.gatewayBaseUrl?.trim() || null,
+    ...(agentId === "claude" ? {
+      bedrock: prefs.bedrock ?? null,
+      aws_region: prefs.awsRegion?.trim() || null,
+      aws_profile: prefs.awsProfile?.trim() || null,
+    } : {}),
   };
 }
 function providerIds(): string[] {
@@ -82,6 +90,9 @@ export function hydrateProviderPreferences(value: unknown): void {
       ...(typeof cfg?.executable_path === "string"
         ? { binaryPath: cfg.executable_path }
         : {}),
+      ...(id === "claude" && typeof cfg?.bedrock === "boolean" ? { bedrock: cfg.bedrock } : {}),
+      ...(id === "claude" && typeof cfg?.aws_region === "string" ? { awsRegion: cfg.aws_region } : {}),
+      ...(id === "claude" && typeof cfg?.aws_profile === "string" ? { awsProfile: cfg.aws_profile } : {}),
       ...(typeof cfg?.base_url === "string"
         ? { gatewayBaseUrl: cfg.base_url }
         : {}),
@@ -90,7 +101,8 @@ export function hydrateProviderPreferences(value: unknown): void {
     if (
       previous.authMethod !== prefs.authMethod ||
       previous.gatewayBaseUrl !== prefs.gatewayBaseUrl ||
-      previous.binaryPath !== prefs.binaryPath
+      previous.binaryPath !== prefs.binaryPath ||
+      previous.bedrock !== prefs.bedrock || previous.awsRegion !== prefs.awsRegion || previous.awsProfile !== prefs.awsProfile
     )
       authChanged = true;
     hydrated.set(id, prefs);
@@ -140,7 +152,8 @@ export function setProviderPrefs(agentId: string, prefs: ProviderPrefs): void {
   if (
     previous.authMethod !== prefs.authMethod ||
     previous.gatewayBaseUrl !== prefs.gatewayBaseUrl ||
-    previous.binaryPath !== prefs.binaryPath
+    previous.binaryPath !== prefs.binaryPath ||
+    previous.bedrock !== prefs.bedrock || previous.awsRegion !== prefs.awsRegion || previous.awsProfile !== prefs.awsProfile
   )
     providerAuthChanged();
   hydrated.set(agentId, prefs);

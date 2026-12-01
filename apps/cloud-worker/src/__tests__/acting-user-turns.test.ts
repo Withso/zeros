@@ -813,6 +813,7 @@ it.each(["different person", "different binding", "different model", "different 
   const opening = delivery(ALEX);
   const sender = change === "different person" ? SAM : ALEX;
   const followUp = delivery(sender, "chat", "2");
+  followUp.payload.prompt = [{ type: "text", text: "Run the follow-up once" }];
   if (change === "different model") followUp.payload.model = "claude-sonnet-4-6";
   if (change === "different effort") followUp.payload.effort = "high";
   if (change === "different mode") followUp.payload.permissionMode = "plan";
@@ -847,7 +848,11 @@ it.each(["different person", "different binding", "different model", "different 
   const retired = f.relay.calls.findIndex(call => call.op === `execution-leases/${contextId}/retired`);
   expect(retired).toBeGreaterThan(-1);
   expect(f.relay.calls.indexOf(begins.at(-1)!)).toBeGreaterThan(retired);
+  expect(f.drivers[0]!.prompts).toEqual([opening.payload.prompt]);
+  expect(f.drivers[1]!.prompts).toEqual([followUp.payload.prompt]);
   f.drivers[1]!.complete();
+  await until(() => f.relay.calls.filter(call => call.op === "outcome" &&
+    call.body.userMessageId === followUp.payload.userMessageId && call.body.state === "completed").length).toBe(1);
 });
 
 it.each([

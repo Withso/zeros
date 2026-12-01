@@ -39,6 +39,17 @@ function writeRepo(body: string) {
 const REAL_BIN = process.execPath;
 
 describe("applyUserProviderConfig — user-layer spawn fallback", () => {
+  it("projects the selected Bedrock region and profile from user preferences", () => {
+    writeUser('[providers.claude]\nauth = "cli"\nbedrock = true\naws_region = "ap-southeast-2"\naws_profile = "dev"\n');
+    expect(applyUserProviderConfig(dir, "claude", {}).env).toMatchObject({
+      CLAUDE_CODE_USE_BEDROCK: "1", AWS_PROFILE: "dev", AWS_REGION: "ap-southeast-2",
+    });
+  });
+
+  it("keeps an explicitly selected Claude API key on the first-party route", () => {
+    writeUser('[providers.claude]\nauth = "api-key"\n');
+    expect(applyUserProviderConfig(dir, "claude", { env: { CLAUDE_CODE_USE_BEDROCK: "1" } }).env?.CLAUDE_CODE_USE_BEDROCK).toBe("0");
+  });
   it.each([
     ["claude", "ANTHROPIC_API_KEY"],
     ["codex", "OPENAI_API_KEY"],
