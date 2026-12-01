@@ -136,6 +136,21 @@ it("delivers automatic, user, and legacy terminal writes while reporting only us
   expect(relay.personActivity.mock.calls).toEqual([[start + 2_000], [start + 3_000]]);
 });
 
+it.each([
+  { source: "auto", fields: { inputSource: "auto" }, data: "\x1b[1;1R", renews: false },
+  { source: "user", fields: { inputSource: "user" }, data: "\x1b[200~入力\x1b[201~", renews: true },
+  { source: "legacy", fields: {}, data: "x", renews: true },
+])("applies the two-hour terminal deadline after a $source write", async ({ fields, data, renews }) => {
+  const f = await bootTerminal();
+  fixture.processes.set("101", "101 (quiet job) S 100 101 100 34817 101");
+  const deadline = 120 * 60_000;
+  const writeAt = deadline - 60_000;
+  expect(await f.at(writeAt)).toBe(false);
+  await f.relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data, ...fields }));
+  expect(fixture.writes).toEqual([data]);
+  expect(await f.at(deadline)).toBe(!renews);
+});
+
 it("uses the last known process sample for one failed interval and then falls back to recent activity", async () => {
   const f = await bootTerminal();
   fixture.processes.set("101", "101 (quiet job) S 100 101 100 34817 101");
