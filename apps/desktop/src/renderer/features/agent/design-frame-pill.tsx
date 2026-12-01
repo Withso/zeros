@@ -95,6 +95,7 @@ export function DesignFramePill({
           "composer-pill",
           PILL_SHELL,
           COMPOSER_PILL_SPACING,
+          onDismiss && "self-start",
           onDismiss ? PILL_GROUND.composer : PILL_GROUND.message,
           clickable && PILL_HOVER,
         )}
