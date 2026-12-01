@@ -1,4 +1,4 @@
-import { access, writeFile } from "node:fs/promises";
+import { access, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
@@ -66,6 +66,43 @@ it("cannot resurrect a Codex terminal from an inventory reply after Stop", async
     await expect.poll(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBeGreaterThan(1);
   } finally { await f.worker.dispose(); }
 });
+
+it("discovers a surviving Codex terminal after the first inventory read fails", async () => {
+  const driver = codex();
+  const f = await fixture("codex", () => driver, "fixture-retry-terminal");
+  try {
+    await f.completed();
+    await expect.poll(f.idle).toBe(true);
+    await expect.poll(() => driver.backgroundWork, { timeout: 10_000 }).toBe(true);
+    await f.heartbeat(false);
+    await writeFile(join(f.root, "fixture-retired"), "");
+    await expect.poll(f.idle, { timeout: 10_000 }).toBe(true);
+  } finally { await f.worker.dispose(); }
+}, 20_000);
+
+it("stops the Codex route during the initial inventory retry delay", async () => {
+  const driver = codex();
+  const f = await fixture("codex", () => driver, "fixture-retry-terminal");
+  try {
+    await f.completed();
+    await f.request("AGENT_CANCEL");
+    expect(driver.closed).toBe(true);
+    expect(driver.backgroundWork).toBe(false);
+    await expect.poll(f.idle).toBe(true);
+  } finally { await f.worker.dispose(); }
+});
+
+it("stays idle when the first Codex inventory read exhausts its retry budget", async () => {
+  const driver = codex();
+  const f = await fixture("codex", () => driver, "fixture-failing-terminal");
+  const attempts = () => readFile(join(f.root, "fixture-inventory-reads"), "utf8");
+  try {
+    await f.completed();
+    await expect.poll(attempts, { timeout: 15_000 }).toBe("3");
+    await expect.poll(f.idle).toBe(true);
+    expect(driver.backgroundWork).toBe(false);
+  } finally { await f.worker.dispose(); }
+}, 20_000);
 
 it.each(["foreground interrupt", "conversation Stop"])(
   "%s has the right scope for a Codex follow-up with an older terminal", async scope => {

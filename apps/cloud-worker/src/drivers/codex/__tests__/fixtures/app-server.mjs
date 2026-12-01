@@ -16,6 +16,7 @@ let nextTurn = 0;
 const userInputs = new Map();
 let mode;
 let fixtureBackgroundTerminal = false;
+let fixtureInventoryReads = 0;
 let nextRequest = 1000;
 const pending = new Map();
 const ask = (method, params, id = ++nextRequest) => new Promise((resolve) => {
@@ -43,6 +44,14 @@ input.on("line", async (line) => {
     }
     case "thread/backgroundTerminals/list": {
       if (existsSync("fixture-disconnect")) process.exit(0);
+      if (["fixture-retry-terminal", "fixture-failing-terminal"].includes(mode)) {
+        fixtureInventoryReads++;
+        writeFileSync("fixture-inventory-reads", String(fixtureInventoryReads));
+        if (fixtureInventoryReads === 1 || mode === "fixture-failing-terminal") {
+          output({ id: frame.id, error: { code: -32603, message: "Fixture inventory unavailable" } });
+          return;
+        }
+      }
       if (mode === "fixture-held-terminal" && !existsSync("fixture-retired")) {
         writeFileSync("fixture-list-started", "");
         while (!existsSync("fixture-release-list")) await new Promise(resolve => setTimeout(resolve, 10));
@@ -108,7 +117,7 @@ input.on("line", async (line) => {
       if (mode === "slow-ack") await new Promise((resolve) => setTimeout(resolve, 75));
       reply(frame.id, { turn: { id: turnId, status: "inProgress" } });
       notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
-      if (["fixture-terminal", "fixture-subagent", "fixture-held-terminal"].includes(mode)) {
+      if (["fixture-terminal", "fixture-subagent", "fixture-held-terminal", "fixture-retry-terminal", "fixture-failing-terminal"].includes(mode)) {
         fixtureBackgroundTerminal ||= mode !== "fixture-subagent";
         complete(); return;
       }

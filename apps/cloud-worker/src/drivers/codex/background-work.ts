@@ -4,16 +4,19 @@ type Thread = { id: string; status?: { type: string; activeFlags?: string[] } };
 type Page<T> = { data: T[]; nextCursor?: string | null };
 const subagentSources = ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"];
 const pollMs = 5000;
+const maxFailures = 3;
 
 /** App-server has no terminal-exit notification. Read only the owning thread and
- * its loaded descendants, and continue polling only while native work survives. */
+ * its loaded descendants. Retry incomplete reads without treating them as work. */
 export class CodexBackgroundWork {
   busy = false;
-  get checking(): boolean { return this.flight !== undefined; }
+  get checking(): boolean { return this.flight !== undefined || this.retrying; }
   private closed = false;
   private failures = 0;
   private timer?: NodeJS.Timeout;
   private flight?: Promise<void>;
+
+  private get retrying(): boolean { return this.failures > 0 && this.failures < maxFailures; }
 
   constructor(private readonly rpc: JsonRpcProcess, private readonly root: string, private readonly changed: () => void) {}
 
@@ -31,10 +34,10 @@ export class CodexBackgroundWork {
       this.failures = 0;
       this.setBusy(busy);
     }, () => {
-      if (++this.failures >= 3) this.setBusy(false);
+      if (++this.failures >= maxFailures) this.setBusy(false);
     }).finally(() => {
       this.flight = undefined;
-      if (!this.closed && this.busy) this.timer = setTimeout(() => void this.refresh(), pollMs).unref();
+      if (!this.closed && (this.busy || this.retrying)) this.timer = setTimeout(() => void this.refresh(), pollMs).unref();
     });
     return this.flight;
   }
