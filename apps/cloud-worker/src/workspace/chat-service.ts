@@ -111,8 +111,15 @@ export class ChatService {
         // Each entry is validated and settled on its own: one bad or refused entry never holds back another.
         const outcomes = [];
         for (const value of raw) {
-          const parsed = this.fieldEdit(value);
-          outcomes.push(parsed ? await this.store.editChat(parsed.id, parsed.edit) : { status: "invalid" as const });
+          let parsed: ReturnType<ChatService["fieldEdit"]>;
+          // A directory outside the workspace is as malformed as a bad field.
+          try { parsed = this.fieldEdit(value); } catch { parsed = null; }
+          if (!parsed) { outcomes.push({ status: "invalid" as const }); continue; }
+          try { outcomes.push(await this.store.editChat(parsed.id, parsed.edit)); }
+          catch (error) {
+            // An unreadable chat will not take the edit later either; anything else (a failed save) may.
+            outcomes.push({ status: error instanceof WorkspaceError ? "invalid" as const : "failed" as const });
+          }
         }
         return { outcomes };
       }

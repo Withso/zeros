@@ -138,12 +138,14 @@ const APPLIED_EDIT_WRITERS = 32;
 export const CHAT_EDIT_FIELDS = ["title", "pinned", "archived", "agentId", "agentName", "model", "effort", "fast", "permissionMode",
   "lastModeId", "prePlanModeId", "additionalDirectories", "sourceChatId"] as const;
 export const CHAT_SELECTION_FIELDS = ["agentId", "agentName", "model", "effort", "fast"] as const;
+/** Set by a provider switch with its selection, and refused with it. */
+const CHAT_SWITCH_POSTURE_FIELDS = ["permissionMode", "lastModeId", "prePlanModeId"] as const;
 export type ChatEditField = typeof CHAT_EDIT_FIELDS[number];
 /** `expect`: the provider and model the edit was made against; a selection edit on any other is refused. */
 export interface ChatFieldEdit { writer: string; sequence: number; fields: ChatEditField[]; updatedAt: number;
   values: Partial<Pick<ChatRow, ChatEditField>>; expect?: { agentId?: string | null; model?: string | null } }
 /** `refused`: named fields left as they were (the provider or model changed, or the chat is established). */
-export type ChatEditOutcome = { status: "applied" | "already"; revision: number; refused?: ChatEditField[] } | { status: "deleted" | "unknown" | "invalid" };
+export type ChatEditOutcome = { status: "applied" | "already"; revision: number; refused?: ChatEditField[] } | { status: "deleted" | "unknown" | "invalid" | "failed" };
 /** Changed row IDs remembered across every chat for `messageChangesSince`; the oldest go first, and a number
  * before an evicted change reads the whole window. One change touching more rows than CHAT_MESSAGE_CHANGE_ROWS
  * is not remembered at all. */
@@ -869,7 +871,9 @@ export class SessionStore {
       const writers = draft.appliedEdits ?? [];
       const applied = writers.find(([writer]) => writer === edit.writer);
       if (applied && applied[1] >= edit.sequence) return { status: "already", revision };
-      const selection = edit.fields.filter(field => (CHAT_SELECTION_FIELDS as readonly string[]).includes(field));
+      const switching = edit.fields.includes("agentId");
+      const selection = edit.fields.filter(field => (CHAT_SELECTION_FIELDS as readonly string[]).includes(field) ||
+        (switching && (CHAT_SWITCH_POSTURE_FIELDS as readonly string[]).includes(field)));
       const stale = selection.length > 0 && (
         (edit.expect?.agentId !== undefined && chat.agentId !== edit.expect.agentId) ||
         (edit.expect?.model !== undefined && !edit.fields.includes("model") && chat.model !== edit.expect.model) ||

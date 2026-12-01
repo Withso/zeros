@@ -110,17 +110,18 @@ async function twoDevices(readHistory = false) {
       ...(readHistory ? { readHistory: async () => ({ chats: [], chatDeletions: [] }), historyRoot: () => root } : {}) });
     cleanups.push(() => client.dispose());
     let chats: ChatThread[] = [];
-    let held: (() => void)[] | null = null;
+    let held: (() => void)[] | null = null, sequence = 0;
     const applySnapshot = (snapshot: Parameters<ChatEngineMirror["reconcile"]>[1]) => {
       const reconciled = mirror.reconcile(chats, snapshot);
       setChats(reconciled.chats);
-      mirror.hydrated(chats);
       mirror.push(reconciled.rowsToPush);
     };
     const mirror = new ChatEngineMirror({
       persist: rows => bridgeChatBulkUpsert(client, rows.map(threadToRow)),
       edit: async requests => (await bridgeChatEdit(client, folder, requests.map(chatEditEntry))).map(chatEditOutcome),
-      newId: () => crypto.randomUUID(),
+      writer: () => clientId,
+      nextSequence: () => ++sequence,
+      pendingEditValues: () => undefined,
       refresh: () => { if (mirror.lastSnapshot) applySnapshot(mirror.lastSnapshot); },
       deleteChat: async () => {},
       hasPendingEdit: () => false,
@@ -149,8 +150,11 @@ async function twoDevices(readHistory = false) {
         });
         cleanups.push(stop);
       },
+      /** A user's action, as the store reports it (onChatRowEdit) before React renders it. */
       edit(id: string, updates: Partial<ChatThread>, updatedAt?: number) {
-        setChats(chats.map(chat => chat.id === id ? { ...chat, ...updates, updatedAt: updatedAt ?? nextChatUpdatedAt(chat) } : chat));
+        const before = chats.find(chat => chat.id === id)!, after = { ...before, ...updates, updatedAt: updatedAt ?? nextChatUpdatedAt(before) };
+        setChats(chats.map(chat => chat.id === id ? after : chat));
+        mirror.recordEdit(before, after);
       },
       hold() { held = []; },
       release() { const pending = held ?? []; held = null; for (const apply of pending) apply(); },

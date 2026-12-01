@@ -84,11 +84,12 @@ it("switches a pristine chat's provider as one selection and refuses it, alone, 
   expect((await edit([entry("pristine", claude, { expect: { agentId: "codex" } })])).outcomes[0]).toMatchObject({ status: "applied" });
   expect(row("pristine")).toMatchObject({ ...claude, title: "Renamed elsewhere" });
 
-  await chat("established");
+  await chat("established", { permissionMode: "plan", lastModeId: "plan" });
   await store.bind("established", "codex", "native-1");
-  const result = await edit([entry("established", { ...claude, pinned: true }, { expect: { agentId: "codex" } })]);
-  expect(result.outcomes[0]).toMatchObject({ status: "applied", refused: ["agentId", "agentName", "model", "effort", "fast"] });
-  expect(row("established")).toMatchObject({ ...selection, pinned: true });
+  // The switch's own posture is refused with it; an unrelated pin still applies.
+  const result = await edit([entry("established", { ...claude, permissionMode: "auto", lastModeId: "default", pinned: true }, { expect: { agentId: "codex" } })]);
+  expect(result.outcomes[0]).toMatchObject({ status: "applied", refused: ["agentId", "agentName", "model", "effort", "fast", "permissionMode", "lastModeId"] });
+  expect(row("established")).toMatchObject({ ...selection, permissionMode: "plan", lastModeId: "plan", pinned: true });
 });
 
 it("refuses a Fast toggle made against a model another device has since replaced (finding 4)", async () => {
@@ -115,8 +116,11 @@ it("settles each entry on its own, including malformed ones (findings 5 and 7)",
     entry("never", { title: "Ghost" }),
     entry("b", { title: "Saved" }),
     entry("a", { sessionId: "x" }),
+    entry("a", { additionalDirectories: ["/outside/the/workspace"] }),
+    entry("a", { pinned: true }),
   ]);
-  expect(result.outcomes.map(outcome => outcome.status)).toEqual(["invalid", "deleted", "unknown", "applied", "invalid"]);
+  expect(result.outcomes.map(outcome => outcome.status)).toEqual(["invalid", "deleted", "unknown", "applied", "invalid", "invalid", "applied"]);
+  expect(row("a").pinned).toBe(true);
   expect(row("b").title).toBe("Saved");
   expect(row("a").title).toBe("Original");
 });

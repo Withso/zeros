@@ -1,5 +1,5 @@
 import { useCloudFocusActivity } from "./state/use-cloud-focus-activity";
-import { hasPendingCloudChatEdit, onCloudChatEditFallback } from "./state/cloud-chat-edits";
+import { hasPendingCloudChatEdit, onCloudChatEditFallback, pendingCloudChatEditValues } from "./state/cloud-chat-edits";
 import { LocalCommandApprovalHost } from "./features/agent/local-command-approvals";
 import { NotifyUserHost } from "./features/agent/notify-user-host";
 import { subscribeChatSnapshots } from "./state/chat-snapshot-subscription";
@@ -28,7 +28,8 @@ import {
 import { resolveBootActiveChatId } from "./state/boot-active-chat";
 import { rowToThread, threadToRow } from "./state/chat-row-wire";
 import { ChatEngineMirror } from "./state/chat-engine-mirror";
-import { chatEditEntry, chatEditOutcome, type ChatEditOutcome } from "./state/cloud-chat-field-edits";
+import { CHAT_EDITS_PER_REQUEST, chatEditEntry, chatEditOutcome, cloudChatEditWriter, nextCloudChatEditSequence, type ChatEditOutcome } from "./state/cloud-chat-field-edits";
+import { onChatRowEdit } from "./state/workspace-store";
 import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
@@ -401,8 +402,11 @@ function ChatsPersistence() {
       const outcomes: ChatEditOutcome[] = new Array(requests.length);
       const byWorkspace = new Map<string, number[]>();
       requests.forEach((request, index) => byWorkspace.set(request.values.folder, [...(byWorkspace.get(request.values.folder) ?? []), index]));
-      // Each workspace settles on its own: one asleep or older worker never holds back another's edits.
-      await Promise.all([...byWorkspace].map(async ([folder, indexes]) => {
+      // Each workspace, in requests the worker accepts, settles on its own: one asleep or older worker never holds
+      // back another's edits.
+      const groups = [...byWorkspace].flatMap(([folder, indexes]) => Array.from({ length: Math.ceil(indexes.length / CHAT_EDITS_PER_REQUEST) },
+        (_, chunk) => [folder, indexes.slice(chunk * CHAT_EDITS_PER_REQUEST, (chunk + 1) * CHAT_EDITS_PER_REQUEST)] as const));
+      await Promise.all(groups.map(async ([folder, indexes]) => {
         try {
           // As with whole rows: a renderer that dropped a known binding clears it first, compared by resume ID.
           await Promise.all(indexes.flatMap((index) => {
@@ -426,7 +430,9 @@ function ChatsPersistence() {
       return outcomes;
     },
     refresh: () => refreshChatsRef.current(),
-    newId: () => crypto.randomUUID(),
+    writer: cloudChatEditWriter,
+    nextSequence: nextCloudChatEditSequence,
+    pendingEditValues: pendingCloudChatEditValues,
     deleteChat: dbDeleteChat,
     hasPendingEdit: hasPendingCloudChatEdit,
     canSyncCloud: canBackgroundSyncCloudWorkspace,
@@ -441,8 +447,18 @@ function ChatsPersistence() {
   // closed row back to this mirror, which carries it to the worker as before.
   useEffect(() => onCloudChatEditFallback((chatId) => {
     const row = useWorkspaceStore.getState().chats.find((chat) => chat.id === chatId);
-    if (row) pushRowsToEngine([row]);
-  }), [pushRowsToEngine]);
+    if (!row) return;
+    // A chat edited by field records the archive the control plane did not carry; others push the row.
+    mirror.recordEdit({ ...row, archived: !row.archived }, row);
+    pushRowsToEngine([row]);
+  }), [mirror, pushRowsToEngine]);
+
+  // Every user action on a chat row: a cloud chat edited by field records exactly what it changed. A rename or
+  // archive the control plane carries is not also sent to the worker.
+  useEffect(() => onChatRowEdit((before, after, action) => {
+    const carried = "carried" in action && action.carried === "control-plane";
+    mirror.recordEdit(before, after, carried ? ["title", "archived"] : []);
+  }), [mirror]);
 
   // Each backend confirms independently. A Local restart keeps the cloud
   // subscription installed and closes only Local's read-before-write gate.
@@ -483,8 +499,6 @@ function ChatsPersistence() {
                 }),
           });
         }
-        // What the store now holds, after its own normalization, is what later edits are compared with.
-        mirror.hydrated(useWorkspaceStore.getState().chats);
         pushRowsToEngine(reconciled.rowsToPush);
         // Housekeeping: drop device-local scroll offsets for chats that no
         // longer exist in the authoritative list (deleted; archived rows are
@@ -508,7 +522,7 @@ function ChatsPersistence() {
       onError: error => console.warn("[Zeros] Chat reconciliation failed:", error),
       onSnapshot: applySnapshot,
     });
-    return () => { refreshChatsRef.current = () => {}; stop(); };
+    return () => { refreshChatsRef.current = () => {}; stop(); mirror.reset(); };
   }, [bridge, dispatch, mirror, pushRowsToEngine, cacheGeneration]);
 
   // Persist on change. The tombstone needs a non-empty → empty transition that

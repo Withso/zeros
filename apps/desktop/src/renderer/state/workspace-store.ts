@@ -234,9 +234,10 @@ export type Action =
       recordWorkspaceActivity?: boolean;
     }
   | { type: "DELETE_CHAT"; id: string }
-  | { type: "ARCHIVE_CHAT"; id: string }
-  | { type: "UNARCHIVE_CHAT"; id: string }
-  | { type: "UPDATE_CHAT_TITLE"; id: string; title: string }
+  /** `carried`: the control plane delivers this change to the cloud worker (cloud-chat-edits.ts). */
+  | { type: "ARCHIVE_CHAT"; id: string; carried?: "control-plane" }
+  | { type: "UNARCHIVE_CHAT"; id: string; carried?: "control-plane" }
+  | { type: "UPDATE_CHAT_TITLE"; id: string; title: string; carried?: "control-plane" }
   /** Compare-and-swap rename for the background AI chat-title call: applies
    *  only while the chat still shows `expectedTitle` (the snippet the call
    *  raced), so a manual rename in the meantime always wins. */
@@ -2356,12 +2357,31 @@ function noteChatTranscriptLifecycle(state: WorkspaceState, action: Action): voi
   }
 }
 
+/** Actions that bring chat rows from a backend or a cache; they never express a user's edit. */
+const CHAT_SYNC_ACTIONS = new Set<Action["type"]>(["HYDRATE_CHATS", "MERGE_CHATS", "REVALIDATE_CLOUD_CHATS", "OPEN_LOCAL_LINK", "PRUNE_CLOUD_WORKSPACES"]);
+type ChatEditListener = (before: ChatThread, after: ChatThread, action: Action) => void;
+const chatEditListeners = new Set<ChatEditListener>();
+/** Each chat row an action other than a sync changed, with the row before it: the edit exactly as the user made it. */
+export function onChatRowEdit(listener: ChatEditListener): () => void {
+  chatEditListeners.add(listener);
+  return () => { chatEditListeners.delete(listener); };
+}
+function noteChatRowEdits(before: readonly ChatThread[], after: readonly ChatThread[], action: Action): void {
+  if (before === after || CHAT_SYNC_ACTIONS.has(action.type) || !chatEditListeners.size) return;
+  const prior = new Map(before.map(chat => [chat.id, chat] as const));
+  for (const chat of after) {
+    const previous = prior.get(chat.id);
+    if (previous && previous !== chat) for (const listener of chatEditListeners) listener(previous, chat, action);
+  }
+}
+
 export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
   ...initialState,
   // Both remember passes return the same reference for an unchanged result, so
   // a reducer no-op stays a no-op.
   dispatch: (action) => {
     noteChatTranscriptLifecycle(get(), action);
+    const before = get().chats;
     set((s) => {
       const next = rememberActiveChatForFolder(rememberActiveFolder(reducer(s, action)));
       if (action.type === "HYDRATE_CHATS" || next === s) return next;
@@ -2370,6 +2390,7 @@ export const useWorkspaceStore = create<WorkspaceStore>((set, get) => ({
         next.lastWorkspaceFolder !== s.lastWorkspaceFolder;
       return navigated ? { ...next, navigationVersion: (s.navigationVersion ?? 0) + 1 } : next;
     });
+    noteChatRowEdits(before, get().chats, action);
   },
 }));
 bindActiveWorkspaceFolder(() => selectActiveFolder(useWorkspaceStore.getState()));
