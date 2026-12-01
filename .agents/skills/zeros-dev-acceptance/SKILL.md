@@ -31,10 +31,18 @@ delivery again.
 The independent full scenario uses `--full-e2e --cloud-workspace <fixture title>`.
 It requests two encrypted Dev users by passing `fixture: "a"` and
 `fixture: "b"` to `workos_dev_sign_in_credential`, each with a fresh public key.
+The runner checks A's Dev Pro and organization creation capabilities before
+creating the organization. B joins through the native dialog using the issued
+bare invite token.
 Full runs also need gateway support to seed an active shared cloud workspace
 in the new organization, supply the cheapest allowed model for Claude, Codex,
-and Cursor, and return read-only P0 counter snapshots. Until those adapters
-are available the command reports those stages as unverified.
+and Cursor, and read durable history write counts for the exact preview lease,
+organization, workspace, and chat. The P0 check uses a fresh chat for concurrent
+title and effort edits before provider prompts, requires convergence within
+five seconds, and allows at most three pushes per desktop and three durable
+writes to that chat. Pushes must stay stable through a further read cycle.
+The redacted receipt includes thresholds and available measurements. Missing
+measurements leave P0 unverified.
 The runner records each provider separately and requires
 both desktops to receive live text updates before turn completion. Git writes
 are limited to `zd-fixture-1` on a branch prefixed `zd-<preview id>-`. The runner

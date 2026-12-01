@@ -3,6 +3,7 @@ import { constants, createPublicKey, publicEncrypt } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { acceptDev, Unverified } from "../dev-acceptance/run.mjs";
+import { joinWithInvite } from "../dev-acceptance/native.mjs";
 import { observeTurn } from "../dev-acceptance/renderer-runtime.cjs";
 
 const revision = { branch: "zeros/ab12cd34", commit: "a".repeat(40) };
@@ -84,8 +85,18 @@ function fullScenario() {
     models: { claude: "claude-haiku", codex: "gpt-mini", cursor: "composer-mini" } };
   const desktop = {
     home: s.home, close: s.stop,
-    organization: vi.fn(async () => ({ id: "private-org-id", name: "private-org-name" })),
+    proGrant: vi.fn(async () => { phases.push("pro-grant"); }),
+    organization: vi.fn(async () => {
+      phases.push("organization");
+      return { id: "private-org-id", name: "private-org-name" };
+    }),
     sharedWorkspace: vi.fn(async () => "private-workspace"),
+    measureP0: vi.fn(async (_workspace, _budget, readWrites) => {
+      phases.push("p0");
+      const scope = { organizationId: "private-org-id", workspaceId: fixture.workspaceId, chatId: "private-p0-chat" };
+      return { convergenceMs: 120, pushes: { a: 2, b: 3 },
+        before: await readWrites(scope), after: await readWrites(scope), stable: true, timedOut: false };
+    }),
     stream: vi.fn(async (_workspace, provider, model) => {
       phases.push(`stream:${provider}:${model}`);
       return { chatId: "private-chat", marker: "private-prompt-marker" };
@@ -94,12 +105,11 @@ function fullScenario() {
     ...Object.fromEntries(["editFile", "terminal", "commit", "push", "openPr", "closePr"]
       .map(name => [name, vi.fn(async () => { phases.push(name); })])),
   };
-  const counts = { alpha: { pushes: 3, writes: 7 }, production: { pushes: 1, writes: 2 } };
   const gateway = {
     call: s.call, close: async () => {},
     fullFixtures: vi.fn(async (_id, issue) => [await issue({ fixture: "a" }), await issue({ fixture: "b" })]),
     seedSharedWorkspace: vi.fn(async () => fixture),
-    p0Counters: vi.fn(async () => structuredClone(counts)),
+    chatWriteCount: vi.fn(async () => 13).mockResolvedValueOnce(10),
   };
   const options = { ...s.options, full: true, cloudWorkspace: "private-workspace-title",
     connect: async () => gateway,
@@ -107,7 +117,7 @@ function fullScenario() {
       expect(credentials.map((user: { email: string }) => user.email)).toEqual(["zd-test-1@zeros.build", "zd-test-2@zeros.build"]);
       return desktop;
     }) };
-  return { s, phases, desktop, options, gateway, fixture, counts };
+  return { s, phases, desktop, options, gateway, fixture };
 }
 
 it("runs two actors independently of Home and closes the fixture PR before shutdown", async () => {
@@ -115,11 +125,16 @@ it("runs two actors independently of Home and closes the fixture PR before shutd
   const report = await acceptDev(s.options);
   expect(s.desktop.home).not.toHaveBeenCalled();
   expect(s.gateway.seedSharedWorkspace).toHaveBeenCalledWith(expect.objectContaining({ id, organizationId: "private-org-id" }));
-  expect(s.phases).toEqual(["stream:claude:claude-haiku", "stream:codex:gpt-mini", "reconnect", "stream:cursor:composer-mini",
+  expect(s.phases).toEqual(["pro-grant", "organization", "p0", "stream:claude:claude-haiku", "stream:codex:gpt-mini", "reconnect", "stream:cursor:composer-mini",
     "editFile", "terminal", "commit", "push", "openPr", "closePr"]);
   expect(report).toMatchObject({ scenario: "full", status: "unverified",
     steps: { claude: { status: "passed" }, pr_close: { status: "passed" }, p0_counters: { status: "passed" } },
-    receipts: { p0: { alpha: { pushes: 0, writes: 0 }, production: { pushes: 0, writes: 0 } } } });
+    receipts: { p0: { thresholds: { convergenceMs: 5000, pushesPerDesktop: 3, writes: 3, settlingMs: 310 },
+      measured: { convergenceMs: 120, pushes: { a: 2, b: 3 }, writes: 3, stable: true } } } });
+  expect(s.gateway.chatWriteCount.mock.calls).toEqual(Array.from({ length: 2 }, () => [expect.objectContaining({
+    id, environment: "dev", target: expect.objectContaining({ lease }), organizationId: "private-org-id",
+    workspaceId: s.fixture.workspaceId, chatId: "private-p0-chat",
+  })]));
   expect(JSON.stringify(report)).not.toMatch(/private-|zd-test-|synthetic-fixture|zd-fixture-1/);
 });
 
@@ -132,11 +147,12 @@ it("marks unavailable gateway features and model evidence while retaining teardo
   expect(report.receipts.down.status).toBe("unverified");
   const t = fullScenario();
   t.gateway.seedSharedWorkspace.mockResolvedValue({ ...t.fixture, models: { ...t.fixture.models, cursor: "" } });
-  t.gateway.p0Counters.mockRejectedValue(new Error("private-counter-error"));
+  t.gateway.chatWriteCount.mockRejectedValue(new Error("private-counter-error"));
   const partial = await acceptDev(t.options);
   expect(partial.steps.cursor.status).toBe("unverified");
   expect(partial.steps.claude.status).toBe("passed");
   expect(partial.steps.p0_counters.status).toBe("unverified");
+  expect(partial.receipts.p0.measured).toEqual({ convergenceMs: 120, pushes: { a: 2, b: 3 }, writes: null, stable: true });
   expect(JSON.stringify(partial)).not.toContain("private-counter-error");
 });
 
@@ -149,16 +165,59 @@ it("rejects repeated synthetic identities and tears down their lease", async () 
   expect(report.steps.down.status).toBe("passed");
 });
 
-it("refuses a branch outside the preview scope and detects P0 changes", async () => {
+it("refuses a branch outside the preview scope before probing its chat", async () => {
   const s = fullScenario();
   s.gateway.seedSharedWorkspace.mockResolvedValue({ ...s.fixture, branch: "main" });
-  s.gateway.p0Counters.mockResolvedValueOnce(s.counts).mockResolvedValueOnce({ ...s.counts, production: { pushes: 2, writes: 2 } });
   const report = await acceptDev(s.options);
   expect(s.desktop.sharedWorkspace).not.toHaveBeenCalled();
-  expect(s.phases).toEqual([]);
+  expect(s.phases).toEqual(["pro-grant", "organization"]);
+  expect(s.gateway.chatWriteCount).not.toHaveBeenCalled();
   expect(report.steps.shared_workspace.status).toBe("unverified");
+  expect(report.steps.p0_counters.status).toBe("unverified");
+  expect(report.steps.down.status).toBe("passed");
+});
+
+it("requires confirmed A Pro before creating an organization", async () => {
+  const s = fullScenario();
+  s.desktop.proGrant.mockRejectedValueOnce(new Unverified());
+  const report = await acceptDev(s.options);
+  expect(report.steps.pro_grant).toMatchObject({ status: "unverified", reason: "owner_dev_pro_grant_unverified" });
+  expect(s.desktop.organization).not.toHaveBeenCalled();
+  expect(report.steps.down.status).toBe("passed");
+});
+
+it("passes the issued bare token verbatim to B's existing Join dialog", async () => {
+  const token = "Synthetic_Invite-0123456789";
+  const member = vi.fn(async () => true);
+  const poll = (probe: () => Promise<unknown>) => probe();
+  await expect(joinWithInvite(member, `https://dev-app.zeros.build/invite?token=${token}`, poll)).rejects.toBeInstanceOf(Unverified);
+  expect(member).not.toHaveBeenCalled();
+  await joinWithInvite(member, token, poll);
+  expect(member.mock.calls).toEqual([["open-invite-dialog"], ["fill", { field: "invite", text: token }], ["click", "Join"]]);
+});
+
+it.each([
+  { convergenceMs: 5001 }, { pushes: { a: 4, b: 2 } }, { pushes: { a: 1, b: 4 } },
+  { after: 14 }, { stable: false }, { timedOut: true },
+])("fails P0 when observation exceeds a per-chat budget (%j)", async overBudget => {
+  const s = fullScenario();
+  s.desktop.measureP0.mockResolvedValueOnce({
+    convergenceMs: 120, pushes: { a: 2, b: 3 }, before: 10, after: 13, stable: true, timedOut: false, ...overBudget,
+  });
+  const report = await acceptDev(s.options);
   expect(report.steps.p0_counters.status).toBe("failed");
   expect(report.steps.down.status).toBe("passed");
+});
+
+it.each([
+  { before: 0, after: 1 }, { after: 9 }, { pushes: { a: 1, b: undefined }, convergenceMs: null, timedOut: true },
+])("leaves P0 unverified when its baseline or device observation is incomplete (%j)", async incomplete => {
+  const s = fullScenario();
+  s.desktop.measureP0.mockResolvedValueOnce({
+    convergenceMs: 120, pushes: { a: 2, b: 3 }, before: 10, after: 13, stable: true, timedOut: false, ...incomplete,
+  });
+  const report = await acceptDev(s.options);
+  expect(report.steps.p0_counters.status).toBe("unverified");
 });
 
 it("tries exact PR cleanup when creation might have succeeded before interruption", async () => {

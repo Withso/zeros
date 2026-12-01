@@ -9,6 +9,7 @@ import { startEgressGuard } from "../native-alpha/egress.mjs";
 import { completeHostedSignIn } from "../native-alpha/signin.mjs";
 import { previewInstanceSlugs } from "../dev-preview-profile.mjs";
 import { Unverified } from "./run.mjs";
+import { p0HistoryGatherMs } from "./p0.mjs";
 
 const longActions = new Set(["create-organization", "invite", "file-edit", "terminal", "commit", "push", "pr-open", "pr-close"]);
 
@@ -27,6 +28,13 @@ function nativeRequest(socketPath, action, value) {
       try { resolve(JSON.parse(result)); } catch { resolve(null); }
     });
   });
+}
+
+export async function joinWithInvite(member, token, poll) {
+  if (typeof token !== "string" || !/^[A-Za-z0-9_-]{20,200}$/.test(token)) throw new Unverified();
+  if (!await member("open-invite-dialog")) throw new Unverified();
+  await poll(() => member("fill", { field: "invite", text: token }), 20_000);
+  await poll(() => member("click", "Join"), 20_000);
 }
 
 export async function launchDesktops(target, fixture, signal) {
@@ -99,10 +107,7 @@ export async function launchDesktops(target, fixture, signal) {
     if (!id) throw new Unverified();
     await poll(() => owner("organization", { ...ownerScope, id }), 30_000);
     const token = await owner("invite", { ...ownerScope, id, invitee: fixtures[1].email });
-    if (!/^[A-Za-z0-9_-]{20,200}$/.test(token)) throw new Unverified();
-    if (!await member("open-invite-dialog")) throw new Unverified();
-    await poll(() => member("fill", { field: "invite", text: token }), 20_000);
-    await poll(() => member("click", "Join"), 20_000);
+    await joinWithInvite(member, token, poll);
     await poll(() => member("organization", { email: fixtures[1].email, role: "member", name, id }), 45_000);
     return { id, name };
   }
@@ -119,6 +124,51 @@ export async function launchDesktops(target, fixture, signal) {
     const context = await openShared(apps[0], team, fixture, title, "creator");
     await openShared(apps[1], team, fixture, title, "member");
     return context;
+  }
+  async function measureP0(workspace, budget, readWrites) {
+    const chatId = await createChat(apps[0]);
+    await poll(() => apps[1]("open-chat", chatId), 45_000);
+    const { organizationId, workspaceId } = workspace;
+    const scope = { organizationId, workspaceId, chatId };
+    const states = () => Promise.all(apps.map(app => app("p0-snapshot", scope)));
+    const same = (a, b) => !!a && !!b && a.title === b.title && a.effort === b.effort && a.updatedAt === b.updatedAt;
+    const initial = await poll(async () => {
+      const [a, b] = await states();
+      return same(a, b) && a;
+    }, 20_000);
+    const marker = randomBytes(8).toString("hex");
+    const titles = ["a", "b"].map(copy => `Dev p0 ${copy} ${marker}`);
+    // Put the new chat's initial history write outside the metadata sample.
+    await delay(p0HistoryGatherMs, undefined, { signal: runSignal });
+    const writeScope = { organizationId, workspaceId, chatId: initial.nativeChatId };
+    if (typeof writeScope.chatId !== "string" || !writeScope.chatId) throw new Unverified();
+    const before = await readWrites(writeScope);
+    try {
+      await poll(async () => (await Promise.all(apps.map(app => app("p0-arm", scope)))).every(Boolean), 20_000);
+      const start = performance.now();
+      const edits = await Promise.all([
+        apps[0]("p0-edit", { ...scope, title: titles[0], effort: initial.effort === "max" ? "high" : "max" }),
+        apps[1]("p0-edit", { ...scope, title: titles[1] }),
+      ]);
+      if (!edits.every(Boolean)) throw new Unverified();
+      const timeout = new Error("p0_convergence_timeout");
+      const converged = await poll(async () => {
+        const [a, b] = await states();
+        return same(a, b) && titles.includes(a.title) && [a, b];
+      }, Math.max(0, budget.convergenceMs - (performance.now() - start)), () => timeout)
+        .catch(error => { if (error !== timeout) throw error; return null; });
+      const convergenceMs = converged ? Math.ceil(performance.now() - start) : null;
+      await delay(p0HistoryGatherMs + budget.settlingMs, undefined, { signal: runSignal });
+      const after = await readWrites(writeScope);
+      const [a, b] = await states();
+      return { convergenceMs, before, after, timedOut: !converged,
+        pushes: { a: a?.pushes, b: b?.pushes },
+        stable: converged && Number.isSafeInteger(a?.pushes) && Number.isSafeInteger(b?.pushes) &&
+          converged.every(state => Number.isSafeInteger(state.pushes)) ? same(a, converged[0]) && same(b, converged[1]) &&
+          a.pushes === converged[0].pushes && b.pushes === converged[1].pushes : null };
+    } finally {
+      await Promise.all(apps.map(app => app("p0-stop")));
+    }
   }
   async function stream(workspace, provider, model) {
     const [sender, receiver] = provider === "codex" ? [apps[1], apps[0]] : apps;
@@ -182,7 +232,8 @@ export async function launchDesktops(target, fixture, signal) {
       if (Array.isArray(fixture)) await poll(() => app("account", { email: fixtures[index].email }), 20_000);
     }
     return {
-      home: () => chat("Home"), cloud: chat, organization, sharedWorkspace, stream, reconnect, close,
+      home: () => chat("Home"), cloud: chat, organization, sharedWorkspace, measureP0, stream, reconnect, close,
+      proGrant: () => poll(() => apps[0]("pro-grant", { email: fixtures[0].email }), 20_000),
       async editFile(fixture) {
         writeFixture = { ...fixture.workspace, marker: randomBytes(12).toString("hex") };
         await fixtureAction("file-edit");

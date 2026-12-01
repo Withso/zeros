@@ -29,13 +29,15 @@ function observeTurn(expected) {
 
 // Only the private acceptance socket loads these adapters from the local Vite origin.
 async function probe(action, value, observe) {
-  if (["account", "create-organization", "organization", "invite"].includes(action)) {
+  if (["account", "pro-grant", "create-organization", "organization", "invite"].includes(action)) {
     const { controlPlane } = await import("/apps/desktop/src/renderer/features/team/control-plane.ts");
     const me = await controlPlane.me();
     if (me.user.email !== value.email) return null;
     if (action === "account") return true;
+    if (action === "pro-grant") return me.capabilities?.pro === true && me.capabilities.createOrganization === true;
     if (action === "create-organization") {
-      if (!me.capabilities?.createOrganization || !/^ZD acceptance [a-f0-9]{12} [a-f0-9]{8}$/.test(value.name)) return null;
+      if (me.capabilities?.pro !== true || !me.capabilities.createOrganization ||
+          !/^ZD acceptance [a-f0-9]{12} [a-f0-9]{8}$/.test(value.name)) return null;
       const { organization } = await controlPlane.createOrganization(value.name);
       return organization.id;
     }
