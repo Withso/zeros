@@ -45,6 +45,11 @@ vi.mock("react", async (original) => ({
     ];
   },
   useCallback: (callback: unknown) => callback,
+  useRef: (initial: unknown) => {
+    const index = fixture.stateIndex++;
+    fixture.states[index] ??= { current: initial };
+    return fixture.states[index];
+  },
   useSyncExternalStore: (subscribe: (listener: () => void) => () => void, snapshot: () => unknown) => {
     const index = fixture.effectIndex++;
     if (fixture.effects[index]?.deps[0] !== subscribe) {
@@ -180,6 +185,100 @@ afterEach(() => {
 });
 
 describe("optional automatic update restarts", () => {
+  it.each(["deferred", "automatic"])("offers Restart anyway after persistently running setup blocks %s restart", async mode => {
+    fixture.setup = true;
+    fixture.enabled = mode === "automatic";
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    if (mode === "deferred") {
+      fixture.showToast.mock.lastCall![0].onRestartWhenIdle();
+      render();
+    }
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    render();
+    expect(fixture.install).not.toHaveBeenCalled();
+    const fallback = fixture.showToast.mock.lastCall?.[0];
+    expect(fallback).toMatchObject({ activity: "Setup still running", restartLabel: "Restart anyway" });
+    expect(fallback.onRestartWhenIdle).toBeUndefined();
+    fallback.onRestart();
+    expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
+  it.each(["deferred", "automatic"])("resumes %s restart after setup finishes past the cap", async mode => {
+    fixture.setup = true;
+    fixture.enabled = mode === "automatic";
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    if (mode === "deferred") {
+      fixture.showToast.mock.lastCall![0].onRestartWhenIdle();
+      render();
+    }
+    await vi.advanceTimersByTimeAsync(330_000);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "Setup still running" }));
+    fixture.readDeferredSetup.mockClear();
+    fixture.dismissToast.mockClear();
+    fixture.setup = false;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fixture.readDeferredSetup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    render();
+    expect(fixture.readDeferredSetup).toHaveBeenCalledOnce();
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    expect(fixture.install).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("shows agents and offers deferred restart when work starts after the setup cap", async () => {
+    fixture.enabled = fixture.setup = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(330_000);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "Setup still running" }));
+
+    fixture.working = true;
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity: "Agents running",
+      onRestartWhenIdle: expect.any(Function),
+    }));
+    fixture.showToast.mock.lastCall![0].onRestartWhenIdle();
+    fixture.enabled = false;
+    render();
+    fixture.setup = false;
+    fixture.dismissToast.mockClear();
+    await vi.advanceTimersByTimeAsync(35_000);
+    render();
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    expect(fixture.install).not.toHaveBeenCalled();
+
+    fixture.working = false;
+    render();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("retains the last setup activity while revalidating after the window returns", async () => {
+    fixture.setup = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    expect(fixture.showToast.mock.lastCall?.[0]).toMatchObject({ activity: "Setup script running" });
+    fixture.page.visibilityState = "hidden";
+    fixture.page.dispatchEvent(new Event("visibilitychange"));
+    render();
+    fixture.readSetup.mockImplementationOnce(() => new Promise(() => {}));
+    fixture.showToast.mockClear();
+    fixture.page.visibilityState = "visible";
+    fixture.page.dispatchEvent(new Event("visibilitychange"));
+    render();
+    expect(fixture.showToast.mock.calls.map(([row]) => row.activity)).not.toContain(undefined);
+    expect(fixture.readSetup).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["dismissed", "hidden"])("stops polling when the ready toast is %s", async (state) => {
     ready();
     await vi.advanceTimersByTimeAsync(1_000);

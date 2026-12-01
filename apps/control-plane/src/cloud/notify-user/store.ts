@@ -84,11 +84,11 @@ export class CloudNotifyUser {
     });
   }
 
-  read(user: AuthedUser, device: LocalDeviceBinding, hints: readonly NotificationHint[], since: string): Promise<NotifyUserEvent[]> {
+  read(user: AuthedUser, device: LocalDeviceBinding, hints: readonly NotificationHint[], since: string, includeTurnKey = false): Promise<NotifyUserEvent[]> {
     if (!hints.length) return Promise.resolve([]);
     return withSystemTx(this.pool, async tx => {
       await this.devices.verify(tx,user,device);
-      const { rows } = await tx.query<{ event: string }>(`SELECT n.event FROM cloud_v2_notifications n
+      const { rows } = await tx.query<{ event: string; user_message_id: string }>(`SELECT n.event,n.user_message_id FROM cloud_v2_notifications n
         JOIN jsonb_to_recordset($3::jsonb) AS hint("workspaceId" uuid,"notificationId" uuid)
           ON n.workspace_id=hint."workspaceId" AND n.notification_id=hint."notificationId"
         JOIN cloud_v2_workspaces w ON w.id=n.workspace_id
@@ -104,7 +104,10 @@ export class CloudNotifyUser {
           AND p.epoch=c.epoch AND p.access_epoch=w.access_epoch
           AND p.sender_device_id IS NOT NULL AND p.sender_registration_id IS NOT NULL AND NOT p.cancel_requested
           ORDER BY n.created_at,n.notification_id`,[user.id,since,JSON.stringify(hints)]);
-      return rows.map(row => NotifyUserEventSchema.parse(JSON.parse(row.event)));
+      return rows.map(row => {
+        const event = NotifyUserEventSchema.parse(JSON.parse(row.event));
+        return includeTurnKey ? { ...event, turnKey: createHash("sha256").update(row.user_message_id).digest("base64url") } : event;
+      });
     },{ consistentRead: true });
   }
 

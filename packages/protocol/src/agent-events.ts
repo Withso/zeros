@@ -518,6 +518,7 @@ export type SessionUpdate =
 export interface AttentionUpdate {
   sessionUpdate: "attention";
   notificationId: string;
+  turnId?: string;
   kind: "review" | "blocked";
   title: string;
   message: string;
@@ -526,7 +527,8 @@ export function isAttentionUpdate(update: unknown): update is AttentionUpdate {
   const value = update as Partial<AttentionUpdate> | null;
   return !!value && value.sessionUpdate === "attention" && typeof value.notificationId === "string" && /^[0-9a-f-]{36}$/i.test(value.notificationId)
     && (value.kind === "review" || value.kind === "blocked") && typeof value.title === "string" && value.title.length > 0 && value.title.length <= 80
-    && typeof value.message === "string" && value.message.length <= 280;
+    && typeof value.message === "string" && value.message.length <= 280
+    && (value.turnId === undefined || typeof value.turnId === "string" && value.turnId.length >= 1 && value.turnId.length <= 256 && !/[\u0000-\u001f]/.test(value.turnId));
 }
 
 /** Engine-only: a complete user message the engine recorded on its own — an

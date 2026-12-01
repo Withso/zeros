@@ -10,6 +10,7 @@ import { cloudWorkspaceKey, isCloudWorkspace, parseCloudScopedId } from "./cloud
 import { DESIGN_COMPONENT_BINDINGS_CAPABILITY, DESIGN_COMPONENT_BINDINGS_PARAM, DESIGN_INSTANCE_SLOT_TEXT_CAPABILITY, DESIGN_INSTANCE_SLOT_TEXT_PARAM, DESIGN_OPTIONS_SHOW_NOTHING_CAPABILITY, DESIGN_OPTIONS_SHOW_NOTHING_PARAM } from "@zeros/protocol/design-catalog";
 import { CLOUD_GITHUB_PR_OPERATIONS } from "@zeros/protocol/cloud-github-pr";
 import type { GitBlameResult } from "@zeros/protocol/git-review-actions";
+import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { isWorkspaceNumber } from "@zeros/protocol/local-orchestration";
 import { requestCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrRoute } from "../cloud-github-pr";
 import { cloudRepositoryRoute } from "./cloud-repository-routing";
@@ -1971,7 +1972,11 @@ export async function bridgeWorkspaceGet(
 }
 
 export async function bridgeWorkspaceRename(bridge: RuntimeClient, workspaceId: string, title: string): Promise<string> {
-  const result = (await workspaceOp(bridge, "workspace.rename", { workspaceId, title })) as { title?: string };
+  const needsCodePoints = title.normalize("NFC").trim().length > WORKSPACE_NAME_LIMIT;
+  if (needsCodePoints && !bridge.supportsEngineCapability(WORKSPACE_TITLE_CODE_POINTS_FEATURE, workspaceId)) {
+    throw new Error("Use a shorter workspace name or update Zeros on this Mac. The name is too long for this engine.");
+  }
+  const result = (await workspaceOp(bridge, "workspace.rename", { workspaceId, title }, 10_000, needsCodePoints)) as { title?: string };
   return result.title ?? title;
 }
 

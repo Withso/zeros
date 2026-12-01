@@ -18,7 +18,7 @@ it("delivers once per turn with one fresh notification id for both paths, and ag
   const request = deliver.mock.calls[0]![0];
   // The route names the native execution, not the tool grant that called.
   expect(request).toEqual({ notificationId: expect.stringMatching(/^[0-9a-f-]{36}$/), chatId: "chat", userMessageId: "t1", executionId: "native-exec", ...input });
-  expect(f.published).toEqual([{ executionId: "exec", notificationId: request.notificationId, ...input }]);
+  expect(f.published).toEqual([{ executionId: "exec", notificationId: request.notificationId, turnId: "t1", ...input }]);
   expect(await f.service.notify("exec", input, signal)).toBe("already_notified");
   expect(deliver).toHaveBeenCalledTimes(1);
   f.setTurn({ chatId: "chat", turnId: "t2", executionId: "native-exec" });

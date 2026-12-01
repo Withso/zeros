@@ -254,6 +254,7 @@ import {
 } from "./framework-detector";
 import { createMessage, type CardAnsweredBy, type EngineMessage } from "./types";
 import { scrubError } from "@zeros/protocol/scrub";
+import { WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 import { backgroundWritePathsFromShellCommand } from "@zeros/protocol/turn-attribution";
 import {
   PROTOCOL_VERSION,
@@ -9498,6 +9499,7 @@ export class ZerosEngine {
           ...(resolveDesignCaptureConfig()?.recorder ? [DESIGN_RECORDINGS_CAPABILITY,
             DESIGN_RECORDINGS_READ_FAILURES_CAPABILITY, DESIGN_RECORDINGS_COLOR_SCHEME_CAPABILITY] : [])] : []),
           CODE_REVIEW_DELETE_CAPABILITY,
+          ...(client.kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE] : []),
         ],
       }),
     );

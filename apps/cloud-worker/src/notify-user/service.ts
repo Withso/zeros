@@ -36,7 +36,7 @@ export class NotifyUserService {
       catch { outcome = "unreachable"; }
     }
     if (outcome === "sent" || outcome === "unreachable")
-      await this.deps.publish(grantId, { notificationId, kind: input.kind, title: input.title, message: input.message }).catch(() => {});
+      await this.deps.publish(grantId, { notificationId, turnId: turn.turnId, kind: input.kind, title: input.title, message: input.message }).catch(() => {});
     return outcome;
   }
 }

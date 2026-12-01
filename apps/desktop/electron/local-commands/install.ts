@@ -5,6 +5,7 @@ import { getAppSetting, setAppSetting } from "../ipc/commands/app";
 import { getSessionUserForMain, getValidAccessTokenForMain, onBeforeMainSignOut, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { emitEvent, getMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
+import { agentNotificationsEnabled, onAgentNotificationsDisabled } from "../notify-user/preference";
 import { IS_LOCAL_DEVELOPMENT } from "../runtime-mode";
 import { controlPlaneBaseUrl } from "../workos-desktop-account";
 import { DeviceControl, parseEventStream } from "./control";
@@ -29,6 +30,11 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
   const enabled = !IS_LOCAL_DEVELOPMENT && cloudWorkspaceDesktopCapabilityEnabled();
   const control = new DeviceControl({ fetch: controlPlaneFetch, baseUrl: controlPlaneBaseUrl, token: getValidAccessTokenForMain });
   const notifications = new Map<string, Notification>();
+  const closeNotifications = () => {
+    for (const notification of notifications.values()) notification.close();
+    notifications.clear();
+  };
+  const stopNotificationWatch = onAgentNotificationsDisabled(closeNotifications);
   const appSettings = { get: getAppSetting, set: setAppSetting };
   const showApproval = (requestId: string) => {
     const window = getMainWindow();
@@ -36,7 +42,7 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
     emitEvent(LOCAL_COMMAND_OPEN_EVENT, { requestId });
   };
   const notify = (approval: LocalCommandApprovalView) => {
-    if (!Notification.isSupported()) return;
+    if (!agentNotificationsEnabled() || !Notification.isSupported()) return;
     // Notification Center can show on a lock screen: no command text, only where it comes from.
     const notification = new Notification({ title: `Run a command on ${approval.macName}?`,
       body: `An agent in ${approval.workspaceTitle ?? approval.workspaceName} asks to run a command. Open Zeros to decide.` });
@@ -129,5 +135,5 @@ export function installLocalCommands(options: { notifyUser?(event: NotifyUserEve
   });
   return { enabled, control, device: () => service.currentDevice(),
     onSyncHint: listener => { syncHints.add(listener); return () => { syncHints.delete(listener); }; },
-    dispose: async () => { stopSessionWatch(); stopSignOut(); for (const notification of notifications.values()) notification.close(); await service.stop(); } };
+    dispose: async () => { stopSessionWatch(); stopSignOut(); stopNotificationWatch(); closeNotifications(); await service.stop(); } };
 }
