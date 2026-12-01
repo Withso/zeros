@@ -21,6 +21,8 @@ import { envForChat } from "../../features/agent/model-catalog";
 import type { AutoActionKind } from "../../features/agent/auto-action";
 import { capturePrActionDraft } from "../../features/agent/pr-action-draft";
 import { cloudQueuedPrompt } from "../../features/agent/cloud-queued-prompt";
+import type { ComposerAttachment } from "../../features/agent/composer-attachments";
+import { prepareDesignFrameAttachments } from "../../features/agent/design-frame-attachment";
 import { encodeAttachments, type EncodedAttachments } from "../../features/agent/encode-attachments";
 import { toMessageSegments } from "../../features/agent/composer-editor/serialize";
 import { useBridge } from "../../platform/bridge/use-bridge";
@@ -131,8 +133,11 @@ export function useSendToChat(
         return false;
       }
       let draft: ReturnType<typeof capturePrActionDraft>;
+      let clickFolder: string;
       try {
-        draft = capturePrActionDraft(targetChat(true).id, autoAction);
+        const chat = targetChat(true);
+        clickFolder = chat.folder;
+        draft = capturePrActionDraft(chat, autoAction);
       } catch (error) {
         reportError(error);
         return false;
@@ -204,23 +209,38 @@ export function useSendToChat(
         ];
         if (wakeIntent) sendArgs[9] = wakeIntent;
         if (draft) {
-          const { snapshot, consume } = draft;
+          const { snapshot, consume, designFrame } = draft;
+          let attachments = snapshot.attachments;
+          let designAttachments: ComposerAttachment[] = [];
           let encoded: EncodedAttachments | undefined;
-          if (!wakeIntent && snapshot.attachments.length && draft.isCurrent()) {
+          if (!wakeIntent && (snapshot.attachments.length || designFrame) && draft.isCurrent()) {
             try {
-              encoded = await encodeAttachments(snapshot.attachments, {
-                cwd: chat.folder, chatId: chat.id, agentId: chat.agentId,
-                supportsImage: sessions.getSession(chat.id)?.initialize?.agentCapabilities?.promptCapabilities?.image !== false,
-              });
+              if (designFrame) {
+                if (chat.folder !== clickFolder) throw new Error("This chat's workspace changed. Try the action again.");
+                if (!bridge) throw new Error("The frame context connection is unavailable.");
+                designAttachments = await prepareDesignFrameAttachments(bridge, designFrame);
+                attachments = [...attachments, ...designAttachments];
+              }
+              if (draft.isCurrent()) {
+                encoded = await encodeAttachments(attachments, {
+                  cwd: chat.folder, chatId: chat.id, agentId: chat.agentId,
+                  supportsImage: sessions.getSession(chat.id)?.initialize?.agentCapabilities?.promptCapabilities?.image !== false,
+                });
+              }
             } catch (error) {
               if (draft.isCurrent()) throw error;
             }
           }
-          if (targetChat().agentId !== chat.agentId) {
+          const ready = targetChat();
+          if (ready.agentId !== chat.agentId) {
             throw new Error("This chat's agent changed. Try the action again.");
           }
+          if (designFrame && ready.folder !== clickFolder) {
+            throw new Error("This chat's workspace changed. Try the action again.");
+          }
           // The composer can change while Local attachment I/O is in flight too.
-          if (draft.isCurrent()) {
+          const attachmentsReady = wakeIntent || encoded || (!snapshot.attachments.length && !designFrame);
+          if (attachmentsReady && draft.isCurrent()) {
             if (encoded?.skipped.length) {
               throw new Error(encoded.skipped.map(file => `${file.name}: ${file.reason}`).join("; "));
             }
@@ -238,7 +258,10 @@ export function useSendToChat(
             } else {
               sendArgs[3] = encoded?.blocks;
               sendArgs[4] = encoded?.bubbleAttachments;
-              sendArgs[5] = toMessageSegments(snapshot.segments, snapshot.attachments, encoded?.bubbleAttachmentById);
+              const frameSegments = designAttachments.map(({ id, name, mimeType, kind }) => ({
+                type: "attachment" as const, attachmentId: id, name, mimeType, kind,
+              }));
+              sendArgs[5] = toMessageSegments([...snapshot.segments, ...frameSegments], attachments, encoded?.bubbleAttachmentById);
             }
             // The Cloud outbox owns the draft after its durable save, before the delivery receipt.
             if (wakeIntent) sendArgs[11] = consume;

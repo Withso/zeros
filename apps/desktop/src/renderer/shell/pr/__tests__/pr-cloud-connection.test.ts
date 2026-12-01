@@ -142,7 +142,7 @@ describe("PR action connection ownership", () => {
     });
   });
 
-  it("forwards the draft text and retains only the pinned Design frame after acceptance", async () => {
+  it("forwards the draft text and retains the pinned Design frame for Resolve", async () => {
     const target = "/local/personal";
     fixture.chats = [{ id: "chat", folder: target, agentId: "codex", kind: "chat" }];
     const designFrame = { workspaceId: "ws", directoryId: "design", frame: "home.html", intent: "code" as const };
@@ -157,13 +157,13 @@ describe("PR action connection ownership", () => {
         (args[7] as () => void)();
       });
       const onSettled = vi.fn();
-      expect(useSendToActiveChat(target)({ text: "Action text", autoAction: "create-pr", onSettled })).toBe(true);
+      expect(useSendToActiveChat(target)({ text: "Action text", autoAction: "resolve", onSettled })).toBe(true);
       await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
       expect(fixture.sendPrompt.mock.lastCall?.slice(1, 7)).toEqual([
         expect.stringContaining(draft.text), "Action text", undefined, undefined,
-        [{ type: "text", text: draft.text }], "create-pr",
+        [{ type: "text", text: draft.text }], "resolve",
       ]);
-      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot);
+      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot, null);
       expect(getLiveChatDraft("chat")).toMatchObject({ text: "", attachments: [], designFrame });
       expect(fixture.dispatch).toHaveBeenCalledWith(expect.objectContaining({
         type: "SET_CHAT_DRAFT", chatId: "chat",
@@ -188,7 +188,7 @@ describe("PR action connection ownership", () => {
       const onSettled = vi.fn();
       useSendToActiveChat(folder)({ text: "Action text", autoAction: "create-pr", onSettled });
       await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
-      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot);
+      expect(clear).toHaveBeenCalledExactlyOnceWith(snapshot, null);
       expect(getLiveChatDraft("chat")).toBeNull();
     } finally {
       unregister();

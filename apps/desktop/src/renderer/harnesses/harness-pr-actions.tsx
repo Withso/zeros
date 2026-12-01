@@ -43,6 +43,7 @@ const workspace: Workspace = {
   lastActiveAt: null,
   prNumber: params.get("action") === "resolve" ? 9 : null,
   prState: "ready",
+  ...(params.has("organization") ? { organizationId: "fixture-organization", placement: "local" } : {}),
 };
 const chat: ChatThread = {
   id: "chat-a",
@@ -99,6 +100,7 @@ useWorkspaceStore.setState({
         ...(draftRace === "frame" ? { designFrame: {
           workspaceId: workspace.id, directoryId: frameReference.directoryId,
           frame: frameReference.frame, intent: "code" as const, includeScreenshot: true,
+          organizationId: workspace.organizationId ?? null, placement: "local" as const,
         } } : {}),
       },
     },
@@ -167,6 +169,7 @@ Object.assign(window, {
     requests,
     historyReads,
     promptTranscripts,
+    hasParkedDraft: () => !!useWorkspaceStore.getState().chatComposerDrafts[chat.id],
     prepareSession: () => sessionActions?.ensureSession(chat.id, "codex", { cwd: chat.folder }),
     startRunningPrompt: () => { void sessionActions?.sendPrompt(chat.id, "Start running turn"); },
     completePrompt: () => completePrompt?.(),
