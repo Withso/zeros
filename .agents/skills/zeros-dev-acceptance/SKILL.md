@@ -35,10 +35,13 @@ The runner checks A's Dev Pro and organization creation capabilities before
 creating the organization. B joins through the native dialog using the issued
 bare invite token.
 Full runs also need gateway support to seed an active shared cloud workspace
-in the new organization, supply the cheapest allowed model for Claude, Codex,
-and Cursor, and read durable history write counts for the exact preview lease,
-organization, workspace, and chat. The P0 check uses a fresh chat for concurrent
-title and effort edits before provider prompts, requires convergence within
+in the new organization and supply the cheapest allowed model for Claude,
+Codex, and Cursor. Desktop A opens and reads a short-lived P0 observation on
+the Dev preview control plane using its authenticated session. The observation
+is scoped to the lease, workspace, exact native chat, worker boot and access
+epoch. It counts committed history frames containing that chat. The P0 check
+uses a fresh chat for concurrent title and effort edits before provider prompts,
+requires convergence within
 five seconds, and allows at most three pushes per desktop and three durable
 writes to that chat. Pushes must stay stable through a further read cycle.
 The redacted receipt includes thresholds and available measurements. Missing

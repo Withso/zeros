@@ -44,6 +44,7 @@ import { createCloudTeamRoutes } from "./team-sharing/routes.js";
 import type { CloudTeamSharing } from "./team-sharing/store.js";
 import { TEAM_SHARING_HEADER, TEAM_OWNERSHIP_HEADER, teamOwnershipRequired } from "./team-sharing/contract.js";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "./workspace-display-name.js";
+import { createDevChatWriteProbeRoutes, type DevChatWriteProbe } from "./dev-chat-write-probe.js";
 
 export type CloudGithubWorkspaceDocument = CloudV2Workspace & {
   checkoutPath?: string;
@@ -80,6 +81,7 @@ const ChatEditSchema = z.object({ title: CloudV2SessionNameSchema.transform(valu
   .strict().refine(value => value.title !== undefined || value.archived !== undefined);
 
 export type CloudV2RouteDeps = {
+  devChatWrites?: { lease: string; probe: DevChatWriteProbe };
   connectReady?: boolean;
   actingUserDefault?: boolean;
   activeCreateRuntime?(canary?: RuntimeCanaryAdmission): Promise<RuntimeCapabilities>;
@@ -161,6 +163,7 @@ const GITHUB_WRITES = new Set(["gh.prCreate", "gh.prUpdate", "gh.prMarkReady", "
 
 export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: DevGithubChooser): Hono {
   const app = new Hono();
+  if (deps.devChatWrites) app.route("/", createDevChatWriteProbeRoutes(deps.devChatWrites.lease, deps.devChatWrites.probe));
   const chatEdits = deps.store.chatEdits;
   const connections = new WeakMap<Context, Promise<Awaited<ReturnType<CloudExecutionContexts["connectionWorkspace"]>>>>();
   const activeWorkspaces = new WeakMap<Context, Promise<boolean>>();
