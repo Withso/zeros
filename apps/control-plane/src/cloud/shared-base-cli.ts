@@ -62,7 +62,7 @@ async function main(): Promise<void> {
     const compute = new BoatCloudV2Compute(new BoatApiClient({ apiKey: v2.boat.apiKey, timeoutMs: 120_000, ...(v2.boat.billingOrg ? { billingOrg: v2.boat.billingOrg } : {}) }), undefined, undefined, previewScope);
     process.exitCode = await runSharedBaseCli(process.argv.slice(2), {
       bases: new CloudV2SharedBases(pool), compute, scope: { channel: config.deploymentChannel, owner },
-      runtime: cloudV2Runtime(v2.runtime.sha256, v2.runtime.store), override: v2.sharedBaseOverride ?? null,
+      runtime: cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope), override: v2.sharedBaseOverride ?? null,
       publicKeys: new CloudV2WorkerSigner(v2.workerSigningKey, v2.workerSigningKeyPrevious).publicKeys, print: line => console.log(line),
     });
   } finally { await pool.end(); }

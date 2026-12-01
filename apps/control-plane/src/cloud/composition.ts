@@ -148,7 +148,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const store = new CloudV2Store(pool, keys);
   const recoveryStore = new CloudRecoveryStore(pool);
-  const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store);
+  const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
   const activeCreateRuntime = activeRuntimeQualification(config.deploymentChannel, v2.runtime);
   const runtimeCanary = config.deploymentChannel === "alpha" && v2.runtimeCanary ? new RuntimeCanaryAuthority(v2.runtimeCanary) : undefined;
   const defaultRuntimeForWorkspace = workspaceRuntimeResolver(pool, runtime, runtimeCanary?.policy);

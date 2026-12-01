@@ -24,7 +24,7 @@ export type CloudV2Runtime = { sha256: string; url(sha256?: string): Promise<str
 
 export const cloudV2RuntimeKey = (sha256: string) => `cloud-v2/runtime/${sha256}.tar.gz`;
 
-export function cloudV2Runtime(sha256: string, store: CloudV2RuntimeStore): CloudV2Runtime {
+export function cloudV2Runtime(sha256: string, store: CloudV2RuntimeStore, previewScope?: string): CloudV2Runtime {
   if (!SHA256.test(sha256)) throw new Error("Invalid runtime sha256");
   const client = new S3Client({
     region: "auto", endpoint: store.endpoint, forcePathStyle: true,
@@ -34,7 +34,8 @@ export function cloudV2Runtime(sha256: string, store: CloudV2RuntimeStore): Clou
     sha256,
     url: async (target = sha256) => {
       if (!SHA256.test(target)) throw new Error("Invalid runtime sha256");
-      return getSignedUrl(client, new GetObjectCommand({ Bucket: store.bucket, Key: cloudV2RuntimeKey(target) }), { expiresIn: URL_TTL_SECONDS });
+      const Key = previewScope ? `cloud-v2/runtime/${previewScope}/${target}.tar.gz` : cloudV2RuntimeKey(target);
+      return getSignedUrl(client, new GetObjectCommand({ Bucket: store.bucket, Key }), { expiresIn: URL_TTL_SECONDS });
     },
   };
 }
