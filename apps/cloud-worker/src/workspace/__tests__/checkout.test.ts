@@ -130,6 +130,20 @@ it("uses a locally present baseCommit and never advances it after fetching", asy
   expect(await git(checkout, "rev-parse", "HEAD")).toBe(baseCommit);
 });
 
+it("keeps a detached checkout intact when it no longer matches the restored head", async () => {
+  const { checkout, git, workspace, advance } = await fixture();
+  const base = await git(checkout, "rev-parse", "HEAD");
+  const newer = await advance();
+  await git(checkout, "fetch", "origin");
+  await git(checkout, "update-ref", "refs/zeros/restored-head", base);
+  await git(checkout, "switch", "--detach", newer);
+
+  await expect(prepareCheckout({ ...workspace, baseCommit: base })).rejects.toMatchObject({ code: "WORKSPACE_UNAVAILABLE" });
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(newer);
+  expect(await git(checkout, "branch", "--list", workspace.branch)).toBe("");
+  expect(await git(checkout, "rev-parse", "refs/zeros/restored-head")).toBe(base);
+});
+
 it("falls back to the on-disk base when baseCommit is missing locally", async () => {
   const { checkout, git, workspace, advance } = await fixture();
   const before = await git(checkout, "rev-parse", "HEAD"), remote = await advance();

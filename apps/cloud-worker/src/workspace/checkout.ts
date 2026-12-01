@@ -172,10 +172,16 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
     const unborn = !exists && current && !await run(["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
     if (!exists && !current) {
       const archivedRef = `refs/zeros/archived/${branch}`;
-      const anchor = await run(["rev-parse", "--verify", archivedRef]).then(out => out.trim(), () => "");
-      if (anchor && (await run(["rev-parse", "HEAD"])).trim() === anchor) {
-        await run(["switch", "--no-track", "-c", branch, anchor]);
-        await run(["update-ref", "-d", archivedRef, anchor]);
+      const restoredRef = "refs/zeros/restored-head";
+      const refs = await run(["for-each-ref", "--format=%(refname) %(objectname)", archivedRef, restoredRef]);
+      const anchors = refs.trim().split("\n").map(line => line.split(" "))
+        .filter(([ref]) => ref === archivedRef || ref === restoredRef);
+      if (anchors.length) {
+        const head = (await run(["rev-parse", "--verify", "HEAD"])).trim();
+        const matching = anchors.filter(([, oid]) => oid === head);
+        if (!matching.length) throw new Error("Detached checkout no longer matches its saved head.");
+        await run(["switch", "--no-track", "-c", branch, head]);
+        for (const [ref] of matching) await run(["update-ref", "--no-deref", "-d", ref!, head]);
         return { createdBranch: false };
       }
     }
