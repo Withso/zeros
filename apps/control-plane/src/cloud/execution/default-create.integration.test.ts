@@ -203,6 +203,30 @@ suite("new organization workspaces start with personal execution", () => {
     expect(receipt).toMatchObject({ clean_boot_id: w.boot, clean: true, issued: true });
   });
 
+  it("advertises and authorizes pull requests for a newly created active workspace with an unbound checkout", async () => {
+    const { id, fixture } = await fresh(), w = await worker(id);
+    expect((await w.hello()).status).toBe(200);
+    expect((await w.call("execution-leases/boot-clean", { retirementId: randomUUID(), processes: 0, legacyMaterial: "none" })).status).toBe(200);
+    expect((await w.call("github-checkout", { sequence: 1, branch: "topic", baseBranch: "main", headSha: "a".repeat(40) })).status).toBe(200);
+    const { rows } = await pool.query("SELECT repository_id,canonical_repository FROM cloud_v2_github_workspaces WHERE workspace_id=$1", [id]);
+    expect(rows).toEqual([{ repository_id: null, canonical_repository: null }]);
+    const url = `/v1/cloud-v2/workspaces/${id}`;
+    const response = await fixture.call(url);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ workspace: {
+      github: { repositoryId: "42", branch: "topic", baseBranch: "main" }, capabilities: { githubPullRequests: 1 },
+    } });
+    expect(await fixture.github.metadata.context(id, fixture.creator.id)).toMatchObject({
+      repositoryId: "42", repositoryBound: false, actorUserId: fixture.creator.id,
+    });
+    const authorized = await fixture.call(`${url}/github`, "POST", { op: "gh.authStatus", params: {} });
+    expect(authorized.status).toBe(200);
+    expect(await authorized.json()).toMatchObject({ result: { authenticated: true } });
+    expect(await fixture.github.metadata.context(id, fixture.creator.id)).toMatchObject({
+      repository: "example/project", repositoryId: "42", repositoryBound: true,
+    });
+  });
+
   it("allows the system create path and hides its receipt from ordinary transactions", async () => {
     const { id, fixture } = await fresh();
     expect((await pool.query("SELECT count(*)::int n FROM cloud_v2_execution_creations WHERE workspace_id=$1", [id])).rows[0].n).toBe(1);

@@ -2,8 +2,101 @@ import { access, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { GitService } from "../git";
+import { WorkspaceScope } from "../scope";
 import { repositoryFixture } from "./repository-fixture";
 import { commandRunner, gitCommandError } from "../commands";
+
+async function firstCommitFixture() {
+  const { directory, git, scope } = await repositoryFixture();
+  const bare = join(directory, "empty.git"), root = join(directory, "empty-checkout");
+  await git("init", "--bare", "--initial-branch=main", bare);
+  await git("clone", bare, root);
+  const run = commandRunner(root);
+  const checkout = (...args: string[]) => run("git", args);
+  await checkout("symbolic-ref", "HEAD", "refs/heads/zeros/x");
+  await checkout("config", "user.name", "Fixture");
+  await checkout("config", "user.email", "fixture@example.invalid");
+  const service = new GitService(new WorkspaceScope({
+    ...scope.workspace, checkoutPath: root, baseBranch: "main",
+  }));
+  return { root, checkout, service };
+}
+
+it("lists the first commits from the requested ref in an empty remote checkout", async () => {
+  const { root, checkout, service } = await firstCommitFixture();
+  expect(await service.handle("git.log", { base: "main" })).toEqual({ commits: [] });
+  await writeFile(join(root, "README.md"), "# First\n");
+  await checkout("add", "README.md");
+  await checkout("commit", "-m", "First");
+  const first = expect.objectContaining({ message: "First\n", parents: [] });
+  await checkout("branch", "first");
+  await checkout("commit", "--allow-empty", "-m", "Second");
+  expect(await service.handle("git.log", { base: "main" })).toEqual({
+    commits: [expect.objectContaining({ message: "Second\n" }), first],
+  });
+  expect(await service.handle("git.log", { base: "main", ref: "first" })).toEqual({ commits: [first] });
+});
+
+it("includes the first committed README in All changes only", async () => {
+  const { root, checkout, service } = await firstCommitFixture();
+  await writeFile(join(root, "README.md"), "# First\n");
+  await checkout("add", "README.md");
+  await checkout("commit", "-m", "First");
+  expect(await service.handle("git.diff", { mode: "worktree-vs-base", base: "main" }))
+    .toMatchObject({ hunks: [{ filePath: "README.md" }] });
+  expect(await service.handle("git.changeCounts", {}))
+    .toEqual({ all: 1, uncommitted: 0, staged: 0, unstaged: 0 });
+});
+
+it("returns no commits for a deleted base in a populated repository", async () => {
+  const { scope, git } = await repositoryFixture();
+  await git("update-ref", "refs/remotes/origin/main", "main");
+  await git("branch", "deleted-base");
+  await git("branch", "-D", "deleted-base");
+  await git("commit", "--allow-empty", "-m", "Unrelated history");
+  const service = new GitService(scope);
+  expect(await service.handle("git.log", { base: "deleted-base" })).toEqual({ commits: [] });
+  expect(await service.handle("git.log", { base: "deleted-base", ref: "workspace/fixture" })).toEqual({ commits: [] });
+});
+
+it("uses a remote-only base and keeps honoring explicit log refs", async () => {
+  const { scope, git } = await repositoryFixture();
+  await git("update-ref", "refs/remotes/origin/main", "main");
+  await git("branch", "-D", "main");
+  await git("commit", "--allow-empty", "-m", "Workspace change");
+  const service = new GitService(scope);
+  expect(await service.handle("git.log", { base: "main" }))
+    .toEqual({ commits: [expect.objectContaining({ message: "Workspace change\n" })] });
+  expect(await service.handle("git.log", { base: "main", ref: "origin/main" })).toEqual({ commits: [] });
+});
+
+it.each(["local", "remote-only"])("uses the %s base tip for an explicit non-HEAD log range", async source => {
+  const { scope, git } = await repositoryFixture();
+  await git("commit", "--allow-empty", "-m", "Workspace change");
+  await git("switch", "main");
+  await git("commit", "--allow-empty", "-m", "Base advance");
+  await git("update-ref", "refs/remotes/origin/main", "main");
+  await git("switch", "-c", "other");
+  await git("commit", "--allow-empty", "-m", "Other change");
+  await git("switch", "workspace/fixture");
+  if (source === "remote-only") await git("branch", "-D", "main");
+
+  const service = new GitService(scope);
+  expect(await service.handle("git.log", { base: "main", ref: "HEAD" }))
+    .toEqual({ commits: [expect.objectContaining({ message: "Workspace change\n" })] });
+  expect(await service.handle("git.log", { base: "main", ref: "other" }))
+    .toEqual({ commits: [expect.objectContaining({ message: "Other change\n" })] });
+});
+
+it("preserves an empty All comparison when the base is already HEAD without tracking refs", async () => {
+  const { scope, git } = await repositoryFixture();
+  await git("switch", "main");
+  const service = new GitService(scope);
+  expect(await service.handle("git.log", { base: "main" })).toEqual({ commits: [] });
+  expect(await service.handle("git.diff", { mode: "worktree-vs-base", base: "main" }))
+    .toMatchObject({ hunks: [] });
+  expect(await service.handle("git.changeCounts", {})).toMatchObject({ all: 0 });
+});
 
 it("computes each Changes scope independently for staged-then-deleted files", async () => {
   const { root, scope, git } = await repositoryFixture(); const service = new GitService(scope);

@@ -5,7 +5,8 @@ import { resetSidebarListPreferencesForTests, setSidebarRepositoryIds, sidebarRe
 import { changedSidebarWorkspaceFolders } from "../../shell/sidebar-workspace-activity";
 import { peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
-import { cloudGithubPrCatalogContext } from "../../platform/cloud-github-pr-capability";
+import { cloudGithubPrCatalogContext, hasCloudGithubPrCapability } from "../../platform/cloud-github-pr-capability";
+import { cloudV2Document, CloudV2WorkspaceReplySchema } from "../../platform/cloud-v2";
 import { clearCloudGithubPr } from "../../platform/cloud-github-pr";
 import { cloudRepositoryLayout } from "../../platform/bridge/cloud-repository-routing";
 import { githubReviewCache, githubReviewKey } from "../../features/code-review/github-review-cache";
@@ -118,6 +119,34 @@ function doc(version: number, status = "ready"): CloudWorkspaceDocument {
     },
   };
 }
+
+it("publishes PR capability for a ready project from the Cloud v2 response", () => {
+  const wire = {
+    id: target.workspaceId,
+    organizationId: target.organizationId,
+    creatorUserId: target.organizationId,
+    name: "Cloud fixture",
+    placement: "cloud",
+    title: null,
+    repository: "former/project",
+    branch: "topic",
+    baseBranch: "main",
+    state: "running",
+    errorCode: null,
+    createdAt: doc(1).createdAt,
+    updatedAt: doc(1).updatedAt,
+    version: 2,
+    project: { id: "33333333-3333-4333-8333-333333333333", name: "Project" },
+    checkoutPath: "/home/user/project/project",
+    capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: [], githubPullRequests: 1 },
+    github: { repositoryId: "42", branch: "topic", baseBranch: "main", headSha: null, prNumber: null, prState: null, prUrl: null },
+  };
+  const decoded = CloudV2WorkspaceReplySchema.parse({ workspace: wire }).workspace;
+  expect(hasCloudGithubPrCapability(target)).toBe(false);
+  acceptCloudWorkspaceDocument(cloudV2Document(decoded));
+  expect(hasCloudGithubPrCapability(target)).toBe(true);
+  expect(cloudWorkspaceDocument(target)?.github).toMatchObject({ repositoryId: "42" });
+});
 
 it.each(["capability", "branch", "repository"])("retires protected PR presentation when catalog %s changes", change => {
   const initial = doc(1);

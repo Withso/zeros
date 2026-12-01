@@ -25,6 +25,7 @@ import {
   diff,
   hasWorkspaceChanges,
   log,
+  prepareWorkspaceCreate,
   setStateRootForTesting,
   stagePaths,
   status,
@@ -227,6 +228,27 @@ describe("diff / status / log", () => {
       additions: 3,
       deletions: 0,
     });
+  });
+
+  it("shows the first commit in Changes for a local clone of an empty remote", async () => {
+    const bare = path.join(workdir, "empty.git"), checkout = path.join(workdir, "empty-checkout");
+    await execFileAsync("git", ["init", "--bare", "-q", "-b", "main", bare]);
+    await execFileAsync("git", ["clone", "-q", bare, checkout]);
+    const prepared = await prepareWorkspaceCreate({ repoRoot: checkout, repoSlug: "empty-checkout" });
+    const workspace = await createWorkspace({ repoRoot: checkout, repoSlug: prepared.repoSlug,
+      preparedId: prepared.workspaceId, preparedBranch: prepared.branch });
+    const { workspaceId: id } = workspace;
+    const git = (...args: string[]) => execFileAsync("git", args, { cwd: workspace.path });
+    expect(await log({ workspaceId: id, base: "main" })).toEqual([]);
+    await writeFile(path.join(workspace.path, "README.md"), "# First\n");
+    await git("add", "README.md");
+    await git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "First");
+    expect.soft((await log({ workspaceId: id, base: "main" })).map(c => c.message.trim())).toEqual(["First"]);
+    expect.soft(await diff({ workspaceId: id, mode: "worktree-vs-base", base: "main" }))
+      .toMatchObject({ hunks: [{ filePath: "README.md" }] });
+    expect.soft(await changeCounts(id)).toEqual({ all: 1, uncommitted: 0, staged: 0, unstaged: 0 });
+    expect.soft(await changeLineCounts(id)).toEqual({ additions: 1, deletions: 0 });
+    expect(await hasWorkspaceChanges(id)).toBe(true);
   });
 
   describe("status", () => {
