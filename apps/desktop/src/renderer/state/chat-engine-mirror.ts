@@ -11,6 +11,7 @@ export interface ChatEngineMirrorIo {
   deleteChat(id: string): Promise<void>;
   /** A rename or archive held by the control plane reaches the worker through it. */
   hasPendingEdit(id: string): boolean;
+  hasPendingReopen?(id: string): boolean;
   canSyncCloud(target: CloudWorkspaceTarget): boolean;
   metrics: Pick<ChatSyncMetrics, "pushed">;
   warn(message: string, error: unknown): void;
@@ -44,6 +45,16 @@ export class ChatEngineMirror {
     const recovered = snapshot.chats.map(rowToThread);
     const reconciled = reconcileChatSnapshot(local, recovered, snapshot.chatDeletions,
       snapshot.confirmedCloudWorkspaces, snapshot.confirmedLocalChats);
+    const hasPendingReopen = this.io.hasPendingReopen;
+    if (reconciled.chats !== local && hasPendingReopen) {
+      const reopened = new Map(local.filter(chat => !chat.archived && hasPendingReopen(chat.id))
+        .map(chat => [chat.id, chat]));
+      if (reopened.size) reconciled.chats = reconciled.chats.map(chat => {
+        const held = reopened.get(chat.id);
+        // A confirmed remote row may still carry the archive while the reopen is backing off.
+        return chat.archived && held ? { ...chat, archived: false, createdAt: held.createdAt } : chat;
+      });
+    }
     this.confirm(snapshot, recovered);
     return reconciled;
   }

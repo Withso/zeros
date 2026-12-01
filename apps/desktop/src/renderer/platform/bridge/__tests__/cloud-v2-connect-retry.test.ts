@@ -105,13 +105,24 @@ describe("bounded cloud connect ticket retries", () => {
   });
 
   it.each([
-    ...[401, 403, 404, 409, 429].map(status => new ControlPlaneError(status, "cloud_workspace_not_running", "Refused")),
+    ...[401, 403, 404, 409].map(status => new ControlPlaneError(status, "cloud_workspace_not_running", "Refused")),
     new Error("network unavailable"), new DOMException("Cancelled", "AbortError"),
   ])("never retries a refusal, abort or untyped error: %s", async error => {
     mocks.connect.mockRejectedValue(error);
     const attempt = opening(); await flush();
     expect(await attempt.result).toBe(error); expect(mocks.connect).toHaveBeenCalledTimes(1);
     expect(mocks.clients).toHaveLength(0); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("honors Retry-After for a rate-limited attach without starting another ticket request early", async () => {
+    mocks.connect.mockRejectedValueOnce(Object.assign(new ControlPlaneError(429, "rate_limited", "Try again later"), { retryAfterMs: 3_000 }));
+    const attempt = opening(false); await flush();
+    expect(attempt.settled()).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(mocks.connect).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await attempt.result).toMatchObject({ scope: { ...target, root: workspace.path } });
+    expect(mocks.connect).toHaveBeenCalledTimes(2);
   });
 
   it("stops after five ticket attempts with nonzero increasing backoff", async () => {

@@ -26,6 +26,20 @@ beforeEach(() => { state.generation = 0; state.session.mockReset(); state.source
 afterEach(() => vi.unstubAllGlobals());
 
 describe("cloud request account boundaries", () => {
+  it.each([
+    ["45", 45_000],
+    [new Date(240_000).toUTCString(), 120_000],
+  ])("keeps the retry delay on an HTTP 429 with a non-JSON gateway body (%s)", async (header, delay) => {
+    state.session.mockResolvedValue(session);
+    vi.spyOn(Date, "now").mockReturnValue(120_000);
+    try {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("Too many requests", {
+        status: 429, headers: { "Retry-After": header },
+      })));
+      await expect(cloudAccountRequest("/v1/test", z.unknown())).rejects.toMatchObject({ status: 429, retryAfterMs: delay });
+    } finally { vi.restoreAllMocks(); }
+  });
+
   it("negotiates and decodes titles of 200 code points in the catalog", async () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111";

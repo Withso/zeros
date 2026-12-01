@@ -2,6 +2,7 @@ import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/
 import type { CloudHistoryReadOptions } from "../cloud-v2";
 import type { BridgeMessage } from "./messages";
 import { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../cloud-request-retry";
 import { RuntimeClient, runtimeExecutionKey, type ConnectionStatus } from "./ws-client";
 import { CloudRuntimeAccessError } from "./cloud-runtime-access-error";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
@@ -192,12 +193,6 @@ interface RefusedAdmission {
   error: CloudRuntimeAccessError;
 }
 
-/** The control plane's closed temporary GitHub outcomes (github-availability.ts isGithubTemporary), read by shape. */
-function temporaryGithubFailure(error: unknown): boolean {
-  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
-  return typeof code === "string" && (status === 503 && code.startsWith("github_") || status === 429 && code === "github_rate_limited");
-}
-
 // Unscoped host operations stay Local; cloud requests carry their owner so focus changes cannot redirect them.
 export class WorkspaceRuntimeClient extends RuntimeClient {
   private readonly peers = new Map<string, PeerEntry>();
@@ -217,8 +212,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private accountEpoch = 0;
   private workspaceStatusListeners = new Map<string, Set<() => void>>();
   private closed = false;
-  /** Allow one quiet retry per history key after temporary GitHub verification failures, backing off across failures. */
-  private readonly historyRetries = new Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number }>();
+  /** The exact history key keeps its last confirmed data and next retry deadline. */
+  private readonly historyRetries = new Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number; error: unknown }>();
   private readonly history = new KeyedAsyncCache<WireRecord>({
     maxEntries: 64, maxWeight: 24 * 1024 * 1024,
     weightOf: value => JSON.stringify(value).length * 2,
@@ -660,8 +655,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const rows = op === "chats.list" ? "chats" : op === "messages.search" ? "hits" : "messages";
     const cacheKey = this.historyKey(target, op, params) + (peer ? `\0runtime:${peer.runtimeId}` : "");
     // Serve the confirmed transcript during the quiet retry window.
-    const kept = this.historyRetries.get(cacheKey)?.timer ? this.history.peekSnapshot(cacheKey).data : undefined;
-    if (kept) return kept;
+    const retry = this.historyRetries.get(cacheKey);
+    if (retry?.timer) {
+      const kept = this.history.peekSnapshot(cacheKey).data;
+      if (kept) return kept;
+      throw retry.error;
+    }
     let snapshot: WireRecord;
     // A mirror list this call fetched; it orders against worker copies only if the cache published this fetch, and is
     // stamped in the same step as that publication so no worker acceptance can fall in between.
@@ -713,11 +712,22 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }, { maxAgeMs: Math.max(reuseMs, (this.historyIntents.get(cacheKey) ?? -1) >= performance.now() ? 15_000 : 1000),
       onCommit: stampMirror }); }
     catch (error) {
-      // Only a temporary GitHub verification failure can reuse a confirmed transcript and retry quietly.
-      const confirmed = temporaryGithubFailure(error) ? this.history.peekSnapshot(cacheKey).data : undefined;
-      if (!confirmed || this.closed) throw error;
-      this.retryHistoryQuietly(cacheKey, () => this.readHistory(target, op, params));
-      snapshot = confirmed;
+      assertAccess();
+      const confirmed = this.history.peekSnapshot(cacheKey).data;
+      if (!retryableCloudRequest(error) || (!confirmed && op !== "chats.list")) {
+        this.historyRetries.delete(cacheKey);
+        throw error;
+      }
+      this.retryHistoryQuietly(cacheKey, error, async () => {
+        assertAccess();
+        if (op === "chats.list" && !peer) return this.warmHistorySnapshot(target);
+        const fresh = await this.readHistory(target, op, params);
+        if (fresh !== confirmed && op === "messages.window" && typeof params.chatId === "string")
+          this.changed(key, ["messages"], { ...chatChange("read"), chatIds: [params.chatId] });
+        return fresh;
+      });
+      if (!confirmed) throw error;
+      return confirmed;
     }
     if (!this.historyRetries.get(cacheKey)?.timer) this.historyRetries.delete(cacheKey);
     assertAccess();
@@ -774,15 +784,17 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return { ...rest, messages, messageFeed: next, ...(turnOpening !== undefined ? { turnOpening } : {}), ...history };
   }
 
-  private retryHistoryQuietly(cacheKey: string, read: () => Promise<unknown>): void {
-    const entry = this.historyRetries.get(cacheKey) ?? { failures: 0 };
+  private retryHistoryQuietly(cacheKey: string, error: unknown, read: () => Promise<unknown>): void {
+    const entry = this.historyRetries.get(cacheKey) ?? { failures: 0, error };
     if (entry.timer) return;
     const ceiling = Math.min(300_000, 30_000 * 2 ** entry.failures);
     entry.failures += 1;
+    entry.error = error;
+    const delay = Math.max(cloudRetryAfterMs(error), Math.round(ceiling / 2 + Math.random() * (ceiling / 2)));
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       if (!this.closed) void read().catch(() => {});
-    }, Math.round(ceiling / 2 + Math.random() * (ceiling / 2)));
+    }, Math.min(2_147_483_647, delay));
     this.historyRetries.delete(cacheKey);
     this.historyRetries.set(cacheKey, entry);
     while (this.historyRetries.size > 64) {
@@ -1284,7 +1296,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
 
   /** Publishes this client's own copy changing. By default that is a finished
    * read: any change it shows was already reported by its own notification. */
-  private changed(key: string, kinds = ["chats", "messages", "workspaces", "git", "files"], change = chatChange("read")): void {
+  private changed(key: string, kinds = ["chats", "messages", "workspaces", "git", "files"],
+    change: ReturnType<typeof chatChange> & { chatIds?: string[] } = chatChange("read")): void {
     this.emit("DB_CHANGED", {
       type: "DB_CHANGED",
       kinds,
@@ -1606,6 +1619,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     this.opening.clear();
     this.refusedAdmissions.clear();
     this.historyWarmups.clear();
+    for (const entry of this.historyRetries.values()) clearTimeout(entry.timer);
+    this.historyRetries.clear();
     this.historyIntents.clear();
     for (const key of this.history.keys()) this.history.forget(key);
     this.historyWorkspaces.clear();

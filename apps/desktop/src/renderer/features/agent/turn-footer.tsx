@@ -2,6 +2,7 @@ import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import type { CloudTurnEnding } from "./cloud-turn-presentation";
+import { readParkedCloudPlan } from "./cloud-plan-review";
 // ──────────────────────────────────────────────────────────
 // TurnFooter — the footer below a settled turn's answer
 // ──────────────────────────────────────────────────────────
@@ -730,13 +731,16 @@ export const TurnFooter = memo(function TurnFooter({
   });
   // A failure card belongs to the latest turn; older turns keep one line.
   const settledFailure = settledTurnFailurePresentation(cardFailure, !!isLastTurn || durablePrompt);
-  const statusLabel = turnFooterStatusLabel(
+  const label = turnFooterStatusLabel(
     presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn,
     fallbackStopReason,
     fallbackStatusLabel ?? settledFailure.label,
     retrying,
     turnFailureRecovered(events, turnId),
   );
+  // The worker can cancel the provider call during sleep while preserving the review.
+  const statusLabel = label === "STOPPED BY USER" && presentation?.source !== "stop" &&
+    readParkedCloudPlan(folder ?? null, events) ? null : label;
   // The below-footer Continue row (last turn only).
   const continueReason =
     !readOnly && isLastTurn && onContinue

@@ -99,6 +99,7 @@ import {
   persistAuthenticationPrompt,
 } from "./agent-history-client";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../../platform/cloud-request-retry";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 import {
   classifyRpcError,
@@ -5547,7 +5548,8 @@ export function AgentSessionsProvider({
       if (cloud && !canBackgroundSyncCloudWorkspace(cloud)) return Promise.resolve();
       const existingRequest = reconcileInFlightRef.current.get(chatId);
       if (existingRequest) return existingRequest;
-      let retryAfterChange = false, readFailed = false;
+      if (cloud && transcriptRereadsRef.current.waiting(chatId)) return Promise.resolve();
+      let retryAfterChange = false, readFailed = false, retryDelay = 0;
       // The change notices this read can show: those counted before it starts.
       const generation = transcriptRereadsRef.current.started(chatId);
       // Assigned immediately after declaration; `let` is required because the
@@ -5645,14 +5647,15 @@ export function AgentSessionsProvider({
           });
         } catch (err) {
           readFailed = true;
-          console.warn("[Zeros agent-history] message reconcile failed:", err);
+          if (cloud) retryDelay = cloudRetryAfterMs(err);
+          if (!cloud || !retryableCloudRequest(err)) console.warn("[Zeros agent-history] message reconcile failed:", err);
         }
       })().finally(() => {
         const current = isCurrentTranscriptRequest(reconcileInFlightRef.current, chatId, request);
         releaseTranscriptRequest(reconcileInFlightRef.current, chatId, request);
         if (current) {
           // A failure hands the next attempt to the paced timer; a success clears only what it could have shown.
-          if (readFailed) transcriptRereadsRef.current.failed(chatId, () => void Promise.resolve().then(() => reconcileChatMessagesRef.current(chatId)).catch(() => {}));
+          if (readFailed) transcriptRereadsRef.current.failed(chatId, () => void Promise.resolve().then(() => reconcileChatMessagesRef.current(chatId)).catch(() => {}), retryDelay);
           else transcriptRereadsRef.current.succeeded(chatId, generation);
         }
         if (current && readFailed) return;
@@ -5689,6 +5692,7 @@ export function AgentSessionsProvider({
         // Local Personal or organization-local: never a cloud-scoped id or a
         // slot bound to a cloud workspace.
         const localChat = !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd);
+        if (!localChat && transcriptRereadsRef.current.waiting(chatId)) return;
         if (slot?.transcriptState === "resident") {
           // A paced retry already owns this transcript's next read; hover, focus and reopen wait for it.
           if (!transcriptRereadsRef.current.waiting(chatId)) void reconcileChatMessages(chatId);
@@ -5750,6 +5754,7 @@ export function AgentSessionsProvider({
           return;
         }
         try {
+          const generation = localChat ? 0 : transcriptRereadsRef.current.started(chatId);
           const page = await persistMessageWindow(chatId, HYDRATE_WINDOW);
           if (cache?.epoch !== cacheEpoch) return;
           if (
@@ -5783,6 +5788,7 @@ export function AgentSessionsProvider({
             return;
           }
           pendingHydratesRef.current.delete(chatId);
+          if (!localChat) transcriptRereadsRef.current.succeeded(chatId, generation);
           const changedWhileLoading = fresh.transcriptDirty;
           const historyReplaced = !localChat && (fresh.transcriptReplacementPending || (page.historyState?.revision ?? 0) > (fresh.transcriptHistoryState?.revision ?? 0));
           const history = !localChat && page.complete === false && !historyReplaced ? mergeWindowedTail(
@@ -5833,6 +5839,13 @@ export function AgentSessionsProvider({
           // Detach or a live update may have retired this loading slot before
           // the provider's request map is pruned. Never recreate it on failure.
           if (getStore().sessions[chatId]?.transcriptState !== "loading") return;
+          if (!localChat && retryableCloudRequest(err)) {
+            transcriptRereadsRef.current.failed(chatId, () => {
+              void retryHydrateRef.current(chatId, () => !!getStore().sessions[chatId]).catch(() => {});
+            }, cloudRetryAfterMs(err));
+            pendingHydratesRef.current.add(chatId);
+            return;
+          }
           // Rejected read (timeout / engine swap mid-request) — same rule as the
           // disconnected case above: retry on the next connected edge.
           // Retain an actual read failure for the visible chat's bounded

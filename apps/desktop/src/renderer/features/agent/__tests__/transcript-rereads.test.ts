@@ -35,6 +35,18 @@ it("keeps retrying a failed read through a long outage, one paced retry at a tim
   expect(rereads.waiting("c")).toBe(true);
 });
 
+it("honors a server retry delay even when more changes are noticed", () => {
+  vi.useFakeTimers();
+  const rereads = new TranscriptRereads(), retry = vi.fn();
+  rereads.failed("c", retry, 35_000);
+  rereads.noticed("c");
+  rereads.failed("c", retry);
+  vi.advanceTimersByTime(34_999);
+  expect(retry).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(retry).toHaveBeenCalledOnce();
+});
+
 it("stops on success, when the transcript closes, on clear, and schedules nothing once disposed", () => {
   vi.useFakeTimers();
   const rereads = new TranscriptRereads(), retry = vi.fn();

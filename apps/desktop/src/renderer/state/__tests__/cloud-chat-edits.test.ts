@@ -26,7 +26,9 @@ vi.mock("../../shared/ui/primitives/elements", async original => ({
   toast: { error: (title: string, options?: { description?: string }) => { control.toasts.push({ title, description: options?.description }); } },
 }));
 import { useWorkspaceStore } from "../workspace-store";
-import { editChat, hasPendingCloudChatEdit, onCloudChatEditFallback } from "../cloud-chat-edits";
+import { editChat, hasPendingCloudChatEdit, hasPendingCloudChatReopen, onCloudChatEditFallback } from "../cloud-chat-edits";
+import { ChatEngineMirror } from "../chat-engine-mirror";
+import { threadToRow } from "../chat-row-wire";
 import type { ChatThread } from "../store";
 
 beforeAll(() => {
@@ -49,7 +51,7 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const refused = (code: string, message: string) => Object.assign(new Error(message), { status: 409, code });
 
 beforeEach(() => {
-  control.generation = 1; control.calls = []; control.replies = []; control.toasts = [];
+  control.generation += 1; control.calls = []; control.replies = []; control.toasts = [];
   control.documents = new Map([[`${org}/${ws}`, { capabilities: { chatEdits: 1 } }], [`${org}/${other}`, { capabilities: {} }]]);
   for (const existing of [...useWorkspaceStore.getState().chats]) dispatch({ type: "DELETE_CHAT", id: existing.id });
   for (const added of [chat(id(ws, "a"), folder(ws)), chat(id(ws, "b"), folder(ws)), chat(id(other, "c"), folder(other)), chat("local-chat", "/local/repo")])
@@ -91,6 +93,37 @@ describe("chat rename and archive through the control plane", () => {
     expect(row(id(ws, "b")).archived).toBe(true);
   });
 
+  it.each([429, 503])("keeps a reopened chat open and dedupes retries after a %i", async status => {
+    vi.useFakeTimers();
+    try {
+      const chatId = id(ws, "a");
+      dispatch({ type: "ARCHIVE_CHAT", id: chatId });
+      editChat(dispatch, chatId, { archived: false });
+      control.replies[0]!.reject(Object.assign(new Error("Try again later"), { status, retryAfterMs: 3_000 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(row(chatId).archived).toBe(false);
+      expect(hasPendingCloudChatEdit(chatId)).toBe(true);
+      expect(control.toasts).toEqual([]);
+      const mirror = new ChatEngineMirror({ hasPendingEdit: hasPendingCloudChatEdit, hasPendingReopen: hasPendingCloudChatReopen,
+        canSyncCloud: () => true, persist: vi.fn(), deleteChat: vi.fn(), metrics: { pushed: vi.fn() }, warn: vi.fn() });
+      const remote = threadToRow({ ...row(chatId), title: "Remote title", archived: true, updatedAt: row(chatId).updatedAt + 1 });
+      expect(mirror.reconcile([row(chatId)], {
+        chats: [remote], chatDeletions: [], confirmedCloudWorkspaces: [folder(ws)],
+      }).chats)
+        .toMatchObject([{ id: chatId, archived: false, title: "Remote title" }]);
+      editChat(dispatch, chatId, { archived: false });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(control.calls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(control.calls).toHaveLength(2);
+      control.replies[1]!.resolve({ id: "a", title: "Original", archived: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(row(chatId).archived).toBe(false);
+      expect(hasPendingCloudChatEdit(chatId)).toBe(false);
+      expect(control.toasts).toEqual([]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("fences a late refusal behind a newer edit of the same chat, and keeps other chats apart", async () => {
     editChat(dispatch, id(ws, "a"), { title: "First" });
     editChat(dispatch, id(ws, "b"), { title: "Other chat" });
@@ -121,6 +154,44 @@ describe("chat rename and archive through the control plane", () => {
     expect(row(id(ws, "a")).archived).toBe(true);
     expect(control.calls).toEqual([]);
     expect(hasPendingCloudChatEdit(id(ws, "a"))).toBe(false);
+  });
+
+  it.each(["known busy", "route reports busy"] as const)("hands a %s close to the mirror while a prior rename is outstanding", async mode => {
+    const chatId = id(ws, "a");
+    const persist = vi.fn(async () => {});
+    const mirror = new ChatEngineMirror({
+      hasPendingEdit: hasPendingCloudChatEdit, canSyncCloud: () => true, persist,
+      deleteChat: vi.fn(), metrics: { pushed: vi.fn() }, warn: vi.fn(),
+    });
+    mirror.reconcile([row(chatId)], {
+      chats: [threadToRow(row(chatId))], chatDeletions: [], confirmedCloudWorkspaces: [folder(ws)],
+    });
+    const stop = onCloudChatEditFallback(id => mirror.push([row(id)]));
+    try {
+      editChat(dispatch, chatId, { title: "Renamed" });
+      expect(control.replies).toHaveLength(1);
+      expect(hasPendingCloudChatEdit(chatId)).toBe(true);
+      editChat(dispatch, chatId, { archived: true }, { busy: mode === "known busy" });
+      mirror.pushAhead([row(chatId)]);
+      if (mode === "route reports busy") {
+        expect(persist).not.toHaveBeenCalled();
+        control.replies[1]!.reject(refused("session_busy", "Stop the agent first."));
+        await settle();
+      } else {
+        expect(control.replies).toHaveLength(1);
+      }
+      expect(row(chatId).archived).toBe(true);
+      expect(persist).toHaveBeenCalledExactlyOnceWith(
+        [expect.objectContaining({ id: chatId, archived: true })], expect.any(Map),
+      );
+    } finally {
+      control.replies[0]!.reject(refused("worker_update_required", "Late rename refusal."));
+      await settle();
+      stop();
+    }
+    expect(persist).toHaveBeenCalledOnce();
+    expect(row(chatId)).toMatchObject({ title: "Renamed", archived: true });
+    expect(control.toasts).toEqual([]);
   });
 
   it("keeps a close the route calls busy, without a toast, and hands the row back to the worker mirror", async () => {

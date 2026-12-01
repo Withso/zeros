@@ -1,7 +1,7 @@
 import type { CloudWorkspaceDocument } from "../cloud-workspace-contract";
 import type { CloudV2ConnectionTarget } from "@zeros/protocol/cloud-runtime-connection";
 import { connectCloudV2Workspace } from "../cloud-v2";
-import { ControlPlaneError } from "../../features/team/control-plane";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../cloud-request-retry";
 import {
   acceptCloudEngineWorkspace, cloudCatalogGeneration, cloudWorkspaceDocument,
   cloudWorkspaceOwnerGeneration, cloudWorkspaceStopVersion, isCloudWorkspaceLifecyclePending,
@@ -54,11 +54,6 @@ function connectionWait(assertCurrent: () => void, deadline: number, signal?: Ab
   };
 }
 
-function transientTicketFailure(error: unknown): boolean {
-  if (error instanceof ControlPlaneError) return error.status >= 500 && error.status < 600;
-  return error instanceof TypeError || error instanceof DOMException && ["NetworkError", "TimeoutError"].includes(error.name);
-}
-
 /** Shared backoff waits outside the ticket window but still respects the open deadline. */
 async function backoffGate(key: string, assertCurrent: () => void, deadline: number, signal?: AbortSignal): Promise<void> {
   const delay = cloudConnectWaitMs(key);
@@ -87,8 +82,8 @@ async function ticketTarget(
         break;
       } catch (error) {
         waiting.check();
-        if (!transientTicketFailure(error)) throw error;
-        const delay = recordCloudConnectFailure(backoff);
+        if (!retryableCloudRequest(error)) throw error;
+        const delay = recordCloudConnectFailure(backoff, Date.now(), cloudRetryAfterMs(error));
         if (attempt + 1 >= TICKET_ATTEMPTS || performance.now() + delay >= windowEnd) throw error;
         let timer: ReturnType<typeof setTimeout> | undefined;
         try { await waiting.wait(new Promise<void>(resolve => { timer = setTimeout(resolve, delay); })); }
@@ -236,4 +231,3 @@ export function cloudRuntimeRoot(document: Pick<CloudWorkspaceDocument, "root" |
   return root && first && first.checkoutPath === checkout && checkout.startsWith(`${root}/`) && !checkout.slice(root.length + 1).includes("/")
     ? root : checkout;
 }
-
