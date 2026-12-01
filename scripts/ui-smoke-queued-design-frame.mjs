@@ -15,8 +15,8 @@ export async function runQueuedDesignFrameSmoke({ page, check }) {
   await composer.press("Enter");
   const edit = page.getByRole("button", { name: "Edit", exact: true });
   await edit.click();
-  await expect(composer).toContainText("design-frame.html.md");
-  await expect(composer).toContainText("design-frame.html.png");
+  await expect(composer).not.toContainText("design-frame.html.md");
+  await expect(page.locator("[data-composer-design-hint]")).toHaveText("Frame · Start here");
   await composer.evaluate((editor) => {
     const text = editor.querySelector("p").firstChild;
     const selection = window.getSelection();
@@ -31,7 +31,7 @@ export async function runQueuedDesignFrameSmoke({ page, check }) {
   await expect.poll(prompts).toHaveLength(2);
   const [, submitted] = await prompts();
   expect(submitted.prompt[0].text).toContain("Edited follow-up");
-  expect(submitted.prompt.some(block => block.text?.includes("design-frame.html.md"))).toBe(true);
-  expect(submitted.prompt.some(block => block.text?.includes("design-frame.html.png"))).toBe(true);
-  check("Editing a queued follow-up preserves the attached Design source and screenshot", true);
+  expect(submitted.prompt.filter(block => block.text?.includes("design-frame.html.md"))).toHaveLength(1);
+  expect(submitted.prompt.some(block => block.text?.includes("design-frame.html.png"))).toBe(false);
+  check("Saving the edited follow-up attaches the selected frame once without a manual chip", true);
 }
