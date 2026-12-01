@@ -42,7 +42,6 @@ export function openTurnChanges(turn: TurnInfo, path?: string): void {
     filePath: selected.path, diff: true, diffScope: "history" as const,
     diffHistory: target.history, diffSha: undefined, turnChatId: undefined, turnId: undefined,
     discardable: false, isNewFile: false, viewerMode: undefined, changesRequestedFile: undefined,
-    ...(path !== undefined ? { changesPresentation: "single" as const } : {}),
   };
   if (tab) state.dispatch({ type: "OPEN_WORKBENCH_TAB", scope: target.scope, id: tab.id,
     updates: isWorkbenchEditorDirty(tab.id) ? undefined : updates });

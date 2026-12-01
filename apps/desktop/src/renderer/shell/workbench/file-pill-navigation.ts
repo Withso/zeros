@@ -117,7 +117,6 @@ export function buildFilePillOpenAction(
       discardable: false,
       isNewFile: false,
       viewerMode: undefined,
-      changesPresentation: "single" as const,
       changesRequestedFile: path,
     };
     if (tab && (!isWorkbenchEditorDirty(tab.id) || tab.filePath === path))

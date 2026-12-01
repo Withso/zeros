@@ -1,6 +1,4 @@
-import { useState } from "react";
 import {
-  Button,
   Tabs,
   TabsList,
   TabsTrigger,
@@ -11,7 +9,6 @@ import { ReviewSelectionToolbar } from "./review-selection-toolbar";
 import {
   reviewSelectionKey,
   type ReviewAnnotationPayload,
-  type ReviewAnnotationThread,
   type ReviewSelectionTarget,
 } from "./review-annotations";
 import type { CodeReviewController } from "./use-code-review";
@@ -43,11 +40,12 @@ export function ReviewAnnotationView({
       data-review-annotation
       className="flex min-w-0 flex-col gap-2 p-2 font-sans text-xs"
     >
-      {payload.threads.map(({ thread, state }) => (
+      {payload.threads.map(({ thread, state, moved }) => (
         <InlineReviewThread
           key={reviewThreadKey(thread)}
           thread={thread}
           state={state}
+          moved={moved}
           operations={review.operations}
           drafts={review.drafts}
           active={active}
@@ -142,79 +140,6 @@ export function ReviewAnnotationView({
             />
           </div>
         ))}
-    </div>
-  );
-}
-
-export function ReviewUnplacedThreads({
-  entries,
-  review,
-  active,
-  showPath = false,
-}: {
-  entries: readonly ReviewAnnotationThread[];
-  review: CodeReviewController;
-  active: boolean;
-  showPath?: boolean;
-}) {
-  const [page, setPage] = useState(0);
-  if (!entries.length || review.commentsAvailable === false) return null;
-  const pageSize = 20;
-  const lastPage = Math.max(0, Math.ceil(entries.length / pageSize) - 1);
-  const currentPage = Math.min(page, lastPage);
-  const shown = entries.slice(
-    currentPage * pageSize,
-    (currentPage + 1) * pageSize,
-  );
-  return (
-    <div
-      data-review-unplaced
-      className="flex min-w-0 flex-col gap-2 p-2 font-sans text-xs"
-    >
-      <p className="text-fg3">
-        Discussions on an earlier or unavailable code range
-      </p>
-      {shown.map(({ thread, state }) => (
-        <div key={reviewThreadKey(thread)} className="min-w-0">
-          {showPath && (
-            <p className="text-fg3 mb-1 truncate" title={thread.anchor.path}>
-              {thread.anchor.path}
-            </p>
-          )}
-          <InlineReviewThread
-            thread={thread}
-            state={state}
-            operations={review.operations}
-            drafts={review.drafts}
-            active={active}
-            viewerActorId={review.viewerActorId}
-            localViewerActorId={review.localViewerActorId}
-          />
-        </div>
-      ))}
-      {lastPage > 0 && (
-        <div className="text-fg3 flex items-center gap-2">
-          <span>
-            {currentPage * pageSize + 1}–
-            {Math.min((currentPage + 1) * pageSize, entries.length)} of{" "}
-            {entries.length}
-          </span>
-          <Button
-            variant="ghost"
-            disabled={currentPage === 0 || !active}
-            onClick={() => setPage(currentPage - 1)}
-          >
-            Previous
-          </Button>
-          <Button
-            variant="ghost"
-            disabled={currentPage === lastPage || !active}
-            onClick={() => setPage(currentPage + 1)}
-          >
-            Next
-          </Button>
-        </div>
-      )}
     </div>
   );
 }

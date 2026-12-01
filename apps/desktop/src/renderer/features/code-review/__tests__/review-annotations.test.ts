@@ -3,7 +3,6 @@ import { getSingularPatch } from "@pierre/diffs";
 import {
   ReviewAnnotationCache,
   reviewAnnotationVersion,
-  reviewThreadsOutside,
 } from "../review-annotations";
 import {
   anchorFromSelection,
@@ -148,11 +147,17 @@ describe("native review annotation identities", () => {
   });
 });
 
-describe("threads outside a comparison", () => {
-  it("lists discussions on files the comparison omits, including an empty one", () => {
-    const readme = { ...thread("readme", 1), anchor: { ...thread("readme", 1).anchor, path: "README.md" } };
-    const changed = thread("changed", 2);
-    expect(reviewThreadsOutside(["a.ts"], [changed, readme])).toEqual([{ thread: readme, state: "unavailable" }]);
-    expect(reviewThreadsOutside([], [changed, readme]).map((entry) => entry.thread.id)).toEqual(["changed", "readme"]);
+describe("discussions a code view cannot place", () => {
+  it("moves shifted code inline and omits outdated discussions", () => {
+    const cache = new ReviewAnnotationCache();
+    const shifted = { ...file, revision: "r2", content: "added\none\ntwo\nthree\n" };
+    const moved = thread("moved", 2);
+    const gone = { ...thread("gone", 3), anchor: { ...thread("gone", 3).anchor, context: "removed" } };
+    const outdated = { ...thread("outdated", 1), outdated: true };
+    const annotations = cache.forFile(shifted, [moved, gone, outdated]);
+    expect(annotations.map((entry) => entry.lineNumber)).toEqual([3]);
+    expect(annotations[0]!.metadata.threads).toEqual([
+      { thread: moved, state: "current", moved: { startLine: 3, endLine: 3 } },
+    ]);
   });
 });

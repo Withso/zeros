@@ -891,15 +891,6 @@ export function ChangesSurface({
                 cwd={folder}
                 ownerKey={diffOwnerKey}
                 refreshKey={refreshKey}
-                presentation={tab.changesPresentation ?? "all"}
-                onPresentationChange={(changesPresentation) =>
-                  dispatch({
-                    type: "UPDATE_WORKBENCH_TAB",
-                    id: tab.id,
-                    scope,
-                    updates: { changesPresentation, changesRequestedFile: undefined },
-                  })
-                }
                 queryForFile={queryForFile}
                 toolbarContainer={headerContainer}
               />

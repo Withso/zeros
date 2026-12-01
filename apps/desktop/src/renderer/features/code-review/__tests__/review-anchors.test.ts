@@ -176,6 +176,79 @@ describe("review line anchors", () => {
     ).toMatchObject({ lineNumber: 0, state: "outdated" });
   });
 
+  it("follows a PR comment to its code after local edits move the line", () => {
+    const prHead = '{\n  "id": "a",\n  "title": "Text field copy",\n}\n';
+    const anchor = {
+      path: "meta/canvas.json",
+      side: "new" as const,
+      startLine: 3,
+      endLine: 3,
+      revision: "pr-head",
+      context: '  "title": "Text field copy",',
+    };
+    const external = { ...thread(anchor), source: "github" as const };
+    const moved: ReviewCodeSnapshot = {
+      kind: "file",
+      path: "meta/canvas.json",
+      revision: "local",
+      content: '{\n  "added": 1,\n  "more": 2,\n' + prHead.slice(2),
+    };
+    expect(reviewThreadPlacement(external, moved)).toEqual({
+      lineNumber: 5,
+      startLine: 5,
+      state: "current",
+    });
+    // The nearest copy of repeated code wins.
+    const twice: ReviewCodeSnapshot = {
+      ...moved,
+      content: moved.content + '  "title": "Text field copy",\n',
+    };
+    expect(reviewThreadPlacement(external, twice)).toMatchObject({ lineNumber: 5 });
+    // Code that no longer exists is outdated, never attached to a neighbour.
+    expect(
+      reviewThreadPlacement(external, {
+        ...moved,
+        content: '{\n  "title": "Renamed",\n}\n',
+      }),
+    ).toEqual({ lineNumber: 0, state: "outdated" });
+    // GitHub's own outdated verdict is final.
+    expect(
+      reviewThreadPlacement({ ...external, outdated: true }, moved),
+    ).toEqual({ lineNumber: 0, state: "outdated" });
+  });
+
+  it("follows a moved range inside a partial diff's hunks", () => {
+    const anchor = {
+      path: diff.path,
+      side: "new" as const,
+      startLine: 10,
+      endLine: 11,
+      revision: "pr-head",
+      context: "const value = 2;\nconst added = true;",
+    };
+    expect(
+      reviewThreadPlacement({ ...thread(anchor), source: "github" }, diff),
+    ).toEqual({ lineNumber: 72, startLine: 71, state: "current" });
+  });
+
+  it("does not relocate punctuation-only lines", () => {
+    const anchor = {
+      path: file.path,
+      side: "file" as const,
+      startLine: 1,
+      endLine: 1,
+      revision: "old",
+      context: "}",
+    };
+    expect(
+      reviewThreadPlacement(thread(anchor), {
+        ...file,
+        revision: "new",
+        content: "a\n}\n",
+      }),
+    ).toEqual({ lineNumber: 0, state: "outdated" });
+  });
+
   it("does not reuse equal-length source revisions", () => {
     expect(reviewContentRevision("one")).not.toBe(reviewContentRevision("two"));
     expect(reviewContentRevision("one")).toBe(reviewContentRevision("one"));

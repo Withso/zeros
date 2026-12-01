@@ -38,7 +38,7 @@ describe("Review turn changes", () => {
     const current = useWorkspaceStore.getState().workbenchByScope[folder];
     expect(current.activeId).toBe(changes.id);
     expect(current.tabs.find(tab => tab.id === changes.id)).toMatchObject({
-      filePath: "src/deleted.ts", changesPresentation: "single", diffScope: "history",
+      filePath: "src/deleted.ts", diffScope: "history",
       diffHistory: { kind: "turn-range", from: { chatId: turn.chatId, turnId: turn.turnId }, to: { chatId: turn.chatId, turnId: turn.turnId } },
     });
     expect(current.tabs.find(tab => tab.id === file.id)).toBe(file);

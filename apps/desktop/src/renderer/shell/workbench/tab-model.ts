@@ -131,7 +131,8 @@ export interface WorkbenchTab {
   /** Legacy presentation retained for serialized compatibility. Changes now
    * always displays its sidebar as a folder tree. */
   changesView?: ChangesViewMode;
-  /** Changes body presentation; omitted on older tabs means all file diffs. */
+  /** Legacy body presentation, dropped on restore: Changes always shows
+   * every file's diff and scrolls to the requested one. */
   changesPresentation?: "all" | "single";
   /** Explicit tool diff target. An absent/clean file stays in Changes with an
    * empty comparison. Ephemeral; not restored by normalization. */
@@ -744,10 +745,7 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
       diffHistory: changesHistorySchema.safeParse(candidate.diffHistory).success
         ? changesHistorySchema.parse(candidate.diffHistory)
         : undefined,
-      changesPresentation:
-        type === "changes" && candidate.changesPresentation === "single"
-          ? "single"
-          : undefined,
+      changesPresentation: undefined,
       changesRequestedFile: undefined,
       id,
       type,
