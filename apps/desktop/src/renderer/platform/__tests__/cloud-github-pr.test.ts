@@ -6,7 +6,8 @@ const f = vi.hoisted(() => ({
   branch: "work",
   refresh: vi.fn(),
   forget: vi.fn(),
-  doc: undefined as undefined | { github?: { prNumber: number | null; prState: string | null; prUrl: string | null } },
+  wake: vi.fn(),
+  doc: undefined as undefined | { status?: string; github?: { prNumber: number | null; prState: string | null; prUrl: string | null } },
 }));
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: f.request }));
 vi.mock("../../features/team/team-store", () => ({
@@ -22,6 +23,7 @@ vi.mock("../../state/cloud-workspace-catalog", () => ({
   refreshCloudWorkspace: f.refresh,
   cloudWorkspaceDocument: () => f.doc,
 }));
+vi.mock("../../state/cloud-workspace-wake", () => ({ wakeCloudWorkspace: f.wake, canOpenCloudWorkspace: () => true }));
 vi.mock("../../shell/pr/pr-cache-forget", () => ({
   forgetPrCachesForWorkspace: f.forget,
 }));
@@ -86,6 +88,22 @@ describe("idle is quiet: a read-only PR sync re-reads the workspace only when th
 });
 
 describe("cloud PR transport", () => {
+  it("awaits wake before merging a sleeping workspace and retains the reviewed revision", async () => {
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    f.doc = { status: "stopped" };
+    let ready!: () => void;
+    const waking = new Promise<void>(resolve => { ready = resolve; });
+    f.wake.mockReturnValue(waking);
+    const merged = requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash" });
+    try {
+      await vi.waitFor(() => expect(f.wake).toHaveBeenCalledWith(target, f.doc, undefined, "interaction"));
+      expect(f.request).toHaveBeenCalledTimes(1);
+    } finally { ready(); await merged; }
+    expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
+      op: "gh.prMerge", expected: authority, params: { headSha: pr.headSha, baseSha: pr.baseSha },
+    });
+  });
+
   it("lets GitHub validate the default method when the backend lacks merge settings", async () => {
     f.request.mockResolvedValueOnce({ authority, result: pr });
     f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });

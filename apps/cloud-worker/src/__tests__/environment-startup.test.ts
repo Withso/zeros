@@ -7,7 +7,7 @@ import { CloudWorker } from "../worker";
 import { HybridTransport } from "../hybrid-transport";
 import { InboundBridge } from "../inbound-bridge";
 import { RuntimeQuiescence } from "../runtime-quiescence";
-import { config } from "./worker-fixtures";
+import { CLIENT_A, FakeRelay, config } from "./worker-fixtures";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 import type { CloudV2ControlFrame, EnvironmentReloadReply } from "@zeros/protocol/cloud-v2-relay";
 import type { SetupRunner } from "../workspace/setup";
@@ -85,6 +85,21 @@ async function fixture(mode: "held" | "lost" | "refused" | "ready", selectedScri
     },
     control: (frame: CloudV2ControlFrame) => receive(frame) };
 }
+
+it("does not request environment reloads without the configuration capability", async () => {
+  const f = await repositoryFixture();
+  const environmentUpdates = vi.fn(async () => []);
+  const relay = Object.assign(new FakeRelay(), { environmentUpdates });
+  const worker = new CloudWorker({ directory: f.state, transport: relay, prepareCheckout: async () => {},
+    workspaceServices: { watch: false } });
+  try {
+    worker.start();
+    await relay.receive({ ...config, workspace: { ...config.workspace, checkoutPath: f.root } });
+    await relay.receive({ t: "open", clientId: CLIENT_A });
+    expect(relay.bridge("ENGINE_READY")).toHaveLength(1);
+    expect(environmentUpdates).not.toHaveBeenCalled();
+  } finally { await worker.dispose(); }
+});
 
 it("loads the latest pin before starting setup and rewrites an unchanged managed file", async () => {
   const f = await fixture("lost", true, "startup");

@@ -70,6 +70,9 @@ import { acknowledgeSetupFailure } from "../../../state/setup-failure-acknowledg
 import { useProjects } from "../../../state/use-projects";
 import { useBridge } from "../../../platform/bridge/use-bridge";
 import { repoPageViewForSection } from "../../../features/repositories/repo-page";
+import { requestCloudEnvironmentSettings } from "../../../features/settings/environment-selection";
+import { parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import { cloudWorkspaceDocument } from "../../../state/cloud-workspace-catalog";
 import { useThemeId } from "../../../shared/theme/use-theme-variant";
 import { ZerosSpinner } from "@/renderer/shared/ui/loading";
 import { createTerminalResizeScheduler } from "../../terminal/terminal-resize-scheduler";
@@ -165,10 +168,20 @@ export const SetupView = forwardRef<
  *  fall back to global Settings. */
 export function useOpenScriptsSettings(section = "scripts"): () => void {
   const dispatch = useWorkspaceDispatch();
-  const { workspace } = useActiveWorkspace();
+  const { workspace, repository } = useActiveWorkspace();
   const { projects } = useProjects();
   const repoRoot = workspace?.repoRoot ?? null;
+  const workspaceId = workspace?.id;
+  const repositoryName = repository?.repository;
   return useCallback(() => {
+    if (section === "environment") {
+      const cloud = parseCloudWorkspaceKey(workspaceId);
+      const doc = cloud && cloudWorkspaceDocument(cloud);
+      if (doc && requestCloudEnvironmentSettings(doc, repositoryName)) {
+        dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+        return;
+      }
+    }
     const projectId = repoRoot
       ? projects.find((p) => p.repoRoot === repoRoot)?.id
       : undefined;
@@ -181,7 +194,7 @@ export function useOpenScriptsSettings(section = "scripts"): () => void {
     } else {
       dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
     }
-  }, [dispatch, projects, repoRoot, section]);
+  }, [dispatch, projects, repoRoot, section, workspaceId, repositoryName]);
 }
 
 function WorkspaceSetup({

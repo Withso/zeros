@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, extname, join } from "node:path";
 import { isCloudEnvironmentPath } from "@zeros/protocol/cloud-v2-relay";
 import { MAX_FILE_MEDIA_BYTES, fileMediaRangeSchema, fileMediaType, fileMediaVersion } from "@zeros/protocol/file-media";
+import { rankCloudFilePaths } from "@zeros/protocol/workspace-paths";
 import { boundedInteger, commandRunner, type CommandRunner } from "./commands";
 import { CheckedFiles, descriptorPath, tryFilePublication } from "./checked-files";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
@@ -48,10 +49,10 @@ export class FileService {
       case "file.tree": {
         const args = ["ls-files", "--cached", "--others", ...(params.includeIgnored === true ? [] : ["--exclude-standard"]), "-z"];
         const { stdout } = await this.run("git", args, { readOnly: true });
-        const query = typeof params.query === "string" ? params.query.toLowerCase() : "";
         const limit = boundedInteger(params.limit, 20_000, 100_000);
-        const paths = [...new Set(stdout.split("\0").filter(Boolean))].filter(path => this.isFilePath(path) && path.toLowerCase().includes(query)).sort(byBytes).slice(0, limit);
-        return { files: paths };
+        const paths = [...new Set(stdout.split("\0").filter(Boolean))].filter(path => this.isFilePath(path));
+        if (typeof params.query !== "string") return { files: paths.sort(byBytes).slice(0, limit) };
+        return { files: rankCloudFilePaths(paths, params.query).slice(0, limit) };
       }
       case "file.ignored": return { entries: await this.ignored(params) };
       case "fs.listDir": {

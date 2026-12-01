@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -64,6 +64,32 @@ describe("sync root", () => {
 });
 
 describe("sync engine", () => {
+  it("removes only unchanged sync files on archive, preserving local files and edits", async () => {
+    const s = await sandbox();
+    const engine = await open(s.root);
+    await engine.pull(cloud({ "synced.txt": "cloud", "edited.txt": "cloud", "docs/old.txt": "cloud", "replaced.txt": "cloud", "legacy.txt": "cloud" }).source);
+    const statePath = join(s.root, ".zeros-sync", "state.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    delete state.files["legacy.txt"].localIdentity;
+    await writeFile(statePath, JSON.stringify(state));
+    const replacedPath = join(s.root, "replaced.txt");
+    const previous = await stat(replacedPath);
+    await writeFile(join(s.root, "new.txt"), "cloud", { mode: previous.mode });
+    await utimes(join(s.root, "new.txt"), previous.atime, previous.mtime);
+    await rename(join(s.root, "new.txt"), replacedPath);
+    await writeFile(join(s.root, "edited.txt"), "edited on this Mac");
+    await writeFile(join(s.root, "docs", "mine.txt"), "created on this Mac");
+    const reopened = await open(s.root, { archivedCleanup: true });
+    await reopened.removeArchivedFiles(() => true);
+    await reopened.removeArchivedFiles(() => true);
+    await expect(lstat(join(s.root, "synced.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(join(s.root, "docs", "old.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(s.root, "edited.txt"), "utf8")).toBe("edited on this Mac");
+    expect(await readFile(join(s.root, "docs", "mine.txt"), "utf8")).toBe("created on this Mac");
+    expect(await readFile(replacedPath, "utf8")).toBe("cloud");
+    expect(await readFile(join(s.root, "legacy.txt"), "utf8")).toBe("cloud");
+  });
+
   it("mirrors files, permission bits and inside links; reports outside links, case twins and traversal; writes nothing outside the root", async () => {
     const s = await sandbox(), c = cloud({ "README.md": "hi\n", "bin/run": { text: "#!/bin/sh\n", mode: 0o755 }, "docs/link": { symlink: "../README.md" } });
     const bad = (path: string, extra: Partial<SyncEntry> = {}): SyncEntry => ({ path, size: 1, mode: 0o644, mtimeMs: 1, sha256: sha("x"), ...extra });

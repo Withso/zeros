@@ -7,6 +7,7 @@
 // folder goes out relative to that repository. A project-wide file listing is
 // read from every repository and returned with each repository's folder in
 // front. A workspace of one repository is never rewritten.
+import { rankCloudFilePaths } from "@zeros/protocol/workspace-paths";
 import { cloudWorkspaceKey, parseCloudWorkspaceKey, type CloudWorkspaceTarget } from "./cloud-workspace-key";
 
 export interface CloudRepositoryLayout {
@@ -163,7 +164,10 @@ export function cloudRepositoryRoute(op: string, params: Params, layout: (target
           rows.push(...(one[field] as string[]));
           if (Array.isArray(one.designDirectories)) design.push(...(one.designDirectories as string[]));
         });
-        merged[field] = limit !== undefined ? rows.slice(0, limit) : rows;
+        const ranked = op === "file.tree" && typeof params.query === "string"
+          ? rankCloudFilePaths(rows, params.query)
+          : rows;
+        merged[field] = limit !== undefined ? ranked.slice(0, limit) : ranked;
         if (op === "file.tree" && params.includeDesignDirectories === true) merged.designDirectories = design;
         return merged;
       },

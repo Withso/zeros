@@ -73,6 +73,18 @@ export function compareWorkspaceEntries(
   );
 }
 
+/** Rank project files ahead of saved dependencies before applying a Cloud result limit. */
+export function rankCloudFilePaths(paths: readonly string[], rawQuery: string): string[] {
+  const query = normalizeWorkspacePathQuery(rawQuery);
+  const matches = paths.flatMap(path => {
+    const entry = { path, kind: "file" as const };
+    const score = workspacePathScore(query, entry);
+    return score === null ? [] : [{ entry, score, dependency: Number(/(?:^|\/)node_modules\//.test(path)) }];
+  });
+  matches.sort((a, b) => a.dependency - b.dependency || compareWorkspaceEntries(a, b));
+  return matches.map(({ entry }) => entry.path);
+}
+
 /** Immutable, reusable name index. Normalize and sort tie-breaks once, then
  * retain only the best window while matching. A keystroke never sorts the
  * repository, allocates a scored object per match, or lowercases every path. */

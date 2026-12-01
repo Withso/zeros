@@ -83,6 +83,21 @@ describe("Local workspace PR discovery activity", () => {
     expect(fixture.probe).toHaveBeenCalledTimes(2);
   });
 
+  it("discovers a Cloud PR opened during a turn within the ordinary refresh cooldown", async () => {
+    const { recordWorkspacePrTurns } = await import("../pr-ref-version");
+    const id = "cloud://org/workspace";
+    Fixture(id, id);
+    await vi.advanceTimersByTimeAsync(0);
+    unmount();
+    fixture.probe.mockResolvedValueOnce({ number: 42 });
+    recordWorkspacePrTurns([id]);
+    fixture.refreshKey++;
+    Fixture(id, id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.probe).toHaveBeenCalledTimes(2);
+    expect(fixture.changed).toHaveBeenCalledExactlyOnceWith(`repo-${id}`);
+  });
+
   it("runs one successor for ref hints received during a cloud absence read", async () => {
     const { invalidateWorkspacePrRefs } = await import("../pr-ref-version");
     const id = "cloud://org/workspace";

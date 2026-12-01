@@ -204,6 +204,18 @@ it("dismisses the parked review on a mode change and never revives it on return 
   expect(await f.readPlanRow()).toMatchObject({ status: "failed" });
 });
 
+it("dismisses the parked review even when the requested mode is invalid", async () => {
+  const f = await fixture(true);
+  await f.worker.dispose();
+  const w = await start(f.directory);
+  const identity = { agentId: "claude", chatId: "chat", sessionId: f.executionId, executionId: f.executionId };
+  await w.relay.request(CLIENT_A, browserFrame("AGENT_LOAD_SESSION", { ...identity, cwd: config.workspace.checkoutPath }));
+  const change = browserFrame("AGENT_SET_MODE", { ...identity, modeId: "unsupported" });
+  await w.relay.request(CLIENT_A, change);
+  expect(w.relay.response(change.id)).toMatchObject({ type: "AGENT_ERROR" });
+  await expect(w.agents.receiveOutbox(reviewDelivery(f.permissionId))).rejects.toThrow("no longer waiting");
+});
+
 it("parks a resumable plan when the native input times out", async () => {
   let fire!: () => void;
   const f = await fixture(true, timeout => { fire = timeout; });

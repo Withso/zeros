@@ -275,14 +275,18 @@ export class CloudWorker {
     let lease: CloudV2ClientLease;
     try { lease = await this.contexts.clientLease({ clientId: client.authorityId ?? client.id, requestId, operation: operation.data }); }
     catch (error) { throw tagged(error, "lease_refused"); }
+    const followUps: Promise<void>[] = [];
     try {
       if (lease.userId !== client.userId) throw tagged(new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Reconnect to the workspace to make changes as yourself."), "lease_person_mismatch");
       const userName = reviewRequesterName(lease, this.commitIdentities.identitySource);
       return await operationEnvironment.run({ git: this.contextGit(lease.contextId, lease.gitIdentity), zeros: { ZEROS_EXECUTION_CONTEXT: lease.contextId },
+        holdLeaseUntil: followUp => { followUps.push(followUp); },
         // A code review mutation is authored by this person (never the Creator, whose identity authors commits).
         requester: { userId: lease.userId, ...(userName ? { userName } : {}) } }, work);
     } finally {
-      await retireContext(this.contexts, lease.contextId, "operation_done");
+      const retire = () => retireContext(this.contexts!, lease.contextId, "operation_done");
+      if (followUps.length) void Promise.allSettled(followUps).then(retire).catch(() => this.options.onError?.("storage"));
+      else await retire();
     }
   }
 
@@ -720,6 +724,10 @@ export class CloudWorker {
     this.pollEnvironment();
     this.options.runtimeResume?.ready?.();
     this.runtimePublished = true;
+    if (initial && this.options.runtimeResume) {
+      this.resumeRepositorySetup(this.setup);
+      for (const entry of this.repositories.values()) this.resumeRepositorySetup(entry.setup);
+    }
     this.history!.connect();
     if (config.promptOutbox === 1 && this.options.transport.promptRequest) {
       this.promptInbox ??= new PromptInbox(this.store!, this.agents!, async (op, body, signal) => {
@@ -867,7 +875,7 @@ export class CloudWorker {
           ...(this.options.onSync ? { log: this.options.onSync } : {}) });
       workspace = await measureStartup("worker_services_workspace", () => WorkspaceService.open(scope, this.options.directory, {
         onContentChange: () => sync.changed(), onWatchLossy: () => sync.lossy(), watchContext: () => sync.active,
-        onHeadChanged: () => this.resumeRepositorySetup(setup),
+        onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(setup)),
         historyDiff: params => agents!.turns.historyDiff(params),
         ...this.options.workspaceServices,
         codeReview: reviews,
@@ -1002,11 +1010,11 @@ export class CloudWorker {
       void setup.reportCurrent();
       if (!this.options.runtimeResume) {
         asStarter(() => setup!.start(this.initialSetupNeeded || restored));
-        this.resumeRepositorySetup(setup);
       }
       // Each other repository's setup runs in its own folder after the first's, one at a time.
       for (const entry of repositories.values()) entry.refresh?.start().catch(() => {});
-      if (!this.options.runtimeResume && repositories.size) void asStarter(async () => {
+      const startupSetup = this.options.runtimeResume ? undefined : asStarter(async () => {
+        await this.resumeRepositorySetup(setup);
         await setup!.done();
         for (const entry of repositories.values()) {
           entry.setup?.start(entry.createdBranch || restored);
@@ -1025,7 +1033,8 @@ export class CloudWorker {
           this.turnsHeld = false; this.promptInbox?.resume("setup");
         }).catch(() => this.options.onError?.("storage"));
       }
-      if (bootstrap) void setup.done().then(() => retireContext(this.contexts!, bootstrap.contextId, "setup_done")).catch(() => {});
+      if (startupSetup) void startupSetup.finally(() => bootstrap
+        ? retireContext(this.contexts!, bootstrap.contextId, "setup_done") : undefined).catch(() => this.options.onError?.("storage"));
       return true;
     } finally {
       if (!published) {
@@ -1147,7 +1156,7 @@ export class CloudWorker {
 
   private async handleRepositoryGit(service: WorkspaceService, setup: WorkspaceSetup | undefined, op: string, params: Record<string, unknown>) {
     const result = await service.handle(op, params);
-    if ((op === "git.push" && (result as { publishedFirstCommit?: boolean })?.publishedFirstCommit) ||
+    if (op === "git.commit" || (op === "git.push" && (result as { publishedFirstCommit?: boolean })?.publishedFirstCommit) ||
         ((op === "git.pull" || op === "git.rebase") && !(result as { conflicts?: string[] })?.conflicts?.length)) {
       this.resumeRepositorySetup(setup);
     }
@@ -1155,8 +1164,12 @@ export class CloudWorker {
   }
 
   private resumeRepositorySetup(setup: WorkspaceSetup | undefined) {
-    // Deferred setup must outlive whichever Git request or boot context noticed the commit.
-    return setup && operationEnvironment.exit(() => setup.startDeferred()).catch(() => this.options.onError?.("storage"));
+    const operation = operationEnvironment.getStore();
+    const contextId = operation?.zeros.ZEROS_EXECUTION_CONTEXT;
+    if (!setup || (this.acting && (!contextId || !this.contexts?.live(contextId)))) return;
+    const finished = setup.startDeferred().then(() => setup.done()).catch(() => this.options.onError?.("storage"));
+    operation?.holdLeaseUntil?.(finished);
+    return finished;
   }
 
   /** Creator path: a repository after the first seeds its own pinned environment from its own
@@ -1216,7 +1229,7 @@ export class CloudWorker {
         const run = commandRunner(repositoryScope.root, this.gitEnvironment);
         runtime.service = await WorkspaceService.open(repositoryScope, directory, {
           onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
-          onHeadChanged: () => this.resumeRepositorySetup(runtime.setup),
+          onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(runtime.setup)),
           pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
           activity: () => this.runtimeGate.activity(),
           run: async (program, args, options) => {

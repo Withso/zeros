@@ -16,6 +16,12 @@ import { type ChangesHistory } from "@zeros/protocol/changes-history";
 // ──────────────────────────────────────────────────────────
 
 import { useCallback } from "react";
+import { getActiveBridge } from "@/renderer/platform/bridge/active-bridge";
+import { parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { WorkspaceRuntimeClient } from "@/renderer/platform/bridge/workspace-runtime-client";
+import { relativeWorkspaceFilePath } from "@/renderer/platform/workspace-file-path";
+import { cloudWorkspaceDocument } from "@/renderer/state/cloud-workspace-catalog";
+import { canOpenCloudWorkspace } from "@/renderer/state/cloud-workspace-wake";
 
 import {
   useActiveWorkbenchTabId,
@@ -205,6 +211,20 @@ export function useOpenChatFileInWorkbench(): (
     (cwd, rawPath) => {
       let path = rawPath.trim();
       if (!path || !cwd) return;
+      const cloud = parseCloudWorkspaceKey(cwd);
+      if (cloud) {
+        const doc = cloudWorkspaceDocument(cloud);
+        const relative = relativeWorkspaceFilePath(cwd, path, doc?.root ?? doc?.checkoutPath);
+        if (!relative) return;
+        path = relative;
+        const bridge = getActiveBridge();
+        if (bridge instanceof WorkspaceRuntimeClient && bridge.statusForWorkspace(cwd) !== "connected" && canOpenCloudWorkspace(cloud)) {
+          const files = peekWorkspaceFiles(cwd);
+          openTab(cwd, files ? pickFileMatch(files, path) ?? path : path);
+          void bridge.openWorkspace(cloud, { reason: "interaction" }).catch(() => {});
+          return;
+        }
+      }
       // An absolute path the agent referenced (e.g. a `[name](/Users/…/x.ts)`
       // link) is relativised against the workspace; if it falls outside, open
       // nothing — never navigate the app to a localhost/<abs-path> URL.

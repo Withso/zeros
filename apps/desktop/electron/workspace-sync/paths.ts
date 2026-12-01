@@ -37,14 +37,14 @@ export function admitEntries(entries: readonly SyncEntry[]): { admitted: SyncEnt
 /** Every parent of `path` under `root` is a real directory (never a symlink),
  * created one level at a time when missing. Returns the absolute parent, or
  * null when any component is unsafe. Nothing is created outside the root. */
-export async function safeParent(root: string, path: string): Promise<string | null> {
+export async function safeParent(root: string, path: string, create = true): Promise<string | null> {
   if (!isSyncPath(path)) return null;
   const parts = path.split("/").slice(0, -1);
   let current = root;
   for (const part of parts) {
     current = join(current, part);
     let info = await lstat(current).catch(() => null);
-    if (!info) {
+    if (!info && create) {
       await mkdir(current).catch(error => { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; });
       info = await lstat(current).catch(() => null);
     }

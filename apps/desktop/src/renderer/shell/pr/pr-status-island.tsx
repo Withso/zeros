@@ -847,6 +847,7 @@ export function PrStatusIsland({
   }
 
   const tone: PrIslandTone = island?.tone ?? "neutral";
+  const wakingForMerge = acting?.kind === "merge" && (cloudDocument?.status === "stopped" || cloudDocument?.status === "waking");
 
   return (
     <div
@@ -884,8 +885,8 @@ export function PrStatusIsland({
           {island.kind === "closed" && (
             <GitPullRequestClosed className="text-red-on-bg size-3.5 shrink-0" />
           )}
-          <span className="min-w-0 truncate">{island.label}</span>
-          {island.note && <span className="min-w-0 truncate font-normal">· {island.note}</span>}
+          <span className="min-w-0 truncate">{wakingForMerge ? "Waking cloud workspace…" : island.label}</span>
+          {!wakingForMerge && island.note && <span className="min-w-0 truncate font-normal">· {island.note}</span>}
         </span>
       ) : (
         // Workspace metadata confirms this PR before detailed checks arrive.

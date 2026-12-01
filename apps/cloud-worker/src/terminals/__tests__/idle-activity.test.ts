@@ -93,11 +93,11 @@ async function bootTerminal(sessionId = "terminal", pushSignals = false) {
   return { at, log, relay, reports, start, timeouts };
 }
 
-it.each([false, true])("bounds terminal keep-awake without capping a Run script (run: %s)", async run => {
+it.each([false, true])("expires the person-activity window even with a quiet job (run: %s)", async run => {
   const f = await bootTerminal(run ? "pty-run-build" : "terminal");
   fixture.processes.set("101", "101 (quiet job) S 100 101 100 34817 101");
   expect(await f.at(119 * 60_000)).toBe(false);
-  expect(await f.at(120 * 60_000)).toBe(!run);
+  expect(await f.at(120 * 60_000)).toBe(true);
 });
 
 it("renews the terminal budget on person activity without letting output extend it", async () => {

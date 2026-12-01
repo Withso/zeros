@@ -149,6 +149,7 @@ import { AppearanceProvider } from "./shared/theme/provider";
 import { getVariant, setPrefs } from "./shared/theme/store";
 import { AuthProvider, AuthGate } from "./features/auth";
 import { toast, Toaster } from "./shared/ui/primitives/elements";
+import { removeArchivedSyncFiles, watchArchivedSyncCleanups } from "./platform/workspace-sync";
 import { ReassignDialogHost } from "./features/team/reassign-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
 import { useInstantViewSwitch } from "./shared/ui/use-instant-view-switch";
@@ -1160,6 +1161,38 @@ function AuthSecurityEventHandler() {
   return null;
 }
 
+function ArchivedSyncCleanupNotifications() {
+  const { status, userId } = useAuth();
+  useEffect(() => {
+    if (status !== "authenticated" || !userId) return;
+    const visible = new Set<string>();
+    const id = (workspaceId: string) => `archived-sync-${workspaceId}`;
+    const stop = watchArchivedSyncCleanups(workspaceIds => {
+      for (const workspaceId of visible) if (!workspaceIds.includes(workspaceId)) {
+        toast.dismiss(id(workspaceId));
+        visible.delete(workspaceId);
+      }
+      for (const workspaceId of workspaceIds) {
+        if (visible.has(workspaceId)) continue;
+        visible.add(workspaceId);
+        const show = () => toast("A synced cloud workspace was archived", {
+          id: id(workspaceId), duration: Infinity,
+          action: { label: "Remove synced files", onClick: () => {
+            void removeArchivedSyncFiles(workspaceId).catch(() => {
+              if (!visible.has(workspaceId)) return;
+              toast.error("Couldn't remove synced files");
+              show();
+            });
+          } },
+        });
+        show();
+      }
+    });
+    return () => { stop(); for (const workspaceId of visible) toast.dismiss(id(workspaceId)); visible.clear(); };
+  }, [status, userId]);
+  return null;
+}
+
 export function AppShell() {
   useEffect(() => {
     const unlisten = nativeListen("image-save-failed", () => toast.error("Couldn’t save image"));
@@ -1186,6 +1219,7 @@ export function AppShell() {
         <AuthSecurityEventHandler />
         <AuthGate>
           <AppShellBody />
+          <ArchivedSyncCleanupNotifications />
           <LocalCommandApprovalHost />
           <NotifyUserHost />
         </AuthGate>

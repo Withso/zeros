@@ -7,6 +7,7 @@
 // the engine write path (writeWorkspaceFile). A Git conflict is resolved in
 // place (merge-conflict-blocks): accepting a block is an ordinary edit, so it
 // shares this draft, its undo history and its saves.
+// Cloud .env files are the exception: saves require explicit confirmation.
 //
 // Mounted with key={cwd::path} by the file viewer, so a new file = fresh state.
 // The viewer owns the on-disk read (it re-reads on gitRefresh) and passes the

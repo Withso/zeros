@@ -109,6 +109,20 @@ it("lists exact Git paths, including newline names, and lazily expands ignored e
   expect(await files.handle("file.tree", { includeIgnored: true, query: "file.txt", limit: 1 })).toEqual({ files: ["ignored/file.txt"] });
 });
 
+it("ranks project files before cutting an inclusive Cloud search window", async () => {
+  const { scope } = await repositoryFixture();
+  const dependencies = Array.from({ length: 70 }, (_, i) => `node_modules/pkg${i}/Button.tsx`);
+  const files = new FileService(scope, async () => ({
+    stdout: [...dependencies, "src/components/Button.tsx"].join("\0"),
+    code: 0,
+  }));
+  const exact = await files.handle("file.tree", { includeIgnored: true, query: "button", limit: 64 }) as { files: string[] };
+  expect(exact.files).toHaveLength(64);
+  expect(exact.files[0]).toBe("src/components/Button.tsx");
+  const fuzzy = await files.handle("file.tree", { includeIgnored: true, query: "bttn", limit: 1 });
+  expect(fuzzy).toEqual({ files: ["src/components/Button.tsx"] });
+});
+
 it("returns metadata for 200 MB media and reads only the requested revision's range", async () => {
   const { scope, root } = await repositoryFixture(); const files = new FileService(scope);
   await writeFile(join(root, "large.mp4"), Buffer.from([0, 1, 2, 3]));

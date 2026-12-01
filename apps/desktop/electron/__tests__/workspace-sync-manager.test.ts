@@ -41,6 +41,9 @@ describe("SyncManager", () => {
     expect(copy).toHaveBeenCalledWith("/real/f", { workspaceId: WS, accountId: "acct-a", deviceId: "22222222-2222-4222-8222-222222222222" }, expect.any(Function));
     expect(f.manager.folderFor(WS)).toBeUndefined();
     expect(f.last()).toEqual([]);
+    expect(f.manager.archivedCleanups()).toEqual([WS]);
+    f.setAccount({ accountId: "acct-b", deviceId: "22222222-2222-4222-8222-222222222222" });
+    expect(f.manager.archivedCleanups()).toEqual([]);
   });
 
   it("fences an archive while the account changes and preserves a failed copy for retry", async () => {

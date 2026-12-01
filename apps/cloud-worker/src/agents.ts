@@ -503,6 +503,8 @@ export class Agents {
         case "AGENT_SET_MODE": {
           const route = this.route(message);
           if (this.config.agentInteractions !== 1) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This cloud worker does not support Plan mode yet.");
+          const dismissed = await this.store.dismissParkedPlan(route.chatId);
+          if (dismissed) await this.update(route, dismissed);
           const mode = cloudPermissionMode(route.agentId, message.modeId);
           if (!mode) throw new WorkspaceError("invalid-params", "Choose Plan or Full access for a cloud workspace.");
           // Between turns nothing else checks the choice, so an open driver's
@@ -514,8 +516,6 @@ export class Agents {
           const runningMode = route.activePermissionMode;
           if (route.activePermissionMode !== mode) route.activePermissionMode = undefined;
           const revision = route.modeRevision = (route.modeRevision ?? 0) + 1;
-          const dismissed = await this.store.dismissParkedPlan(route.chatId);
-          if (dismissed) await this.update(route, dismissed);
           // Awaited so a refused setMode reaches the AGENT_ERROR reply below. A
           // refusal changed nothing: the running turn keeps its mode for steering.
           return await this.withModeChange(route, async () => {

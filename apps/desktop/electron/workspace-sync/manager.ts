@@ -32,6 +32,7 @@ interface Run { stop: AbortController; wake: () => void; wakePromise: Promise<vo
  * retried without waking them. */
 export class SyncManager {
   private readonly runs = new Map<string, Run>();
+  private readonly cleaning = new Map<string, Promise<void>>();
   private log(line: string): void { (this.deps.log ?? (text => console.info(`[workspace-sync] ${text}`)))(line); }
   private account: string | null = null;
   private generation = 0;
@@ -40,17 +41,18 @@ export class SyncManager {
   private key(identity: { accountId: string; deviceId: string }): string {
     return `workspaceSync.${createHash("sha256").update(identity.accountId).digest("hex").slice(0, 32)}.${identity.deviceId}`;
   }
-  private folders(): Record<string, string> {
+  private folders(archived = false): Record<string, string> {
     const identity = this.deps.identity();
     if (!identity) return {};
     try {
-      const value = JSON.parse(this.deps.settings.get(this.key(identity)) ?? "{}") as Record<string, unknown>;
+      const key = this.key(identity) + (archived ? ".archived" : "");
+      const value = JSON.parse(this.deps.settings.get(key) ?? "{}") as Record<string, unknown>;
       return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
     } catch { return {}; }
   }
-  private saveFolders(folders: Record<string, string>): void {
+  private saveFolders(folders: Record<string, string>, archived = false): void {
     const identity = this.deps.identity();
-    if (identity) this.deps.settings.set(this.key(identity), JSON.stringify(folders));
+    if (identity) this.deps.settings.set(this.key(identity) + (archived ? ".archived" : ""), JSON.stringify(folders));
   }
 
   /** The account changed or the app started: run exactly this account's syncs. */
@@ -71,6 +73,34 @@ export class SyncManager {
 
   statuses(): WorkspaceSyncStatus[] { return [...this.runs.values()].map(run => run.status); }
   folderFor(workspaceId: string): string | undefined { return this.folders()[workspaceId]; }
+  archivedCleanups(): string[] {
+    const active = this.folders();
+    return Object.keys(this.folders(true)).filter(id => !active[id]);
+  }
+
+  removeArchivedFiles(workspaceId: string): Promise<void> {
+    const identity = this.deps.identity(), folder = this.folders(true)[workspaceId];
+    if (!identity || !folder || this.folderFor(workspaceId)) return Promise.resolve();
+    const key = `${this.key(identity)}:${workspaceId}`;
+    const existing = this.cleaning.get(key);
+    if (existing) return existing;
+    const generation = this.generation;
+    const current = () => {
+      const now = this.deps.identity();
+      return generation === this.generation && now?.accountId === identity.accountId && now.deviceId === identity.deviceId &&
+        this.folders(true)[workspaceId] === folder && !this.folderFor(workspaceId);
+    };
+    const cleaning = (async () => {
+      const engine = await SyncEngine.open(folder, this.syncIdentity(workspaceId, identity), { archivedCleanup: true });
+      if (!current()) return;
+      await engine.removeArchivedFiles(current);
+      if (!current()) return;
+      const folders = this.folders(true); delete folders[workspaceId]; this.saveFolders(folders, true);
+      this.publish();
+    })().finally(() => this.cleaning.delete(key));
+    this.cleaning.set(key, cleaning);
+    return cleaning;
+  }
 
   /** Turn sync on for a folder the person chose: it must be empty or this
    * workspace's earlier root. Throws SyncRootError with a closed code. */
@@ -82,12 +112,17 @@ export class SyncManager {
       const current = this.deps.identity();
       if (generation !== this.generation || current?.accountId !== identity.accountId || current.deviceId !== identity.deviceId) throw new SyncRootError("other_workspace");
     };
+    const cleaning = this.cleaning.get(`${this.key(identity)}:${workspaceId}`);
+    if (cleaning) await cleaning;
+    check();
     const engine = await (this.deps.open ?? SyncEngine.open)(folder, this.syncIdentity(workspaceId, identity));
     check();
     const previous = this.runs.get(workspaceId);
     if (previous) { this.runs.delete(workspaceId); previous.stop.abort(); previous.wake(); await previous.done; }
     check();
     this.saveFolders({ ...this.folders(), [workspaceId]: engine.root });
+    const archived = this.folders(true);
+    if (archived[workspaceId]) { delete archived[workspaceId]; this.saveFolders(archived, true); }
     await this.deps.setSyncing(workspaceId, true).catch(() => {});
     check();
     this.run(workspaceId, engine.root, identity, false);
@@ -123,6 +158,7 @@ export class SyncManager {
     }
     if (!isCurrent()) return;
     this.runs.delete(workspaceId);
+    this.saveFolders({ ...this.folders(true), [workspaceId]: folder }, true);
     const folders = this.folders(); delete folders[workspaceId]; this.saveFolders(folders);
     this.publish();
     this.log(`stopped workspace=${short(workspaceId)} reason=archived`);

@@ -183,7 +183,7 @@ export function clearCloudGithubPr(organizationId?: string): void {
   } else invalidateCloudGithubPrScope(organizationId);
 }
 
-/** Published PR operations bypass the VM transport, so a read cannot wake a stopped worker. */
+/** Published PR reads bypass the VM. An explicit merge can wake a stopped workspace. */
 export function requestCloudGithubPr(
   target: CloudWorkspaceTarget,
   op: string,
@@ -256,8 +256,19 @@ export function requestCloudGithubPr(
   if (flights.size >= 256)
     return Promise.reject(new Error("GitHub is busy. Try again shortly."));
   const pending = transport()
-    .then(({ cloudAccountRequest }) => {
+    .then(async ({ cloudAccountRequest }) => {
       if (!current()) throw changed();
+      if (op === "gh.prMerge") {
+        const { cloudWorkspaceDocument } = await import("../state/cloud-workspace-catalog");
+        const doc = cloudWorkspaceDocument(target);
+        if (doc?.status === "stopped" || doc?.status === "waking") {
+          const { canOpenCloudWorkspace, wakeCloudWorkspace } = await import("../state/cloud-workspace-wake");
+          if (!current()) throw changed();
+          if (!canOpenCloudWorkspace(target)) throw new Error("This cloud workspace cannot be started for merge.");
+          await wakeCloudWorkspace(target, doc, undefined, "interaction");
+        }
+        if (!current()) throw changed();
+      }
       return cloudAccountRequest(
         `/v1/cloud-v2/workspaces/${target.workspaceId}/github`,
         CloudGithubPrResponseSchema,
@@ -390,4 +401,3 @@ function documentPullRequest(document: { github?: Parameters<typeof prSyncChange
   if (!repository) return document?.github;
   return document?.repositories?.find(entry => entry.repository.toLowerCase() === repository.repository.toLowerCase())?.github;
 }
-

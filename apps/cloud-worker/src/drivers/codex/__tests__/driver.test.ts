@@ -27,6 +27,13 @@ const prose = (events: SessionNotification[]) => events.flatMap(({ update }) =>
   update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" ? [update.content.text] : []).join("");
 
 describe("Codex driver with an offline app-server process", () => {
+  it.each([undefined, "native-chat"])("passes OS and package manager in the native thread instructions (%s)", async (nativeSessionId) => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, nativeSessionId });
+    await driver.prompt(content("machine-instructions"));
+    const native = JSON.parse(prose(events));
+    expect(native.developerInstructions).toMatch(/Linux.*apt-get/);
+  });
   it("delivers explicit app variables and the selected proxy to the actual child", async () => {
     const { driver, events } = setup({ environment: { CLOUD_V2_WORKER_TOKEN: "synthetic-worker", ANTHROPIC_API_KEY: "synthetic-other" } });
     await driver.open({ ...openInput, application: new ApplicationEnvironment({ variables: { APP_SECRET: "synthetic-app-native" }, files: [] }) });

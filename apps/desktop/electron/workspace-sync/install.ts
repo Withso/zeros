@@ -51,7 +51,10 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
     connect: (workspaceId, handlers) => DirectSyncConnection.connect({ grant: () => grantFor(workspaceId), dial }, handlers),
     setSyncing: async (workspaceId, syncing) => { const device = local.device(); if (device) await local.control.setSyncing(device, workspaceId, syncing); },
     unavailable: () => { void follower.hint(); },
-    publish: statuses => emitEvent(WORKSPACE_SYNC_STATUS_EVENT, withFolders(statuses)),
+    publish: statuses => {
+      emitEvent(WORKSPACE_SYNC_STATUS_EVENT, withFolders(statuses));
+      emitEvent("workspace-sync:archived-cleanups", manager.archivedCleanups());
+    },
     open: (folder, identity, deps = {}) => {
       const key = ownerKey(), device = local.device();
       const isCurrent = () => key !== null && key === ownerKey() && deps.isCurrent?.() !== false;
@@ -115,6 +118,12 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
   };
   const workspace = (value: unknown) => { if (typeof value !== "string" || !UUID.test(value)) throw new Error("Invalid workspace."); return value; };
   setCommand("workspace_sync_statuses", (_args, event) => { requireMainFrame(event); return withFolders(manager.statuses()); });
+  setCommand("workspace_sync_archived_cleanups", (_args, event) => { requireMainFrame(event); return manager.archivedCleanups(); });
+  setCommand("workspace_sync_remove_archived_files", async (args, event) => {
+    requireMainFrame(event);
+    await manager.removeArchivedFiles(workspace(args.workspaceId));
+    return true;
+  });
   const label = (value: unknown, name: string) => { if (typeof value !== "string" || value.length > 200) throw new Error(`Invalid ${name}.`); return value; };
   /** 12.z: the switch. No picker: ~/zeros/cloud-sync/<repository>/<workspace>, created if missing (the empty-or-own rule still applies). */
   setCommand("workspace_sync_enable", async (args, event) => {

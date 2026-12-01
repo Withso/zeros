@@ -1,6 +1,7 @@
 import { registerPrWorkspaceCacheForget } from "./pr-cache-forget";
 
 const versions = new Map<string, number>();
+const turns = new Map<string, number>();
 let version = 0, coarseVersion = 0;
 
 /** Ref hints share the Git refresh bus, but ordinary file writes must not
@@ -22,4 +23,17 @@ export function workspacePrRefVersion(workspaceId: string): number {
   return Math.max(coarseVersion, versions.get(workspaceId) ?? 0);
 }
 
-registerPrWorkspaceCacheForget(id => { versions.delete(id); });
+/** A completed Cloud turn can create a PR without writing any Git refs. */
+export function recordWorkspacePrTurns(workspaceIds: readonly string[]): void {
+  for (const id of new Set(workspaceIds)) {
+    turns.delete(id);
+    turns.set(id, ++version);
+  }
+  while (turns.size > 128) turns.delete(turns.keys().next().value!);
+}
+
+export function workspacePrTurnVersion(workspaceId: string): number {
+  return turns.get(workspaceId) ?? 0;
+}
+
+registerPrWorkspaceCacheForget(id => { versions.delete(id); turns.delete(id); });
