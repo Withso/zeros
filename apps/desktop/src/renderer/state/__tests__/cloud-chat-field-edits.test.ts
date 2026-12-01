@@ -63,7 +63,7 @@ function harness(initial: ChatThread[] = []) {
       mirror.pushAhead(shown);
     },
     row: () => shown.find(chat => chat.id === id)!,
-    entries: () => sent.flat().map(chatEditEntry),
+    entries: () => sent.flat().map(chatEditEntry) as (Record<string, unknown> & { fields: string[]; expect?: Record<string, unknown> })[],
   };
 }
 
