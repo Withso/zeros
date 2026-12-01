@@ -48,6 +48,23 @@ it("includes the first committed README in All changes only", async () => {
     .toEqual({ all: 1, uncommitted: 0, staged: 0, unstaged: 0 });
 });
 
+it("excludes established history when the unfetched base name is missing", async () => {
+  const { scope, git } = await repositoryFixture();
+  await git("branch", "-m", "main", "trunk");
+  await git("remote", "add", "origin", "https://example.invalid/fixture.git");
+  const service = new GitService(scope);
+  const changes = () => service.handle("git.diff", { mode: "worktree-vs-base", base: "missing" });
+  expect(await changes()).toMatchObject({ hunks: [] });
+  expect(await service.handle("git.changeCounts", {})).toMatchObject({ all: 0 });
+
+  // Another branch exists, but only tracks an unrelated root.
+  await git("switch", "--orphan", "unrelated");
+  await git("commit", "--allow-empty", "-m", "unrelated");
+  await git("switch", "workspace/fixture");
+  await git("branch", "-D", "trunk");
+  expect(await changes()).toMatchObject({ hunks: [{ filePath: "readme.txt" }] });
+});
+
 it("returns no commits for a deleted base in a populated repository", async () => {
   const { scope, git } = await repositoryFixture();
   await git("update-ref", "refs/remotes/origin/main", "main");

@@ -16,7 +16,7 @@ export class TranscriptRereads {
   private readonly noticedCount = new Map<string, number>();
   private readonly settled = new Map<string, number>();
   private readonly attempts = new Map<string, number>();
-  private readonly timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryAfter: number }>();
+  private readonly timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryAfter: number; run: () => void }>();
   private disposed = false;
 
   noticed(chatId: string): void { this.noticedCount.set(chatId, (this.noticedCount.get(chatId) ?? 0) + 1); }
@@ -42,13 +42,16 @@ export class TranscriptRereads {
   }
 
   /** A manual read can replace local backoff once the server's wait has elapsed. */
-  takeScheduledRetry(chatId: string): boolean {
+  requestManualRetry(chatId: string): number | undefined {
     const scheduled = this.timers.get(chatId);
-    if (!scheduled) return true;
-    if (Date.now() < scheduled.retryAfter) return false;
+    if (!scheduled) return;
     clearTimeout(scheduled.timer);
+    const wait = scheduled.retryAfter - Date.now();
+    if (wait > 0) {
+      scheduled.timer = setTimeout(scheduled.run, wait);
+      return scheduled.retryAfter;
+    }
     this.timers.delete(chatId);
-    return true;
   }
 
   /** Schedules the next paced retry. */
@@ -58,9 +61,10 @@ export class TranscriptRereads {
     this.attempts.set(chatId, attempt);
     const backoff = Math.min(REREAD_RETRY_MS * 2 ** (attempt - 1), REREAD_MAX_MS);
     const delay = Math.min(2_147_483_647, Math.max(retryAfterMs, backoff));
+    const run = () => { this.timers.delete(chatId); retry(); };
     this.timers.set(chatId, {
-      timer: setTimeout(() => { this.timers.delete(chatId); retry(); }, delay),
-      retryAfter: Date.now() + retryAfterMs,
+      timer: setTimeout(run, delay), run,
+      retryAfter: Date.now() + Math.min(retryAfterMs, 2_147_483_647),
     });
   }
 

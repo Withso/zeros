@@ -9,7 +9,7 @@ export interface ArchivedSyncCleanup {
   workspaceName?: string;
 }
 
-export interface ArchivedSyncCleanupResult { removed: number; kept: number }
+export interface ArchivedSyncCleanupResult { removed: number; kept: number; failed?: number }
 
 /** Off is the absence of a status. Paused: the workspace is asleep. */
 export interface WorkspaceSyncStatus {

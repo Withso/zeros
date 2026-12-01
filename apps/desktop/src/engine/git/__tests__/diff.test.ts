@@ -252,6 +252,11 @@ describe("diff / status / log", () => {
   });
 
   describe("status", () => {
+    it("excludes established history when the unfetched base name is missing", async () => {
+      await execFileAsync("git", ["branch", "-m", "main", "trunk"], { cwd: repoRoot });
+      expect(await diff({ workspaceId, mode: "worktree-vs-base", base: "missing" })).toMatchObject({ hunks: [] });
+      expect((await changeCounts(workspaceId)).all).toBe(0);
+    });
     it("returns empty arrays on a clean worktree", async () => {
       const s = await status(workspaceId);
       expect(s.staged).toEqual([]);

@@ -143,6 +143,7 @@ export interface AgentSessionState {
   /** A rejected history read, separate from provider/session failure. Only
    * used for recovery presentation; never persisted or execution authority. */
   transcriptReadError?: string | null;
+  transcriptRetryAt?: number;
   /** A cached window may paint while authoritative hydration is
    * pending. It never grants admission, completes a turn or drains a queue.
    * `empty`: a Local chat known to be empty paints its empty state. */

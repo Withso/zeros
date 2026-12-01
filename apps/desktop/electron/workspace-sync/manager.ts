@@ -128,7 +128,7 @@ export class SyncManager {
       if (!current()) return null;
       const result = await engine.removeArchivedFiles(current);
       if (!current()) return null;
-      this.clearArchivedCleanup(workspaceId);
+      if (!result.failed) this.clearArchivedCleanup(workspaceId);
       this.publish();
       return result;
     })().finally(() => this.cleaning.delete(key));

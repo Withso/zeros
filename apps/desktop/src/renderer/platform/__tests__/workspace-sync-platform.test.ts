@@ -67,7 +67,8 @@ it("says plainly that sync stopped because this person no longer has access", as
   expect(workspaceSyncLabel({ workspaceId: "11111111-1111-4111-8111-111111111111", state: "error", reason: "access_revoked", problems: 0 })).toBe("Stopped: you no longer have access");
 });
 
-it("uses the singular when one synced file was removed", () => {
+it("describes successful and partial removal with the file counts", () => {
+  expect(archivedSyncCleanupMessage({ removed: 2, kept: 0, failed: 1 })).toBe("Removed 2 synced files. Couldn't remove 1.");
   expect(archivedSyncCleanupMessage({ removed: 1, kept: 2 })).toBe("Removed 1 synced file. Kept 2 changed or older files.");
   expect(archivedSyncCleanupMessage({ removed: 0, kept: 1 })).toBe("Removed 0 synced files. Kept 1 changed or older file.");
 });
