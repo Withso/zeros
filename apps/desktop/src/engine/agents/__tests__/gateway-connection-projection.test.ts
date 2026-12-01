@@ -72,6 +72,7 @@ describe("Local provider connection projection", () => {
       executionToAgent: Map<string, string>;
       executionToCwd: Map<string, string>;
       executionAuthFingerprint: Map<string, string>;
+      executionConnectionSources: Map<string, { cwd: string; env: Record<string, string> }>;
       providerAuthConfigFingerprint: (agentId: string) => string;
     };
     internals.adapters.set("claude", {
@@ -116,6 +117,20 @@ describe("Local provider connection projection", () => {
         ...blankedTokens,
       });
       expect(updates).toHaveLength(3);
+
+      const cwd = "/tmp/zeros-connection-projection";
+      vi.stubEnv("AWS_REGION", "eu-west-1");
+      vi.stubEnv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", undefined);
+      internals.executionConnectionSources.set("live", {
+        cwd,
+        env: { AWS_ENDPOINT_URL_BEDROCK_RUNTIME: "https://checkout-endpoint.invalid" },
+      });
+      seed({ method: "cli" });
+      vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "yes");
+      await send();
+      expect(updates.at(-1)?.env).toMatchObject({ AWS_REGION: "eu-west-1", CLAUDE_CODE_USE_BEDROCK: "1" });
+      expect(updates.at(-1)?.env).not.toHaveProperty("AWS_ENDPOINT_URL_BEDROCK_RUNTIME");
+      expect(updates.at(-1)?.keys).toContain("AWS_ENDPOINT_URL_BEDROCK_RUNTIME");
     } finally {
       await gateway.dispose();
     }

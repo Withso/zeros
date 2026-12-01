@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { BridgeRegistryAgent } from "../../../platform/bridge/messages";
 import { setProviderPrefs } from "../../settings/provider-prefs";
-import { isRemovedAgent, isRunnableAgent } from "../agent-runnable";
+import { isRemovedAgent, isRunnableAgent, isSelectableAgent } from "../agent-runnable";
 
 function agent(
   id: string,
@@ -20,6 +20,11 @@ function agent(
 }
 
 describe("isRunnableAgent", () => {
+  it("allows an existing Bedrock chat to retry while AWS credentials need attention", () => {
+    const bedrock = agent("claude", { installed: true, authenticated: false, bedrockRegion: "eu-west-1" });
+    expect(isRunnableAgent(bedrock)).toBe(true);
+    expect(isSelectableAgent(bedrock)).toBe(false);
+  });
   it("does not infer API authentication from an installed runtime", () => {
     setProviderPrefs("claude", { authMethod: "apiKey" });
     setProviderPrefs("codex", { authMethod: "apiKey" });
