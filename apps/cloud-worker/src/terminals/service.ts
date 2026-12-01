@@ -168,28 +168,6 @@ export class Terminals {
     this.signalActivity();
   }
 
-  async saveDetachedActivity(path: string, handoffId: string): Promise<void> {
-    const processes = [...this.trackedProcesses].filter(process => process.closed).map(({ pid, tag, sessionId }) => ({ pid, tag, sessionId }));
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, JSON.stringify({ handoffId, lastPersonActivityAt: this.lastPersonActivityAt, processes }), { mode: 0o600, flag: "wx" });
-      await rename(temporary, path);
-    } finally { await rm(temporary, { force: true }); }
-  }
-
-  async restoreDetachedActivity(path: string, handoffId: string): Promise<void> {
-    try {
-      const record = JSON.parse(await readFile(path, "utf8"));
-      if (record?.handoffId !== handoffId || !Array.isArray(record.processes)) return;
-      if (typeof record.lastPersonActivityAt === "number" && Number.isFinite(record.lastPersonActivityAt))
-        this.lastPersonActivityAt = Math.min(record.lastPersonActivityAt, Date.now());
-      for (const process of record.processes.filter(isDetachedProcess)) this.trackedProcesses.add({ ...process, closed: true, working: false });
-      await this.sampleCommandActivity();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.options.log?.("terminal process activity: handoff read failed");
-    }
-  }
-
   private withinKeepAwakeWindow(sessionId: string, now = Date.now()): boolean {
     return isRunSessionId(sessionId) || now - this.lastPersonActivityAt < TERMINAL_KEEP_AWAKE_MS;
   }
@@ -560,6 +538,29 @@ export class Terminals {
   private recordPath(sessionId: string): string | undefined {
     return this.options.records && join(this.options.records, `${createHash("sha256").update(sessionId).digest("hex")}.json`);
   }
+
+  async saveDetachedActivity(path: string, handoffId: string): Promise<void> {
+    const processes = [...this.trackedProcesses].filter(process => process.closed).map(({ pid, tag, sessionId }) => ({ pid, tag, sessionId }));
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify({ handoffId, lastPersonActivityAt: this.lastPersonActivityAt, processes }), { mode: 0o600, flag: "wx" });
+      await rename(temporary, path);
+    } finally { await rm(temporary, { force: true }); }
+  }
+
+  async restoreDetachedActivity(path: string, handoffId: string): Promise<void> {
+    try {
+      const record = JSON.parse(await readFile(path, "utf8"));
+      if (record?.handoffId !== handoffId || !Array.isArray(record.processes)) return;
+      if (typeof record.lastPersonActivityAt === "number" && Number.isFinite(record.lastPersonActivityAt))
+        this.lastPersonActivityAt = Math.min(record.lastPersonActivityAt, Date.now());
+      for (const process of record.processes.filter(isDetachedProcess)) this.trackedProcesses.add({ ...process, closed: true, working: false });
+      await this.sampleCommandActivity();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.options.log?.("terminal process activity: handoff read failed");
+    }
+  }
+
   private scheduleRecord(session: Session): void {
     if (!session.restorable || session.recordTimer || session.removed || session.exit) return;
     session.recordTimer = setTimeout(() => {
