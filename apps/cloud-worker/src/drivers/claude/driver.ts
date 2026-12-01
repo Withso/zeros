@@ -7,7 +7,7 @@ import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionH
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
-import { redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { CLOUD_MACHINE_INSTRUCTIONS, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { driverTiming } from "../../agent-timings";
 import { persistCompileCache } from "../../compile-cache";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
@@ -293,7 +293,7 @@ export class ClaudeDriver implements Driver {
           ? this.canUseTool(process, name, input, options) : Promise.resolve({ behavior: "deny", message: "This turn ended." }),
       }),
       includePartialMessages: true, persistSession: true, settingSources: ["user", "project", "local"],
-      systemPrompt: { type: "preset", preset: "claude_code" },
+      systemPrompt: { type: "preset", preset: "claude_code", append: CLOUD_MACHINE_INSTRUCTIONS },
       onUserDialog: (request, options) => process && this.process === process && !this.disposed
         ? this.dialog(process, request, options?.signal) : Promise.resolve({ behavior: "cancelled" }),
       onElicitation: async () => {
