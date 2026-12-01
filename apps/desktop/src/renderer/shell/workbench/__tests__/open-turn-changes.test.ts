@@ -3,7 +3,7 @@ import type { TurnInfo } from "@/renderer/platform/turns";
 import { useWorkspaceStore } from "@/renderer/state/store";
 import * as workspaces from "@/renderer/state/use-projects";
 import { getChangesFilter, resetChangesFilterForTests } from "../tabs/changes-filter-store";
-import { changesSnapshotKey, readChangesSections } from "../tabs/changes-snapshot-cache";
+import { changesSnapshotKey, readChangesSections, writeChangesSections } from "../tabs/changes-snapshot-cache";
 import { resetWorkbenchEditorDirtyForTests, setWorkbenchEditorDirty } from "../tabs/code-editor/editor-state";
 import * as fileData from "../../workspace-file-data-cache";
 import { createChangesTab, createFilesTab } from "../tab-model";
@@ -66,6 +66,18 @@ describe("Review turn changes", () => {
     expect(getChangesFilter(turn.workspaceId!).scope).toEqual(history);
     expect(readChangesSections(changesSnapshotKey(turn.workspaceId!, history as never, "main"))?.[0].files).toMatchObject(turn.files);
     expect(current.tabs.find(tab => tab.id === file.id)).toBe(file);
+  });
+
+  it("keeps the loaded diffs when the same turn's file is opened again", () => {
+    const { turn } = setup("/personal/project");
+    openTurnChanges(turn);
+    const history = { kind: "turn-range", from: { chatId: turn.chatId, turnId: turn.turnId }, to: { chatId: turn.chatId, turnId: turn.turnId } };
+    const key = changesSnapshotKey(turn.workspaceId!, history as never, "main");
+    const loaded = [{ kind: "committed" as const, title: null,
+      files: turn.files.map((file) => ({ ...file, patch: "@@ -1 +1 @@\n-a\n+b\n", binary: false, committed: true })) }];
+    writeChangesSections(turn.workspaceId!, history as never, loaded, "main");
+    openTurnChanges(turn, turn.files[0]!.path);
+    expect(readChangesSections(key)).toBe(loaded);
   });
 
   it("keeps a historical callback in its own workspace after an owner switch", () => {
