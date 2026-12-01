@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import type pg from "pg";
 import type { RequestDatabaseCost } from "../request-timing.js";
-import { DATABASE_CONTEXT_STATEMENTS } from "../db-context.js";
+import { DATABASE_CONTEXT_STATEMENTS, parameterizedUserContext } from "../db-context.js";
 import { CENSUS_PROFILES } from "./load-budget-census.js";
 
 export const IDLE_WINDOW_MS = 300_000;
@@ -397,7 +397,7 @@ export class LoadBudgetProbe {
             const starts = commands.includes("BEGIN"), ends = commands.includes("COMMIT") || commands.includes("ROLLBACK");
             if (starts && (transaction || ends && !batch)) throw new Error("Load write census needs separate transaction boundaries");
             if (starts && !batch && !(parts.length <= 3 && /^BEGIN(?: ISOLATION LEVEL (?:SERIALIZABLE|REPEATABLE READ|READ COMMITTED))?(?: READ ONLY)?$/i.test(parts[0] ?? "") &&
-              (parts.length === 1 || parts[1] === "SET LOCAL ROLE zeros_app") && (parts.length < 3 || DATABASE_CONTEXT_STATEMENTS.has(parts[2]!))))
+              (parts.length === 1 || parts[1] === "SET LOCAL ROLE zeros_app") && (parts.length < 3 || DATABASE_CONTEXT_STATEMENTS.has(parameterizedUserContext(parts[2]!)))))
               throw new Error("Load write census found an unsupported transaction batch");
             if (ends && !batch && (parts.length !== 1 || !/^(COMMIT|ROLLBACK)$/i.test(parts[0] ?? "")))
               throw new Error("Load write census needs separate transaction boundaries");
