@@ -262,7 +262,30 @@ if (mainFiles) {
     .filter((f) => NAME_RE.test(f))
     .reduce((mx, f) => Math.max(mx, seq(f)), 0);
 
+  // A released file may move only through migrate.ts's rename ladder, with byte-identical content, so a database
+  // that applied the old name records the new one instead of re-running it.
+  const renamed = new Map();
+  try {
+    const source = readFileSync("apps/control-plane/src/migrate.ts", "utf8");
+    const table = source.slice(source.indexOf("RENAMED_MIGRATION_ALIASES"), source.indexOf("const NO_MIGRATION_ALIASES"));
+    for (const entry of table.matchAll(/"([0-9]{4}_[a-z0-9_]+\.sql)":\s*\[([^\]]*)\]/g)) {
+      for (const alias of entry[2].matchAll(/"([0-9]{4}_[a-z0-9_]+\.sql)"/g)) renamed.set(alias[1], entry[1]);
+    }
+  } catch {
+    /* no rename ladder readable: every missing file stays a violation */
+  }
+  const movedThroughLadder = (f) => {
+    const target = renamed.get(f);
+    if (!target || !files.includes(target)) return false;
+    try {
+      return gitShow(`origin/main:${mainBaseline.dir}/${f}`) === readFileSync(`${DIR}/${target}`, "utf8");
+    } catch {
+      return false;
+    }
+  };
+
   for (const f of mainFiles) {
+    if (!files.includes(f) && movedThroughLadder(f)) continue;
     if (!files.includes(f)) {
       errs.push(
         `migration ${f} is on origin/main but MISSING on HEAD — released migrations are append-only; deleting one makes a fresh database diverge from every deployed one`,

@@ -53,7 +53,11 @@ attempts to close its draft fixture PR before tearing down the preview.
 Use the same-user command to exercise Home independently.
 
 Exit 0 means every requested check passed, 1 means a check failed, and 2 means
-evidence was unavailable. The current gateway exposes sweeping in operator logs,
-so the runner records that receipt as unverified. Use the redacted report's
-preview ID to correlate teardown in the authorized gateway. Keep prompts, raw
-provider replies, callback data and credentials out of reports.
+evidence was unavailable. After confirmed deletion, the runner asks the same
+Dev gateway connection for fresh inventory counts for that preview and lease.
+Sweep passes when Railway, PlanetScale, Boat, R2, GitHub and WorkOS all verify
+zero remaining resources. Any verified remainder fails sweep, and missing or
+incomplete inventories stay unverified. The receipt includes the remaining and
+orphaned counts for verified sources. Use the redacted report's preview ID to
+correlate teardown in the authorized gateway. Keep prompts, raw provider
+replies, callback data and credentials out of reports.
