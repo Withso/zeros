@@ -26,7 +26,7 @@ Frames run no authored JS, events, TSX or framework runtime. Link shared CSS rel
 
 ## Workflow
 
-Use the current Design brief. Read only the source you will edit, preserve concurrent edits, validate and inspect the rendered frame in the requested themes using the supplied verification command. Read a reference only for a detail the brief omits.
+The brief above is current, so read only the source you will edit and don't re-read SKILL.md, rules.md or canvas.json unless you need a detail it omits. Preserve concurrent edits and use the supplied verification command to inspect the rendered frame in the requested themes.
 
 ## References for specific details
 

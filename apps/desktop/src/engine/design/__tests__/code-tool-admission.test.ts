@@ -193,7 +193,7 @@ describe("Code Design target admission", () => {
       const instruction = await tools!.preparePrompt!();
       expect(instruction).toContain("Design brief");
       expect(instruction).toContain("validate --url");
-      expect(instruction).toContain("Read only the source you will edit");
+      expect(instruction).toMatch(/read only the source you will edit/i);
       expect(await tools!.preparePrompt!()).not.toContain("Design brief");
     } finally { await tools?.dispose(); }
   });

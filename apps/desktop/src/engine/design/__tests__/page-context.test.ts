@@ -20,6 +20,7 @@ import { selectDesignPageHint } from "../page-selection";
 import { DesignPageTargetError } from "../pages";
 import { resetWorkspaceDesignApisForTests } from "../design-api";
 import { serializeDesignRegistration } from "../manifest";
+import { prepareDesignBrief } from "../design-brief";
 
 describe("page context and agent frame targeting", () => {
   let root: string;
@@ -117,6 +118,36 @@ describe("page context and agent frame targeting", () => {
       expect(switched).not.toContain("zd-card(");
       expect(await next.preparePrompt()).not.toContain("Design brief");
     } finally { next.dispose(); }
+  });
+
+  it("preserves Markdown rules and emits the source-read instruction once", async () => {
+    const rules = "## Voice\n\n- Use the project’s labels.\n- Preserve punctuation.";
+    writeFileSync(path.join(root, directory, "rules.md"), rules);
+    const { text } = await prepareDesignBrief(target, undefined, "claude", false);
+    expect(text).toContain("\n" + rules + "\n");
+    expect(text.match(/read only the source you will edit/gi)).toHaveLength(1);
+    expect(text).toContain("don't re-read SKILL.md, rules.md or canvas.json");
+  });
+
+  it("lists whole vocabulary entries with source and exact omitted counts", async () => {
+    const numbers = Array.from({ length: 75 }, (_, i) => String(i).padStart(2, "0"));
+    const css = numbers.map(i => `.shared-label-${i}{--theme-value-${i}:red}`).join("\n");
+    writeFileSync(path.join(root, directory, "ui.css"), css);
+    writeFileSync(path.join(root, directory, "pages.css"), ".page-title{font-weight:bold}");
+    const folder = path.join(root, directory, "components");
+    await mkdir(folder, { recursive: true });
+    for (const i of numbers.slice(0, 30)) {
+      writeFileSync(path.join(folder, `banner-${i}.html`), '<html><body><slot data-zd-attr="display-title">Title</slot></body></html>');
+    }
+    const { text } = await prepareDesignBrief(target, undefined, "codex", false);
+    const visible = (re: RegExp) => [...text.matchAll(re)].length;
+    expect(text).toContain("pages.css: .page-title");
+    expect(text).toMatch(/ui\.css: \.shared-label-\d\d/);
+    expect(text).toContain(`+${75 - visible(/\.shared-label-\d\d/g)} more in ui.css`);
+    expect(text).toContain(`+${75 - visible(/--theme-value-\d\d/g)} more in ui.css`);
+    expect(text).toContain(`+${30 - visible(/zd-banner-\d\d\(display-title\)/g)} more`);
+    expect(text).not.toMatch(/(?:\.shared-label-|--theme-value-|zd-banner-)[^\n]*…/);
+    expect(text.length).toBeLessThanOrEqual(9_500);
   });
 
   it("names the sole page in native and API prompt context and exposes the catalog in capabilities", async () => {
