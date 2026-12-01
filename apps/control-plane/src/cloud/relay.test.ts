@@ -909,6 +909,20 @@ describe("cloud v2 relay", () => {
     expect(window.counters.terminalLegacyForwarded).toBeUndefined();
   });
 
+  it("counts a terminal write a full queue rejects as rejected", async () => {
+    const timing = vi.fn(); deps.timing = timing;
+    state = "starting";
+    const a = await app();
+    // Different terminals, so nothing coalesces: the 65th write finds the queue full.
+    for (let index = 0; index <= 64; index++)
+      a.send(JSON.stringify({ type: "PTY_WRITE", sessionId: `terminal-${index}`, data: "x", inputSource: "user", source: "browser", timestamp: 1 }));
+    await vi.waitFor(() => expect(a.readyState).not.toBe(WebSocket.OPEN));
+    relay.close();
+    const window = timing.mock.calls.map(([record]) => record).find(record => record.phase === "relay_window");
+    expect(window.counters).toMatchObject({ terminalUserWrites: 65, terminalRejected: 1 });
+    expect((window.counters.terminalQueued ?? 0) + window.counters.terminalRejected).toBeLessThanOrEqual(65);
+  });
+
   it("ignores app transport heartbeats without permission or database reads", async () => {
     const w = await worker(), a = sockets[0]!;
     await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));

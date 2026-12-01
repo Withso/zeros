@@ -9,12 +9,17 @@ export interface TerminalEchoWindow {
   /** Writes a person sent (a key or a paste each), and their UTF-8 bytes. Automatic terminal replies are excluded. */
   writes: number;
   bytes: number;
-  /** Time from a terminal's oldest unanswered write to its next output. This is time to next output, which
-   * includes the worker and the command, not only admission. */
+  /** Units: `echoes` and `unanswered` count observations, not writes. Each observation is a terminal's oldest
+   * unanswered write: writes typed while it waits join it. So `echoes + unanswered` can be far below `writes`, and
+   * `unanswered / writes` is not a per-write failure rate; compare `unanswered` with `echoes + unanswered`.
+   * An observation is reported in the window it ended in, which can hold no writes.
+   *
+   * Time from that oldest write to the terminal's next output: time to next output, which includes the worker and
+   * the command, not only admission. */
   echoes: number;
   echoMsP50: number;
   echoMsMax: number;
-  /** Writes with no output within ECHO_TIMEOUT_MS: a silent command, or a stalled terminal. */
+  /** Observations with no output within ECHO_TIMEOUT_MS: a silent command, or a stalled terminal. */
   unanswered: number;
 }
 
