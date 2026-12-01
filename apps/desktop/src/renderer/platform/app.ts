@@ -145,9 +145,9 @@ export async function revealInFinder(path: string, options?: { open: true }): Pr
   await nativeInvoke<void>("reveal_in_finder", { path, ...options });
 }
 
-export async function openInTerminal(path: string, options?: { item: true }): Promise<void> {
+export async function openInTerminal(path: string): Promise<void> {
   if (!canOpenPathLocally(path)) return;
-  await nativeInvoke<void>("open_in_terminal", { path, ...options });
+  await nativeInvoke<void>("open_in_terminal", { path });
 }
 
 /** The native command can create a missing provider config before revealing it. */

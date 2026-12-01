@@ -111,7 +111,9 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
       window.__ZEROS_NATIVE__ = {
         on: () => () => {},
         invoke: async (command, args) => {
-          if (command === "resolve_open_item") return args.path;
+          if (command === "resolve_open_item") {
+            return new Promise(resolve => { window.__finishItemProbe = () => resolve(args.path); });
+          }
           if (command === "detect_open_apps")
             return [{ id: "cursor", name: "Cursor", kind: "ide", iconDataUrl: null }];
           window.__itemLaunches.push([command, args]);
@@ -123,17 +125,24 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
         await page.locator('[data-item-path="file-01.ts"]').click({ button: "right" });
         await page.keyboard.press(key);
         const trigger = page.getByRole("menuitem", { name: "Open in", exact: true });
+        const copyPath = page.getByRole("menuitem", { name: "Copy path", exact: true });
+        const copyOffset = await copyPath.evaluate(el => el.offsetTop);
+        await expect(trigger).toHaveCount(0);
+        await expect.poll(() => page.evaluate(() => typeof window.__finishItemProbe)).toBe("function");
+        await page.evaluate(() => { const finish = window.__finishItemProbe; delete window.__finishItemProbe; finish(); });
+        await expect(trigger).toBeVisible();
+        expect(await copyPath.evaluate(el => el.offsetTop)).toBe(copyOffset);
         await trigger.focus();
         await page.keyboard.press("ArrowRight");
         await expect(page.getByRole("menuitem", { name: new RegExp(label) }).locator('[data-slot="kbd"]')).toHaveText(key);
         await page.keyboard.press(key);
         await expect(page.getByRole("menu")).toHaveCount(0);
+        const target = { path: "file-01.ts", root: { kind: "local", folder: "/overlay-positioning-fixture" }, item: true };
         await expect.poll(() => page.evaluate(cmd => window.__itemLaunches.filter(([c]) => c === cmd), command))
-          .toEqual([[command, key === "1" ? { path: "/overlay-positioning-fixture/file-01.ts" }
-            : { appId: "cursor", path: "/overlay-positioning-fixture/file-01.ts", item: true }]]);
+          .toEqual([[command, key === "1" ? target : { ...target, appId: "cursor" }]]);
       }
     } finally {
-      await page.evaluate(() => { delete window.__ZEROS_NATIVE__; delete window.__itemLaunches; });
+      await page.evaluate(() => { delete window.__ZEROS_NATIVE__; delete window.__itemLaunches; delete window.__finishItemProbe; });
     }
   });
 
@@ -305,6 +314,7 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
         const openIn = editor.getByRole("menuitem", { name: "Open in", exact: true });
         if (owner === "cloud") {
           await expect(editor.getByRole("menuitem", { name: "Copy relative path" })).toBeVisible();
+          await expect(editor.getByRole("menuitem", { name: "Copy path", exact: true })).toHaveCount(0);
           await expect(openIn).toHaveCount(0);
           await expect.poll(() => editor.evaluate(() => typeof window.__itemSync)).toBe("function");
           await editor.evaluate(() => window.__itemSync([{
@@ -325,7 +335,11 @@ export async function runOverlayPositioningSmoke({ page, check, harnessBase }) {
         await openIn.hover();
         await editor.getByRole("menuitem", { name: /^Finder/ }).click();
         expect(await editor.evaluate(() => window.__revealedItem)).toEqual({
-          path: owner === "cloud" ? "/this-mac/new-copy/notes.md" : `/${owner}/project/notes.md`,
+          path: "notes.md",
+          item: true,
+          root: owner === "cloud"
+            ? { kind: "cloud", workspaceId: "22222222-2222-4222-8222-222222222222", relativePath: "" }
+            : { kind: "local", folder: `/${owner}/project` },
         });
       } finally {
         await editor.close();

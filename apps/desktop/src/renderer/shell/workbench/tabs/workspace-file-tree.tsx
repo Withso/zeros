@@ -989,7 +989,7 @@ function TreeMenu({
             Open in new tab
           </ContextMenuItem>
         )}
-        <FileItemMenuItems cwd={owner} path={path} onCopyPath={onCopyPath} />
+        <FileItemMenuItems cwd={owner} path={path} onCopyPath={onCopyPath} itemClassName={TREE_MENU_ITEM_CLASS} />
       </ContextMenuContent>
     </ContextMenu>
   );

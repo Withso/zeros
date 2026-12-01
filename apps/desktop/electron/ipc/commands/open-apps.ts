@@ -25,7 +25,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
-import { APPLESCRIPT_ESC, appWorkingDirectory } from "./shell";
+import { APPLESCRIPT_ESC, requireAppDirectory, resolveWorkspaceItem } from "./shell";
 
 type OpenAppKind = "system" | "ide" | "cli";
 
@@ -436,11 +436,11 @@ end tell`;
  *  routed here — the renderer keeps using reveal_in_finder /
  *  open_in_terminal for those, so this command's reachable surface stays
  *  limited to apps in the registry. */
-export const openInApp: CommandHandler = async (args) => {
+export const openInApp: CommandHandler = async (args, event) => {
   const appId = typeof args.appId === "string" ? args.appId : "";
   const itemPath = typeof args.path === "string" ? args.path : "";
   if (!itemPath) throw new Error("open_in_app: missing path");
-  const directory = appWorkingDirectory(itemPath, args.item === true);
+  if (args.item !== true) requireAppDirectory(itemPath);
 
   const spec = OPEN_APPS.find((s) => s.id === appId && s.kind !== "system");
   if (!spec) throw new Error(`open_in_app: unknown app '${appId}'`);
@@ -455,7 +455,8 @@ export const openInApp: CommandHandler = async (args) => {
   }
   if (!target) throw new Error(`${spec.name} doesn't appear to be installed`);
 
-  if (target.appPath) return openViaOpen(target.appPath, itemPath);
-  if (target.binPath) return openCliInTerminal(target.binPath, directory);
+  const item = args.item === true ? resolveWorkspaceItem(args, event) : null;
+  if (target.appPath) return openViaOpen(target.appPath, item?.path ?? itemPath);
+  if (target.binPath) return openCliInTerminal(target.binPath, item?.directory ?? itemPath);
   throw new Error(`${spec.name} doesn't appear to be installed`);
 };

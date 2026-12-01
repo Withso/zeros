@@ -85,15 +85,9 @@ function checkLocalItemPath(p: string): void {
   checkFinderRevealSymlinks(normalized);
 }
 
-/** Shells start in the containing directory; GUI editors receive the item itself. */
-export function appWorkingDirectory(p: string, item: boolean): string {
-  if (item) checkLocalItemPath(p);
-  else if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-  const stat = statSync(p);
-  if (stat.isDirectory()) return p;
-  if (!item) throw new Error(`not a directory: ${p}`);
-  if (stat.isFile()) return path.dirname(p);
-  throw new Error("Expected a file or folder.");
+export function requireAppDirectory(p: string): void {
+  if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
+  if (!statSync(p).isDirectory()) throw new Error(`not a directory: ${p}`);
 }
 
 function expandItemPath(rawPath: string): string {
@@ -101,20 +95,75 @@ function expandItemPath(rawPath: string): string {
   return rawPath.startsWith("~/") ? os.homedir() + rawPath.slice(1) : rawPath;
 }
 
-/** Menu availability is a snapshot. Every launch validates the item again. */
-export const resolveOpenItem: CommandHandler = (args) => {
-  if (typeof args.path !== "string") return null;
-  const p = expandItemPath(args.path);
+type ItemEvent = Parameters<CommandHandler>[1];
+let cloudItemFolder: ((workspaceId: string, event: ItemEvent) => string | undefined) | undefined;
+
+export function setCloudItemFolderResolver(resolver: typeof cloudItemFolder): void {
+  cloudItemFolder = resolver;
+}
+
+function relativeItemPath(value: unknown): string {
+  if (typeof value !== "string" || !value || path.isAbsolute(value) ||
+      /^[A-Za-z]:/.test(value) || value.split("/").some(part => part === "." || part === "..")) {
+    throw new Error("Expected a path relative to the workspace.");
+  }
+  return value;
+}
+
+function checkedRealPath(p: string): string {
+  checkLocalItemPath(p);
+  return realpathSync(p);
+}
+
+function realPathWithin(root: string, relative: string): string {
+  const resolved = checkedRealPath(path.join(root, relative));
+  const fromRoot = path.relative(root, resolved);
+  if (fromRoot === ".." || fromRoot.startsWith(`..${path.sep}`) || path.isAbsolute(fromRoot)) {
+    throw new Error("Item is outside the workspace.");
+  }
+  return resolved;
+}
+
+export function resolveWorkspaceItem(args: Record<string, unknown>, event: ItemEvent): { path: string; directory: string } {
+  const relative = relativeItemPath(args.path);
+  const root = args.root;
+  if (!root || typeof root !== "object" || !("kind" in root)) throw new Error("Missing item workspace.");
+  let directory: string;
+  if (root.kind === "local" && "folder" in root && typeof root.folder === "string") {
+    directory = checkedRealPath(root.folder === "~" ? os.homedir() : expandItemPath(root.folder));
+  } else if (root.kind === "cloud" && "workspaceId" in root && typeof root.workspaceId === "string") {
+    const folder = cloudItemFolder?.(root.workspaceId, event);
+    if (!folder) throw new Error("This workspace is not synced on this Mac.");
+    const syncedRoot = checkedRealPath(folder);
+    if (syncedRoot !== folder) throw new Error("The sync folder has moved.");
+    const subfolder = "relativePath" in root ? root.relativePath : "";
+    directory = subfolder === "" ? syncedRoot : realPathWithin(syncedRoot, relativeItemPath(subfolder));
+  } else {
+    throw new Error("Invalid item workspace.");
+  }
+  requireAppDirectory(directory);
+  const item = realPathWithin(directory, relative);
+  const stat = statSync(item);
+  if (stat.isDirectory()) return { path: item, directory: item };
+  if (stat.isFile()) return { path: item, directory: path.dirname(item) };
+  throw new Error("Expected a file or folder.");
+}
+
+// Menu availability is a snapshot. Every launch resolves the workspace and item again.
+export const resolveOpenItem: CommandHandler = (args, event) => {
   try {
-    appWorkingDirectory(p, true);
-    return p;
+    return resolveWorkspaceItem(args, event).path;
   } catch {
     return null;
   }
 };
 
 /** Reveal an item, or explicitly open a regular workspace folder in Finder. */
-export const revealInFinder: CommandHandler = async (args) => {
+export const revealInFinder: CommandHandler = async (args, event) => {
+  if (args.item === true) {
+    shell.showItemInFolder(resolveWorkspaceItem(args, event).path);
+    return;
+  }
   const rawPath = typeof args.path === "string" ? args.path : "";
   const p = args.open === true ? rawPath : expandItemPath(rawPath);
   if (!p) throw new Error("reveal_in_finder: missing path");
@@ -141,10 +190,11 @@ export const revealInFinder: CommandHandler = async (args) => {
  *  osascript-free path: `open -a Terminal <dir>`.
  *  Validates the path exists and is a directory first so Finder
  *  doesn't pop an error dialog for a stale recent-projects entry. */
-export const openInTerminal: CommandHandler = (args) => {
+export const openInTerminal: CommandHandler = (args, event) => {
   const p = typeof args.path === "string" ? args.path : "";
   if (!p) throw new Error("open_in_terminal: missing path");
-  const directory = appWorkingDirectory(p, args.item === true);
+  const directory = args.item === true ? resolveWorkspaceItem(args, event).directory : p;
+  if (args.item !== true) requireAppDirectory(directory);
 
   return new Promise<void>((resolve, reject) => {
     const child = spawn("open", ["-a", "Terminal", directory], {

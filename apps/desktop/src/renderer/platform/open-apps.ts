@@ -128,14 +128,22 @@ export function resolveOpenInDefault(
 }
 
 // For IDEs and CLIs, main resolves the installed launch target from the app ID.
-export async function openPathWithApp(
-  appId: string,
-  path: string,
-  target: "workspace" | "item" = "workspace",
-): Promise<void> {
+export async function openPathWithApp(appId: string, path: string): Promise<void> {
   if (!canOpenPathLocally(path)) return;
-  if (appId === FINDER_APP_ID) return revealInFinder(path, target === "workspace" ? { open: true } : undefined);
-  if (appId === TERMINAL_APP_ID) return openInTerminal(path, target === "item" ? { item: true } : undefined);
+  if (appId === FINDER_APP_ID) return revealInFinder(path, { open: true });
+  if (appId === TERMINAL_APP_ID) return openInTerminal(path);
   if (!isNativeRuntime()) return;
-  await nativeInvoke<void>("open_in_app", { appId, path, ...(target === "item" ? { item: true } : {}) });
+  await nativeInvoke<void>("open_in_app", { appId, path });
+}
+
+export type OpenItemTarget = {
+  path: string;
+  root: { kind: "local"; folder: string } | { kind: "cloud"; workspaceId: string; relativePath: string };
+};
+
+export async function openItemWithApp(appId: string, target: OpenItemTarget): Promise<void> {
+  const args = { ...target, item: true };
+  if (appId === FINDER_APP_ID) return nativeInvoke<void>("reveal_in_finder", args);
+  if (appId === TERMINAL_APP_ID) return nativeInvoke<void>("open_in_terminal", args);
+  return nativeInvoke<void>("open_in_app", { ...args, appId });
 }

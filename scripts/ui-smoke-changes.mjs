@@ -76,7 +76,7 @@ useWorkspaceStore.setState({activeChatId:null, newAgentFolder:cwd, workbenchBySc
 window.__itemProbes = [];
 window.__ZEROS_NATIVE__ = {invoke: async (cmd, args) => {
   if (cmd === 'resolve_open_item') {
-    window.__itemProbes.push(args.path);
+    window.__itemProbes.push(args);
     return window.__recreated ? args.path : null;
   }
   if (cmd === 'reveal_in_finder') window.__changesReveal = args;
@@ -146,11 +146,11 @@ try {
   }
   const fileRows = page.locator('[class~="group/change-row"]');
   const packageRow = fileRows.filter({ hasText: "package.json" });
-  const itemPath = "/changes-layout-fixture/package.json";
+  const itemTarget = { path: "package.json", root: { kind: "local", folder: "/changes-layout-fixture" } };
   const openIn = page.getByRole("menuitem", { name: "Open in", exact: true });
   expect(await page.evaluate(() => window.__itemProbes)).toEqual([]);
   await packageRow.click({ button: "right" });
-  await expect.poll(() => page.evaluate(() => window.__itemProbes)).toEqual([itemPath]);
+  await expect.poll(() => page.evaluate(() => window.__itemProbes)).toEqual([itemTarget]);
   await expect(page.getByRole("menuitem", { name: "Copy path", exact: true })).toBeVisible();
   await expect(openIn).toHaveCount(0);
   await page.keyboard.press("Escape");
@@ -159,7 +159,7 @@ try {
   await packageRow.click({ button: "right" });
   await openIn.hover();
   await page.getByRole("menuitem", { name: /^Finder/ }).click();
-  expect(await page.evaluate(() => window.__changesReveal)).toEqual({ path: itemPath });
+  expect(await page.evaluate(() => window.__changesReveal)).toEqual({ ...itemTarget, item: true });
   await packageRow.click();
   await expect(packageRow).toHaveClass(/bg-selected-bg/);
   await expect(packageRow).toBeFocused();

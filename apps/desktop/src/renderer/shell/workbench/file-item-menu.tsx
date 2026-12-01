@@ -1,17 +1,18 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { OpenAppIcon } from "@/renderer/features/agent/open-app-icon";
 import { canOpenPathLocally } from "@/renderer/platform/app";
 import { nativeInvoke } from "@/renderer/platform/runtime";
-import { parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { isCloudWorkspace, parseCloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
 import {
   FINDER_APP_ID,
   TERMINAL_APP_ID,
   detectedIdeApps,
   findOpenApp,
   getDetectedOpenApps,
-  openPathWithApp,
+  openItemWithApp,
   refreshDetectedOpenApps,
   useDetectedOpenApps,
+  type OpenItemTarget,
 } from "@/renderer/platform/open-apps";
 import {
   startWorkspaceSyncStatus,
@@ -28,11 +29,14 @@ import {
 } from "@/renderer/shared/ui/primitives/context-menu";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { Kbd } from "@/renderer/shared/ui/primitives/kbd";
+import { cn } from "@/renderer/shared/ui/cn";
+import { availableWorkspaceSyncFolder } from "../../../../shared/workspace-sync";
 
 interface FileItemProps {
   cwd?: string;
   path: string;
   onCopyPath?: (path: string) => void;
+  itemClassName?: string;
 }
 
 function joinItemPath(folder: string, path: string): string {
@@ -47,7 +51,7 @@ function cloudFolder(cwd?: string) {
   }
 }
 
-function OpenItemSubmenu({ path }: { path: string }) {
+function OpenItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; itemClassName?: string }) {
   const detected = useDetectedOpenApps();
   useEffect(() => {
     if (!getDetectedOpenApps()) void refreshDetectedOpenApps();
@@ -59,7 +63,7 @@ function OpenItemSubmenu({ path }: { path: string }) {
   ];
   return (
     <ContextMenuSub>
-      <ContextMenuSubTrigger>Open in</ContextMenuSubTrigger>
+      <ContextMenuSubTrigger className={itemClassName}>Open in</ContextMenuSubTrigger>
       <ContextMenuSubContent
         onKeyDown={(event) => {
           if (
@@ -85,9 +89,10 @@ function OpenItemSubmenu({ path }: { path: string }) {
         {apps.map((app, index) => (
           <ContextMenuItem
             key={app.id}
+            className={itemClassName}
             data-app-shortcut={index + 1}
             onSelect={() => {
-              void openPathWithApp(app.id, path, "item").catch(() => {
+              void openItemWithApp(app.id, target).catch(() => {
                 toast.error(`Couldn't open in ${app.name}.`);
                 void refreshDetectedOpenApps();
               });
@@ -104,26 +109,37 @@ function OpenItemSubmenu({ path }: { path: string }) {
 }
 
 // Mounted only inside the open context menu, and keyed by its exact target.
-function AvailableItemSubmenu({ path }: { path: string }) {
-  const [resolvedPath, setResolvedPath] = useState<string | null>(null);
+function AvailableItemSubmenu({ target, itemClassName }: { target: OpenItemTarget; itemClassName?: string }) {
+  const [available, setAvailable] = useState<boolean | null>(null);
   useEffect(() => {
     let current = true;
-    void nativeInvoke<string | null>("resolve_open_item", { path }).then(
+    void nativeInvoke<string | null>("resolve_open_item", target).then(
       (resolved) => {
-        if (current) setResolvedPath(resolved);
+        if (current) setAvailable(!!resolved);
       },
-      () => {},
+      () => {
+        if (current) setAvailable(false);
+      },
     );
     return () => {
       current = false;
     };
-  }, [path]);
-  return resolvedPath ? <OpenItemSubmenu path={resolvedPath} /> : null;
+  }, [target]);
+  if (available === null) {
+    return (
+      <ContextMenuItem disabled aria-hidden="true" className={cn("invisible", itemClassName)}>
+        Open in
+      </ContextMenuItem>
+    );
+  }
+  return available ? <OpenItemSubmenu target={target} itemClassName={itemClassName} /> : null;
 }
 
-export function FileItemMenuItems({ cwd, path, onCopyPath }: FileItemProps) {
+export function FileItemMenuItems({ cwd, path, onCopyPath, itemClassName }: FileItemProps) {
   const cloud = cloudFolder(cwd);
   const workspaceId = cloud?.workspaceId ?? null;
+  const relativePath = cloud?.relativePath ?? "";
+  const cloudCwd = isCloudWorkspace(cwd);
   const sync = useWorkspaceSyncStatus(workspaceId);
   useEffect(
     () => (workspaceId ? startWorkspaceSyncStatus() : undefined),
@@ -134,23 +150,23 @@ export function FileItemMenuItems({ cwd, path, onCopyPath }: FileItemProps) {
     !path.startsWith("/") &&
     !/^[A-Za-z]:/.test(path) &&
     !path.split("/").some((part) => part === "." || part === "..");
-  const replica =
-    typeof sync?.folder === "string" &&
-    !sync.reason?.startsWith("folder_") &&
-    sync.reason !== "access_revoked"
-      ? sync.folder
-      : null;
-  const localRoot = cloud
+  const replica = availableWorkspaceSyncFolder(sync);
+  const localRoot = cloudCwd
     ? replica &&
-      (cloud.relativePath ? joinItemPath(replica, cloud.relativePath) : replica)
+      (relativePath ? joinItemPath(replica, relativePath) : replica)
     : cwd;
   const localPath =
     localRoot &&
     (localRoot.startsWith("/") ||
-      (!cloud && (localRoot === "~" || localRoot.startsWith("~/")))) &&
+      (!cloudCwd && (localRoot === "~" || localRoot.startsWith("~/")))) &&
     safeItem
-      ? joinItemPath(localRoot, path)
-      : null;
+    ? joinItemPath(localRoot, path)
+    : null;
+  const target = useMemo<OpenItemTarget | null>(() => {
+    if (workspaceId) return { path, root: { kind: "cloud", workspaceId, relativePath } };
+    return cwd && !cloudCwd ? { path, root: { kind: "local", folder: cwd } } : null;
+  }, [workspaceId, relativePath, cwd, path, cloudCwd]);
+  const copyPath = localPath ?? (!cloudCwd && cwd ? joinItemPath(cwd, path) : null);
   const copy =
     onCopyPath ??
     ((value: string) => {
@@ -158,17 +174,18 @@ export function FileItemMenuItems({ cwd, path, onCopyPath }: FileItemProps) {
     });
   return (
     <>
-      {localPath && canOpenPathLocally(localPath) && (
-        <AvailableItemSubmenu key={localPath} path={localPath} />
+      {target && localPath && canOpenPathLocally(localPath) && (
+        <AvailableItemSubmenu key={JSON.stringify([target, localRoot])} target={target} itemClassName={itemClassName} />
       )}
-      {cwd && (
+      {copyPath && (
         <ContextMenuItem
-          onSelect={() => copy(localPath ?? joinItemPath(cwd, path))}
+          className={itemClassName}
+          onSelect={() => copy(copyPath)}
         >
           Copy path
         </ContextMenuItem>
       )}
-      <ContextMenuItem onSelect={() => copy(path)}>
+      <ContextMenuItem className={itemClassName} onSelect={() => copy(path)}>
         Copy relative path
       </ContextMenuItem>
     </>
