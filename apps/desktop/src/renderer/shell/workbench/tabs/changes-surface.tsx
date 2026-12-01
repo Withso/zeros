@@ -400,6 +400,9 @@ export function ChangesSurface({
       ),
     [model.effectiveSections],
   );
+  const requestedMissing =
+    !!selected && !dirtyEditorIds.has(tab.id) && tab.changesRequestedFile === selected &&
+    !model.loading && !model.error && !orderedPaths.includes(selected);
   const previousOrderedPaths = useRef<readonly string[]>(orderedPaths);
   const activeView = useMemo<ChangeFileView | null>(
     () =>
@@ -958,7 +961,17 @@ export function ChangesSurface({
                   </div>
                 );
               })}
-            {(!selected || (!dirtyEditorIds.has(tab.id) && tab.changesRequestedFile === selected && !model.loading && !model.error && !orderedPaths.includes(selected))) && (
+            {/* Every file's diff is always drawn, so an unchanged requested
+              file is named above them rather than over them. */}
+            {requestedMissing && diffFiles.length > 0 && (
+              <p
+                role="status"
+                className="bg-bg2 text-fg2 border-border1 absolute inset-x-0 top-0 z-10 m-0 truncate border-b px-3 py-1.5 text-xs"
+              >
+                {`No current changes for ${selected}`}
+              </p>
+            )}
+            {(!selected || requestedMissing) && diffFiles.length === 0 && (
               <div className="pointer-events-none absolute inset-0 flex h-full min-h-0 flex-col">
                 {model.loading && !(selected && tab.changesRequestedFile === selected) ? (
                   // Skeleton cards where the diffs will land; the pane keeps

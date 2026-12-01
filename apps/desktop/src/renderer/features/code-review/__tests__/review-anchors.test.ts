@@ -198,12 +198,12 @@ describe("review line anchors", () => {
       startLine: 5,
       state: "current",
     });
-    // The nearest copy of repeated code wins.
+    // Two copies are ambiguous: neither is proven to be the reviewed code.
     const twice: ReviewCodeSnapshot = {
       ...moved,
       content: moved.content + '  "title": "Text field copy",\n',
     };
-    expect(reviewThreadPlacement(external, twice)).toMatchObject({ lineNumber: 5 });
+    expect(reviewThreadPlacement(external, twice)).toEqual({ lineNumber: 0, state: "outdated" });
     // Code that no longer exists is outdated, never attached to a neighbour.
     expect(
       reviewThreadPlacement(external, {
@@ -229,6 +229,24 @@ describe("review line anchors", () => {
     expect(
       reviewThreadPlacement({ ...thread(anchor), source: "github" }, diff),
     ).toEqual({ lineNumber: 72, startLine: 71, state: "current" });
+  });
+
+  it("does not move a short, common line to another function's copy", () => {
+    const anchor = {
+      path: file.path,
+      side: "file" as const,
+      startLine: 2,
+      endLine: 2,
+      revision: "old",
+      context: "  return null;",
+    };
+    expect(
+      reviewThreadPlacement(thread(anchor), {
+        ...file,
+        revision: "new",
+        content: "function first() {\n  return value;\n}\nfunction second() {\n  return null;\n}\n",
+      }),
+    ).toEqual({ lineNumber: 0, state: "outdated" });
   });
 
   it("does not relocate punctuation-only lines", () => {

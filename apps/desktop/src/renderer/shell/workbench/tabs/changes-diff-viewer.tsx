@@ -71,7 +71,7 @@ import {
   REVIEW_GUTTER_CSS,
 } from "@/renderer/features/code-review/review-pierre-options";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
-import { reviewContentRevision } from "@/renderer/features/code-review/review-anchors";
+import { reviewContentRevision, reviewThreadPlacement } from "@/renderer/features/code-review/review-anchors";
 import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
 import {
   cloudTargetForValue,
@@ -193,7 +193,7 @@ export function ChangesDiffViewer({
     external: reviewExternal,
   });
   const inlineReview = useInlineReview(review, active, shownPaths);
-  const { annotationsForDiff } = inlineReview;
+  const { annotationsForDiff, snapshotFor } = inlineReview;
   const retainedReviewItems = useMemo(
     () => new Map<string, CodeViewItem<ChangesAnnotationPayload>>(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- Pierre's prepared items must not cross a retained comparison owner
@@ -527,7 +527,13 @@ export function ChangesDiffViewer({
     });
     // Consuming re-renders this effect, so the scroll must not be cancelled
     // by its cleanup; it waits a frame for the unfolded item to lay out.
-    const target = reveal;
+    // A discussion whose code moved is revealed where it is drawn now.
+    const thread = reveal.threadKey
+      ? review.threads.find((entry) => `${entry.source}:${entry.id}` === reveal.threadKey)
+      : undefined;
+    const snapshot = thread ? snapshotFor(reveal.path) : undefined;
+    const placed = thread && snapshot ? reviewThreadPlacement(thread, snapshot).lineNumber : 0;
+    const target = placed > 0 ? { ...reveal, line: placed } : reveal;
     const owner = ownerKey;
     requestAnimationFrame(() => {
       // A retained viewer hidden or re-owned before the frame stays inert.
@@ -542,7 +548,7 @@ export function ChangesDiffViewer({
       });
       scroller.dataset.reviewRevealed = `${target.path}:${target.line}`;
     });
-  }, [reveal, scroller, items, workspaceId, ownerKey]);
+  }, [reveal, scroller, items, workspaceId, ownerKey, review.threads, snapshotFor]);
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
   const renderHeader = useCallback(

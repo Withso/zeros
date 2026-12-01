@@ -172,8 +172,10 @@ export class ReviewAnnotationCache {
     for (const thread of relevant) {
       const placement = reviewThreadPlacement(thread, snapshot);
       // Code views show only discussions on code they hold; outdated or
-      // unavailable ones stay in the pull request's Activity.
-      if (placement.lineNumber === 0) continue;
+      // unavailable PR discussions stay in the pull request's Activity. A
+      // private workspace note has no Activity, so it stays readable and
+      // manageable in its file's own slot.
+      if (placement.lineNumber === 0 && thread.source !== "workspace") continue;
       const entry = group(placement.lineNumber, thread.anchor.side);
       entry.metadata.threads = [
         ...entry.metadata.threads,

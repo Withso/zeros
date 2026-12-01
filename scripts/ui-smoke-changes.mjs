@@ -447,6 +447,11 @@ try {
     page.locator("[data-line]").filter({ hasText: "Workspace metadata" }),
   ).toBeVisible();
   await expect(page.getByText("Loading diff…", { exact: true })).toHaveCount(0);
+  // Selecting a file never hides the others: they are still drawn above it.
+  await diffScroller.evaluate((node) => { node.scrollTop = 0; });
+  await expect
+    .poll(() => page.getByTestId("changes-diff-header").filter({ hasNotText: "changes-surface.tsx" }).count())
+    .toBeGreaterThan(0);
   await page
     .getByRole("button", { name: "Changes scope: Branch", exact: true })
     .click();

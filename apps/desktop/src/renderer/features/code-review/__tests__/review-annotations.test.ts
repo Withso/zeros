@@ -148,16 +148,34 @@ describe("native review annotation identities", () => {
 });
 
 describe("discussions a code view cannot place", () => {
-  it("moves shifted code inline and omits outdated discussions", () => {
+  const source: Extract<ReviewCodeSnapshot, { kind: "file" }> = {
+    kind: "file", path: "a.ts", revision: "r1",
+    content: "const header = loadHeader();\nconst snapshot = readSnapshot(key);\nexport default snapshot;\n",
+  };
+  const on = (id: string, line: number, over: Partial<CodeReviewThreadItem> = {}): CodeReviewThreadItem => ({
+    id, source: "github", anchor: anchorFromSelection(source, { start: line, end: line })!,
+    comments: [], resolved: false, version: 1, ...over,
+  });
+
+  it("moves shifted code inline and omits outdated PR discussions", () => {
     const cache = new ReviewAnnotationCache();
-    const shifted = { ...file, revision: "r2", content: "added\none\ntwo\nthree\n" };
-    const moved = thread("moved", 2);
-    const gone = { ...thread("gone", 3), anchor: { ...thread("gone", 3).anchor, context: "removed" } };
-    const outdated = { ...thread("outdated", 1), outdated: true };
+    const shifted = { ...source, revision: "r2", content: "// added\n" + source.content.replace("export default snapshot;", "export { snapshot };") };
+    const moved = on("moved", 2);
+    const gone = on("gone", 3);
+    const outdated = on("outdated", 1, { outdated: true });
     const annotations = cache.forFile(shifted, [moved, gone, outdated]);
     expect(annotations.map((entry) => entry.lineNumber)).toEqual([3]);
     expect(annotations[0]!.metadata.threads).toEqual([
       { thread: moved, state: "current", moved: { startLine: 3, endLine: 3 } },
     ]);
+  });
+
+  it("keeps a private note whose code is gone in its file's own slot", () => {
+    const cache = new ReviewAnnotationCache();
+    const note = on("note", 3, { source: "workspace" });
+    const changed = { ...source, revision: "r2", content: source.content.replace("export default snapshot;", "export { snapshot };") };
+    const annotations = cache.forFile(changed, [note]);
+    expect(annotations.map((entry) => entry.lineNumber)).toEqual([0]);
+    expect(annotations[0]!.metadata.threads).toEqual([{ thread: note, state: "outdated" }]);
   });
 });

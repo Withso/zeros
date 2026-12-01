@@ -10,6 +10,9 @@ export interface ReviewCommentReveal {
   path: string;
   side: "old" | "new";
   line: number;
+  /** `<source>:<id>` of the discussion; its current line wins once local
+   *  edits have moved its code. */
+  threadKey?: string;
   at: number;
 }
 

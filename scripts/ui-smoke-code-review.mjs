@@ -149,8 +149,12 @@ export async function runCodeReviewSmoke({
     thread("check:check").getByRole("button", { name: "Reply", exact: true }),
   ).toHaveCount(0);
   await expect(thread("check:check").locator("time")).toHaveCount(0);
-  // A discussion whose code is gone stays in Activity, not in the code view.
-  await expect(thread("workspace:stale")).toHaveCount(0);
+  // A private note whose code is gone has no Activity: it stays in its file's
+  // own slot. No discussion footer remains.
+  await expect(thread("workspace:stale")).toHaveAttribute(
+    "data-review-anchor-state",
+    "outdated",
+  );
   await expect(page.locator("[data-review-unplaced]")).toHaveCount(0);
   check(
     "Review Markdown, human/bot/agent attribution and read-only check annotations render inline",
@@ -286,14 +290,18 @@ export async function runCodeReviewSmoke({
 
   await open();
   await page.getByTestId("review-change-code").click();
-  await expect(thread("workspace:local")).toHaveCount(0);
+  await expect(thread("workspace:local")).toHaveAttribute(
+    "data-review-anchor-state",
+    "outdated",
+  );
+  await expect(thread("workspace:local")).toContainText("Original code");
   await page.getByTestId("review-toggle-error").click();
   await expect(page.getByRole("alert")).toContainText(
     "Last confirmed comments are retained",
   );
   await expect(thread("github:remote-new")).toContainText("Review bot");
   check(
-    "Source changes hide outdated anchors and failed refreshes retain confirmed discussions",
+    "Source changes keep outdated private notes manageable and failed refreshes retain confirmed discussions",
     true,
   );
 

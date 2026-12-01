@@ -181,18 +181,27 @@ function numberedLines(
   });
 }
 
-/** Where an anchor's exact code now sits after edits shifted it: the nearest
- * consecutive copy to the original line. Punctuation-only code such as `}`
- * is too common to identify, so it never moves. */
+/** Selected text alone is weak evidence that a copy is the same code: a line
+ * like `return null;` repeats across a file. Short or punctuation-only ranges
+ * therefore never move. */
+function distinctiveContext(context: string): boolean {
+  const lines = context.split("\n").filter((line) => line.trim() !== "");
+  const letters = (context.match(/[\p{L}\p{N}]/gu) ?? []).length;
+  return lines.length >= 2 ? letters >= 8 : letters >= 12 && context.replace(/\s/g, "").length >= 16;
+}
+
+/** Where an anchor's exact code now sits after edits shifted it: the only
+ * consecutive copy in the snapshot. Several copies are ambiguous, so the
+ * discussion stays unplaced rather than attaching to another function. */
 function relocatedRange(
   snapshot: ReviewCodeSnapshot,
   anchor: CodeReviewAnchor,
 ): { startLine: number; endLine: number } | null {
-  if (anchor.context === undefined || !/[\p{L}\p{N}]/u.test(anchor.context))
+  if (anchor.context === undefined || !distinctiveContext(anchor.context))
     return null;
   const wanted = anchor.context.split("\n");
   const lines = numberedLines(snapshot, anchor.side);
-  let best: number | null = null;
+  let found: number | null = null;
   for (let at = 0; at + wanted.length <= lines.length; at++) {
     const first = lines[at]!;
     let matches = true;
@@ -203,17 +212,13 @@ function relocatedRange(
         break;
       }
     }
-    if (
-      matches &&
-      (best === null ||
-        Math.abs(first.line - anchor.startLine) <
-          Math.abs(best - anchor.startLine))
-    )
-      best = first.line;
+    if (!matches) continue;
+    if (found !== null) return null;
+    found = first.line;
   }
-  return best === null
+  return found === null
     ? null
-    : { startLine: best, endLine: best + wanted.length - 1 };
+    : { startLine: found, endLine: found + wanted.length - 1 };
 }
 
 export function reviewThreadPlacement(
