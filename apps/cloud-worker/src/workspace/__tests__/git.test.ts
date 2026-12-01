@@ -131,7 +131,7 @@ it.each(["GH006", "GH013"])("explains when GitHub rejects the first push with %s
   expect(run.mock.calls.some(([, args]) => args[0] === "fetch")).toBe(false);
 });
 
-it.each([false, true])("lets an ordinary push proceed with a second push URL (inconclusive=%s)", async inconclusive => {
+it.each(["verified", "unavailable"])("checks every destination before an ordinary push (mirror %s)", async mirrorProbe => {
   const { root, scope, git } = await repositoryFixture();
   const origin = "https://github.com/fixture/repo.git", mirror = "https://github.com/fixture/mirror.git";
   const branch = await git("branch", "--show-current");
@@ -142,17 +142,23 @@ it.each([false, true])("lets an ordinary push proceed with a second push URL (in
     if (args[0] === "remote" && args[1] === "get-url")
       return { stdout: args.includes("--all") ? `${origin}\n${mirror}\n` : origin, code: 0 };
     if (args[0] === "ls-remote") {
-      if (inconclusive) throw gitCommandError("", { killed: true });
+      if (mirrorProbe === "unavailable" && args.includes(mirror)) throw gitCommandError("", { killed: true });
       return { stdout: "a\trefs/heads/main\n", code: 0 };
     }
     if (args[0] === "push") return { stdout: "", code: 0 };
     return command(program, args, options);
   });
   const service = new GitService(scope, { run });
-  await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
+  const push = service.handle("git.push", {});
+  if (mirrorProbe === "unavailable") {
+    await expect(push).rejects.toMatchObject({ code: "FIRST_PUSH_PROBE_UNAVAILABLE" });
+    expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
+  } else {
+    await expect(push).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
+    expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], expect.any(Object));
+  }
   expect(run.mock.calls.filter(([, args]) => args[0] === "ls-remote"))
     .toEqual([origin, mirror].map(url => ["git", ["ls-remote", "--", url, "HEAD", "refs/*"], { readOnly: true, timeout: 1_000 }]));
-  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], expect.any(Object));
 });
 
 it("names the action an operator can take when one of several push destinations is empty", async () => {
