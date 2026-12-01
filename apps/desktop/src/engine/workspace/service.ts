@@ -1681,6 +1681,10 @@ export class WorkspaceService {
   setSetupStopper(fn: (workspaceId: string) => void): void {
     this.setupStopper = fn;
   }
+  private workspaceArchiveInUse: (workspaceId: string, root: string) => boolean = () => true;
+  setWorkspaceArchiveInUse(check: (workspaceId: string, root: string) => boolean): void {
+    this.workspaceArchiveInUse = check;
+  }
   /** Kills every engine-owned process still working inside a workspace's
    *  worktree — the running setup PTY, live run-action PTYs, and shell
    *  terminals cwd'd under the folder. Wired by the engine; called BEFORE
@@ -5362,6 +5366,8 @@ export class WorkspaceService {
           {
             workspaceId,
             stashUncommitted: optBool(params, "stashUncommitted") ?? false,
+            archiveInUse: this.workspaceArchiveInUse,
+            keepBranch: optBool(params, "keepBranch"),
             confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
             ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string,
               ...(typeof merged.branch === "string" ? { branch: merged.branch } : {}) } } : {}),

@@ -76,6 +76,7 @@ import {
   rememberPrIslandLastState,
 } from "./pr-island-last-state";
 import { publishPrIslandKind } from "./pr-island-state-store";
+import { useResolvedSettings } from "../../features/settings/use-settings";
 import { useCloudGithubPrDocument, useCloudGithubPrScope } from "../../platform/use-cloud-github-pr";
 import { cloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
 import { useGitRemote } from "../../features/settings/use-git-remote";
@@ -338,17 +339,27 @@ export function PrStatusIsland({
   // isActionGatedWhileAgentWorking for the policy).
   const agentWorking = useWorkspaceAgentWorking(workspace);
   const mergedHead = data?.pr?.state === "merged" && data.pr.headBranch === workspace.branch ? data.pr.headSha : null;
+  const localSettings = useResolvedSettings(workspace.path, workspace.repoRoot, foreground && local && !!mergedHead, workspace.organizationId ?? undefined);
+  const archiveEnabled = local ? !localSettings.readError && (localSettings.resolved?.effective.git as { archive_on_merge?: boolean } | undefined)?.archive_on_merge === true : data?.status?.archiveOnMerge === true;
+  const [deferred, setDeferred] = useState<string | null>(null);
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!foreground || !archiveEnabled || deferred !== workspace.id) return;
+    const timer = window.setTimeout(() => { setDeferred(null); setRetry(n => n + 1); }, 30_000);
+    return () => window.clearTimeout(timer);
+  }, [foreground, archiveEnabled, deferred, workspace.id]);
   const archiveAttempt = useRef<string | null>(null);
   useEffect(() => {
-    if (!active || agentWorking || !mergedHead || !prNumber || workspace.prState !== "merged") return;
-    const key = JSON.stringify([workspace.id, prNumber, mergedHead, refreshKey]);
+    if (!foreground || !archiveEnabled || agentWorking || !mergedHead || !prNumber || workspace.prState !== "merged") return;
+    const key = JSON.stringify([workspace.id, prNumber, mergedHead, refreshKey, retry]);
     if (archiveAttempt.current === key) return;
     archiveAttempt.current = key;
     void archiveWorkspace(workspace, {
       mergedPullRequest: { number: prNumber, head: mergedHead },
+      onDeferred: () => setDeferred(workspace.id),
       onArchived: () => toast.info(`Archived ${workspace.title || branchDisplayName(workspace.branch)} after its PR merged.`),
     });
-  }, [active, agentWorking, workspace, prNumber, mergedHead, refreshKey, archiveWorkspace]);
+  }, [foreground, archiveEnabled, retry, agentWorking, workspace, prNumber, mergedHead, refreshKey, archiveWorkspace]);
   const pushRetryKey = active && !agentWorking ? `${dataKey}@${workspace.branch}` : null;
   const activePushRetryKey = useRef<string | null>(null);
   useEffect(() => {

@@ -30,7 +30,7 @@ export function createCloudGithubWorkerConfig(deps: {
     const read = async (tx: Tx, expected?: Snapshot): Promise<Snapshot> => {
       const context = await deps.metadata.context(workspace.id, workspace.creatorUserId, tx);
       const { rows } = await tx.query<SourceRow>(`SELECT w.repository,w.state,w.worker_boot_id,w.access_epoch::text,w.login_revision::text,
-          src.name AS source,cardinality(w.source_repositories) AS source_count,s.repository_id::text,g.repository_aliases,b.settings AS behavior
+          src.name AS source,cardinality(w.source_repositories) AS source_count,s.repository_id::text,g.repository_aliases,(b.settings - 'run') AS behavior
         FROM cloud_v2_workspaces w CROSS JOIN LATERAL unnest(w.source_repositories) src(name)
         LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=w.id AND s.source_repository=lower(src.name)
         LEFT JOIN cloud_repository_behavior b ON b.org_id=w.org_id AND b.owner_user_id=w.creator_user_id AND b.repository_id=s.repository_id

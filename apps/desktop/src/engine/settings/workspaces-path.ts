@@ -1,6 +1,7 @@
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { listKnownRepoRoots } from "../db/projects";
 import { listWorkspaces } from "../git/state";
 
 /** Recheck at creation too: an external TOML edit or changed mount can bypass the settings form. */
@@ -17,7 +18,7 @@ export function validateWorkspacesPath(value: unknown, repoRoot?: string): strin
   } catch {
     throw new Error("Choose an existing, writable workspaces folder.");
   }
-  const excluded = listWorkspaces().map(ws => ws.path);
+  const excluded = [...listKnownRepoRoots(), ...listWorkspaces().map(ws => ws.path)];
   if (repoRoot) excluded.push(repoRoot);
   for (const entry of excluded) {
     let directory = path.resolve(entry);

@@ -245,7 +245,7 @@ it("keeps unconfirmed unpublished branches and restores the approved archived ti
   await resumed.refresh?.dispose();
 });
 
-it.each(["allowed", "fork", "default", "open-pr", "auth-error", "push-error"])(
+it.each(["allowed", "fork", "default", "open-pr", "stacked-base", "auth-error", "push-error"])(
   "requires GitHub ownership and PR verification before remote archive cleanup (%s)", async reason => {
     const fixture = await repositoryFixture();
     const root = await realpath(fixture.root), branch = fixture.scope.workspace.branch;
@@ -260,7 +260,7 @@ it.each(["allowed", "fork", "default", "open-pr", "auth-error", "push-error"])(
       lookupPr: noPr, reportGithubCheckout: async () => {}, run: async (program, args, options) => {
         if (program === "gh") {
           if (reason === "auth-error") throw new Error("Authentication unavailable");
-          const result = args.includes(`repos/${repository}/pulls`) ? (reason === "open-pr" ? [{ number: 1 }] : []) :
+          const result = args.includes(`repos/${repository}/pulls`) ? (reason === "open-pr" || reason === "stacked-base" && args.includes(`base=${branch}`) ? [{ number: 1 }] : []) :
             { id: 42, fork: reason === "fork", default_branch: reason === "default" ? branch : "main" };
           return { code: 0, stdout: JSON.stringify(result) };
         }

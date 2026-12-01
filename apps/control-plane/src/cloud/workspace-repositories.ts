@@ -26,7 +26,7 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
   // none costs nothing at all). Removed projects leave their setup on the workspace checkout rows.
   type SetupRow = Row & { empty_in_copy: boolean; behavior?: unknown };
   const { rows } = await tx.query<SetupRow>(`SELECT r.position, r.repository, coalesce(r.repository_id, s.repository_id)::text AS repository_id, r.folder,
-      b.settings AS behavior, r.branch, r.base_branch, r.base_commit, coalesce(p.setup, r.setup) AS setup, coalesce(p.setup_script, r.setup_script) AS setup_script,
+      (b.settings - 'run') AS behavior, r.branch, r.base_branch, r.base_commit, coalesce(p.setup, r.setup) AS setup, coalesce(p.setup_script, r.setup_script) AS setup_script,
       coalesce(coalesce(r.repository_id, s.repository_id)::text=ANY(restored.ready_copy_restore_empty_repository_ids), false)
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(c.result) AS built(entry)
         WHERE built.entry->>'repositoryId'=coalesce(r.repository_id, s.repository_id)::text

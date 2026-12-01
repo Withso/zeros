@@ -2176,7 +2176,9 @@ export async function canDeletePublishedBranch(url: string, branch: string): Pro
   const repository = await withAuthRetry(oct => oct.repos.get(target));
   if (repository.data.fork !== false || branch === repository.data.default_branch) return false;
   const prs = await withAuthRetry(oct => oct.pulls.list({ ...target, head: `${target.owner}:${branch}`, state: "open", per_page: 1 }));
-  return prs.data.length === 0;
+  if (prs.data.length) return false;
+  const stacked = await withAuthRetry(oct => oct.pulls.list({ ...target, base: branch, state: "open", per_page: 1 }));
+  return stacked.data.length === 0;
 }
 
 export async function repositoryDefaultBranch(repository: { owner: string; repo: string }): Promise<string> {

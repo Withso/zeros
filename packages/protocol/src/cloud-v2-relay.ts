@@ -22,7 +22,6 @@ export const RepositoryBehaviorSchema = z.object({
   archive_on_merge: z.boolean().optional(),
   delete_branch_on_archive: z.boolean().optional(),
   auto_run_after_setup: z.boolean().optional(),
-  run: z.string().max(2048).optional(),
   review: z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/).optional(),
 }).strict();
 export type RepositoryBehavior = z.infer<typeof RepositoryBehaviorSchema>;

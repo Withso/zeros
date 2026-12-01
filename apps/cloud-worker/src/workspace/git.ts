@@ -14,6 +14,7 @@ interface GitOptions {
   published?: (branch: string, repository: string) => Promise<void>;
   run?: CommandRunner;
   baseBranch?: () => string;
+  archiveOnMerge?: () => boolean;
   githubRepository?: () => string;
   setBaseBranch?: (branch: string) => Promise<void>;
   changed?: () => void;
@@ -165,7 +166,7 @@ export class GitService {
     const firstPush = destination?.branch && destination.repository?.toLowerCase() === repository.toLowerCase()
       ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
       : null;
-    return { ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
+    return { ...(this.options.archiveOnMerge?.() ? { archiveOnMerge: true } : {}), ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
       ...(firstPushProbeNeeded === undefined ? {} : { firstPushProbeNeeded }),
       ...(destination === undefined ? {} : { firstPush, firstPushRequired: destination?.empty === true, firstPushProbeUnavailable: destination === null }) };
   }

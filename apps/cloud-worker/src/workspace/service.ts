@@ -1,3 +1,5 @@
+import { parse as parseToml } from "smol-toml";
+import { CheckedFiles } from "./checked-files";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -81,6 +83,7 @@ export class WorkspaceService {
         if (id && this.state.ownedBranch === branch && repository.toLowerCase() === this.githubRepository?.toLowerCase())
           await this.update(state => ({ ...state, publishedBranch: { branch, repository, id } }));
       },
+      archiveOnMerge: () => this.behavior?.archive_on_merge === true,
       githubRepository: () => this.githubRepository ?? this.scope.workspace.repository,
       setBaseBranch: branch => this.update(state => ({ ...state, baseBranch: branch })), changed: () => this.invalidate(true) });
     this.files = new FileService(scope, this.run, () => this.invalidate(false));
@@ -140,6 +143,27 @@ export class WorkspaceService {
     if (!this.disposed && epoch === this.configurationEpoch) this.githubRepository = workspace.github?.repository;
   }
 
+  async runScripts() {
+    const files = new CheckedFiles(this.scope);
+    const read = async (name: string) => {
+      const handle = await files.file(`.zeros/${name}`).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== "ENOENT") throw err;
+      });
+      if (!handle) return {};
+      try {
+        const buffer = Buffer.alloc(256 * 1024 + 1);
+        const { bytesRead } = await handle.read(buffer);
+        if (bytesRead === buffer.length) throw new WorkspaceError("VALIDATION_FAILED", "Repository settings are too large.");
+        return parseToml(buffer.toString("utf8", 0, bytesRead));
+      } finally { await handle.close(); }
+    };
+    const current = await read("settings.local.toml");
+    const legacy = current.settings_version === 2 ? {} : await read("settings.toml");
+    const scripts = (doc: Record<string, unknown>) => typeof doc.scripts === "object" && doc.scripts && !Array.isArray(doc.scripts) ? doc.scripts : {};
+    const { run, run_actions } = { ...scripts(legacy), ...scripts(current) } as Record<string, unknown>;
+    return { run, run_actions };
+  }
+
   async archiveStatus(run = this.run) {
     const read = async (args: string[]) => (await run("git", args, { readOnly: true })).stdout.trim();
     const status = (await read(["status", "--porcelain=v2", "--branch", "--untracked-files=all", "--ignore-submodules=none"])).split("\n");
@@ -171,9 +195,11 @@ export class WorkspaceService {
     if (githubRemoteRepository(url)?.toLowerCase() !== proof.repository.toLowerCase()) return;
     const info = JSON.parse((await run("gh", ["api", `repos/${proof.repository}`], { readOnly: true })).stdout);
     if (String(info.id) !== proof.id || info.fork !== false || info.default_branch === branch) return;
-    const pulls = JSON.parse((await run("gh", ["api", "--method", "GET", `repos/${proof.repository}/pulls`, "-f", "state=open",
-      "-f", `head=${proof.repository.split("/")[0]}:${branch}`, "-f", "per_page=1"], { readOnly: true })).stdout);
-    if (!Array.isArray(pulls) || pulls.length) return;
+    for (const filter of [`head=${proof.repository.split("/")[0]}:${branch}`, `base=${branch}`]) {
+      const pulls = JSON.parse((await run("gh", ["api", "--method", "GET", `repos/${proof.repository}/pulls`, "-f", "state=open",
+        "-f", filter, "-f", "per_page=1"], { readOnly: true })).stdout);
+      if (!Array.isArray(pulls) || pulls.length) return;
+    }
     await run("git", ["push", `--force-with-lease=${ref}:${head}`, "--", url, `:${ref}`], { timeout: 15_000 });
   }
 
@@ -193,6 +219,7 @@ export class WorkspaceService {
           throw new WorkspaceError("GIT_STATE_CHANGED", "The branch changed after publication. Refresh before creating the pull request.");
         return published;
       }
+      case "settings.resolve": return { effective: { scripts: await this.runScripts() }, sources: {}, warnings: [] };
       case "skills.list": return listWorkspaceSkills(this.scope, params.agentId);
       case "workspace.list": {
         if (params.archived === true || (params.status !== undefined && params.status !== "in-progress") || (params.repoSlug !== undefined && params.repoSlug !== this.scope.workspace.repository)) return { workspaces: [] };

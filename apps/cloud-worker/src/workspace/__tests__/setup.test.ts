@@ -248,12 +248,15 @@ BASHRC
 it.each([0, 1])("starts the repository's configured run once after successful setup (setup exit %i)", async code => {
   const f = await fixture("");
   const runner = vi.fn<SetupRunner>(async () => code);
+  const startRun = vi.fn(async () => {});
   const setup = new WorkspaceSetup({ directory: f.directory, workspace: { ...config.workspace, checkoutPath: f.directory, setup: "setup-command",
-    behavior: { auto_run_after_setup: true, run: "run-command" } }, gitEnvironment: {}, runner, activity() {} });
+    behavior: { auto_run_after_setup: true } }, gitEnvironment: {}, runner, startRun, activity() {} });
   cleanups.push(() => setup.dispose());
   setup.start(true);
   await setup.done();
   setup.start(true);
   await setup.done();
-  expect(runner.mock.calls.map(call => call[1].at(-1)?.split("\n").at(-1))).toEqual(code ? ["setup-command"] : ["setup-command", "run-command"]);
+  expect(runner).toHaveBeenCalledTimes(1);
+  expect(startRun).toHaveBeenCalledTimes(code ? 0 : 1);
+  expect(setup.busy).toBe(false);
 });

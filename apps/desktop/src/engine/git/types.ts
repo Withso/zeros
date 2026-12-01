@@ -314,6 +314,9 @@ export interface CreatedWorkspace {
 }
 
 export interface ArchiveOptions {
+  keepBranch?: boolean;
+  /** Engine census under the lifecycle flight, including starts still awaiting a PTY. */
+  archiveInUse?(workspaceId: string, worktreePath: string): boolean;
   confirmedUnpushedHead?: string;
   mergedPullRequest?: { number: number; head: string; branch?: string };
   workspaceId: string;

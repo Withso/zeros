@@ -26,9 +26,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("repository behavior HTTP persis
     app.route("/", repositoryBehaviorRoutes(pool, async () => ({ repositoryId: "31", assertReadable: async () => {}, assertCurrent: async () => {} })));
     const path = `/v1/cloud-v2/organizations/${org}/repository-behavior?repository=fixtures/repo`;
     const patch = (changes: unknown, repositoryId = "31") => app.request(path, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ repositoryId, changes }) });
+    expect((await patch({ run: "former override" })).status).toBe(422);
     expect((await patch({ run_mode: "nonconcurrent" })).status).toBe(422);
     expect((await patch({ archive_on_merge: true }, "32")).status).toBe(422);
     expect((await patch({ archive_on_merge: true, review: "saved-model" })).status).toBe(200);
+    await pool.query("UPDATE cloud_repository_behavior SET settings=settings || $1::jsonb WHERE org_id=$2 AND owner_user_id=$3",
+      [JSON.stringify({ run: "former override" }), org, owner]);
+    expect(await (await app.request(path)).json()).toEqual({ repositoryId: "31", settings: { archive_on_merge: true, review: "saved-model" } });
     expect(await (await patch({ review: null })).json()).toEqual({ repositoryId: "31", settings: { archive_on_merge: true } });
     user = member;
     expect(await (await app.request(path)).json()).toEqual({ repositoryId: "31", settings: {} });

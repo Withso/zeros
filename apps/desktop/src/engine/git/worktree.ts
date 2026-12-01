@@ -2726,7 +2726,11 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise
     (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout)) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace has unpublished or uncommitted changes." });
   }
-  if (!head || ws.branch === ws.baseBranch || git.delete_branch_on_archive !== true || getWorkspaceMeta(ws.id, "owned_branch") !== ws.branch) return null;
+  if (merged && opts.archiveInUse?.(ws.id, ws.path) !== false) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace processes are still active.",
+      context: { archiveInUse: true } });
+  }
+  if (opts.keepBranch || !head || ws.branch === ws.baseBranch || git.delete_branch_on_archive !== true || getWorkspaceMeta(ws.id, "owned_branch") !== ws.branch) return null;
   const unpublished = !merged && (await runGit(ws.path, ["rev-list", "-1", head, "--not", "--remotes"])).stdout.trim();
   if (unpublished && opts.confirmedUnpushedHead !== head) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "This branch has unpushed commits.",
@@ -2766,7 +2770,8 @@ export function archiveWorkspace(
     if (ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && existsSync(ws.path)) {
       await archiveBranchPolicy(ws, opts);
     }
-    await beforeMutation?.();
+    // New starts are fenced by the lifecycle flight. Automatic archive must never stop existing work.
+    if (!opts.mergedPullRequest && !getWorkspaceLifecycle(ws.id)?.payload.mergedPullRequest) await beforeMutation?.();
     const reaperMs = Date.now() - reaperStartedAt;
     return archiveWorkspaceInner(
       opts,
@@ -3444,12 +3449,17 @@ async function archiveWorkspaceInner(
   const approvedHead = journal.payload.deleteBranchHead;
   if (typeof approvedHead === "string" && journal.archivedHead === approvedHead && journal.archiveSnapshot) {
     // A new commit, checkout or changed branch during the hook must survive the archive.
-    await withWorktreeRegistryLock(ws.repoRoot, async () => {
-      const registered = await listWorktreeRegistrations(ws.repoRoot, { strict: true });
-      if ([...registered.values()].includes(ws.branch)) return;
-      await runGit(ws.repoRoot, ["update-ref", "--no-deref", "-d", `refs/heads/${ws.branch}`, approvedHead]);
-      await deletePublishedBranch(ws, approvedHead);
-    }).catch(() => {});
+    try {
+      const removed = await withWorktreeRegistryLock(ws.repoRoot, async () => {
+        const registered = await listWorktreeRegistrations(ws.repoRoot, { strict: true });
+        if ([...registered.values()].includes(ws.branch)) return false;
+        await runGit(ws.repoRoot, ["update-ref", "--no-deref", "-d", `refs/heads/${ws.branch}`, approvedHead]);
+        return true;
+      });
+      if (removed) await deletePublishedBranch(ws, approvedHead);
+    } catch {
+      console.warn(`[archive] could not complete branch cleanup for workspace ${ws.id}`);
+    }
   }
   const archivedAt = Date.now();
   finishWorkspaceLifecycle(opts.workspaceId, {

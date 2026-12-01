@@ -20,7 +20,7 @@ export async function workerSourceConfiguration(tx: Tx, workspace: CloudV2Worksp
     repository_id: string; creator_user_id: string | null; computer_build_id: string | null; restore_create: unknown;
     base_commit: string | null; local_commands_enabled: boolean; behavior: unknown;
     current_build: Build | null; original_build: Build | null;
-  }>(`SELECT s.repository_id::text,w.creator_user_id,w.computer_build_id,w.restore_create,b.settings AS behavior,
+  }>(`SELECT s.repository_id::text,w.creator_user_id,w.computer_build_id,w.restore_create,(b.settings - 'run') AS behavior,
       CASE WHEN w.state IN ('creating','starting','running') AND w.checkpoint_object IS NULL THEN w.base_commit END AS base_commit,
       (o.local_commands_allowed AND w.archived_at IS NULL AND w.state IN ('creating','starting','running') AND ${CLOUD_V2_LIVE_ACCESS}) AS local_commands_enabled,
       CASE WHEN current.id IS NOT NULL THEN jsonb_build_object('recipe',current.recipe,

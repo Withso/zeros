@@ -738,6 +738,12 @@ export class RunManager {
     }
   }
 
+  archiveInUse(workspaceId: string): boolean {
+    return this.boundaryTeardowns.has(workspaceId) ||
+      [...this.starting.values()].some(flight => flight.workspaceId === workspaceId) ||
+      [...this.entries.values()].some(entry => entry.workspaceId === workspaceId && entry.state === "running");
+  }
+
   /** Stop every live run belonging to a workspace — the archive/delete
    *  reaper: a run PTY left alive would keep writing into (and can partially
    *  resurrect) the worktree folder the engine is about to remove. */

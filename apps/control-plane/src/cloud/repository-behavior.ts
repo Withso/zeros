@@ -11,7 +11,7 @@ import { requireCloudRepositoryMember, type CloudEnvironmentAdmission } from "./
 export async function readRepositoryBehavior(tx: Tx, organization: string, user: string | null, repositoryId: string) {
   if (!user) return undefined;
   const row = (await tx.query<{ settings: unknown }>(
-    "SELECT settings FROM cloud_repository_behavior WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3",
+    "SELECT settings - 'run' AS settings FROM cloud_repository_behavior WHERE org_id=$1 AND owner_user_id=$2 AND repository_id=$3",
     [organization, user, repositoryId])).rows[0];
   return row ? RepositoryBehaviorSchema.parse(row.settings) : undefined;
 }
@@ -47,7 +47,7 @@ export function repositoryBehaviorRoutes(pool: pg.Pool, authorize: CloudEnvironm
         `INSERT INTO cloud_repository_behavior (org_id,owner_user_id,repository_id,settings)
           VALUES ($1,$2,$3,jsonb_strip_nulls($4::jsonb))
           ON CONFLICT (org_id,owner_user_id,repository_id) DO UPDATE
-          SET settings=jsonb_strip_nulls(cloud_repository_behavior.settings || $4::jsonb) RETURNING settings`,
+          SET settings=jsonb_strip_nulls((cloud_repository_behavior.settings - 'run') || $4::jsonb) RETURNING settings`,
         [organization, user, proof.repositoryId, JSON.stringify(patch.data.changes)]);
       const refreshed = await tx.query(`UPDATE cloud_v2_workspaces w SET login_revision=login_revision+1
         WHERE w.org_id=$1 AND w.creator_user_id=$2 AND w.state IN ('creating','starting','running') AND

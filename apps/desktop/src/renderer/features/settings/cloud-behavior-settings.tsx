@@ -11,10 +11,8 @@ import { usableCloudOrganization } from "../team/personal-cloud";
 import { useActiveOrganization, useTeams } from "../team/team-store";
 import { cloudOrganizationConnectionsCache, readCloudOrganizationConnections } from "./cloud-provider-connection";
 import { settingsOwnerKey } from "./settings-scope";
-import { Input } from "../../shared/ui/primitives/input";
-import { Button } from "../../shared/ui/primitives/button";
 import { MessageRow } from "../../shared/ui/primitives/message-row";
-import { SettingsGroup, SettingsRow } from "./settings-ui";
+import { SettingsGroup } from "./settings-ui";
 
 const document = z.object({ repositoryId: z.string(), settings: RepositoryBehaviorSchema });
 const cache = new KeyedAsyncCache<z.infer<typeof document>>(32);
@@ -40,7 +38,6 @@ function ScopedSettings({ scope, owner, organizationId, repository, part, active
     return modelsForAgent(id, null).map(model =>
       connection && (connection.allModels || connection.models.includes(model.value)) ? model : { ...model, selectable: false });
   });
-  const [command, setCommand] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const save = async (_table: string, key: string, value: boolean | string | null) => {
     if (!snapshot.data) return;
@@ -49,17 +46,11 @@ function ScopedSettings({ scope, owner, organizationId, repository, part, active
       const updated = await cloudAccountRequest(path, document, { method: "PATCH", idempotencyKey: crypto.randomUUID(),
         body: { repositoryId: snapshot.data.repositoryId, changes: { [key]: value } } });
       cache.setData(scope, updated);
-      if (key === "run") setCommand(undefined);
     } catch (error) { toast.error(error instanceof Error ? error.message : "Couldn't save cloud repository settings"); }
     finally { setSaving(false); }
   };
   return <SettingsGroup>
     {snapshot.error && <MessageRow tone="error" role="alert" flush>Cloud repository settings could not be refreshed.</MessageRow>}
-    {part === "actions" && <SettingsRow label="Run script">
-      <Input aria-label="Run script" value={command ?? snapshot.data?.settings.run ?? ""} maxLength={2048}
-        disabled={saving || !snapshot.data || !!snapshot.readError} onChange={event => setCommand(event.target.value)} />
-      <Button disabled={saving || !snapshot.data || !!snapshot.readError || command === undefined} onClick={() => void save("scripts", "run", command ?? "")}>Save</Button>
-    </SettingsRow>}
     <BehaviorRows part={part} cloud models={models} disabled={saving || !snapshot.data || !!snapshot.readError}
       value={(_table, key) => snapshot.data?.settings[key as keyof z.infer<typeof RepositoryBehaviorSchema>]} save={save} />
   </SettingsGroup>;

@@ -14,7 +14,8 @@
 //     and can leave checkpoint conflicts — both are surfaced.
 
 import { projectGroupLookup } from "./project-identity";
-import { useCallback } from "react";
+import { Button } from "../shared/ui/primitives/button";
+import { createElement, Fragment, useCallback } from "react";
 import { unstable_batchedUpdates } from "react-dom";
 import { forgetAdoptedWorktree, recordAdoptedWorktree } from "./adopted-worktrees";
 
@@ -483,6 +484,8 @@ function showCorruptedWorkspaceToast(workspace: Workspace): void {
 }
 
 interface ArchiveFeedbackOptions {
+  keepBranch?: boolean;
+  onDeferred?: () => void;
   confirmedUnpushedHead?: string;
   mergedPullRequest?: { number: number; head: string };
   label?: string;
@@ -500,8 +503,7 @@ function commitConfirmedArchive(
   repoint = true,
 ): void {
   trackGitOp({ op: "workspace_archive", outcome: "ok" });
-  // Child workspaces an agent created from this one archive with it, including
-  // after a timed-out archive is confirmed late.
+  // Cascade an explicit archive. Each child needs its own eligibility check for automatic archive.
   for (const child of peekLiveWorkspaceUnion()) {
     if (!opts?.mergedPullRequest && child.parentWorkspaceId === original.id && !child.archivedAt) {
       void archiveWorkspaceWithFeedback(child, dispatch);
@@ -663,6 +665,7 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
   const opts = archiveFlights.get(workspace.id)?.opts;
   try {
     const result = await workspaceArchive({
+      ...(opts?.keepBranch ? { keepBranch: true } : {}),
       ...(opts?.confirmedUnpushedHead ? { confirmedUnpushedHead: opts.confirmedUnpushedHead } : {}),
       ...(opts?.mergedPullRequest ? { mergedPullRequest: { ...opts.mergedPullRequest, branch: workspace.branch } } : {}),
       workspaceId: workspace.id,
@@ -679,17 +682,25 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
     settleArchived(workspace, archivedWorkspace);
   } catch (err) {
     if (opts?.mergedPullRequest && !isWorkspaceOpStillRunning(err)) {
+      if (isGitErrorShape(err) && err.context?.archiveInUse === true) opts.onDeferred?.();
       settleArchiveLive(workspace, null);
       return;
     }
     const head = isGitErrorShape(err) ? err.context?.unpushedHead : null;
     if (typeof head === "string") {
       settleArchiveLive(workspace, null);
-      toast.info("Archive workspace and delete its branch?", {
+      const id = `archive-branch-${workspace.id}`;
+      const archive = (keepBranch: boolean) => {
+        toast.dismiss(id);
+        void archiveWorkspaceWithFeedback(workspace, dispatch, { ...opts, keepBranch, confirmedUnpushedHead: head });
+      };
+      toast.info("Archive workspace with unpushed commits?", {
+        id,
         description: "This branch has unpushed commits. The archive keeps a local recovery snapshot.",
         duration: Infinity,
-        action: { label: "Archive and delete branch", onClick: () =>
-          void archiveWorkspaceWithFeedback(workspace, dispatch, { ...opts, confirmedUnpushedHead: head }) },
+        actions: createElement(Fragment, null,
+          createElement(Button, { variant: "secondary", onClick: () => archive(true) }, "Archive and keep branch"),
+          createElement(Button, { variant: "primary", onClick: () => archive(false) }, "Archive and delete branch")),
       });
       return;
     }
@@ -933,10 +944,7 @@ export function useArchiveWorkspace(): (
     async (workspace, opts) => {
       // archiveWorkspaceWithFeedback owns the busy guard: an Archive after an
       // Unarchive the operation has not caught up with must still land.
-      // Agent prompts and every workspace PTY are cancelled by the engine
-      // inside the lifecycle single-flight. Keeping that authority server-side
-      // covers other windows/devices and prevents a renderer cancel request
-      // from hanging before archive is even submitted.
+      // The engine checks live work across devices inside the lifecycle single-flight.
       await archiveWorkspaceWithFeedback(workspace, dispatch, opts);
     },
     [dispatch],

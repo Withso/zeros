@@ -1074,7 +1074,7 @@ export interface RestoreResult {
 /** Default the legacy stashUncommitted wire flag on so older engines preserve uncommitted files. */
 export async function workspaceArchive(args: {
   workspaceId: string;
-  confirmedUnpushedHead?: string; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean;
+  keepBranch?: boolean; confirmedUnpushedHead?: string; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean;
 }): Promise<ArchiveResult> {
   return bridgeWorkspaceArchive(requireBridge("archive the workspace"), {
     stashUncommitted: true,
@@ -1326,6 +1326,7 @@ export async function dialogPickFolder(
 }
 
 export interface StatusResult {
+  archiveOnMerge?: boolean;
   firstPush?: { branch: string; committed: boolean } | null;
   firstPushRequired?: boolean;
   firstPushProbeUnavailable?: boolean;

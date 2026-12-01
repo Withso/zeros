@@ -2090,7 +2090,7 @@ export async function bridgeWorkspaceSetMode(
 
 export async function bridgeWorkspaceArchive(
   bridge: RuntimeClient,
-  args: { workspaceId: string; confirmedUnpushedHead?: string; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean },
+  args: { workspaceId: string; keepBranch?: boolean; confirmedUnpushedHead?: string; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean },
 ): Promise<{
   archivedAt: number;
   stashRef: string | null;

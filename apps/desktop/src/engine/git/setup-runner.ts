@@ -197,6 +197,11 @@ export class SetupManager {
     return retirement.start();
   }
 
+  archiveInUse(workspaceId: string): boolean {
+    return this.starting.has(workspaceId) || this.entries.get(workspaceId)?.state === "running" ||
+      this.boundaryTeardowns.has(workspaceId);
+  }
+
   /** Lifecycle barrier used after PTY exit and before checkout removal. */
   async proveWorkspaceBoundaryStopped(workspaceId: string): Promise<void> {
     const entry = this.entries.get(workspaceId);

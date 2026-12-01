@@ -20,6 +20,7 @@ interface ReaperInternals {
   };
   workspace: {
     settingsRepoRoots(): string[];
+    workspaceArchiveInUse(workspaceId: string, cwd: string): boolean;
     workspaceProcessReaper: (
       workspaceId: string,
       worktreePath: string,
@@ -167,6 +168,8 @@ interface ReaperInternals {
       territoryIdentity: string | null,
     ): boolean;
   };
+  sessionLoadResponses: Map<string, { backgroundTasks: { tasks: object[]; activity: string | null } }>;
+  promptSessions: Set<string>;
   sessionAgent: Map<string, string>;
   sessionChat: Map<string, string>;
   sessionWorkspace: Map<string, string>;
@@ -270,6 +273,35 @@ function client(kind: "local" | "cloud" = "local"): TransportClient {
 }
 
 describe("workspace process reaper", () => {
+
+  it("defers automatic archive for workspace-owned admission, foreground and background agent work", () => {
+    const state = internals(new ZerosEngine({ root: "/tmp/zeros-archive-agent-gate", port: 29_895 }));
+    const busy = () => state.workspace.workspaceArchiveInUse("ws_one", "/one");
+    state.workspaceProcessStarts.set("ws_one", new Set([Promise.resolve()]));
+    expect(busy()).toBe(true);
+    state.workspaceProcessStarts.clear();
+    state.sessionWorkspace.set("session", "ws_one");
+    state.promptSessions.add("session");
+    expect(busy()).toBe(true);
+    state.promptSessions.clear();
+    state.sessionAgent.set("session", "claude");
+    for (const backgroundTasks of [{ tasks: [{ type: "subagent" }], activity: null }, { tasks: [], activity: "background Bash" }]) {
+      state.sessionLoadResponses.set("session", { backgroundTasks });
+      expect(busy()).toBe(true);
+    }
+    state.sessionWorkspace.set("session", "ws_two");
+    expect(busy()).toBe(false);
+  });
+
+  it.each(["terminal", "pty-run-test", "setup-ws_test"])("vetoes automatic archive while the workspace PTY %s is live", sessionId => {
+    const state = internals(new ZerosEngine({ root: "/tmp/zeros-archive-gate", port: 29_895 }));
+    const root = "/tmp/zeros-archive-gate/checkout";
+    vi.spyOn(state.workspace, "workspaceIdForCwd").mockReturnValue("ws_test");
+    const sessions = vi.spyOn(state.pty, "list").mockReturnValue([{ sessionId, pid: 1, cwd: root, cols: 80, rows: 24 }]);
+    expect(state.workspace.workspaceArchiveInUse("ws_test", root)).toBe(true);
+    sessions.mockReturnValue([]);
+    expect(state.workspace.workspaceArchiveInUse("ws_test", root)).toBe(false);
+  });
 
   it("kills only processes owned by the archived workspace and disposes agents fail-closed", async () => {
     const state = internals(

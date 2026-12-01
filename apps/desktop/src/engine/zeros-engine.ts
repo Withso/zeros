@@ -12,7 +12,7 @@ import { conversationModePort } from "./design/conversation-mode";
 import { resolveDesignCaptureConfig, setDesignCaptureConfig } from "./design/capture-client";
 import { stopDesignVerification, revokeDesignVerification } from "./design/verification-service";
 import { stopDesignPreparationWorkers } from "./design/preparation-pool";
-import { configureDesignStyleBuilds, designStyleInputChanged, presentDesignStyleBuildRoots, stopDesignStyleBuilds } from "./design/style-builds";
+import { configureDesignStyleBuilds, designBuildsInUse, designStyleInputChanged, presentDesignStyleBuildRoots, stopDesignStyleBuilds } from "./design/style-builds";
 import { DesignChangePoller, designSnapshotDirectory } from "./design/change-poller";
 import { DesignFrameChanges } from "./design/frame-changes";
 import { DesignRecordingAhead, designRecordingAheadDeps } from "./design/recording-ahead";
@@ -1364,6 +1364,18 @@ export class ZerosEngine {
     this.workspace.setSetupStopper((workspaceId) =>
       this.setup.stop(workspaceId),
     );
+    this.workspace.setWorkspaceArchiveInUse((workspaceId, root) => {
+      if (this.workspaceProcessStarts.get(workspaceId)?.size || this.workspaceAgentAdmissions.get(workspaceId)?.size ||
+          this.runs.archiveInUse(workspaceId) || this.setup.archiveInUse(workspaceId)) return true;
+      const owns = (cwd: string) => {
+        const owner = this.workspace.workspaceIdForCwd(cwd);
+        if (owner) return owner === workspaceId;
+        const relative = path.relative(root, cwd);
+        return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+      };
+      return this.pty.list().some(session => this.terminals.get(session.sessionId)?.workspaceId === workspaceId || owns(session.cwd)) ||
+        designBuildsInUse(owns) || [...this.activeAgentExecutions()].some(id => this.workspaceIdForAgentSession(id) === workspaceId);
+    });
     // Archive/delete reaper: kill every engine-owned process still working
     // inside the worktree BEFORE the folder is snapshotted/removed — the
     // setup PTY (a mid-flight `npm install` recreates directories under the
@@ -9551,7 +9563,10 @@ export class ZerosEngine {
     return path.join(engineRuntimeDir(this.root), "busy");
   }
   private activeAgentExecutionCount(): number {
-    const executions = new Set([...this.activePrompts].map((prompt) => prompt.sessionId));
+    return this.activeAgentExecutions().size;
+  }
+  private activeAgentExecutions(): Set<string> {
+    const executions = new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
     for (const [executionId, response] of this.sessionLoadResponses) {
       if (!this.sessionAgent.has(executionId)) continue;
       const background = response.backgroundTasks;
@@ -9559,7 +9574,7 @@ export class ZerosEngine {
         executions.add(executionId);
       }
     }
-    return executions.size;
+    return executions;
   }
   private enterPrompt(prompt: ActivePromptContext): void {
     if (this.activePrompts.has(prompt)) return;
