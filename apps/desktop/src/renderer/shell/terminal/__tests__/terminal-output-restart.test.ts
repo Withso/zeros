@@ -138,7 +138,7 @@ function write(id: string, data: string) {
 async function mount(
   folder: string,
   id: string,
-  shell?: { pid: number; replay?: string; prompt?: string; replayObservedAt?: number },
+  shell?: { pid: number; replay?: string; prompt?: string; replayObservedAt?: number; initialCommand?: string },
   observeReady?: (value: InputTerminal) => void,
 ) {
   unmount();
@@ -160,6 +160,7 @@ async function mount(
       cwd: folder,
       visible: true,
       persistLocalOutput: true,
+      initialCommand: shell?.initialCommand,
       onTerminalReady: (value) => {
         term = value as unknown as Terminal;
         if (term) observeReady?.(term as InputTerminal);
@@ -223,7 +224,7 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     term.pressEnter({ shiftKey: true });
     expect(transport.replies.mock.calls.map(([message]) => message)).toEqual(
       ["\r", "\x1b[?0u", "\x1b[?1u", "\x1b[13;2u", "\r", "\x1b[?0u", "\r"]
-        .map((data) => ({ sessionId: id, data })),
+        .map((data) => ({ sessionId: id, data, inputSource: data.startsWith("\x1b[?") ? "auto" : "user" })),
     );
   });
 
@@ -240,8 +241,37 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
       await rendered(term);
     }
     expect(transport.replies.mock.calls.map(([message]) => message)).toEqual(
-      [1, 0, 0, 1, 0].map((flags) => ({ sessionId: id, data: `\x1b[?${flags}u` })),
+      [1, 0, 0, 1, 0].map((flags) => ({ sessionId: id, data: `\x1b[?${flags}u`, inputSource: "auto" })),
     );
+  });
+
+  it("separates xterm replies from typed, pasted, and IME input without changing the bytes", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    transport.replies.mockClear();
+    term.sendKey("x");
+    term.host.dispatchEvent(new Event("paste", { bubbles: true }));
+    await new Promise<void>(resolve => term.write("\x1b[2;3H\x1b[6n\x1b[c", resolve));
+    term.input("\x1b[200~pasted\x1b[201~", true);
+    term.host.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "入力" }));
+    await new Promise<void>(resolve => term.write("\x1b[6n", resolve));
+    term.input("入力", true);
+    expect(transport.replies.mock.calls.map(([message]) => message)).toEqual([
+      { sessionId: id, data: "x", inputSource: "user" },
+      { sessionId: id, data: "\x1b[2;3R", inputSource: "auto" },
+      { sessionId: id, data: "\x1b[?1;2c", inputSource: "auto" },
+      { sessionId: id, data: "\x1b[200~pasted\x1b[201~", inputSource: "user" },
+      { sessionId: id, data: "\x1b[2;3R", inputSource: "auto" },
+      { sessionId: id, data: "入力", inputSource: "user" },
+    ]);
+  });
+
+  it("tags the app-generated terminal start command as automatic", async () => {
+    const id = createSession(folder);
+    await mount(folder, id, { pid: 1, initialCommand: "printf hello" });
+    await vi.waitFor(() => expect(transport.replies).toHaveBeenCalledExactlyOnceWith({
+      sessionId: id, data: " printf hello\r", inputSource: "auto",
+    }));
   });
 
   it("restores the live program's keyboard stack on reattach", async () => {
@@ -309,7 +339,7 @@ describe.each(placements)("terminal interactions in %s", (_placement, folder) =>
     write(id, "\x1b]133;A\x07\x1b[=5u\x1b]133;A;click_events=1\x07");
     await rendered(term);
     term.pressEnter({ shiftKey: true });
-    expect(transport.replies).toHaveBeenCalledExactlyOnceWith({ sessionId: id, data: "\x1b[13;2u" });
+    expect(transport.replies).toHaveBeenCalledExactlyOnceWith({ sessionId: id, data: "\x1b[13;2u", inputSource: "user" });
   });
 
   it("clears queued keyboard negotiation on PTY exit before restarting the shell", async () => {
@@ -560,6 +590,8 @@ describe("Local terminal output at app restart", () => {
       await Promise.resolve();
     }
     textarea.addEventListener(event().type, () => {
+      // An automatic reply can arrive while the browser-input marker is set.
+      term.input("\x1b[1;1R", false);
       // Chromium can drain microtasks between the capture listener and xterm's
       // compositionend listener, which schedules the committed text for a timer.
       if (label === "IME composition") {
@@ -572,7 +604,7 @@ describe("Local terminal output at app restart", () => {
     await vi.waitFor(() => expect(transport.create).toHaveBeenCalledTimes(2));
     expect(transport.replies).not.toHaveBeenCalled();
     completeRestart();
-    await vi.waitFor(() => expect(transport.replies.mock.calls).toEqual([[{ sessionId: id, data }]]));
+    await vi.waitFor(() => expect(transport.replies.mock.calls).toEqual([[{ sessionId: id, data, inputSource: "user" }]]));
   });
 
   it("deletes history when the engine registry reports a remote close", async () => {

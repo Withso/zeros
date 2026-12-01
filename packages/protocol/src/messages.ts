@@ -1273,6 +1273,8 @@ export interface PtyWriteMessage extends BaseMessage {
   type: "PTY_WRITE";
   sessionId: string;
   data: string;
+  /** Older clients omit this field, and their writes count as person activity. */
+  inputSource?: "user" | "auto";
 }
 export interface PtyResizeMessage extends BaseMessage {
   type: "PTY_RESIZE";

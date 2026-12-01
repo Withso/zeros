@@ -1,6 +1,6 @@
 // Both native and relay clients use the engine as terminal authority.
 import type { RuntimeClient } from "./bridge/ws-client";
-import type { PtyExitReason } from "@zeros/protocol/messages";
+import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
 import {
   getActiveBridge,
   onActiveBridgeChange,
@@ -104,10 +104,9 @@ export async function resolveConfiguredAgentBinary(
   return path;
 }
 
-export async function ptyWrite(args: {
-  sessionId: string;
-  data: string;
-}): Promise<void> {
+export async function ptyWrite(
+  args: Pick<PtyWriteMessage, "sessionId" | "data" | "inputSource">,
+): Promise<void> {
   const bridge = getActiveBridge();
   if (bridge) bridgePtyWrite(bridge, args);
 }

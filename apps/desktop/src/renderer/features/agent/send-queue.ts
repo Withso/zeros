@@ -1,3 +1,22 @@
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
+
+/** Reorder only the placeholders owned by this queue. */
+export function queuedMessagesInSendOrder(
+  messages: AgentMessage[],
+  entries: readonly { bubbleId: string }[],
+): AgentMessage[] {
+  const queued = new Map(messages.filter(message => message.kind === "text" && message.queued)
+    .map(message => [message.id, message]));
+  const ordered = entries.flatMap(entry => {
+    const message = queued.get(entry.bubbleId);
+    return message ? [message] : [];
+  });
+  const ids = new Set(ordered.map(message => message.id));
+  let index = 0;
+  const next = messages.map(message => ids.has(message.id) ? ordered[index++]! : message);
+  return next.some((message, i) => message !== messages[i]) ? next : messages;
+}
+
 /** Chat-owned follow-ups. Stop pauses dispatch without changing payloads or
  * order. An explicit send resumes it; editing and delivery callbacks do not. */
 export class SendQueue<T extends { bubbleId: string }> extends Map<
@@ -49,7 +68,7 @@ export class SendQueue<T extends { bubbleId: string }> extends Map<
   prioritize(chatId: string, messageId: string): void {
     const entries = this.get(chatId);
     const entry = entries?.find((item) => item.bubbleId === messageId);
-    if (entries && entry)
+    if (entries && entry && entries[0] !== entry)
       this.set(chatId, [entry, ...entries.filter((item) => item !== entry)]);
   }
   override delete(chatId: string): boolean {

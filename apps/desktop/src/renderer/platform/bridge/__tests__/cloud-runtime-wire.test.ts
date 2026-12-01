@@ -213,8 +213,9 @@ describe("cloud runtime wire routing", () => {
         type: "PTY_WRITE",
         sessionId: uiRun,
         data: "same bytes",
+        inputSource: "auto",
       }),
-    ).toMatchObject({ sessionId: nativeRun, data: "same bytes" });
+    ).toMatchObject({ sessionId: nativeRun, data: "same bytes", inputSource: "auto" });
     expect(
       cloudIncoming(scope, {
         type: "WORKSPACE_RESPONSE",

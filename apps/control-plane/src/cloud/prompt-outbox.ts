@@ -241,6 +241,8 @@ export class CloudV2PromptOutbox {
         execution_intent_id=CASE WHEN state='stopped' AND execution_mode='active' THEN gen_random_uuid() ELSE execution_intent_id END,
         execution_intent_authority=CASE WHEN state='stopped' AND execution_mode='active' THEN $23::jsonb ELSE execution_intent_authority END,
         archived_at=NULL, active_at=clock_timestamp(),
+        machine_person_activity_at=CASE WHEN $15::text IS NULL AND $19::text IS DISTINCT FROM 'workspace_token'
+          THEN clock_timestamp() ELSE machine_person_activity_at END,
         attempts=CASE WHEN state='stopped' THEN 0 ELSE attempts END,
         next_attempt_at=CASE WHEN state='stopped' THEN NULL ELSE next_attempt_at END,
         updated_at=CASE WHEN state='stopped' THEN clock_timestamp() ELSE updated_at END WHERE id=$1

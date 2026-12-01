@@ -3926,6 +3926,7 @@ function AgentChatBody({
             snapshot.segments,
             localAttachments,
             localBubbleAttachmentById,
+            !isCloudWorkspace(chatThread?.folder ?? session.cwd),
           )
         : extras?.bubbleSegments;
     // The generated frame attachment is outside the editable TipTap document;
@@ -4169,13 +4170,17 @@ function AgentChatBody({
     const id = editingQueuedRef.current;
     if (!id || queueSaveInFlightRef.current) return false;
     const generation = queueEditGenerationRef.current;
-    const s = serializeComposerState();
-    const displayText = (s?.displayText ?? "").trim();
-    const localAttachments = s?.attachments ?? [];
-    const prepareAdditional = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id)?.prepareAdditional : undefined;
-    if (displayText.length === 0 && localAttachments.length === 0 && !prepareAdditional) return false;
     queueSaveInFlightRef.current = true;
     try {
+      while (composerAttachmentsReading()) {
+        await waitForComposerAttachmentReads();
+        if (editingQueuedRef.current !== id || queueEditGenerationRef.current !== generation) return false;
+      }
+      const s = serializeComposerState();
+      const displayText = (s?.displayText ?? "").trim();
+      const localAttachments = s?.attachments ?? [];
+      const prepareAdditional = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id)?.prepareAdditional : undefined;
+      if (displayText.length === 0 && localAttachments.length === 0 && !prepareAdditional) return false;
       const wireText = expandMentionsInText(
         displayText,
         browserPickerSelection,
@@ -4209,6 +4214,7 @@ function AgentChatBody({
         s?.segments ?? [],
         localAttachments,
         bubbleAttachmentById,
+        !isCloudWorkspace(chatThread?.folder ?? session.cwd),
       );
       session.editQueued?.(id, {
         text: wireText,
@@ -4976,7 +4982,7 @@ function AgentChatBody({
           root={scrollEl}
           active={interactive}
           ownsKeyboard={interactive && !!chatId && activeChatId === chatId}
-          onAddSelection={(text) => stageChatText(stageTextAttachment, "selection", text, text)}
+          onAddSelection={(markdown, label) => stageChatText(stageTextAttachment, "selection", markdown, label)}
           onAddReply={(quote, reply) => stageChatText(stageTextAttachment, "reply", formatReply(quote, reply), reply)}
           onSendReply={sendChatReply}
         />
@@ -5273,7 +5279,7 @@ function AgentChatBody({
                         onCompactNow={
                           supportsCompactNow ? handleCompactNow : undefined
                         }
-                        compactDisabled={composerStreaming || !canSend}
+                        compactDisabled={composerStreaming || session.status !== "ready" || !session.sessionId}
                       />
                       {/* Send when ready, Stop while streaming: onSubmit cancels a running turn. */}
                       <PromptInputSubmit

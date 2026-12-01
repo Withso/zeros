@@ -48,6 +48,8 @@ function fixture() {
       queuedDelivery?: "sending" | "unconfirmed";
     }>,
     serializeComposerState: () => structuredClone(draft),
+    composerAttachmentsReading: vi.fn().mockReturnValue(false),
+    waitForComposerAttachmentReads: vi.fn().mockResolvedValue(undefined),
     isSubmittedComposerDocument,
     browserPickerSelection: null,
     expandMentionsInText: (text: string) => text,
@@ -71,6 +73,8 @@ function fixture() {
     setQueueSelectedId: vi.fn(),
     toast: { error: vi.fn(), warning: vi.fn() },
     cloudComputerV2: false,
+    isCloudWorkspace: () => false,
+    chatThread: undefined,
   };
   const bind = new Function(
     "environment",
@@ -85,6 +89,25 @@ function fixture() {
 }
 
 describe("saving a queued edit before Send now", () => {
+  it("waits for a dropped attachment to enter the edited document before sending", async () => {
+    const f = fixture();
+    let finish!: () => void;
+    f.composerAttachmentsReading.mockReturnValue(true);
+    f.waitForComposerAttachmentReads.mockImplementation(() => new Promise<void>(resolve => {
+      finish = () => {
+        f.draft.attachments.push({ delivery: "reference" });
+        f.composerAttachmentsReading.mockReturnValue(false);
+        resolve();
+      };
+    }));
+    const sent = f.sendNowQueued("queued-1");
+    expect(f.waitForComposerAttachmentReads).toHaveBeenCalledOnce();
+    expect(f.session.steerQueued).not.toHaveBeenCalled();
+    finish();
+    await sent;
+    expect(f.encodeComposerAttachments).toHaveBeenCalledWith(f.draft.attachments);
+    expect(f.session.steerQueued).toHaveBeenCalledWith("queued-1");
+  });
   it.each(["sending", "unconfirmed"] as const)(
     "keeps a %s command owned when keyboard Remove bypasses its disabled button",
     (queuedDelivery) => {

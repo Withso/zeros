@@ -462,6 +462,7 @@ function TurnPromptEditor({
     originUrl: agentContext?.originUrl ?? null,
     availableCommands: agentContext?.availableCommands ?? [],
     placeholder: "Edit your message…",
+    suggestionPlacement: "caret",
     onSubmit: () => submitRef.current(),
     onEscape: () => {
       if (!submittingRef.current) onCancel();
@@ -628,7 +629,6 @@ function TurnPromptEditor({
       }}
       {...(submitting ? {} : dragHandlers)}
     >
-      {/* Pickers anchor to this card, as on the bottom composer. */}
       {suggestionPopup}
       {dragActive && <ComposerDropVeil />}
       <PromptInput

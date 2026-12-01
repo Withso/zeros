@@ -112,7 +112,7 @@ export interface ChatSelectionPopupProps {
    *  `active`. */
   ownsKeyboard?: boolean;
   /** Stage the text as a pill; false when nothing was staged. */
-  onAddSelection: (text: string) => boolean;
+  onAddSelection: (markdown: string, label: string) => boolean;
   onAddReply: (quote: string, reply: string) => boolean;
   /** Send now. The reply stays open, busy, until this settles, and stays
    *  open with its text when it resolves false (the send was refused). */
@@ -243,7 +243,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     const target = latest.current.shown;
     if (!target || latest.current.reply) return;
     // A failed stage leaves the bar up, so the same selection can be retried.
-    if (latest.current.onAddSelection(target.text)) setDismissed(target);
+    if (latest.current.onAddSelection(target.markdown ?? target.text, target.text)) setDismissed(target);
   }, []);
 
   const startReply = useCallback(() => {

@@ -76,6 +76,13 @@ interface Session extends PtyTerminalInfo {
   userId?: string; contextId?: string;
 }
 interface ProcessActivity extends TerminalProcessScope { sessionId: string; working: boolean; command?: symbol }
+type DetachedProcess = Pick<ProcessActivity, "pid" | "tag" | "sessionId">;
+const isDetachedProcess = (value: unknown): value is DetachedProcess => {
+  if (!value || typeof value !== "object") return false;
+  const process = value as Record<string, unknown>;
+  return typeof process.pid === "number" && Number.isSafeInteger(process.pid) && process.pid > 0 &&
+    typeof process.tag === "string" && /^[\da-f-]{36}$/.test(process.tag) && typeof process.sessionId === "string";
+};
 /** What a restorable shell leaves for the next worker on this disk. */
 interface TerminalRecord { version: 1; sessionId: string; cwd: string; cols: number; rows: number; screen: string; savedAt: number }
 const withoutApi = (values: Readonly<Record<string, string>> = {}): Record<string, string> => {
@@ -248,7 +255,7 @@ export class Terminals {
         const session = this.access(client, frame.sessionId);
         if (session && !session.exit && frame.data) try {
           session.native.write(frame.data);
-          if (!isRunSessionId(session.sessionId)) this.personActivity();
+          if (frame.inputSource !== "auto" && !isRunSessionId(session.sessionId)) this.personActivity();
           this.activity(session);
         } catch { /* Exit owns the final status. */ }
         return;
@@ -529,6 +536,29 @@ export class Terminals {
   private recordPath(sessionId: string): string | undefined {
     return this.options.records && join(this.options.records, `${createHash("sha256").update(sessionId).digest("hex")}.json`);
   }
+
+  async saveDetachedActivity(path: string, handoffId: string): Promise<void> {
+    const processes = [...this.trackedProcesses].filter(process => process.closed).map(({ pid, tag, sessionId }) => ({ pid, tag, sessionId }));
+    const temporary = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, JSON.stringify({ handoffId, lastPersonActivityAt: this.lastPersonActivityAt, processes }), { mode: 0o600, flag: "wx" });
+      await rename(temporary, path);
+    } finally { await rm(temporary, { force: true }); }
+  }
+
+  async restoreDetachedActivity(path: string, handoffId: string): Promise<void> {
+    try {
+      const record = JSON.parse(await readFile(path, "utf8"));
+      if (record?.handoffId !== handoffId || !Array.isArray(record.processes)) return;
+      if (typeof record.lastPersonActivityAt === "number" && Number.isFinite(record.lastPersonActivityAt))
+        this.lastPersonActivityAt = Math.min(record.lastPersonActivityAt, Date.now());
+      for (const process of record.processes.filter(isDetachedProcess)) this.trackedProcesses.add({ ...process, closed: true, working: false });
+      await this.sampleCommandActivity();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.options.log?.("terminal process activity: handoff read failed");
+    }
+  }
+
   private scheduleRecord(session: Session): void {
     if (!session.restorable || session.recordTimer || session.removed || session.exit) return;
     session.recordTimer = setTimeout(() => {

@@ -1,17 +1,31 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeHistory } from "@tiptap/pm/history";
 import { useComposerEditor, type ComposerEditorApi, type ComposerInitialContent } from "../composer-editor/use-composer-editor";
+import { messageToEditorContent } from "../composer-editor/reconstruct";
+import { toMessageSegments } from "../composer-editor/serialize";
+import type { SuggestionStore } from "../composer-editor/suggestion";
+import { clearMentionFilesCache } from "../mention-files-cache";
+import { listWorkspaceMentionPaths } from "../../../platform/git";
 
 vi.mock("@/renderer/state/workspace-store", () => ({ useBrowserPickerSelection: () => null }));
-vi.mock("../composer-editor/suggestion-popup", () => ({ ComposerSuggestionPopup: () => null }));
+vi.mock("../composer-editor/suggestion-popup", () => ({
+  ComposerSuggestionPopup: ({ store }: { store: SuggestionStore }) => { suggestions = store; return null; },
+}));
+vi.mock("../../../platform/git", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../platform/git")>(),
+  listWorkspaceMentionPaths: vi.fn(async (_cwd: string, query: string) =>
+    "my folder/readme.md".includes(query) ? ["My Folder/readme.md"] : []),
+}));
 
 let root: Root;
 let host: HTMLDivElement;
 let api: ComposerEditorApi;
+let suggestions: SuggestionStore;
+const submit = vi.fn();
 const seed = (text: string): ComposerInitialContent => ({
   json: { type: "doc", content: [{ type: "paragraph", content: text ? [{ type: "text", text }] : [] }] },
   attachments: [],
@@ -19,14 +33,17 @@ const seed = (text: string): ComposerInitialContent => ({
 function Composer({ cwd }: { cwd: string }) {
   api = useComposerEditor({
     agentId: null, agentName: null, agentSupportsImage: true, modelId: null, cwd,
-    originUrl: null, availableCommands: [], placeholder: "Message", onSubmit: () => {},
+    originUrl: null, availableCommands: [], placeholder: "Message", onSubmit: submit,
     discoverSkills: false, stageIntoContextGraph: false,
     initialContent: seed("draft"),
   });
-  return api.editorContent;
+  return createElement(Fragment, null, api.editorContent, api.suggestionPopup);
 }
 async function render(cwd: string) { await act(async () => root.render(createElement(Composer, { cwd }))); }
 beforeEach(() => {
+  clearMentionFilesCache();
+  submit.mockClear();
+  vi.mocked(listWorkspaceMentionPaths).mockClear();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Object.defineProperties(Range.prototype, {
     getClientRects: { configurable: true, value: () => [] },
@@ -41,7 +58,77 @@ afterEach(() => {
   host.remove();
 });
 
-describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("real composer history in %s", cwd => {
+describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])("real composer history in %s", cwd => {
+  it("keeps web clipboard line breaks in the composer", async () => {
+    await render(cwd);
+    act(() => api.editor!.commands.selectAll());
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: {
+      files: [],
+      getData: (type: string) => ({
+        "text/plain": "Steps to reproduce:\n1. Open Settings\n2. Turn on sync",
+        "text/html": "<span>Steps to reproduce:<br>1. Open Settings<br>2. Turn on sync</span>",
+      }[type] ?? ""),
+    } });
+    act(() => { api.editor!.view.dom.dispatchEvent(event); });
+    expect(api.serialize()?.displayText).toBe("Steps to reproduce:\n1. Open Settings\n2. Turn on sync");
+  });
+
+  it("does not submit any shared editor when the IME reports key code 229", async () => {
+    await render(cwd);
+    const event = new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true });
+    act(() => { api.editor!.view.dom.dispatchEvent(event); });
+    expect(event.defaultPrevented).toBe(false);
+    expect(submit).not.toHaveBeenCalled();
+    act(() => { api.editor!.view.dom.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); });
+    await new Promise(requestAnimationFrame);
+    act(() => { api.editor!.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(submit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["cc @alice please fix this", "meet @ 5pm"])("submits prose containing @ with Enter: %s", async text => {
+    await render(cwd);
+    const editor = api.editor!;
+    await act(async () => {
+      editor.commands.selectAll();
+      editor.commands.insertContent(text.slice(0, text.indexOf("@") + 1));
+    });
+    expect(suggestions.getSnapshot().open).toBe(true);
+    await act(async () => { editor.commands.insertContent(text.slice(text.indexOf("@") + 1)); });
+    expect(suggestions.getSnapshot().open).toBe(false);
+    const reads = vi.mocked(listWorkspaceMentionPaths).mock.calls.length;
+    await act(async () => {
+      editor.commands.insertContent(".");
+      editor.commands.deleteRange({ from: editor.state.selection.from - 1, to: editor.state.selection.from });
+    });
+    expect(vi.mocked(listWorkspaceMentionPaths)).toHaveBeenCalledTimes(reads);
+    act(() => { editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(api.serialize()?.displayText).toBe(text);
+  });
+
+  it.each(["(", "[", "{", '"', "'"])("keeps the @ picker query with spaces after %s", async prefix => {
+    await render(cwd);
+    const editor = api.editor!;
+    act(() => { editor.commands.setContent(`${prefix}@My Folder`); editor.commands.focus("end"); });
+    expect(editor.state.plugins.map(plugin => plugin.getState(editor.state)))
+      .toContainEqual(expect.objectContaining({ active: true, query: "My Folder" }));
+  });
+
+  it("keeps the picker open after a space when a filename still matches", async () => {
+    await render(cwd);
+    const editor = api.editor!;
+    await act(async () => {
+      editor.commands.selectAll();
+      editor.commands.insertContent("(@My");
+    });
+    await act(async () => { editor.commands.insertContent(" "); });
+    expect(suggestions.getSnapshot()).toMatchObject({
+      open: true, query: "My ", items: expect.arrayContaining([expect.objectContaining({ label: "My Folder/" })]),
+    });
+    await act(async () => { editor.commands.insertContent("Folder"); });
+    expect(suggestions.getSnapshot()).toMatchObject({ open: true, query: "My Folder" });
+  });
   it("cannot restore cleared attachment nodes after their bytes have been retired on send", async () => {
     await render(cwd);
     act(() => api.insertTextAttachment({ sourceKey: "attachment:a", name: "note.txt", text: "attachment body" }, { focus: false }));
@@ -151,5 +238,22 @@ describe.each(["/personal/a", "/organization/a", "cloud://organization/a"])("rea
     act(() => api.appendText(" more"));
     expect(api.editor!.view.hasFocus()).toBe(true);
     editor.remove();
+  });
+});
+
+it("round-trips a Local queued skill, mention and their adjacent prose", async () => {
+  await render("/personal/repo");
+  const attrs = {
+    name: "review", label: "Review", path: "",
+    source: { agentId: "claude", path: "/catalog/review/SKILL.md", name: "review" }, provider: "claude",
+  };
+  const mention = { token: "`src/a.ts`", label: "a.ts", path: "src/a.ts", kind: "file" };
+  act(() => api.setContent({ json: { type: "doc", content: [{ type: "paragraph", content: [
+    { type: "skill", attrs }, { type: "text", text: " on " }, { type: "mention", attrs: mention },
+  ] }] }, attachments: [] }));
+  const snapshot = api.serialize()!;
+  const stored = toMessageSegments(snapshot.segments, [], undefined, true);
+  expect(messageToEditorContent({ text: snapshot.displayText, segments: stored }).json).toMatchObject({
+    content: [{ content: [{ type: "skill", attrs }, { type: "text", text: " on " }, { type: "mention", attrs: mention }] }],
   });
 });

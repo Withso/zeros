@@ -155,6 +155,7 @@ export class SuggestionStore {
    *  without the user having to type another character. */
   setData(props: { items: SuggestionItem[]; status: SuggestionStatus }): void {
     if (!this.state.open) return;
+    if (this.dismissUnmatchedMention(props)) return;
     const items =
       props.items.length === this.state.items.length &&
       props.items.every((item, i) => shallow(item, this.state.items[i]))
@@ -236,6 +237,16 @@ export class SuggestionStore {
     this.state.anchor?.dismiss();
     this.close();
   }
+
+  dismissUnmatchedMention({ items, status }: {
+    items: SuggestionItem[];
+    status: SuggestionStatus;
+  }): boolean {
+    if (this.state.trigger !== "@" || !/\s/.test(this.state.query) ||
+        items.length > 0 || status === "loading") return false;
+    this.dismiss();
+    return true;
+  }
 }
 
 function makeRender(
@@ -272,13 +283,15 @@ function makeRender(
       });
     },
     onUpdate: (props: SuggestionProps<SuggestionItem, SuggestionItem>) => {
+      const status = getStatus(trigger);
       store.update({
         query: props.query,
         items: props.items,
-        status: getStatus(trigger),
+        status,
         command: props.command,
         anchor: anchor(props),
       });
+      if (!props.loading) store.dismissUnmatchedMention({ items: props.items, status });
     },
     onKeyDown: ({ event }: SuggestionKeyDownProps): boolean => {
       if (!store.isOpen) return false;
@@ -291,6 +304,7 @@ function makeRender(
           return true;
         case "Enter":
         case "Tab":
+          if (trigger === "@" && store.getSnapshot().items.length === 0) return false;
           store.choose();
           return true;
         case "ArrowLeft":
@@ -370,6 +384,9 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
       Suggestion<MentionItem, MentionItem>({
         editor: this.editor,
         char: "@",
+        allowSpaces: true,
+        allowedPrefixes: [" ", "\t", "\n", "(", "[", "{", '"', "'", "“", "‘"],
+        shouldShow: ({ query }) => !/^\s/.test(query),
         pluginKey: mentionKey,
         items: ({ query }) => o.getMentionItems(query),
         command: ({ editor, range, props }) =>

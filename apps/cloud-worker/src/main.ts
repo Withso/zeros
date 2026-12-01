@@ -52,7 +52,8 @@ export function startWorker(options: BootOptions): { worker: CloudWorker; stop: 
   writeFileSync(`${bootPath}.${transport.bootId}`, transport.bootId, { mode: 0o600, flag: "wx" });
   renameSync(`${bootPath}.${transport.bootId}`, bootPath);
   const worker = new CloudWorker({ directory, workspaceId: options.workspaceId, transport, runtimePermit: runtimePermit(directory, transport.bootId),
-    ...(runtimeHandoff ? { runtimeResume: { instanceId: runtimeHandoff.instanceId, ready: () => completeRuntimeHandoff(directory, runtimeHandoff) } } : {}),
+    ...(runtimeHandoff ? { runtimeResume: { instanceId: runtimeHandoff.instanceId, handoffId: runtimeHandoff.id,
+      ready: () => completeRuntimeHandoff(directory, runtimeHandoff) } } : {}),
     gitAskpassPath: fileURLToPath(new URL("./bin/git-askpass", import.meta.url)), onError: code => log(code), onSync: line => log(line),
     onTiming: record => log(`timing ${JSON.stringify(record)}`),
     onReconfigure: changed => log(`reconfigure ${changed.join(",")}`),
