@@ -4,7 +4,7 @@ import { bodyLimit } from "hono/body-limit";
 import type pg from "pg";
 import { z } from "zod";
 import { audit } from "../audit.js";
-import { withSystemTx, type Tx } from "../db.js";
+import { withSystemTx } from "../db.js";
 import { PREVIEW_LEASE_HEADER, type PreviewDevelopmentIdentity } from "../development-environment.js";
 import { CLOUD_V2_CREATOR_ACCESS_SQL } from "./workspace-access.js";
 
@@ -23,7 +23,7 @@ const fixtureWorkspace = `w.id=$1 AND w.org_id=$2 AND w.creator_user_id=$4
   AND ${CLOUD_V2_CREATOR_ACCESS_SQL.text}`;
 
 export class DevChatWriteProbe {
-  private readonly previewKey: string;
+  readonly previewKey: string;
   private readonly organizationPattern: string;
 
   constructor(private readonly pool: pg.Pool, identity: PreviewDevelopmentIdentity) {
@@ -72,13 +72,6 @@ export class DevChatWriteProbe {
       await audit(tx, scope.organizationId, actorId, "dev_acceptance.chat_writes_read", { workspaceId: scope.workspaceId, observationId });
       return result;
     });
-  }
-
-  /** Once per accepted frame containing the chat, committed with the history and sequence. */
-  async record(tx: Tx, workspaceId: string, bootId: string, epoch: string, chatIds: readonly string[]): Promise<void> {
-    await tx.query(`UPDATE dev_chat_write_observations SET writes=writes+1
-      WHERE workspace_id=$1 AND worker_boot_id=$2 AND access_epoch=$3 AND preview_key=$4
-        AND chat_id=ANY($5::text[]) AND expires_at>clock_timestamp()`, [workspaceId, bootId, epoch, this.previewKey, chatIds]);
   }
 }
 

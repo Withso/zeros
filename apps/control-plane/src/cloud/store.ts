@@ -647,7 +647,7 @@ export class CloudV2Store {
   readonly api: CloudApiReads;
   readonly chatEdits: CloudV2ChatEdits;
   constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
-    private readonly devChatWrites?: Pick<DevChatWriteProbe, "record">) {
+    private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">) {
     this.prompts = new CloudV2PromptOutbox(pool);
     this.api = new CloudApiReads(pool);
     this.chatEdits = new CloudV2ChatEdits(pool);
@@ -1525,9 +1525,8 @@ export class CloudV2Store {
     {
       // Invalidation may preserve only this boot's immediately preceding
       // replacement. Other writers clear it without knowing this protocol.
-      const { rows } = await tx.query<{ id: string; worker_boot_id: string | null; worker_history_sequence: string; worker_history_digest: string | null; history_replacement: boolean; access_epoch: string }>(
+      const { rows } = await tx.query<{ id: string; worker_boot_id: string | null; worker_history_sequence: string; worker_history_digest: string | null; history_replacement: boolean }>(
         `SELECT id, worker_boot_id, worker_history_sequence::text, worker_history_digest,
-           access_epoch::text,
            EXISTS (SELECT 1 FROM cloud_v2_chats h WHERE h.workspace_id=w.id AND h.chat_id=$2
              AND h.history_replacement_boot_id=$3 AND h.history_replacement_sequence=$4::bigint-1) AS history_replacement,
            set_config('app.cloud_history_workspace',CASE WHEN $5::boolean THEN w.id::text ELSE '' END,true),
@@ -1568,9 +1567,17 @@ export class CloudV2Store {
               AND e.version>e.acknowledged_version)`,
         [row.id, batch.chatId, batch.digest ?? null, bootId, sequence, batch.replace === true]);
       }
-      await tx.query("UPDATE cloud_v2_workspaces SET worker_history_sequence=$2, worker_history_digest=$3 WHERE id=$1", [row.id, sequence, digest]);
-      if (this.devChatWrites && input.chats?.length)
-        await this.devChatWrites.record(tx, row.id, bootId, row.access_epoch, input.chats.map(chat => chat.id));
+      const advance = sql`UPDATE cloud_v2_workspaces SET worker_history_sequence=$2, worker_history_digest=$3 WHERE id=$1`;
+      if (this.devChatWrites && input.chats?.length) {
+        await tx.query(sql`
+          WITH accepted AS (${advance} RETURNING id, worker_boot_id, access_epoch)
+          UPDATE dev_chat_write_observations p SET writes=p.writes+1 FROM accepted w
+          WHERE p.workspace_id=w.id AND p.worker_boot_id=w.worker_boot_id AND p.access_epoch=w.access_epoch
+            AND p.preview_key=$4 AND p.chat_id=ANY($5::text[]) AND p.expires_at>clock_timestamp()
+        `.text, [row.id, sequence, digest, this.devChatWrites.previewKey, input.chats.map(chat => chat.id)]);
+      } else {
+        await tx.query(advance.text, [row.id, sequence, digest]);
+      }
     }
   }
 
