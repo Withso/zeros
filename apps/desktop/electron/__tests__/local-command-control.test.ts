@@ -46,6 +46,15 @@ describe("device control client", () => {
     expect(f.calls.map(call => (call.body as { capabilities: string[] }).capabilities)).toEqual([["local-commands-v1", "local-commands-reason-v1"]]);
   });
 
+  it("sends the machine id as a registration header, never in the strict body, and omits it when unknown", async () => {
+    const f = fake(() => Response.json({ device, presence, heartbeatIntervalMs: 25000 }));
+    const machineId = "ab".repeat(32), input = { requestId, name: "Studio", capabilities: ["local-commands-v1"] };
+    await f.control.register(deviceId, input, machineId);
+    await f.control.register(deviceId, input, null);
+    expect(f.calls.map(call => call.headers.get("x-zeros-machine-id"))).toEqual([machineId, null]);
+    for (const call of f.calls) expect(call.body).toEqual(input);
+  });
+
   it("registers without H, then sends exactly the three H headers and the bearer on device routes", async () => {
     const f = fake((method, path) => {
       if (method === "PUT") return Response.json({ device, presence, heartbeatIntervalMs: 25000 });

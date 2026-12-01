@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
-import { LocalCommandConnectReplySchema, LocalCommandDisconnectReplySchema, LocalCommandMacsReplySchema,
+import { LocalCommandConnectReplySchema, LocalCommandDisconnectReplySchema, LocalCommandMacsReplySchema, MAC_MACHINES_FEATURE,
   type LocalCommandMac } from "@zeros/protocol/local-commands";
 import { LOCAL_COMMAND_APPROVALS_EVENT, LOCAL_COMMAND_OPEN_EVENT, type LocalCommandApprovalView, type LocalCommandDecision } from "../../../shared/local-commands";
 import { cloudAccountRequest } from "./cloud-workspaces";
@@ -63,7 +63,8 @@ export const setAlwaysAllowLocalCommands = (enabled: boolean) => nativeInvoke<bo
 
 // List connected Macs without waking the workspace.
 export async function listWorkspaceMacs(workspaceId: string): Promise<readonly LocalCommandMac[]> {
-  const { macs } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${z.string().uuid().parse(workspaceId)}/macs`, LocalCommandMacsReplySchema, undefined, { syncField: true });
+  const { macs } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${z.string().uuid().parse(workspaceId)}/macs`, LocalCommandMacsReplySchema, undefined,
+    { syncField: true, clientFeatures: [MAC_MACHINES_FEATURE] });
   return macs;
 }
 // Connect only this Mac; main supplies its registered credentials.

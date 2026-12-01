@@ -10,7 +10,8 @@ import type { ConnectedMac, ThisMacSync } from "./connected-macs";
 export function toConnectedMac(mac: LocalCommandMac, thisDeviceId: string | null): ConnectedMac {
   return { deviceId: mac.deviceId, name: mac.name, thisMac: mac.deviceId === thisDeviceId, reachable: mac.reachable,
     state: mac.active && mac.connected ? "active" : mac.connected ? "connected" : "available", ...(mac.expiresAt ? { expiresAt: Date.parse(mac.expiresAt) } : {}),
-    ...(mac.syncing ? { syncing: true } : {}), ...(mac.syncWanted !== undefined ? { syncWanted: mac.syncWanted } : {}) };
+    ...(mac.syncing ? { syncing: true } : {}), ...(mac.syncWanted !== undefined ? { syncWanted: mac.syncWanted } : {}),
+    ...(mac.machineId ? { machineId: mac.machineId } : {}), ...(mac.online !== undefined ? { online: mac.online } : {}) };
 }
 
 /** Read only while the popup is open (no polling, no VM wake), keyed by
@@ -65,7 +66,8 @@ export function useWorkspaceMacs(workspaceId: string | null, active: boolean, la
     sync,
     macs: state && state.key === workspaceId ? state.macs : null, busyDeviceId: busy,
     connect: (deviceId: string) => act(deviceId, () => connectThisMac(workspaceId!)),
-    disconnect: (deviceId: string) => act(deviceId, () => disconnectMac(workspaceId!, deviceId)),
+    // One machine's registrations, one at a time; the list reloads once after the last.
+    disconnect: (deviceIds: readonly string[]) => act(deviceIds[0]!, async () => { for (const deviceId of deviceIds) await disconnectMac(workspaceId!, deviceId); }),
     setWanted: (deviceId: string, wanted: boolean) => act(deviceId, async () => {
       const result = await setWorkspaceSyncWanted(workspaceId!, deviceId, wanted);
       if (!result.ok) toast.error("Couldn't change that Mac's sync. Connect this Mac first.");

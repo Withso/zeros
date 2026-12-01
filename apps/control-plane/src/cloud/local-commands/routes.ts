@@ -5,7 +5,7 @@ import { z } from "zod";
 import { HttpError } from "../../authz.js";
 import { isDatabaseUnavailable } from "../../db.js";
 import { rateLimit } from "../../ratelimit.js";
-import { DEVICE_LIVENESS_FEATURE, LOCAL_DEVICE_HEADERS, LocalDeviceBindingSchema, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
+import { DEVICE_LIVENESS_FEATURE, LOCAL_DEVICE_HEADERS, LOCAL_MACHINE_HEADER, LocalDeviceBindingSchema, LocalMachineIdSchema, MAC_MACHINES_FEATURE, LocalDeviceRegistrationSchema, type LocalDeviceBinding } from "./contract.js";
 import { LocalMacResultSchema } from "./contract.js";
 import { localUnavailable, type CloudLocalCommands } from "./requests.js";
 import { CloudLocalDevices, DEVICE_HEARTBEAT_MS, DEVICE_LIVENESS_HEARTBEAT_MS } from "./devices.js";
@@ -75,8 +75,11 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
     await deps.devices.snapshot(c.get("user"),binding(c));
     return resultLimit(c,next);
   });
-  app.put(path, rateLimit("local-device-registration", 30, 60_000), async c =>
-    c.json(await deps.devices.register(c.get("user"), localUuid(c.req.param("deviceId")), await localBody(c, LocalDeviceRegistrationSchema))));
+  app.put(path, rateLimit("local-device-registration", 30, 60_000), async c => {
+    // A malformed machine id only costs this Mac its grouping, never its registration.
+    const machineId = LocalMachineIdSchema.safeParse(c.req.header(LOCAL_MACHINE_HEADER)).data ?? null;
+    return c.json(await deps.devices.register(c.get("user"), localUuid(c.req.param("deviceId")), await localBody(c, LocalDeviceRegistrationSchema), machineId));
+  });
   app.delete(path, async c => {
     await localBody(c, empty, true); await deps.devices.unregister(c.get("user"), binding(c)); return c.body(null, 204);
   });
@@ -90,7 +93,10 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
       throw new HttpError(400, "invalid_request", "Invalid connection cursor");
     return c.json(await deps.devices.connections(c.get("user"), binding(c), cursors?.[0] ?? null, c.req.header(SYNC_HEADER) === "1"));
   });
-  app.get(macPath, async c => c.json(await deps.devices.list(c.get("user"), localUuid(c.req.param("id")), c.req.header(SYNC_HEADER) === "1", c.req.header(SYNC_WANTED_HEADER) === "1")));
+  app.get(macPath, async c => {
+    const machines = (c.req.header("X-Zeros-Client-Features") ?? "").split(",").some(value => value.trim() === MAC_MACHINES_FEATURE);
+    return c.json(await deps.devices.list(c.get("user"), localUuid(c.req.param("id")), c.req.header(SYNC_HEADER) === "1", c.req.header(SYNC_WANTED_HEADER) === "1", machines));
+  });
   app.post(`${macPath}/:deviceId/connect`, async c => {
     await localBody(c, empty, true);
     return c.json(await deps.devices.connect(c.get("user"), localUuid(c.req.param("id")), localUuid(c.req.param("deviceId")), localDeviceHeaders(c)!, c.req.header(SYNC_HEADER) === "1", c.req.header(SYNC_WANTED_HEADER) === "1"));

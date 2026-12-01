@@ -90,9 +90,13 @@ async function main() {
         <PopoverAnchor asChild><span className="inline-block size-1" /></PopoverAnchor>
         <PopoverContent align="start" sideOffset={6} className="w-[320px]" aria-label="Cloud workspace details">
           <ConnectedMacs now={now} onConnect={id => calls.push(`connect:${id}`)} onDisconnect={id => calls.push(`disconnect:${id}`)} macs={[
-            { deviceId: "d1", name: "Alex's MacBook Pro", thisMac: true, state: "available", reachable: true },
-            { deviceId: "d2", name: "Studio", thisMac: false, state: "connected", expiresAt: now + 4 * 3600_000 + 60_000, reachable: true },
-            { deviceId: "d3", name: "Old Mini", thisMac: false, state: "active", reachable: false },
+            { deviceId: "d1", name: "Alex's MacBook Pro", thisMac: true, state: "available", reachable: true, machineId: "a".repeat(64), online: true },
+            { deviceId: "d1-dev", name: "Alex's MacBook Pro", thisMac: false, state: "available", reachable: false, machineId: "a".repeat(64), online: false },
+            { deviceId: "d2", name: "Studio", thisMac: false, state: "connected", expiresAt: now + 4 * 3600_000 + 60_000, reachable: true, machineId: "b".repeat(64), online: true },
+            { deviceId: "d3", name: "Old Mini", thisMac: false, state: "active", reachable: false, machineId: null, online: false },
+            { deviceId: "d4", name: "Apple Virtual Machine 1", thisMac: false, state: "available", reachable: false, machineId: "c".repeat(64), online: true },
+            { deviceId: "d5", name: "Apple Virtual Machine 1", thisMac: false, state: "available", reachable: false, machineId: "e".repeat(64), online: false },
+            { deviceId: "d6", name: "Spare", thisMac: false, state: "available", reachable: false, machineId: "d".repeat(64), online: false },
           ]} />
         </PopoverContent>
       </Popover>

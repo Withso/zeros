@@ -42,13 +42,30 @@ export function cleanDeviceName(value: string): string | undefined {
   return cleaned || undefined;
 }
 
+type Run = (file: string, args: string[]) => Promise<string>;
+const execText: Run = (file, args) => new Promise<string>((resolve, reject) =>
+  execFile(file, args, { timeout: 2_000, encoding: "utf8" }, (error, stdout) => error ? reject(error) : resolve(stdout)));
+
 /** The Mac's ComputerName (System Settings > General > Sharing), else its host name. Not editable in the app. */
-export async function computerName(options: { platform?: NodeJS.Platform; run?: (file: string, args: string[]) => Promise<string>; host?: () => string } = {}): Promise<string> {
-  const run = options.run ?? ((file, args) => new Promise<string>((resolve, reject) =>
-    execFile(file, args, { timeout: 2_000, encoding: "utf8" }, (error, stdout) => error ? reject(error) : resolve(stdout))));
+export async function computerName(options: { platform?: NodeJS.Platform; run?: Run; host?: () => string } = {}): Promise<string> {
+  const run = options.run ?? execText;
   if ((options.platform ?? process.platform) === "darwin") {
     const name = await run("/usr/sbin/scutil", ["--get", "ComputerName"]).then(cleanDeviceName, () => undefined);
     if (name) return name;
   }
   return cleanDeviceName((options.host ?? hostname)().replace(/\.local$/, "")) ?? "Mac";
+}
+
+let platformUuid: Promise<string | null> | undefined;
+
+/** Every install and channel on one Mac share this, so the Macs list can show
+ * them as one machine. Hashed with the account: the hardware UUID never leaves
+ * the Mac, and the value cannot link one person's accounts. */
+export async function machineIdFor(accountId: string, options: { platform?: NodeJS.Platform; run?: Run } = {}): Promise<string | null> {
+  if ((options.platform ?? process.platform) !== "darwin") return null;
+  const read = () => (options.run ?? execText)("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"])
+    .then(out => /"IOPlatformUUID"\s*=\s*"([0-9A-Fa-f-]{36})"/.exec(out)?.[1]?.toUpperCase() ?? null, () => null);
+  // A failed read is retried at the next registration instead of being kept.
+  const uuid = await (options.run ? read() : (platformUuid ??= read().then(value => { if (!value) platformUuid = undefined; return value; })));
+  return uuid ? createHash("sha256").update(`zeros-machine-v1\0${accountId}\0${uuid}`).digest("hex") : null;
 }

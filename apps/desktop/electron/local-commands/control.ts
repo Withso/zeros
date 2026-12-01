@@ -1,6 +1,6 @@
 import { z } from "zod";
 import {
-  LOCAL_COMMAND_DEVICE_HEADERS, LocalCommandConnectReplySchema, LocalCommandDisconnectReplySchema, LocalCommandEventSchemas,
+  LOCAL_COMMAND_DEVICE_HEADERS, LOCAL_COMMAND_MACHINE_HEADER, LocalCommandConnectReplySchema, LocalCommandDisconnectReplySchema, LocalCommandEventSchemas,
   LocalCommandNoticeSchema, LocalCommandPresenceSchema, LocalCommandRegistrationReplySchema, LocalCommandResultReplySchema, WorkspaceSyncFlagReplySchema,
   type LocalCommandDevice, type LocalCommandMacResult,
 } from "@zeros/protocol/local-commands";
@@ -41,11 +41,13 @@ async function bounded(response: Response, limit: number): Promise<string> {
 export class DeviceControl {
   constructor(private readonly deps: { fetch: typeof fetch; baseUrl(): string; token(): Promise<string | null> }) {}
 
-  private async send<T>(method: string, path: string, options: { device?: LocalCommandDevice; body?: unknown; schema?: z.ZodType<T>; timeoutMs?: number; accept?: string; signal?: AbortSignal; syncField?: true; teamSharing?: true }): Promise<T> {
+  private async send<T>(method: string, path: string, options: { device?: LocalCommandDevice; body?: unknown; schema?: z.ZodType<T>; timeoutMs?: number; accept?: string; signal?: AbortSignal; syncField?: true; teamSharing?: true; machineId?: string | null }): Promise<T> {
     const token = await this.deps.token();
     if (!token) throw new DeviceControlError(401, "unauthorized");
     const headers: Record<string, string> = { authorization: `Bearer ${token}`, ...(options.accept ? { accept: options.accept } : {}) };
     if (options.body !== undefined) headers["content-type"] = "application/json";
+    // A header, not a body field: older control planes refuse unknown body fields and ignore unknown headers.
+    if (options.machineId) headers[LOCAL_COMMAND_MACHINE_HEADER] = options.machineId;
     // Order 3: replies carrying a connected-Macs row include `syncing` only when asked.
     // 12.z: syncWanted has its own opt-in beside the Order 3 syncing field; both always travel together here.
     if (options.syncField) { headers["x-zeros-sync"] = "1"; headers["x-zeros-sync-wanted"] = "1"; }
@@ -79,8 +81,8 @@ export class DeviceControl {
 
   /** One PUT with exactly the capabilities given. A request id is idempotent only for its exact body, so the
    * caller (LocalCommandService) owns the id and the set, and changes them together. */
-  register(deviceId: string, input: { requestId: string; name: string; capabilities: readonly string[] }) {
-    return this.send("PUT", this.device(deviceId), { body: { requestId: input.requestId, name: input.name, capabilities: [...input.capabilities] }, schema: LocalCommandRegistrationReplySchema });
+  register(deviceId: string, input: { requestId: string; name: string; capabilities: readonly string[] }, machineId?: string | null) {
+    return this.send("PUT", this.device(deviceId), { body: { requestId: input.requestId, name: input.name, capabilities: [...input.capabilities] }, schema: LocalCommandRegistrationReplySchema, machineId });
   }
   unregister(device: LocalCommandDevice) { return this.send<void>("DELETE", this.device(device.deviceId), { device, timeoutMs: 5_000 }); }
   heartbeat(device: LocalCommandDevice) { return this.send("POST", `${this.device(device.deviceId)}/heartbeat`, { device, body: {}, schema: LocalCommandPresenceSchema }); }

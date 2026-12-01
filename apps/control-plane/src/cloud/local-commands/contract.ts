@@ -5,6 +5,9 @@ import { z } from "zod";
 export const LOCAL_COMMANDS_FEATURE = "local-commands-v1";
 export const LOCAL_COMMANDS_REASON_FEATURE = "local-commands-reason-v1";
 export const DEVICE_LIVENESS_FEATURE = "device-liveness-v1";
+export const MAC_MACHINES_FEATURE = "mac-machines-v1";
+export const LOCAL_MACHINE_HEADER = "X-Zeros-Machine-Id";
+export const LocalMachineIdSchema = z.string().regex(/^[0-9a-f]{64}$/);
 export const LOCAL_COMMAND_LIMITS = {
   commandChars: 16_384, cwdChars: 4096, textChars: 1000, reasonChars: 280, macChars: 128,
   defaultTimeoutMs: 60_000, timeoutMs: 120_000, extendedTimeoutMs: 1_800_000,
@@ -54,7 +57,8 @@ export const LocalDeviceRegistrationSchema = z.object({ requestId: z.string().uu
 export type LocalDeviceRegistration = z.infer<typeof LocalDeviceRegistrationSchema>;
 export type LocalDevice = LocalDeviceBinding & { name: string; capabilities: LocalDeviceRegistration["capabilities"] };
 export type LocalDevicePresence = { presenceRequired: boolean; reachableUntil: string | null };
-export type ConnectedMac = { deviceId: string; name: string; connected: boolean; active: boolean; reachable: boolean; expiresAt: string | null; syncing?: boolean; syncWanted?: boolean };
+export type ConnectedMac = { deviceId: string; name: string; connected: boolean; active: boolean; reachable: boolean; expiresAt: string | null; syncing?: boolean; syncWanted?: boolean;
+  machineId?: string | null; online?: boolean };
 export type LocalCommandReceipt = { requestId: string; state: "pending" | "claimed" | "terminal"; approvalDeadline: string;
   runDeadline: string | null; mac: string | null; result: LocalCommandResult | null; outputAvailable: boolean };
 export type LocalCommandNotice = { requestId: string; state: "terminal"; outcome: LocalCommandOutcome } | {

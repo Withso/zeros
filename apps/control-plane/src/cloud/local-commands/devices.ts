@@ -19,7 +19,7 @@ export const limited = () => new HttpError(429, "local_commands_limited", "Local
 export type DeviceRow = { user_id: string; device_id: string; provider_session_id: string; registration_id: string; instance_id: string;
   registration_request_id: string; registration_hash: Buffer; name: string; revoked_at: Date | null; reachable_until: Date | null;
   presence_required: boolean; has_requests: boolean; checked_at: Date; reason_instance_id: string | null;
-  liveness_instance_id: string | null; liveness_stream_id: string | null };
+  liveness_instance_id: string | null; liveness_stream_id: string | null; machine_id: string | null; online_until: Date | null };
 const connectionLive = `(c.disconnected_at IS NULL AND c.registration_id=d.registration_id
   AND (c.is_latest_sender OR greatest(c.connected_at,c.last_used_at)>clock_timestamp()-interval '12 hours'))`;
 const presenceSql = `EXISTS (SELECT 1 FROM cloud_v2_connected_macs c JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
@@ -97,8 +97,12 @@ export class CloudLocalDevices {
     return withSystemTx(this.pool, async tx => {
       const row = await this.verify(tx, user, binding, true);
       const streamId = streamLiveness(row) ? randomUUID() : null;
-      if (streamId) await tx.query("UPDATE local_command_devices SET liveness_stream_id=$3 WHERE user_id=$1 AND device_id=$2",
-        [user.id, binding.deviceId, streamId]);
+      // Online needs no renewal: a stream ends just before its access token
+      // and the Mac reopens it at once, so a stream that never closed (a
+      // crashed control plane, a Mac without liveness) stops counting soon after.
+      await tx.query(`UPDATE local_command_devices SET liveness_stream_id=coalesce($3,liveness_stream_id),
+        online_until=coalesce(to_timestamp($4::double precision),clock_timestamp()+interval '15 minutes')+interval '2 minutes'
+        WHERE user_id=$1 AND device_id=$2`, [user.id, binding.deviceId, streamId, user.authentication.tokenExpiresAt]);
       return { streamId, checkedAt: row.checked_at.toISOString() };
     });
   }
@@ -106,12 +110,12 @@ export class CloudLocalDevices {
   closeStream(user: AuthedUser, binding: LocalDeviceBinding, streamId: string) {
     // A replaced stream can finish after its successor has acquired the row.
     return withSystemTx(this.pool, tx => tx.query(`UPDATE local_command_devices SET liveness_stream_id=NULL,
-      reachable_until=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2 AND registration_id=$3
+      reachable_until=NULL,online_until=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2 AND registration_id=$3
       AND instance_id=$4 AND liveness_stream_id=$5 AND provider_session_id=$6`,
     [user.id, binding.deviceId, binding.registrationId, binding.instanceId, streamId, user.authentication.sessionId]));
   }
 
-  async register(user: AuthedUser, deviceId: string, input: LocalDeviceRegistration) {
+  async register(user: AuthedUser, deviceId: string, input: LocalDeviceRegistration, machineId: string | null = null) {
     let replayed = false;
     const result = await withSystemTx(this.pool, async tx => {
       await localUserAuthority(tx, user, true);
@@ -132,15 +136,15 @@ export class CloudLocalDevices {
             AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id=d.user_id AND i.provider='workos' AND i.provider_sub=s.provider_sub AND i.status='active')`, [user.id, deviceId])).rows[0].count) >= 20) throw limited();
         const registrationId = old && !old.revoked_at && old.provider_session_id === user.authentication.sessionId ? old.registration_id : randomUUID();
         const instanceId = randomUUID();
-        await tx.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name,reason_instance_id,liveness_instance_id)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(user_id,device_id) DO UPDATE SET provider_session_id=EXCLUDED.provider_session_id,
+        await tx.query(`INSERT INTO local_command_devices(user_id,device_id,provider_session_id,registration_id,instance_id,registration_request_id,registration_hash,name,reason_instance_id,liveness_instance_id,machine_id)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(user_id,device_id) DO UPDATE SET provider_session_id=EXCLUDED.provider_session_id,
             registration_id=EXCLUDED.registration_id,instance_id=EXCLUDED.instance_id,registration_request_id=EXCLUDED.registration_request_id,
             registration_hash=EXCLUDED.registration_hash,name=EXCLUDED.name,reason_instance_id=EXCLUDED.reason_instance_id,
-            liveness_instance_id=EXCLUDED.liveness_instance_id,liveness_stream_id=NULL,
-            revoked_at=NULL,reachable_until=NULL,updated_at=clock_timestamp()`,
+            liveness_instance_id=EXCLUDED.liveness_instance_id,liveness_stream_id=NULL,machine_id=EXCLUDED.machine_id,
+            revoked_at=NULL,reachable_until=NULL,online_until=NULL,updated_at=clock_timestamp()`,
         [user.id, deviceId, user.authentication.sessionId, registrationId, instanceId, input.requestId, hash, input.name,
           input.capabilities.some(value => value === LOCAL_COMMANDS_REASON_FEATURE) ? instanceId : null,
-          input.capabilities.some(value => value === DEVICE_LIVENESS_FEATURE) ? instanceId : null]);
+          input.capabilities.some(value => value === DEVICE_LIVENESS_FEATURE) ? instanceId : null, machineId]);
       }
       const row = (await tx.query<DeviceRow>(`SELECT d.*,${presenceSql} AS presence_required FROM local_command_devices d WHERE user_id=$1 AND device_id=$2`, [user.id, deviceId])).rows[0]!;
       return { device: device(row), presence: presence(row), heartbeatIntervalMs: DEVICE_HEARTBEAT_MS };
@@ -166,7 +170,7 @@ export class CloudLocalDevices {
   unregister(user: AuthedUser, binding: LocalDeviceBinding) {
     return withSystemTx(this.pool, async tx => {
       await this.verify(tx, user, binding, true);
-      await tx.query("UPDATE local_command_devices SET revoked_at=clock_timestamp(),reachable_until=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2", [user.id, binding.deviceId]);
+      await tx.query("UPDATE local_command_devices SET revoked_at=clock_timestamp(),reachable_until=NULL,online_until=NULL,updated_at=clock_timestamp() WHERE user_id=$1 AND device_id=$2", [user.id, binding.deviceId]);
     });
   }
 
@@ -182,9 +186,10 @@ export class CloudLocalDevices {
     });
   }
 
-  async macs(tx: Tx, userId: string, workspaceId: string, includeSync = false, includeWanted = false): Promise<ConnectedMac[]> {
-    const { rows } = await tx.query<{ device_id: string; name: string; connected: boolean; active: boolean; reachable: boolean; expires_at: Date | null; syncing: boolean | null; sync_wanted: boolean | null }>(
-      `WITH devices AS (SELECT d.device_id,d.name,coalesce(${connectionLive},false) AS connected,
+  async macs(tx: Tx, userId: string, workspaceId: string, includeSync = false, includeWanted = false, includeMachines = false): Promise<ConnectedMac[]> {
+    const { rows } = await tx.query<{ device_id: string; name: string; connected: boolean; active: boolean; reachable: boolean; expires_at: Date | null; syncing: boolean | null; sync_wanted: boolean | null;
+      machine_id: string | null; online_lease: boolean }>(
+      `WITH devices AS (SELECT d.device_id,d.name,d.machine_id,coalesce(d.online_until>clock_timestamp(),false) AS online_lease,coalesce(${connectionLive},false) AS connected,
         coalesce(${connectionLive} AND c.is_latest_sender,false) AS active,d.reachable_until,c.syncing,
         (c.registration_id=d.registration_id AND c.disconnected_at IS NULL AND c.sync_wanted) AS sync_wanted,
         CASE WHEN ${connectionLive} AND NOT c.is_latest_sender THEN greatest(c.connected_at,c.last_used_at)+interval '12 hours' END AS expires_at
@@ -196,13 +201,14 @@ export class CloudLocalDevices {
     return rows.map(row => ({ deviceId: row.device_id, name: row.name, connected: row.connected, active: row.active,
       reachable: row.reachable, expiresAt: row.expires_at?.toISOString() ?? null,
       ...(includeSync ? { syncing: row.connected && row.syncing === true } : {}),
-      ...(includeWanted ? { syncWanted: row.sync_wanted === true } : {}) }));
+      ...(includeWanted ? { syncWanted: row.sync_wanted === true } : {}),
+      ...(includeMachines ? { machineId: row.machine_id, online: row.online_lease || row.reachable } : {}) }));
   }
 
-  list(user: AuthedUser, workspaceId: string, includeSync = false, includeWanted = false) {
+  list(user: AuthedUser, workspaceId: string, includeSync = false, includeWanted = false, includeMachines = false) {
     return this.workspace(user, workspaceId, async tx => {
       await localUserAuthority(tx, user); await localWorkspace(tx, workspaceId, user.id);
-      return { macs: await this.macs(tx, user.id, workspaceId, includeSync, includeWanted) };
+      return { macs: await this.macs(tx, user.id, workspaceId, includeSync, includeWanted, includeMachines) };
     }, true);
   }
 
