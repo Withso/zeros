@@ -66,6 +66,7 @@ describe("activated relay read admission", () => {
   let clients: { current: ReturnType<typeof vi.fn>; forward: ReturnType<typeof vi.fn> };
   const markPersonActivity = vi.fn(async () => {});
   let ticket: string;
+  const validateGrant = vi.fn(async () => ({ until: now + 30_000 }));
   const workspaceId = randomUUID(), contextId = randomUUID(), bootId = randomUUID();
   const workspace = { id: workspaceId, organizationId: workspaceId, creatorUserId: workspaceId, name: "fixture", repository: "o/r",
     branch: "main", baseBranch: "main", state: "running", boatSandboxId: "bx_fixture", computerBuildId: null, errorCode: null,
@@ -74,6 +75,7 @@ describe("activated relay read admission", () => {
   beforeEach(async () => {
     now = Date.now(); contextEnd = now + 30_000; tokenEnd = now + 60_000; allowed = true; frames = []; replies = []; notify = () => {};
     markPersonActivity.mockClear();
+    validateGrant.mockClear();
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const assertCurrent = () => {
       if (!allowed) throw new HttpError(403, "member_access_revoked", "Access was revoked");
@@ -97,7 +99,7 @@ describe("activated relay read admission", () => {
         markMachinePersonActivity: markPersonActivity,
       },
       execution: { clients: { ...clients, open: async () => ({ contextId, userId: workspaceId, expiresAt: contextEnd }),
-        validateGrant: async () => ({ until: now + 30_000 }), close: async () => {} }, workspace: async () => ({ workspace }) } as unknown as CloudExecutionContexts,
+        validateGrant, close: async () => {} }, workspace: async () => ({ workspace }) } as unknown as CloudExecutionContexts,
       securityEvents: { start: async () => {}, subscribe: listener => { notify = listener; return () => { notify = () => {}; }; } },
       config: async () => ({ t: "config", loginRevision: "0", actingUser: 1, agents: {},
         workspace: { id: workspaceId, organizationId: workspaceId, repository: "o/r", branch: "main", baseBranch: "main", checkoutPath: "/home/user/o/r" } }),
@@ -132,6 +134,26 @@ describe("activated relay read admission", () => {
     const socket = [...room.clients.values()][0]!.ws;
     return new Promise<void>(resolve => socket.once("message", () => resolve()));
   };
+
+  it("opens each admitted device once on a worker that reconnects during its grant check", async () => {
+    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    validateGrant.mockImplementationOnce(async () => ({ until: now + 30_000 })).mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      return { until: now + 30_000 };
+    });
+    const second = new WebSocket(app.url, [CLOUD_V2_BRIDGE_PROTOCOL, `ticket.${ticket}`]);
+    try {
+      await entered.promise;
+      frames.length = 0;
+      for (const socket of worker.clients) socket.terminate();
+      await expect.poll(() => frames.filter(frame => frame.t === "open").length).toBe(2);
+      resume.resolve();
+      second.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "second-ready", op: "git.status", params: {} }));
+      await expect.poll(() => forwarded("second-ready")).toBe(true);
+      expect(frames.filter(frame => frame.t === "open")).toHaveLength(2);
+    } finally { resume.resolve(); second.terminate(); }
+  });
 
   it("re-reads each attached device's authority at the same time, not one after another", async () => {
     const second = new WebSocket(`ws://127.0.0.1:${(server.address() as AddressInfo).port}/v2/cloud/workspaces/${workspaceId}/bridge`,

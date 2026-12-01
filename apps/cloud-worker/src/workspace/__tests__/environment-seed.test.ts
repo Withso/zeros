@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmod, link, mkdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, open, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { CloudWorkspaceEnvironment } from "@zeros/protocol/cloud-v2-relay";
@@ -83,13 +83,13 @@ describe("durable cloud environment seeds", () => {
     let publishing!: () => void, resume!: () => void;
     const publishingStarted = new Promise<void>(resolve => { publishing = resolve; });
     const publishAllowed = new Promise<void>(resolve => { resume = resolve; });
-    const realRename = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).rename;
-    vi.mocked(rename).mockImplementation(async (from, to) => {
+    const realLink = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).link;
+    vi.mocked(link).mockImplementation(async (from, to) => {
       if (String(from).includes("/reload-") && String(to).endsWith(`/${updated.path}`)) {
         publishing();
         await publishAllowed;
       }
-      await realRename(from, to);
+      await realLink(from, to);
     });
     const refresh = reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated, other!] }, new AbortController().signal);
     try {
@@ -106,7 +106,7 @@ describe("durable cloud environment seeds", () => {
     } finally {
       resume();
       await refresh.catch(() => {});
-      vi.mocked(rename).mockImplementation(realRename);
+      vi.mocked(link).mockImplementation(realLink);
     }
   });
   it("retries refresh after a concurrent editor save leaves the seeded bytes intact", async () => {
@@ -210,6 +210,79 @@ describe("durable cloud environment seeds", () => {
     }
   });
 
+  it.each(["write", "rename"] as const)("preserves a shell %s at the publication boundary", async method => {
+    const f = await fixture();
+    await f.seed();
+    const [file, other] = f.environment.files;
+    const updated = { ...file!, content: "VALUE=settings-update\n" };
+    const path = join(f.root, updated.path), draft = "VALUE=shell-edit\n";
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let edited = false;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (!edited && [from, to].some(entry => String(entry).endsWith(`/${updated.path}`))) {
+        edited = true;
+        if (method === "write") await writeFile(path, draft);
+        else {
+          await writeFile(path + ".new", draft);
+          await actual.rename(path + ".new", path);
+        }
+      }
+      await actual.rename(from, to);
+    });
+    try {
+      const kept = await reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated, other!] }, new AbortController().signal);
+      expect(edited).toBe(true);
+      expect(await readFile(path, "utf8")).toBe(draft);
+      expect(kept).toBe(1);
+    } finally { vi.mocked(rename).mockImplementation(actual.rename); }
+  });
+
+  it.each([false, true])("preserves a write through an open shell descriptor before the staged link (interrupted=%s)", async interrupted => {
+    const f = await fixture(); await f.seed();
+    const [file, other] = f.environment.files;
+    const path = join(f.root, file!.path), draft = "VALUE=shell-fd\n";
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const shell = await actual.open(path, "r+");
+    const settings = { ...f.environment, files: [{ ...file!, content: "VALUE=settings-update\n" }, other!] };
+    const reload = () => reloadSeededEnvironment(f.scope, f.state, settings, new AbortController().signal);
+    if (interrupted) vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (String(to).endsWith("-displaced")) throw new Error("interrupted during rollback");
+      await actual.rename(from, to);
+    });
+    let edited = false;
+    vi.mocked(link).mockImplementation(async (from, to) => {
+      if (!edited && String(from).includes("/reload-") && String(to).endsWith("/" + file!.path)) {
+        edited = true;
+        await shell.truncate();
+        await shell.writeFile(draft);
+        await actual.link(from, to);
+        return;
+      }
+      await actual.link(from, to);
+    });
+    try {
+      if (interrupted) await expect(reload()).rejects.toThrow("interrupted during rollback");
+      else expect(await reload()).toBe(1);
+      expect(edited).toBe(true);
+    } finally { await shell.close(); vi.mocked(link).mockImplementation(actual.link); vi.mocked(rename).mockImplementation(actual.rename); }
+    expect(await reload()).toBe(1);
+    expect(await readFile(path, "utf8")).toBe(draft);
+  });
+
+  it("leaves a later shell write on its already-detached descriptor", async () => {
+    const f = await fixture(); await f.seed();
+    const [file, other] = f.environment.files;
+    const path = join(f.root, file!.path);
+    const shell = await open(path, "r+");
+    try {
+      const updated = { ...file!, content: "VALUE=settings-update\n" };
+      expect(await reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated, other!] }, new AbortController().signal)).toBe(0);
+      expect((await shell.stat()).nlink).toBe(0);
+      await shell.writeFile("VALUE=late-shell-write\n");
+      expect(await readFile(path, "utf8")).toBe(updated.content);
+    } finally { await shell.close(); }
+  });
+
   it("preserves an existing managed file's mode during refresh", async () => {
     const f = await fixture(); await f.seed();
     const [file, other] = f.environment.files;
@@ -228,16 +301,16 @@ describe("durable cloud environment seeds", () => {
     const change = (content: string) => ({ ...f.environment, files: [{ ...file!, content }, other!] });
     const updated = "VALUE=synthetic-short\n";
     const signal = new AbortController().signal;
-    const realRename = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).rename;
-    vi.mocked(rename).mockImplementation(async (from, to) => {
-      if (!String(to).endsWith(`/${file!.path}`)) return realRename(from, to);
-      if (published) await realRename(from, to);
+    const realLink = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).link;
+    vi.mocked(link).mockImplementation(async (from, to) => {
+      if (!String(from).includes("/reload-") || String(from).endsWith("-previous") || !String(to).endsWith(`/${file!.path}`)) return realLink(from, to);
+      if (published) await realLink(from, to);
       throw new Error("Interrupted managed file publication");
     });
     try {
       await expect(reloadSeededEnvironment(f.scope, f.state, change(updated), signal)).rejects.toThrow("Interrupted managed file publication");
       expect(await readFile(path, "utf8")).toBe(published ? updated : file!.content);
-    } finally { vi.mocked(rename).mockImplementation(realRename); }
+    } finally { vi.mocked(link).mockImplementation(realLink); }
     const next = "VALUE=synthetic-latest\n";
     await expect(reloadSeededEnvironment(f.scope, f.state, change(next), signal)).resolves.toBe(0);
     expect(await readFile(path, "utf8")).toBe(next);
