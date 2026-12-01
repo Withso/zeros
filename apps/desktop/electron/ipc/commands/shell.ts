@@ -82,15 +82,15 @@ export const revealInFinder: CommandHandler = async (args) => {
     ? path.join(os.homedir(), rawPath.slice(2))
     : rawPath;
   if (!p) throw new Error("reveal_in_finder: missing path");
+  if (!path.isAbsolute(p))
+    throw new Error(args.open === true ? "Finder requires an absolute folder path." : "Finder requires an absolute path.");
+  const normalized = path.normalize(p);
+  checkFinderRevealPath(normalized);
+  checkFinderRevealSymlinks(normalized);
   if (args.open !== true) {
-    if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute path.");
-    const normalized = path.normalize(p);
-    checkFinderRevealPath(normalized);
-    checkFinderRevealSymlinks(normalized);
     shell.showItemInFolder(p);
     return;
   }
-  if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute folder path.");
   const folder = realpathSync(p);
   if (!statSync(folder).isDirectory()) throw new Error("Finder requires a folder.");
   const packageExtension = /\.(app|xcodeproj|xcworkspace)$/i;

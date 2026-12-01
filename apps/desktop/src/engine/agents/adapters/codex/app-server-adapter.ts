@@ -1576,16 +1576,19 @@ export class CodexAppServerAdapter implements AgentAdapter {
         );
       };
       let result = await (nativeWorkingTreeReview ? runReview() : runTurn());
-      if (result.status === "failed" && session.translator.shouldRetryTurn && !session.cancelRequested &&
-          !session.sawCollabTurns && !session.exactModelFailure && session.runtimeAlive) {
+      const canRetry = () => session.translator.shouldRetryTurn && !session.cancelRequested &&
+        !session.sawCollabTurns && !session.exactModelFailure && session.runtimeAlive &&
+        this.sessions.get(opts.sessionId) === session;
+      if (result.status === "failed" && canRetry()) {
         session.activeTurnId = null;
         await delay(1000, undefined, { signal });
         if (signal.aborted || session.cancelRequested) return cancelledTurn();
-        if (session.runtimeAlive && this.sessions.get(opts.sessionId) === session) {
+        if (canRetry()) {
           session.notifications.startRootTurn({ retrying: true });
           result = await runTurn();
         }
       }
+      session.translator.flushDeferredTerminalNotice();
       session.activeTurnId = null;
       if (session.exactModelFailure) throw session.exactModelFailure;
       if (session.cancelRequested || result.status === "cancelled") {
@@ -3541,6 +3544,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session: CodexSession,
     request: CodexApprovalRequest,
   ): void {
+    session.translator.disallowTurnRetry();
     // Approve for me auto-settles in-sandbox tool gates only. Permission-profile
     // escalations (network / out-of-workspace paths) still require a user card.
     if (session.modeId === "auto-edit" && autoEditCanAutoApprove(request)) {
@@ -3718,6 +3722,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session: CodexSession,
     request: CodexUserInputRequest,
   ): void {
+    session?.translator.disallowTurnRetry();
     if (
       request.method === "mcpServer/elicitation/request" &&
       request.params.mode === "openai/userVerification"

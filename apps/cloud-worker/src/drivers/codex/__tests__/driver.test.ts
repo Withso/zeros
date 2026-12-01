@@ -63,6 +63,35 @@ describe("Codex driver with an offline app-server process", () => {
     await failure;
     expect(prose(events)).toBe("");
   });
+
+  it("keeps the terminal notice when Stop prevents an extra retry", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-stopping"));
+    const failure = expect(pending).rejects.toThrow("rate limit exceeded");
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    await driver.interrupt();
+    await failure;
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
+  });
+
+  it("preserves late authoritative output and withdraws the extra retry", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    await expect(driver.prompt(content("retry-exhausted-late-output"))).rejects.toThrow("rate limit exceeded");
+    expect(prose(events)).toBe("original turn output");
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
+  });
+
+  it.each(["question", "approval"])("never replays a Cloud turn after a native %s without an item event", async (kind) => {
+    const { driver, events } = setup();
+    const onQuestion = vi.fn(async (): Promise<QuestionResponse> => ({ outcome: { outcome: "dismissed" } }));
+    const onPermission = vi.fn(async (): Promise<RequestPermissionResponse> => ({ outcome: { outcome: "selected", optionId: "accept" } }));
+    await driver.open({ ...openInput, onQuestion, onPermission });
+    await expect(driver.prompt(content(`retry-exhausted-${kind}`))).rejects.toThrow("rate limit exceeded");
+    expect(kind === "question" ? onQuestion : onPermission).toHaveBeenCalledTimes(1);
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning", "error"]);
+  });
   it("delivers explicit app variables and the selected proxy to the actual child", async () => {
     const { driver, events } = setup({ environment: { CLOUD_V2_WORKER_TOKEN: "synthetic-worker", ANTHROPIC_API_KEY: "synthetic-other" } });
     await driver.open({ ...openInput, application: new ApplicationEnvironment({ variables: { APP_SECRET: "synthetic-app-native" }, files: [] }) });

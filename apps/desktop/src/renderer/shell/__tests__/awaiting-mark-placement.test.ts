@@ -29,8 +29,9 @@ describe("awaiting mark", () => {
     } as NonNullable<typeof BLANK.pendingPermission> });
     expect(kind).toBe("approval");
     if (kind === null) throw new Error("Expected permission to be awaiting");
-    const icon = renderToStaticMarkup(createElement(AgentAwaitingIcon, { kind }));
+    const icon = renderToStaticMarkup(createElement(AgentAwaitingIcon, { kind, strokeWidth: 1.5 }));
     expect(icon).toContain('data-agent-awaiting="approval"');
+    expect(icon).toContain('stroke-width="1.5"');
   });
   it("labels a plan review and a pending question or permission", () => {
     const inTooltips = (kind: "plan" | "input") =>

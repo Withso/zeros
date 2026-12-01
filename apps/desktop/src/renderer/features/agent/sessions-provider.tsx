@@ -6573,9 +6573,9 @@ export function AgentSessionsProvider({
     [getStore],
   );
 
-  const getCloseActivity = useCallback<SessionsActions["getCloseActivity"]>(
-    (chatId) => {
-      const store = getStore(), slot = store.sessions[chatId];
+  const getCloseActivity = useCallback(
+    (chatId: string, store = getStore()) => {
+      const slot = store.sessions[chatId];
       return closeActivityForSession(slot, {
         localSendInFlight: sendingChatsRef.current.has(chatId) || cloudSendPreparationRef.current.has(chatId) ||
           !!store.pendingLocalTurns[chatId] || slot?.activeTurnStartedAt != null || !!slot?.cloudStop ||
@@ -6772,10 +6772,16 @@ export function AgentSessionsProvider({
     // invoke its finally block. Wait for the current store notification to
     // finish before rechecking ownership and closing the archived chat.
     return useSessionsStore.subscribe((state, previous) => {
-      if (state.sessions === previous.sessions) return;
-      const ended = useWorkspaceStore.getState().chats.some((chat) =>
-        chat.archived && state.sessions[chat.id] && state.sessions[chat.id] !== previous.sessions[chat.id],
-      );
+      if (state.sessions === previous.sessions && state.pendingLocalTurns === previous.pendingLocalTurns) return;
+      const ended = useWorkspaceStore.getState().chats.some(({ id, archived }) => {
+        const slot = state.sessions[id], previousSlot = previous.sessions[id];
+        if (!archived || !slot || slot.status === "streaming" ||
+            (slot === previousSlot && state.pendingLocalTurns[id] === previous.pendingLocalTurns[id])) return false;
+        const current = getCloseActivity(id, state);
+        if (current.running || current.queuedCount > 0) return false;
+        const before = getCloseActivity(id, previous);
+        return !previousSlot || before.running || before.queuedCount > 0;
+      });
       if (ended) queueMicrotask(evictUnretainedTranscripts);
     });
   }, [closeSession, evictUnretainedTranscripts, getCloseActivity]);

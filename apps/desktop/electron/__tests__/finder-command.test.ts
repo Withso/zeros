@@ -73,7 +73,12 @@ it.each(["//net/share/a.png", "/Network/share/a.png", "/tmp/../net/a.png", "~/..
 
 const externalFile = "/Volumes/External Disk/worktree/image.png";
 
-it.each(["/net/share/report.txt", "/Volumes/Unavailable/report.txt"])("rejects an unavailable symlink target before following it (%s)", async (target) => {
+it.each([
+  ["/net/share/report.txt", false],
+  ["/Volumes/Unavailable/report.txt", false],
+  ["/net/share/workspace", true],
+  ["/Volumes/Unavailable/workspace", true],
+])("rejects an unavailable symlink target before following it (%s, open %s)", async (target, open) => {
   const link = "/tmp/zeros-finder-link";
   vi.mocked(lstatSync).mockImplementation((entry) => entry === link
     ? { isSymbolicLink: () => true } as ReturnType<typeof lstatSync>
@@ -82,7 +87,7 @@ it.each(["/net/share/report.txt", "/Volumes/Unavailable/report.txt"])("rejects a
   vi.mocked(existsSync).mockClear();
   vi.mocked(realpathSync).mockClear();
   try {
-    await expect(revealInFinder({ path: link }, {} as never)).rejects.toThrow(/automount|mounted volume/);
+    await expect(revealInFinder({ path: link, open }, {} as never)).rejects.toThrow(/automount|mounted volume/);
     expect(existsSync).not.toHaveBeenCalledWith(link);
     expect(realpathSync).not.toHaveBeenCalledWith(link);
   } finally {

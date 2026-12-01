@@ -341,7 +341,11 @@ export class CodexDriver implements Driver {
         this.mapper!.handle(method, params);
       return;
     }
-    if (turn.retryTimer) return;
+    if (turn.retryTimer) {
+      // The original turn can still deliver an authoritative result during backoff.
+      const snapshot = method === "turn/completed" && record(p.turn).itemsView === "full";
+      if (nativeTurn !== turn.id || (method !== "item/completed" && !snapshot)) return;
+    }
     if (!turn.id) {
       if (turn.buffered.length >= 4096) { this.settle(new Error("Codex sent too many events before acknowledgement.")); void this.dispose(); }
       else turn.buffered.push({ method, params });
@@ -357,6 +361,7 @@ export class CodexDriver implements Driver {
     if (this.mapper!.sawTurnTerminal) {
       const failure = this.mapper!.terminalFailure ?? this.mapper!.terminalError;
       if (failure && !turn.stopping && this.mapper!.shouldRetryTurn) {
+        if (turn.retryTimer) return;
         turn.retryTimer = setTimeout(() => {
           turn.retryTimer = undefined;
           turn.id = undefined;
@@ -365,6 +370,7 @@ export class CodexDriver implements Driver {
         }, 1000);
         return;
       }
+      this.mapper!.flushDeferredTerminalNotice();
       this.settle(failure ? this.error(failure) : undefined);
     }
   }
@@ -388,15 +394,17 @@ export class CodexDriver implements Driver {
 
   private async nativeRequest(method: string, params: unknown, id: string | number): Promise<unknown> {
     const input = this.input, turn = this.active, p = record(params);
+    const question = method === "item/tool/requestUserInput";
+    const approval = isCodexApprovalMethod(method);
     const sameThread = p.threadId === undefined || p.threadId === this.nativeSessionId;
-    if (sameThread && turn && !turn.id && p.turnId !== undefined &&
-        (method === "item/tool/requestUserInput" || isCodexApprovalMethod(method))) {
+    if (sameThread && turn && !turn.id && p.turnId !== undefined && (question || approval)) {
       // Input can precede turn/start's bounded ACK; its ID must match before publication.
       await nativeInputResponse(() => turn.ack, turn.abort.signal, undefined);
     }
     const current = !!input && this.state === "ready" && !!turn && this.active === turn && !turn.stopping && !turn.retryTimer &&
       !turn.abort.signal.aborted && sameThread && (p.turnId === undefined || p.turnId === turn.id);
-    if (method === "item/tool/requestUserInput") {
+    if (current && (question || approval)) this.mapper!.disallowTurnRetry();
+    if (question) {
       if (!current) return { answers: {} };
       if (!input.onQuestion) { this.unsupportedInput("question", params); return { answers: {} }; }
       const request = mapCodexUserInputToQuestion(input.sessionId, randomUUID(), String(id), p, Date.now() + CLOUD_INPUT_TIMEOUT_MS);
@@ -405,7 +413,7 @@ export class CodexDriver implements Driver {
         { outcome: { outcome: "dismissed" } } as QuestionResponse);
       return mapNativeQuestionAnswerToCodex(request, response);
     }
-    if (isCodexApprovalMethod(method)) {
+    if (approval) {
       if (!current || !input.onPermission) return defaultCodexApprovalResponse(method, current ? "decline" : "cancel");
       const native = { method, params: p };
       const canonical = mapCodexApprovalToPermission({ zerosSessionId: input.sessionId, cwd: input.cwd, fileEditPathsByItemId: this.fileEditPathsByItemId }, native,

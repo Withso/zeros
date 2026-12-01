@@ -76,6 +76,8 @@ const BUILTIN_COMMANDS: Record<string, AvailableCommand[]> = {
   ],
 };
 
+const RETIRED_CODEX_COMMANDS = new Set(["init", "diff", "plan", "mention", "status", "skills", "new"]);
+
 /** Curated entries belong in the Commands tab, never Skills. */
 export function getBuiltinCommands(
   agentId: string | null | undefined,
@@ -111,7 +113,10 @@ export function composerCommandsFor(
   const isCodex = id.includes("codex") || id.includes("openai");
   // For Zeros-handled inline commands, describe what Zeros does, not the provider's action.
   const curated = new Map(builtins.map((c) => [c.name, c]));
-  const merged = mergeCommands(builtins, isCodex ? discovered.filter((command) => curated.has(command.name)) : discovered);
+  const merged = mergeCommands(
+    builtins,
+    isCodex ? discovered.filter((command) => !RETIRED_CODEX_COMMANDS.has(command.name)) : discovered,
+  );
   return merged.map((c) => {
     const floor = curated.get(c.name);
     return floor && slashCommandKind(agentId, c.name) === "inline"

@@ -158,6 +158,7 @@ export class CodexAppServerTranslator {
   private retryBurstNoticed = false;
   private canRetryBeforeOutput = false;
   private sawNativeRetry = false;
+  private deferredTerminalNotice: ProviderError | null = null;
 
   get shouldRetryTurn(): boolean {
     const category = this.turnNativeFailure?.category;
@@ -524,6 +525,7 @@ export class CodexAppServerTranslator {
     this.retryBurstNoticed = options.retrying === true;
     this.canRetryBeforeOutput = options.allowRetryBeforeOutput === true;
     this.sawNativeRetry = false;
+    this.deferredTerminalNotice = null;
   }
 
   // ── Notification entry point ────────────────────────────
@@ -1843,16 +1845,29 @@ export class CodexAppServerTranslator {
 
     const message = this.turnNativeFailure.message;
     this.turnErrorMessage = message || null;
-    if (!message || this.shouldRetryTurn) return;
-    // One compact error_notice row per real terminal error. Retry attempts
-    // (`willRetry:true`) are internal recovery noise and are filtered above.
+    if (!message) return;
+    if (this.shouldRetryTurn) {
+      this.deferredTerminalNotice = this.turnNativeFailure;
+      return;
+    }
+    this.emitTerminalNotice(this.turnNativeFailure);
+  }
+
+  /** Publish the original failure when the retry owner declines to replay it. */
+  flushDeferredTerminalNotice(): void {
+    const failure = this.deferredTerminalNotice;
+    this.deferredTerminalNotice = null;
+    if (failure) this.emitTerminalNotice(failure);
+  }
+
+  private emitTerminalNotice({ category, message }: ProviderError): void {
     this.emit({
       sessionId: this.sessionId,
       update: {
         sessionUpdate: "error_notice",
         noticeId: `${this.turnPrefix}-error-${this.noticeSeq++}`,
         severity: "error",
-        message: this.turnNativeFailure.category === "model-unavailable"
+        message: category === "model-unavailable"
           ? codexModelUnavailableMessage(message) : `Codex: ${message}`,
       } as never,
     });

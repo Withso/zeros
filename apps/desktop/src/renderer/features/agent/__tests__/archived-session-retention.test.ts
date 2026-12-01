@@ -46,18 +46,19 @@ it.each([
   const queue = new Map([[chatId, [message]]]);
   const mapRef = () => ({ current: new Map() });
   const closeSession = vi.fn((id: string, _options?: { reason: "idle-tab" }) => getStore().detachSession(id));
-  const getCloseActivity = (id: string) => {
-    const slot = getStore().sessions[id];
+  const getCloseActivity = (id: string, store = getStore()) => {
+    const slot = store.sessions[id];
     return closeActivityForSession(slot, {
       localSendInFlight: !!slot?.cloudPromptPending,
       queuedCount: queue.get(id)?.length ?? 0,
     });
   };
+  const scheduleEviction = vi.fn(queueMicrotask);
   const context = vm.createContext({
     getStore, invalidateTranscriptRequest, shouldEvictTranscriptPayload, hasBackgroundAgentWork,
     useWorkspaceStore: { getState: () => workspace },
     useSessionsStore, releaseArchivedSessionRef: { current: () => {} },
-    isCloudWorkspace, closeSession, getCloseActivity, queueMicrotask,
+    isCloudWorkspace, closeSession, getCloseActivity, queueMicrotask: scheduleEviction,
     pendingHydratesRef: { current: new Set() },
     hydrateInFlightRef: mapRef(), reconcileInFlightRef: mapRef(), transcriptRereadsRef: { current: new TranscriptRereads() },
     sendQueueRef: { current: queue }, sendingChatsRef: { current: new Set() },
@@ -73,11 +74,18 @@ it.each([
     expect(getStore().sessions[chatId]).toMatchObject({ executionId: "native", messages: [message], status: "streaming" });
     if (!("cloudPromptPending" in cloud)) expect(agentActivity(getStore().sessions[chatId])).toBe("running");
     expect(queue.get(chatId)).toEqual([message]);
+    getStore().patchSession(chatId, { messages: [...getStore().sessions[chatId].messages] });
+    expect(scheduleEviction).not.toHaveBeenCalled();
 
     queue.delete(chatId);
     evict();
     expect(closeSession).not.toHaveBeenCalled();
+    if ("cloudPromptPending" in cloud) {
+      getStore().patchSession(chatId, { status: "ready" });
+      expect(scheduleEviction).not.toHaveBeenCalled();
+    }
     getStore().patchSession(chatId, { status: "ready", cloudPromptPending: false, messages: [{ ...message, queued: false }] });
+    expect(scheduleEviction).toHaveBeenCalledTimes(1);
     await Promise.resolve();
     const args = isCloudWorkspace(cwd) ? [chatId, { reason: "idle-tab" }] : [chatId];
     expect(closeSession).toHaveBeenCalledExactlyOnceWith(...args);
