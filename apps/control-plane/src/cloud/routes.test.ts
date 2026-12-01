@@ -125,7 +125,7 @@ describe("cloud v2 creation", () => {
     expect(created.status).toBe(201);
     expect(prepare).toHaveBeenLastCalledWith({ organizationId: org, userId: member }, repository, "Bearer synthetic");
     expect(f.createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      repository, sourceRepositoryId: "73", branch, baseBranch: "main", computerBuildId: null,
+      repository, sourceRepositoryId: "73", branch, baseBranch: "main", computerBuildId: null, devFixture: true,
     }));
     expect(f.createWorkspace.mock.calls[0]?.[0]).not.toHaveProperty("capability");
     expect(f.activeComputer).not.toHaveBeenCalled();

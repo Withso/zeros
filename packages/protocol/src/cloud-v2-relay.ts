@@ -81,6 +81,7 @@ export const WORKSPACE_REPOSITORIES_FEATURE = "workspace-repositories-v1";
 /** "Fetch submodules" on a project repository: config.workspace.submodules, each fetched into its checkout read-only, and
  * a submodule's repository on GitHub token requests. */
 export const WORKSPACE_SUBMODULES_FEATURE = "workspace-submodules-v1";
+export const DEV_FIXTURE_GIT_FEATURE = "dev-fixture-git-v1";
 /** R1 push, not poll: with config pushSignals: 1 the worker long-polls prompts 60 s, reports busy/idle on change plus
  * every 5 min, sends its activity pulse every 5 min and checks for runtime updates on a pushed hint (15 min fallback). */
 export const PUSH_SIGNALS_FEATURE = "push-signals-v1";
