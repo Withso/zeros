@@ -21,6 +21,7 @@ import {
   Eye,
   EyeOff,
   Folder,
+  FolderOpen,
   GitBranch,
   Globe,
   KeyRound,
@@ -32,7 +33,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { Button, Textarea } from "../../shared/ui";
+import { Button, Input, Textarea } from "../../shared/ui";
 import { CodeTextarea, Tooltip } from "@/renderer/shared/ui/primitives";
 import { MessageRow } from "@/renderer/shared/ui/primitives/message-row";
 import { HighlightedCode } from "../agent/renderers/highlighted-code";
@@ -58,6 +59,7 @@ import type {
 /** Mask the engine sends for a secret-shaped env value over the relay. */
 const REDACTED = "<redacted>";
 import {
+  dialogPickFolder,
   gitRepoBranchCatalog,
   isGitErrorShape,
   workspaceDelete,
@@ -131,6 +133,7 @@ import { forgetRepositoryVisibility } from "../dashboard/workspace-visibility";
 import { forgetRepositoryCollapsed } from "../../shell/sidebar-collapsed-repositories";
 import { folderIsOwnedByProject } from "../../state/workspace-resolution";
 import {
+  isInheritedSource,
   ResetToInherited,
   SettingsActions,
   SettingsEmptyCard,
@@ -142,6 +145,10 @@ import {
   type SettingsSource,
 } from "../settings/settings-ui";
 import { RunActionsSection } from "./run-actions-section";
+import { CloudBehaviorSettings } from "../settings/cloud-behavior-settings";
+import { parseRemote } from "../../shell/pr/github-url";
+import { parseCloudWorkspaceKey, isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { RepositoryBehaviorSettings } from "./repository-behavior-settings";
 import { FetchSubmodulesSetting } from "./fetch-submodules-setting";
 import { FilesToCopySection } from "./files-to-copy-section";
 import { AddEnvVariableDialog } from "./add-env-variable-dialog";
@@ -380,6 +387,12 @@ export function RepoDetail({
   /** False while RepoPage keeps this completed form in its bounded deck. */
   surfaceActive?: boolean;
 }) {
+  const cloud = parseCloudWorkspaceKey(root);
+  if (cloud && (section === "git" || section === "actions")) {
+    const remote = parseRemote(project.originUrl);
+    return remote && remote.host === "github.com" ? <CloudBehaviorSettings repository={`${remote.owner}/${remote.repo}`}
+      expectedOrganization={cloud.organizationId} active={surfaceActive} part={section} /> : null;
+  }
   switch (section) {
     case "paths":
       return <PathsSection project={project} />;
@@ -416,7 +429,7 @@ export function RepoDetail({
         />
       );
     case "actions":
-      return <ActionsSection project={project} layer={layer} root={root} />;
+      return <ActionsSection project={project} layer={layer} root={root} surfaceActive={surfaceActive} />;
     default:
       return null;
   }
@@ -444,7 +457,7 @@ export function ProjectLocalPart({
     case "run-actions":
       return <RunActionsSection project={project} layer="repo-local" root={root} />;
     case "actions":
-      return <ActionsSection project={project} layer="repo-local" root={root} />;
+      return <ActionsSection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
     case "files":
       return <FilesToCopySection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
     case "paths":
@@ -1476,7 +1489,8 @@ function GitSection({
 
       {/* This Mac only; saved to the repository's personal settings. */}
       <SettingsList>
-        <FetchSubmodulesSetting root={root} mainRepoRoot={mainRepoRoot} />
+        {!isCloudWorkspace(root) && <FetchSubmodulesSetting root={root} mainRepoRoot={mainRepoRoot} />}
+        <RepositoryBehaviorSettings part="git" root={root} active={surfaceActive} />
       </SettingsList>
     </div>
   );
@@ -1610,14 +1624,16 @@ function ActionsSection({
   layer,
   root,
   mainRepoRoot,
+  surfaceActive,
 }: {
   project: Project;
   layer: EditableRepoLayer;
   root: string;
   mainRepoRoot?: string;
+  surfaceActive: boolean;
 }) {
-  const resolved = useResolvedSettings(root, mainRepoRoot);
-  const repo = useSettingsLayer(layer, root);
+  const resolved = useResolvedSettings(root, mainRepoRoot, surfaceActive);
+  const repo = useSettingsLayer(layer, root, surfaceActive);
   const saved = ((repo.layer?.doc ?? {}) as RepoSharedDoc).prompts ?? {};
   const [generalDraft, setGeneralDraft] = useSyncedDraft(saved.general ?? "");
   const dirty = generalDraft.trim() !== (saved.general ?? "");
@@ -1686,6 +1702,7 @@ function ActionsSection({
             className="font-mono"
           />
         </SettingsField>
+        <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
       </SettingsList>
       <SettingsActions>
         <Button
@@ -1700,7 +1717,43 @@ function ActionsSection({
   );
 }
 
+interface RepoLocalDoc {
+  workspaces?: { path?: string };
+}
+
 function PathsSection({ project }: { project: Project }) {
+  const resolved = useResolvedSettings(project.repoRoot);
+  const local = useSettingsLayer("repo-local", project.repoRoot);
+  const repoPath =
+    ((local.layer?.doc ?? {}) as RepoLocalDoc).workspaces?.path ?? "";
+  const effective = pick(resolved.resolved, "workspaces.path");
+
+  const [draft, setDraft] = useSyncedDraft(repoPath);
+
+  const handleSave = async () => {
+    const trimmed = draft.trim();
+    try {
+      await local.write({ workspaces: { path: trimmed || null } });
+      toast.success(
+        trimmed
+          ? "Workspaces path saved"
+          : "Workspaces path cleared — using the default",
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Couldn't save the workspaces path");
+    }
+  };
+
+  const handleBrowse = async () => {
+    const picked = await dialogPickFolder({
+      title: "Choose a workspaces folder",
+      defaultPath: draft.trim() || asString(effective.value) || undefined,
+    });
+    if (picked) setDraft(picked);
+  };
+
+  const inherited = isInheritedSource(effective.source) && draft.trim() === "";
+
   return (
     <div className="flex flex-col gap-8">
       <SettingsSection title="Identity">
@@ -1736,6 +1789,54 @@ function PathsSection({ project }: { project: Project }) {
           </SettingsRow>
         </SettingsList>
       </SettingsSection>
+
+      {project.isGitRepository !== false && !isCloudWorkspace(project.repoRoot) && (
+        <SettingsSection
+          title="Workspaces"
+          description="Where new worktrees are created. Personal to this Mac (.zeros/settings.local.toml, kept out of git)."
+        >
+          <SettingsField
+            htmlFor={`workspaces-${project.id}`}
+            label={
+              <span className="flex items-center gap-2">
+                Workspaces path
+                {inherited && <SourceTag source={effective.source} />}
+              </span>
+            }
+          >
+            <div className="flex flex-row gap-2">
+              <Input
+                id={`workspaces-${project.id}`}
+                type="text"
+                spellCheck={false}
+                autoComplete="off"
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                placeholder={
+                  asString(effective.value) ||
+                  `~/zeros/workspaces/${project.repoSlug || "<slug>"}`
+                }
+                className="flex-1 font-mono text-sm"
+                aria-label="Workspaces path"
+              />
+              <Button
+                variant="secondary"
+                onClick={() => void handleBrowse()}
+              >
+                <FolderOpen className="size-3.5" aria-hidden="true" />
+                Browse
+              </Button>
+              <Button
+                variant="secondary"
+                onClick={() => void handleSave()}
+                disabled={!local.layer || !!local.readError || !!resolved.readError || draft.trim() === repoPath}
+              >
+                Save
+              </Button>
+            </div>
+          </SettingsField>
+        </SettingsSection>
+      )}
 
       <RemoveRepositorySection project={project} />
     </div>

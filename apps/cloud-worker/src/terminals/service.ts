@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { isRunSessionId } from "@zeros/protocol/run-actions";
+import { isRunSessionId, runActionOneShot, runSessionId, type RunAction } from "@zeros/protocol/run-actions";
 import { mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { createMessage, type BridgeMessage, type PtyCreateMessage, type PtySpawnFailure, type PtyTerminalInfo } from "@zeros/protocol/messages";
@@ -63,6 +63,7 @@ interface Options {
   log?(line: string): void;
 }
 interface Session extends PtyTerminalInfo {
+  action?: RunAction; endedAt?: number;
   native: TerminalProcess; mirror: TerminalMirror; descriptor?: FileHandle;
   cols: number; rows: number; owner?: AppClient;
   subscribers: Set<AppClient>; disposers: Array<{ dispose(): void }>;
@@ -166,8 +167,8 @@ export class Terminals {
     this.signalActivity();
   }
 
-  private withinKeepAwakeWindow(_sessionId: string, now = Date.now()): boolean {
-    return now - this.lastPersonActivityAt < WORKSPACE_IDLE_KEEP_AWAKE_MS;
+  private withinKeepAwakeWindow(sessionId: string, now = Date.now()): boolean {
+    return !isRunSessionId(sessionId) && now - this.lastPersonActivityAt < WORKSPACE_IDLE_KEEP_AWAKE_MS;
   }
 
   sampleCommandActivity(): Promise<void> | undefined {
@@ -283,6 +284,17 @@ export class Terminals {
     return { terminalId: session.sessionId, lines: result.lines.map(line => redact(line)), truncated: result.truncated };
   }
 
+  runInfo(client: AppClient, ids: unknown) {
+    const actions = Object.fromEntries((Array.isArray(ids) ? ids : []).flatMap(id => {
+      const session = typeof id === "string" ? this.access(client, id) : undefined;
+      if (!session?.action) return [];
+      const oneShot = runActionOneShot(session.action);
+      const state = !session.exit ? "running" : !oneShot ? "stopped" : session.exit.exitCode || session.exit.signal ? "failed" : "finished";
+      return [[session.action.id, { state, live: !session.exit, oneShot, startedAt: session.createdAt, endedAt: session.endedAt ?? null }]];
+    }));
+    return { actions };
+  }
+
   /** Every live PTY shell, for the memory watchdog's protected set. */
   shellPids(): Map<number, string> {
     return new Map([...this.sessions.values()].filter(session => !session.exit && !session.removed).map(session => [session.native.pid, session.sessionId]));
@@ -334,19 +346,29 @@ export class Terminals {
       (!this.options.people || session.userId === this.options.people.of(client)) ? session : undefined;
   }
 
-  private async create(client: AppClient, message: PtyCreateMessage): Promise<void> {
+  /** A creator-only workspace uses its normal shared terminal registry even before a client connects. */
+  async startRun(cwd: string, action: RunAction, folder = cwd): Promise<boolean> {
+    if (this.options.people || this.disposed) throw new TerminalSpawnError("no_person");
+    const sessionId = runSessionId(folder, action.id);
+    const existing = this.sessions.get(sessionId);
+    const alreadyRunning = !!existing && !existing.exit || this.pending.has(sessionId);
+    await this.open(undefined, createMessage({ type: "PTY_CREATE", source: "engine", sessionId, cwd, cols: 80, rows: 24 }), action);
+    return alreadyRunning;
+  }
+
+  private async open(client: AppClient | undefined, message: PtyCreateMessage, action?: RunAction): Promise<Session> {
     await as("invalid_request", () => {
       this.scope.assertId(message.workspaceId);
       if (message.loginProvider || !message.sessionId || message.sessionId.length > 1024 || message.sessionId.includes("\0")) throw new Error("Invalid terminal request.");
       // Validate a supplied cwd even when an id already refers to a live shell.
       this.scope.path(message.cwd ?? this.scope.root, true);
     });
-    const people = this.options.people, userId = people?.of(client);
+    const people = this.options.people, userId = client && people?.of(client);
     if (people && !userId) throw new TerminalSpawnError("no_person");
     let session = this.sessions.get(message.sessionId);
     if (session?.owner && session.owner !== client) throw new TerminalSpawnError("private");
     if (session && people && session.userId !== userId) throw new TerminalSpawnError("private");
-    if (session?.exit) { await this.retire(session, false); session = undefined; }
+    if (session?.exit && (action || !session.action)) { await this.retire(session, false); session = undefined; }
     if (!session) {
       let pending = this.pending.get(message.sessionId);
       if (pending?.owner && pending.owner !== client) throw new TerminalSpawnError("private");
@@ -361,7 +383,7 @@ export class Terminals {
         this.pending.set(message.sessionId, pending);
         if (!isRunSessionId(message.sessionId)) this.personActivity();
         const current = pending;
-        pending.promise = this.spawn(message, pending, people ? client : undefined).finally(() => {
+        pending.promise = this.spawn(message, pending, people ? client : undefined, action).finally(() => {
           if (this.pending.get(message.sessionId) === current) this.pending.delete(message.sessionId);
           this.options.activity?.();
         });
@@ -369,13 +391,17 @@ export class Terminals {
       }
       session = await pending.promise;
     }
-    const current = session;
+    return session;
+  }
+
+  private async create(client: AppClient, message: PtyCreateMessage): Promise<void> {
+    const current = await this.open(client, message);
     await this.enqueue(current, async () => {
       if (current.removed || this.retiredClients.has(client)) return;
       this.resize(current, message.cols, message.rows);
       // A restored shell is new, but its first client gets the saved screen
       // as a reattach, so the desktop repaints it and never relaunches a command.
-      const reattached = current.attachments > 0 || current.restored;
+      const reattached = !!current.action || current.attachments > 0 || current.restored;
       const replay = reattached || current.hasOutput ? await current.mirror.snapshot() : { data: "", bytes: 0, truncated: false };
       if (current.removed || this.retiredClients.has(client)) return;
       await client.send(createMessage({ type: "PTY_CREATED", source: "engine", requestId: message.id, sessionId: current.sessionId,
@@ -388,15 +414,15 @@ export class Terminals {
     });
   }
 
-  private async spawn(message: PtyCreateMessage, pending: Pending, opener?: AppClient): Promise<Session> {
+  private async spawn(message: PtyCreateMessage, pending: Pending, opener?: AppClient, action?: RunAction): Promise<Session> {
     // Activated: the opener's lease comes first; its shell is theirs alone and leaves no screen for anyone else to restore.
     const lease = opener ? await as("lease_refused", () => this.options.people!.lease(opener, message.sessionId, message.id)) : undefined;
     if (lease && lease.userId !== pending.userId) { await this.options.people!.retire(lease.contextId).catch(() => {}); throw new TerminalSpawnError("lease_person_mismatch"); }
-    try { return await this.start(message, pending, lease); }
+    try { return await this.start(message, pending, lease, action); }
     catch (error) { if (lease) await this.options.people!.retire(lease.contextId).catch(() => {}); throw error; }
   }
 
-  private async start(message: PtyCreateMessage, pending: Pending, lease?: Awaited<ReturnType<TerminalPeople["lease"]>>): Promise<Session> {
+  private async start(message: PtyCreateMessage, pending: Pending, lease?: Awaited<ReturnType<TerminalPeople["lease"]>>, action?: RunAction): Promise<Session> {
     const restorable = message.restore === true && !pending.owner && !!this.options.records && !lease;
     const record = restorable ? await this.readRecord(message.sessionId) : undefined;
     // A client that didn't ask (an older desktop) starts this id over; an
@@ -414,7 +440,7 @@ export class Terminals {
         ? workerChildEnvironment(this.options.environment, mergeGitEnvironment(this.options.gitEnvironment, lease.git), { ...application, ...lease.application },
           { ...withoutApi(this.options.zerosEnvironment?.()), ...lease.zeros })
         : workerChildEnvironment(this.options.environment, this.options.gitEnvironment, application, this.options.zerosEnvironment?.()));
-      native = await as("pty_unavailable", () => (this.options.spawn ?? nativeSpawn)({ shell: "/bin/bash", args: this.options.shellArgs ?? ["-l"],
+      native = await as("pty_unavailable", () => (this.options.spawn ?? nativeSpawn)({ shell: "/bin/bash", args: action ? ["-lc", action.command] : this.options.shellArgs ?? ["-l"],
         // Keep the descriptor owned by the worker while the native fork chdirs.
         cwd: `/proc/${process.pid}/fd/${descriptor.fd}`, cols, rows,
         // bash keeps an inherited PWD that names its working directory, so the
@@ -426,7 +452,7 @@ export class Terminals {
       const mirror = await this.mirror(cols, rows, record);
       const processActivity = { pid: native.pid, tag, sessionId: message.sessionId, closed: false, working: false } satisfies ProcessActivity;
       const session: Session = { sessionId: message.sessionId, workspaceId: this.scope.workspace.id, cwd, createdAt: Date.now(), cols, rows,
-        native, descriptor, mirror, processActivity, owner: pending.owner,
+        action, native, descriptor, mirror, processActivity, owner: pending.owner,
         subscribers: new Set(), disposers: [], tail: Promise.resolve(), pendingBytes: 0, paused: false, removed: false,
         attachments: 0, hasOutput: !!record, exitPublished: false, lastActivityAt: Date.now(), restorable, restored: !!record,
         ...(lease ? { userId: lease.userId, contextId: lease.contextId } : {}) };
@@ -441,7 +467,7 @@ export class Terminals {
       this.sessions.set(session.sessionId, session);
       this.trackedProcesses.add(processActivity);
       if (pending.cancelled || this.disposed) { await this.retire(session, true); return session; }
-      if (!session.owner) this.changed();
+      if (!session.owner) this.changed(!!session.action);
       this.signalActivity();
       this.scheduleRecord(session);
       return session;
@@ -474,6 +500,7 @@ export class Terminals {
   private exited(session: Session, exit: { exitCode: number; signal?: number }): void {
     if (session.exit) return;
     session.exit = exit;
+    session.endedAt = Date.now();
     session.processActivity.closed = true;
     if (!this.withinKeepAwakeWindow(session.sessionId) && !session.processActivity.working) this.trackedProcesses.delete(session.processActivity);
     const inFlight = this.sampling;
@@ -487,7 +514,7 @@ export class Terminals {
     if (session.restorable && !this.disposed) void this.enqueue(session, () => this.forgetRecord(session));
     void this.enqueue(session, async () => { session.exitPublished = true; await this.publish(session, this.exitFrame(session)); await this.closeDescriptor(session); });
     if (session.owner) void this.retire(session, false);
-    else this.changed();
+    else this.changed(!!session.action);
   }
 
   private exitFrame(session: Session): BridgeMessage {
@@ -522,7 +549,7 @@ export class Terminals {
       for (const disposable of session.disposers) disposable.dispose();
       session.subscribers.clear(); session.mirror.dispose(); await this.closeDescriptor(session);
     }).catch(() => {}).finally(() => { this.retiring.delete(retirement); finished(); });
-    if (!session.owner) this.changed();
+    if (!session.owner) this.changed(!!session.action);
     return retirement;
   }
   private async mirror(cols: number, rows: number, record?: TerminalRecord): Promise<TerminalMirror> {
@@ -618,5 +645,8 @@ export class Terminals {
   }
   private async closeDescriptor(session: Session): Promise<void> { const descriptor = session.descriptor; session.descriptor = undefined; await descriptor?.close(); }
   private busyCount(): number { return this.pending.size + [...this.sessions.values()].filter(session => !session.exit).length; }
-  private changed(): void { void Promise.resolve(this.options.broadcast?.(createMessage({ type: "PTY_TERMINALS_CHANGED", source: "engine" }))).catch(() => {}); }
+  private changed(run = false): void {
+    void Promise.resolve(this.options.broadcast?.(createMessage({ type: "PTY_TERMINALS_CHANGED", source: "engine" }))).catch(() => {});
+    if (run) void Promise.resolve(this.options.broadcast?.(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["workspaces"] }))).catch(() => {});
+  }
 }

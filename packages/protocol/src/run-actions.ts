@@ -60,7 +60,7 @@ function parseOne(raw: unknown): RunAction | null {
 }
 
 /** An explicit run_actions array, even when empty, suppresses the legacy scripts.run fallback. */
-export function parseRunActions(scripts: unknown): RunAction[] {
+export function parseRunActions(scripts: unknown, options?: { setupPassed?: boolean }): RunAction[] {
   if (!isPlainObject(scripts)) return [];
   const seen = new Set<string>();
   const actions: RunAction[] = [];
@@ -88,7 +88,7 @@ export function parseRunActions(scripts: unknown): RunAction[] {
   const flagged = actions.findIndex((a) => a.isDefault === true);
   const defaultIndex = flagged >= 0 ? flagged : 0;
   return actions.map((a, i) =>
-    i === defaultIndex ? { ...a, isDefault: true } : { ...a, isDefault: false },
+    i === defaultIndex ? { ...a, isDefault: true, ...(options?.setupPassed && scripts.auto_run_after_setup === true ? { runOnCreate: true } : {}) } : { ...a, isDefault: false },
   );
 }
 

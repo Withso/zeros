@@ -5,6 +5,7 @@ import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
 import { assertNoExecutionTransition } from "./activation-state.js";
 import { CLOUD_V2_CLIENT_OPERATIONS } from "../contract.js";
+import { requireArchiveManager } from "../workspace-access.js";
 import { CloudV2PromptIdSchema } from "../prompt-contract.js";
 import { newCloudV2Token } from "../tokens.js";
 import type { CloudV2AppGrant } from "../store.js";
@@ -26,10 +27,16 @@ const READ_OPERATIONS: ReadonlySet<string> = new Set([
   "git.branches", "git.remoteBranches", "git.listAllBranches", "git.stashList", "git.tagList", "git.repoBranchCatalog",
 ]);
 
+function preparesArchive(request: z.infer<typeof record>): boolean {
+  return request.type === "WORKSPACE_REQUEST" && request.op === "workspace.get" &&
+    (request.params as { archiveCheck?: unknown } | null)?.archiveCheck === true;
+}
+
 /** New and unknown operations retain current admission until their worker behavior is reviewed. */
 export function cloudClientReadFrame(frame: unknown): boolean {
   const parsed = record.safeParse(frame);
   if (!parsed.success || parsed.data.type !== "WORKSPACE_REQUEST" || !parsed.data.id || !parsed.data.op || !READ_OPERATIONS.has(parsed.data.op)) return false;
+  if (preparesArchive(parsed.data)) return false;
   if (parsed.data.op === "git.status") return (parsed.data.params as { includeFirstPush?: unknown } | null)?.includeFirstPush !== true;
   return parsed.data.op !== "git.repoBranchCatalog" || (parsed.data.params as { fetch?: unknown } | null)?.fetch !== true;
 }
@@ -175,6 +182,7 @@ export class CloudExecutionClients {
         await tx.query("SELECT id FROM users WHERE id=$1 FOR KEY SHARE", [proof.person.userId]);
         await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [workspaceId]);
         await this.contexts.assertContext(tx, handle, proof);
+        if (preparesArchive(request)) requireArchiveManager(proof.person.role, proof.person.creatorUserId, proof.person.userId);
         if (["PTY_CREATE", "PTY_WRITE", "PTY_RESIZE", "PTY_KILL"].includes(request.type)) {
           if (!request.sessionId) throw actorChanged();
           const owner = (await tx.query<ExecutionContext>(`SELECT * FROM cloud_v2_execution_contexts WHERE workspace_id=$1 AND worker_boot_id=$2

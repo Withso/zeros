@@ -170,6 +170,21 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
     const branchRef = `refs/heads/${branch}`;
     const current = await run(["symbolic-ref", "-q", "HEAD"]).then(value => value.trim(), () => "");
     const unborn = !exists && current && !await run(["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
+    if (!exists && !current) {
+      const archivedRef = `refs/zeros/archived/${branch}`;
+      const restoredRef = "refs/zeros/restored-head";
+      const refs = await run(["for-each-ref", "--format=%(refname) %(objectname)", archivedRef, restoredRef]);
+      const anchors = refs.trim().split("\n").map(line => line.split(" "))
+        .filter(([ref]) => ref === archivedRef || ref === restoredRef);
+      if (anchors.length) {
+        const head = (await run(["rev-parse", "--verify", "HEAD"])).trim();
+        const matching = anchors.filter(([, oid]) => oid === head);
+        if (!matching.length) throw new Error("Detached checkout no longer matches its saved head.");
+        await run(["switch", "--no-track", "-c", branch, head]);
+        for (const [ref] of matching) await run(["update-ref", "--no-deref", "-d", ref!, head]);
+        return { createdBranch: false };
+      }
+    }
     if (unborn) {
       if (current === branchRef) {
         // A resumed empty workspace owns its index and worktree even if origin now has commits.

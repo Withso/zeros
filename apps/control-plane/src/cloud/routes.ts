@@ -141,6 +141,7 @@ export type CloudV2RouteDeps = {
   github?: { service: Pick<CloudGithubPrService, "execute">; documents(workspaces: readonly CloudV2Workspace[]): Promise<CloudGithubWorkspaceDocument[]> };
   githubConnections?: CloudGithubConnections;
   environments?: CloudEnvironments;
+  repositoryBehavior?: Hono;
   runtimeCanary?: RuntimeCanaryAuthority;
   runtimeCanaryStatus?(userId: string, grantId: string): Promise<RuntimeCanaryStatus | null>;
 };
@@ -196,6 +197,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync));
   if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens));
+  if (deps.repositoryBehavior) app.route("/", deps.repositoryBehavior);
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));
   if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections, devGithubChooser));
   if (deps.projectRoutes) app.route("/", createProjectRoutes(deps.projectRoutes));

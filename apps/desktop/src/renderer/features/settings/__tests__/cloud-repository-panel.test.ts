@@ -18,6 +18,8 @@ vi.mock("../../../state/use-cached-read", () => ({
 }));
 vi.mock("../cloud-repository-chooser", () => ({ CloudRepositoryChooser: () => null }));
 
+vi.mock("../cloud-behavior-settings", () => ({ CloudBehaviorSettings: ({ part }: { part: string }) => `behavior-${part}` }));
+
 import { CloudRepositoryPanel, type CloudRepositoryTab } from "../cloud-repository-panel";
 
 function build(patch: Partial<CloudV2Build> = {}): CloudV2Build {
@@ -40,10 +42,10 @@ beforeEach(() => {
 });
 
 describe("Cloud Computer repository settings", () => {
-  it("offers only Git and Environment, with the branch on Git and its live branch as the hint", () => {
+  it("offers Git, Actions and Environment with the live branch as the Git hint", () => {
     const html = render("git");
-    expect(text(html)).toMatch(/Git Environment/);
-    expect(text(html)).not.toMatch(/Actions|Files|Paths/);
+    expect(text(html)).toMatch(/Git Actions Environment/);
+    expect(text(html)).not.toMatch(/Files|Paths/);
     expect(html).toContain('placeholder="Branch or tag (default: main)"');
   });
 

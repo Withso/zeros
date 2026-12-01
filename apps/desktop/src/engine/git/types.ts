@@ -313,7 +313,14 @@ export interface CreatedWorkspace {
   setupCommand?: string | null;
 }
 
+export type WorkspaceCleanupMode = "idle-only" | "stop-processes";
+
 export interface ArchiveOptions {
+  keepBranch?: boolean;
+  /** Engine census under the lifecycle flight, including starts still awaiting a PTY. */
+  archiveInUse?(workspaceId: string, worktreePath: string): boolean;
+  confirmedUnpushedHead?: string;
+  mergedPullRequest?: { number: number; head: string; branch?: string };
   workspaceId: string;
   /** Legacy flag. Archive now ALWAYS captures the working tree into a durable
    *  per-workspace snapshot ref (uncommitted + untracked), since the snapshot is

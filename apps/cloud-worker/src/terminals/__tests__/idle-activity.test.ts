@@ -130,11 +130,23 @@ async function bootTerminal(sessionId = "terminal", pushSignals = false, runtime
   return { at, log, relay, reports, start, timeouts, worker, scope, state };
 }
 
-it.each([false, true])("expires the person-activity window even with a quiet job (run: %s)", async run => {
-  const f = await bootTerminal(run ? "pty-run-build" : "terminal");
+it("expires the person-activity window even with a quiet terminal job", async () => {
+  const f = await bootTerminal();
   fixture.processes.set("101", "101 (quiet job) S 100 101 100 34817 101");
   expect(await f.at(119 * 60_000)).toBe(false);
   expect(await f.at(120 * 60_000)).toBe(true);
+});
+
+it("reports idle while a Run command is live and still counted for archive", async () => {
+  const sessionId = "pty-run-build";
+  const f = await bootTerminal(sessionId);
+  await f.relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId, data: "quiet-job\r" }));
+  fixture.processes.set("101", "101 (quiet build) S 100 101 100 34817 101");
+  await f.relay.receive({ t: "close", clientId: CLIENT_A });
+  vi.setSystemTime(f.start + 15 * 60_000);
+  await f.worker["reportIdleHeartbeat"]();
+  expect(f.worker.runtimeCensus.terminals).toBe(true);
+  expect(f.reports()).toEqual([true]);
 });
 
 it("renews the terminal budget on person activity without letting output extend it", async () => {
@@ -263,7 +275,6 @@ it("rechecks terminal activity between five-minute push-signals heartbeats", asy
 it.each<{ kind: string; sessionId: string; command?: [string, string] }>([
   { kind: "command with a Bash start marker and no foreground shell", sessionId: "terminal" },
   { kind: "terminal command", sessionId: "terminal", command: ["101", "101 (quiet job) S 100 101 100 34817 101"] },
-  { kind: "Run script", sessionId: "pty-run-build", command: ["101", "101 (quiet build) S 100 101 100 34817 101"] },
   { kind: "background terminal command", sessionId: "terminal", command: ["101", "101 (quiet job) S 1 101 100 34817 100"] },
   { kind: "terminal child in a new process session", sessionId: "terminal", command: ["101", "101 (quiet job) S 100 101 101 0 -1"] },
   { kind: "terminal exec", sessionId: "terminal", command: ["100", "100 (quiet job) S 1 100 100 34817 100"] },

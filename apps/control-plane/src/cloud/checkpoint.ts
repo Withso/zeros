@@ -1074,13 +1074,16 @@ function repositoryRestore(input: RestoreInput, remote: string): string[] {
     "    [ \"$(git cat-file -t \"$tree\")\" = tree ] || fail checkpoint_corrupt",
     "    git update-ref --no-deref \"$name\" \"$tree\"",
     "  done < <(grep '^turn-tree ' \"$m\" || true)",
+    "  git update-ref --no-deref -d refs/zeros/restored-head",
     "  line=$(grep '^head ' \"$m\" || true)",
     "  case \"$line\" in",
     // An unborn branch stays unborn even where the Cloud Computer has it.
     "    'head ref '*) ref=${line#head ref }; branch \"$ref\"",
     "      if ! grep -q '^commit ' \"$m\"; then git update-ref -d \"$ref\" || true; fi",
     "      git symbolic-ref HEAD \"$ref\" ;;",
-    "    'head detached '*) sha=${line#head detached }; need \"$sha\"; git update-ref --no-deref HEAD \"$sha\" ;;",
+    // A replacement checkout lacks the on-disk archive ref. Preserve the recorded tip for worker branch preparation.
+    "    'head detached '*) sha=${line#head detached }; need \"$sha\"; git update-ref --no-deref HEAD \"$sha\"",
+    "      git update-ref --no-deref refs/zeros/restored-head \"$sha\" ;;",
     "  esac",
     // A legacy checkpoint also copies seeded files through its ignored archive
     // and may contain a later staged copy. Exclude before either reaches disk.

@@ -21,16 +21,6 @@ const legacy = {
 };
 const oldWorkspacePath = { workspaces: { path: "/tmp/old-worktrees" } };
 
-function expectRetired(schema: unknown, ...keys: string[]) {
-  for (const key of keys) {
-    expect(schema).not.toHaveProperty(["properties", key]);
-    expect(schema).toHaveProperty(
-      ["patternProperties", `^${key}$`, "deprecated"],
-      true,
-    );
-  }
-}
-
 describe("published settings schema compatibility", () => {
   it("accepts old repository files while rejecting unknown top-level keys", () => {
     const validate = ajv.compile(repoSchema);
@@ -53,17 +43,14 @@ describe("published settings schema compatibility", () => {
     expect(validateWorkspace({ ...legacy, ...oldWorkspacePath })).toBe(false);
   });
 
-  it("accepts retired names only through deprecated compatibility patterns", () => {
-    expectRetired(repoSchema, "workspaces");
-    expectRetired(userSchema, "workspaces");
-    expectRetired(userSchema.properties.models, "review");
-    for (const { properties } of [repoSchema, userSchema, workspaceSchema]) {
-      expectRetired(
-        properties.git,
-        "archive_on_merge",
-        "delete_branch_on_archive",
-      );
-      expectRetired(properties.scripts, "auto_run_after_setup", "run_mode");
+  it("offers the restored keys and preserves their original types", () => {
+    expect(ajv.validate(repoSchema, { models: { review: "gpt-5.4" } })).toBe(true);
+    expect(ajv.validate(repoSchema, { models: { default: "gpt-5.4" } })).toBe(false);
+    for (const schema of [repoSchema, userSchema, workspaceSchema]) {
+      expect(schema.properties.git.properties).toHaveProperty("archive_on_merge");
+      expect(schema.properties.git.properties).toHaveProperty("delete_branch_on_archive");
+      expect(ajv.validate(schema, { scripts: { run_mode: "concurrent" } })).toBe(true);
+      expect(ajv.validate(schema, { scripts: { run_mode: "sometimes" } })).toBe(false);
     }
   });
 });

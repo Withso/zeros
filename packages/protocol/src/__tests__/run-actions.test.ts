@@ -11,6 +11,14 @@ import {
 } from "../run-actions";
 
 describe("parseRunActions", () => {
+  it("marks only the default Run action for automatic start after successful setup", () => {
+    const scripts = { auto_run_after_setup: true, run_actions: [
+      { id: "check", name: "Check", command: "make check" }, { id: "dev", name: "Dev", command: "make dev", default: true },
+    ] };
+    expect(parseRunActions(scripts, { setupPassed: true }).filter(a => a.runOnCreate).map(a => a.id)).toEqual(["dev"]);
+    expect(parseRunActions(scripts).some(a => a.runOnCreate)).toBe(false);
+  });
+
   it("parses valid entries, skipping invalid ones (never the whole list)", () => {
     const actions = parseRunActions({
       run_actions: [

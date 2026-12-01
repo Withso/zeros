@@ -20,7 +20,7 @@ export async function runRepoSettingsSmoke({ page, check }) {
       has: page.getByRole("heading", { level: 2, name: "Folder", exact: true }),
     });
     await expect(folder.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
-    await expect(folder.getByRole("textbox", { name: "Workspaces path" })).toHaveCount(0);
+    await expect(folder.getByRole("textbox", { name: "Workspaces path" })).toBeVisible();
   };
   const expectSettingsNavigation = async () => {
     await expect(navigation.getByRole("tab")).toHaveText([
@@ -75,14 +75,36 @@ export async function runRepoSettingsSmoke({ page, check }) {
     );
   }
 
+  for (const owner of ["Local", "Organization local"]) {
+    await selectRepo(owner);
+    await tab("Git").click();
+    await expect(page.getByRole("switch", { name: "Delete branch on archive" })).toBeVisible();
+    const archive = page.getByRole("switch", { name: "Archive on merge" });
+    await expect(archive).not.toBeChecked();
+    if (owner === "Local") {
+      await archive.click();
+      await expect(archive).toBeChecked();
+    }
+    await expect(page.getByRole("combobox", { name: "Review model" })).toBeVisible();
+    await tab("Actions").click();
+    await expect(page.getByRole("switch", { name: "Auto-run after setup" })).toBeVisible();
+    const mode = page.getByRole("combobox", { name: "Run mode" });
+    await expect(mode).toHaveText("In parallel");
+    if (owner === "Local") {
+      await mode.click();
+      await page.getByRole("option", { name: "One at a time" }).click();
+      await expect(mode).toHaveText("One at a time");
+    }
+    if (owner === "Organization local") await tab("Paths").click();
+  }
   await selectRepo("Local");
   await tab("Paths").click();
   await expect(page.getByRole("heading", { name: "Identity", exact: true })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Workspaces path" })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Workspaces path" })).toBeVisible();
   await selectRepo("Organization local");
   await expect(tab("Paths")).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("textbox", { name: "Workspaces path" })).toHaveCount(0);
-  check("Repository Paths omits the retired workspace path for both Local owners", true);
+  await expect(page.getByRole("textbox", { name: "Workspaces path" })).toBeVisible();
+  check("Repository Paths shows the personal workspace path for both Local owners", true);
   await selectRepo("Local");
   await tab("Workspaces").click();
   await tab("Workspaces").focus();
@@ -244,8 +266,12 @@ export async function runRepoSettingsSmoke({ page, check }) {
     const key = state === "cloud-only" ? "github:example/cloud-only" : "github:example/cloud-settings";
     await expect(projectPage).toHaveAttribute("data-project-page", key);
     await expect(projectPage.locator("h2")).toHaveText(state === "cloud-only"
-      ? ["Where it runs", "Scripts", "Git", "Environment"]
+      ? ["Where it runs", "Scripts", "Git", "Environment", "Actions"]
       : ["Where it runs", "Scripts", "Git", "Environment", "Run actions", "Actions", "Files to copy", "Folder"]);
+    await expect(projectPage.getByRole("switch", { name: "Archive on merge" })).toHaveCount(state === "cloud-only" ? 1 : 2);
+    await expect(projectPage.getByRole("combobox", { name: "Run mode" })).toHaveCount(state === "cloud-only" ? 0 : 1);
+    await expect(projectPage.getByRole("switch", { name: "Auto-run after setup" })).toHaveCount(state === "cloud-only" ? 1 : 2);
+    await expect(projectPage.getByRole("textbox", { name: "Workspaces path" })).toHaveCount(state === "cloud-only" ? 0 : 1);
     await expect(text("On the Cloud Computer")).toBeVisible();
     if (shots) await page.screenshot({ path: join(shots, `p3-${state}.png`), fullPage: true, animations: "disabled" });
     await expect(button("Add to cloud")).toHaveCount(0);
@@ -266,14 +292,14 @@ export async function runRepoSettingsSmoke({ page, check }) {
       // Owners edit both sides under This Mac and Cloud; members read the cloud side as rows.
       const headings = await sideHeadings();
       expect(headings).toContain("This Mac");
-      expect(headings.includes("Cloud")).toBe(admin);
+      expect(headings).toContain("Cloud");
       await expect(text("Managed by admins")).toHaveCount(admin ? 0 : 2);
       await expect(projectPage.getByRole("textbox", { name: "example/cloud-settings branch" })).toHaveCount(admin ? 1 : 0);
       await expect(projectPage.getByRole("textbox", { name: "example/cloud-settings setup command" })).toHaveCount(admin ? 1 : 0);
     }
   }
   check("A joined project page shows both places to owners, a read-only cloud side to members, and Clone to this Mac for a cloud-only repository", true);
-  check("The unified Folder section keeps identity and omits the retired workspace path for Personal Local and joined projects", true);
+  check("The unified Folder section keeps identity and shows the personal workspace path for Personal Local and joined projects", true);
   await runCloudEnvironmentSmoke({ page, check });
   await runCloudProjectSettingsSmoke({ page, check });
 }

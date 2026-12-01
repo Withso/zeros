@@ -250,24 +250,25 @@ export interface UseSettingsLayer {
 export function useSettingsLayer(
   layerName: SettingsLayer,
   repoRoot?: string,
+  enabled = true,
 ): UseSettingsLayer {
   const bridge = useBridge();
   const bridgeStatus = useBridgeStatus(repoRoot);
-  const active = useDocumentActive(true);
+  const active = useDocumentActive(enabled);
   const key = settingsLayerKey(layerName, repoRoot);
   const snapshot = useSettingsSnapshot(settingsLayerCache, key);
 
   const refresh = useCallback(() => {
-    if (!bridge || bridgeStatus !== "connected") return;
+    if (!enabled || !bridge || bridgeStatus !== "connected") return;
     return settingsLayerCache
       .load(key, () => bridgeSettingsRead(bridge, layerName, repoRoot), {
         force: true,
       })
       .catch(() => {});
-  }, [bridge, bridgeStatus, key, layerName, repoRoot]);
+  }, [enabled, bridge, bridgeStatus, key, layerName, repoRoot]);
 
   const refreshFromBroadcast = useCallback(() => {
-    if (!bridge || bridgeStatus !== "connected") return;
+    if (!enabled || !bridge || bridgeStatus !== "connected") return;
     settingsLayerCache.invalidate(key);
     scheduleSettingsRefresh(`layer:${key}`, () => {
       void settingsLayerCache
@@ -276,7 +277,7 @@ export function useSettingsLayer(
         })
         .catch(() => {});
     });
-  }, [bridge, bridgeStatus, key, layerName, repoRoot]);
+  }, [enabled, bridge, bridgeStatus, key, layerName, repoRoot]);
 
   useEffect(() => {
     if (!active) return;
