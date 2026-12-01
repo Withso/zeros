@@ -1637,7 +1637,7 @@ function ModelsPanel({ surfaceActive = false }: { surfaceActive?: boolean }) {
     }
   };
   const agentModels = effectiveAgentId
-    ? modelsForAgent(effectiveAgentId, null)
+    ? modelsForAgent(effectiveAgentId, null, effectiveAgent)
     : [];
   const favorite = effectiveFavoriteModel(effectiveAgentId);
   const currentModel = getFavoriteModel(effectiveAgentId) ? favorite

@@ -785,6 +785,7 @@ export function ChangesSurface({
     model.scope.kind === "unstaged";
   const rowActions: RowActions = useMemo(
     () => ({
+      itemFolder: active ? folder : undefined,
       selected,
       busy: model.busy,
       // Discard only under the "All changes" filter (the full per-file revert
@@ -799,6 +800,8 @@ export function ChangesSurface({
       onDiscard: model.setDiscardTarget,
     }),
     [
+      active,
+      folder,
       selected,
       model.busy,
       model.turnFilter,

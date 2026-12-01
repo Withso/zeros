@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { CloudV2SharedBaseOverride } from "../config.js";
-import { localDevelopmentOwner } from "../development-environment.js";
+import { cloudV2PreviewResourceScope, cloudV2ResourceOwner } from "./resource-names.js";
 import type { CloudV2Compute } from "./boat.js";
 import { buildSharedBase, sharedBaseState, type CloudV2SharedBases, type SharedBaseBuildResult, type SharedBaseRuntime, type SharedBaseScope } from "./shared-base.js";
 
@@ -54,14 +54,15 @@ async function main(): Promise<void> {
   catch { console.error("code: shared_base_configuration"); process.exitCode = 1; return; }
   const v2 = config.cloudV2;
   if (!v2) { console.error("code: shared_base_cloud_disabled"); process.exitCode = 1; return; }
-  const localOwner = localDevelopmentOwner(config.development);
+  const owner = cloudV2ResourceOwner(config.development);
+  const previewScope = typeof owner === "object" ? cloudV2PreviewResourceScope(owner) : undefined;
   const pool = createPool(config.databaseUrl, { workload: "worker", applicationName: "zeros-shared-base", maxConnections: 2 });
   configureCloudPersonal(pool, v2.personalCloud === true);
   try {
-    const compute = new BoatCloudV2Compute(new BoatApiClient({ apiKey: v2.boat.apiKey, timeoutMs: 120_000, ...(v2.boat.billingOrg ? { billingOrg: v2.boat.billingOrg } : {}) }));
+    const compute = new BoatCloudV2Compute(new BoatApiClient({ apiKey: v2.boat.apiKey, timeoutMs: 120_000, ...(v2.boat.billingOrg ? { billingOrg: v2.boat.billingOrg } : {}) }), undefined, undefined, previewScope);
     process.exitCode = await runSharedBaseCli(process.argv.slice(2), {
-      bases: new CloudV2SharedBases(pool), compute, scope: { channel: config.deploymentChannel, localOwner },
-      runtime: cloudV2Runtime(v2.runtime.sha256, v2.runtime.store), override: v2.sharedBaseOverride ?? null,
+      bases: new CloudV2SharedBases(pool), compute, scope: { channel: config.deploymentChannel, owner },
+      runtime: cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope), override: v2.sharedBaseOverride ?? null,
       publicKeys: new CloudV2WorkerSigner(v2.workerSigningKey, v2.workerSigningKeyPrevious).publicKeys, print: line => console.log(line),
     });
   } finally { await pool.end(); }

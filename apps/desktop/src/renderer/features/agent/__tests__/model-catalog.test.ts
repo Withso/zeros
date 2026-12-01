@@ -146,6 +146,13 @@ describe("familyForModelValue (catalog membership, not substring)", () => {
 });
 
 describe("modelsForAgent (curated catalog)", () => {
+  it("shares Bedrock model availability with review consumers while preserving the common catalog", () => {
+    const common = modelsForAgent("claude", null);
+    const bedrock = modelsForAgent("claude", null, { bedrockRegion: "eu-west-1" });
+    expect(bedrock).toEqual(common);
+    expect(bedrock.length).toBeGreaterThan(0);
+    expect(modelsForAgent("claude", null)).toEqual(common);
+  });
   it("keeps saved curated identities visible but disables models absent from a complete account list", () => {
     const initialize = { protocolVersion: 1, _meta: { modelsAccountScoped: true, models: [
       { value: "gpt-6-luna", label: "Provider name", supportsFast: false },

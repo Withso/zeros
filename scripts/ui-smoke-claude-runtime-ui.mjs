@@ -162,6 +162,17 @@ export async function runClaudeRuntimeUiSmoke({ page, check, harnessBase }) {
   await expect(page.locator("#browser-use-claude-enabled")).toBeVisible();
   check("Chrome setup shows only its reason, and Open Settings navigates to the Local Browser use controls", true);
 
+  for (const owner of ["personal", "organization"]) {
+    await page.goto(`${transcript}?owner=${owner}`);
+    const bedrock = page.locator("#claude-bedrock-failure");
+    await expect(bedrock).toContainText("Refresh your AWS credentials and check the selected profile.");
+    await expect(bedrock).not.toContainText("ExpiredTokenException");
+    await expect(bedrock.getByRole("button", { name: "Retry in new chat" })).toHaveCount(0);
+    await bedrock.getByRole("button", { name: "Open Claude settings" }).click();
+    await expect(page.getByRole("tab", { name: "Claude Code", exact: true })).toHaveAttribute("aria-selected", "true");
+    check(`Bedrock failure opens Claude provider settings for Local ${owner}`, true);
+  }
+
   for (const placement of ["local", "cloud"]) {
     await page.goto(`${transcript}?settings=models&placement=${placement}`);
     const toggle = page.getByRole("switch", { name: "Claude idle compaction", exact: true });

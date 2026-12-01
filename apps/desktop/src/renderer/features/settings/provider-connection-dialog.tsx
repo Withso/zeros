@@ -25,6 +25,7 @@ export function ProviderConnectionDialog({
   busy,
   children,
   methodOptions,
+  bedrock,
 }: {
   provider: string;
   name: string;
@@ -35,9 +36,11 @@ export function ProviderConnectionDialog({
   connected: boolean;
   connectedIdentity?: string;
   busy: boolean;
+  bedrock?: { selected: boolean; onSelect: () => void; fields: React.ReactNode };
   children: React.ReactNode;
   methodOptions?: Array<{ id: ConnectionMethod; label: string; description: string }>;
 }) {
+  const selected = bedrock?.selected ? "bedrock" : method;
   const methods = methodOptions ?? [
     {
       id: "account" as const,
@@ -53,6 +56,10 @@ export function ProviderConnectionDialog({
             description: "Sign in from the terminal below.",
           },
         ]),
+    ...(bedrock ? [{
+      id: "bedrock" as const, label: "Amazon Bedrock",
+      description: "Use AWS credentials from this computer.",
+    }] : []),
     {
       id: "apiKey" as const,
       label: "API",
@@ -81,41 +88,41 @@ export function ProviderConnectionDialog({
                 <Button
                   variant="ghost"
                   className="hover:bg-bg1-hover aria-pressed:bg-transparent aria-pressed:border-transparent h-auto w-full justify-start gap-3 rounded-none px-4 py-3 text-left"
-                  aria-pressed={method === entry.id}
+                  aria-pressed={selected === entry.id}
                   disabled={busy}
-                  onClick={() => onMethodChange(entry.id)}
+                  onClick={() => entry.id === "bedrock" ? bedrock?.onSelect() : onMethodChange(entry.id)}
                 >
                   <span
                     aria-hidden="true"
                     className={cn(
                       "flex size-4 shrink-0 items-center justify-center rounded-full border",
-                      method === entry.id
+                      selected === entry.id
                         ? "border-inverted-bg bg-inverted-bg"
                         : "border-border4",
                     )}
                   >
-                    {method === entry.id && (
+                    {selected === entry.id && (
                       <span className="bg-inverted-fg size-1.5 rounded-full" />
                     )}
                   </span>
                   <span className="flex-1">{entry.label}</span>
-                  {method === entry.id && connected && (
+                  {selected === entry.id && connected && (
                     <Check
                       className="text-green-text size-4"
                       aria-label="Connected"
                     />
                   )}
                 </Button>
-                {method === entry.id && (
+                {selected === entry.id && (
                   <div className="border-border1 flex min-w-0 flex-col gap-3 border-t p-4">
-                    {entry.id !== "account" && (
+                    {entry.id !== "account" && entry.id !== "bedrock" && (
                       connected ? (
                         <p className="text-fg1 min-w-0 break-words text-sm" role="status">
                           {connectedAccountLabel(method, connectedIdentity)}
                         </p>
                       ) : <p className="text-fg2 text-xs">{entry.description}</p>
                     )}
-                    {children}
+                    {entry.id === "bedrock" ? bedrock?.fields : children}
                   </div>
                 )}
               </section>

@@ -25,3 +25,10 @@ export interface WorkspaceSyncStatus {
   folder?: string;
   storage?: WorkspaceSyncStorage;
 }
+
+export function availableWorkspaceSyncFolder(status: WorkspaceSyncStatus | null | undefined): string | undefined {
+  if (typeof status?.folder !== "string") return undefined;
+  const reason = status.reason;
+  if (typeof reason === "string" && (reason === "access_revoked" || reason.startsWith("folder_"))) return undefined;
+  return status.folder;
+}

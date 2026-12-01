@@ -3,6 +3,7 @@ import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zer
 import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
+import { BEDROCK_UNMAPPED_MODEL_MESSAGE, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
 
@@ -12,7 +13,7 @@ export interface TurnFailure {
   kind: string;
   newChatAllowed: boolean;
   title?: string;
-  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry";
+  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry" | "bedrock";
   provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
@@ -143,12 +144,27 @@ export function turnFailureForCard(input: {
   // A new conversation cannot fix account verification or cloud credentials.
   // Authentication has its own Sign in action. The caller also gates ownership
   // and Design scope before supplying any retry callbacks.
-  const provider = cloud?.source === "provider" ? cloud.provider : input.provider ?? undefined;
-  const raw = notice?.rawMessage ?? notice?.message ?? message;
+  const provider = cloud?.source === "provider" ? cloud.provider : input.provider ?? input.fallback?.agentId;
+  const raw = [notice?.rawMessage, notice?.message, fallback?.message].filter(Boolean).join("\n");
+  if (!cloud && provider === "claude") {
+    const bedrock = /\bAmazon Bedrock\b/i.test(raw);
+    const credentials = bedrock && (kind === "auth-required" || kind === "cloud-credentials-unavailable") ||
+      isBedrockCredentialError(raw);
+    const access =
+      /\bAccessDeniedException\b[^\n]{0,1024}(?:\bmodel\b|inference profile|bedrock:(?:InvokeModel|Converse))/i.test(raw) ||
+      /\bValidationException\b[^\n]{0,1024}(?:\bmodel (?:id|identifier)\b|inference profile|anthropic\.claude-)/i.test(raw) ||
+      (bedrock && /(?:does not have|don't have|no|denied|not authorized to have) access to (?:the |this )?model\b/i.test(raw));
+    if (credentials || access) return {
+      kind, provider, remedy: "bedrock", newChatAllowed: false,
+      title: credentials ? "Amazon Bedrock credentials need attention" : "Amazon Bedrock model access denied",
+      message: credentials ? "Refresh your AWS credentials and check the selected profile." : "Check model access in the selected AWS region.",
+    };
+  }
   const cleaned = failureLine(message) || "The provider could not complete the request.";
   const disabledSubscription = /your organization has disabled Claude subscription access for Claude Code/i.test(raw);
   const invalidKey = /\b(?:invalid|incorrect|expired|missing|revoked) (?:[\w-]+ )?API key\b|\bAPI key (?:is |was )?(?:invalid|incorrect|expired|missing|revoked)\b/i.test(raw);
   const modelAccess = kind === "model-unavailable" || (cloud?.source === "provider" && cloud.reason === "model-unavailable") ||
+    (!cloud && provider === "claude" && raw.includes(BEDROCK_UNMAPPED_MODEL_MESSAGE)) ||
     /(?:does not have|don't have|no) access to (?:the )?model\b/i.test(raw);
   const apiError = /(?:API Error\b|unexpected status|HTTP)\s*:?\s*[45]\d\d\b/i.test(raw) && raw.includes("{");
   const remedy = disabledSubscription || invalidKey ? "api-key" :
@@ -189,6 +205,8 @@ export function turnFailureDisplay(failure: TurnFailure, creatorName: string | n
   // viewer can connect fixes it, whoever pays. Provider actions stay for the provider rejecting the viewer's own login.
   if (reason === "credentials-unavailable")
     return { message: "Couldn't start this turn. Try again.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: false };
+  if (failure.remedy === "bedrock")
+    return { message: failure.message, retry: true, reconnect: true, reconnectLabel: "Open Claude settings", reassign: false };
   if (failure.remedy === "api-key" || failure.remedy === "sign-in") {
     return { message: failure.message, retry: true, reconnect: true, reassign: false,
       reconnectLabel: failure.remedy === "api-key" ? "Use API key" : "Sign in" };
