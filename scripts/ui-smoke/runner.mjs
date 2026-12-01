@@ -56,6 +56,7 @@ export async function runSmokeScenarios({
   const label = shard ? `shard ${shard}/${SHARD_COUNT}` : "scenario";
   const pages = new Map();
   const livePages = new Set();
+  let pageNumber = 0;
   const pageKey = (scenario) => (isolated ? scenario.id : scenario.fixture.page);
   const remaining = new Map();
   for (const { id } of steps) {
@@ -63,20 +64,24 @@ export async function runSmokeScenarios({
     remaining.set(key, (remaining.get(key) ?? 0) + 1);
   }
 
-  const createPage = async (scenario) => {
+  const createPage = async (scenario, owner, reportAttemptError) => {
     const { fixture } = scenario;
     const page = await newPage({ viewport: fixture.viewport });
     livePages.add(page);
-    const consoleLines = [];
-    page.on("pageerror", (err) => pageErrors.push(err.message));
+    const number = ++pageNumber;
+    const state = { page, consoleLines: [], owner };
+    page.on("pageerror", (err) => {
+      pageErrors.push(`${state.owner} [page ${number}]: ${err.message}`);
+      reportAttemptError?.(err.message);
+    });
     if (fixture.page === "main") {
-      page.on("console", (msg) => consoleLines.push(msg.text()));
+      page.on("console", (msg) => state.consoleLines.push(msg.text()));
     }
     if (fixture.navigation === "origin") {
       if (isolated) await seedOrigin(page, harnessBase);
       else await page.goto(pageUrl, { waitUntil: "networkidle" });
     }
-    return { page, consoleLines };
+    return state;
   };
   const closePage = async (page) => {
     await page.close();
@@ -84,30 +89,31 @@ export async function runSmokeScenarios({
   };
   // Only a failed check from the final attempt counts against the run.
   const attempt = async (id, run, limit = retries) => {
+    let firstFailure;
     for (let tries = 0; ; tries++) {
-      const held = [];
-      const errorsBefore = pageErrors.length;
+      let failedCheck;
+      let pageError;
       const attemptCheck = (...args) => {
-        if (!args[1]) held.push(args);
+        if (!args[1]) failedCheck ??= args;
         if (args[1] || tries >= limit) check(...args);
       };
       let crash;
-      try { await run(attemptCheck); }
-      catch (error) { crash = error; }
-      const passed = !crash && held.length === 0 && pageErrors.length === errorsBefore;
-      if (passed && tries > 0) reportRetried(id);
+      try {
+        await run(attemptCheck, (message) => { pageError ??= message; });
+      } catch (error) {
+        crash = error;
+      }
+      const passed = !crash && !failedCheck && pageError === undefined;
+      if (passed && tries > 0) reportRetried(id, firstFailure);
       if (tries >= limit) { if (crash) throw crash; return; }
       if (passed) return;
       const first = crash ? String(crash?.message ?? crash).split("\n")[0]
-        : held.length ? `${held[0][0]}: ${held[0][2]}` : `page error: ${pageErrors[errorsBefore]}`;
-      pageErrors.length = errorsBefore;
+        : failedCheck ? `${failedCheck[0]}: ${failedCheck[2]}` : `page error: ${pageError}`;
       console.log(`ui-smoke-composer: retrying ${id} in a fresh page after: ${first}`);
-      firstFailures.set(id, first);
+      firstFailure ??= first;
     }
   };
-  const firstFailures = new Map();
-  const reportRetried = (id) => {
-    const first = firstFailures.get(id);
+  const reportRetried = (id, first) => {
     console.log(`::warning::UI smoke scenario ${id} passed on retry; first failure: ${first}`);
     if (process.env.GITHUB_STEP_SUMMARY)
       appendFileSync(process.env.GITHUB_STEP_SUMMARY,
@@ -117,17 +123,21 @@ export async function runSmokeScenarios({
   try {
     for (const { id, phase } of steps) {
       const scenario = byId.get(id);
+      const owner = phase ? `${id} (${phase})` : id;
       const module = await loadModule(scenario.module);
       const key = pageKey(scenario);
       const started = Date.now();
       if (isolated)
         console.log(
-          `ui-smoke-composer: ${label} — ${id}${phase ? ` (${phase})` : ""}`,
+          `ui-smoke-composer: ${label} — ${owner}`,
         );
       if (scenario.regressions) {
         for (const regression of [undefined, ...module[scenario.regressions]]) {
-          await attempt(regression ? `${id} (${regression})` : id, async (report) => {
-            const { page } = await createPage(scenario);
+          const caseOwner = regression ? `${id} (${regression})` : owner;
+          await attempt(caseOwner, async (report, reportAttemptError) => {
+            const { page } = await createPage(
+              scenario, caseOwner, reportAttemptError,
+            );
             try {
               await module[scenario.run]({
                 page,
@@ -145,12 +155,16 @@ export async function runSmokeScenarios({
         // Phases share one page's history, and a full run shares pages across
         // scenarios: retry only independent shard scenarios.
         const independent = isolated && !scenario.phases;
-        await attempt(id, async (report) => {
+        await attempt(owner, async (report, reportAttemptError) => {
           let state = pages.get(key);
           if (!state) {
-            state = await createPage(scenario);
+            state = await createPage(
+              scenario, owner, independent ? reportAttemptError : undefined,
+            );
             if (!independent) pages.set(key, state);
           }
+          // A retained page remembers the last scenario or phase run on it.
+          state.owner = owner;
           try {
             if (isolated && phaseConfig)
               await state.page.setViewportSize(phaseConfig.viewport);
@@ -179,12 +193,15 @@ export async function runSmokeScenarios({
       }
       if (isolated)
         console.log(
-          `ui-smoke-composer: completed ${id}${phase ? ` (${phase})` : ""} in ${((Date.now() - started) / 1000).toFixed(2)}s`,
+          `ui-smoke-composer: completed ${owner} in ${((Date.now() - started) / 1000).toFixed(2)}s`,
         );
     }
-    checkPageErrors({ pageErrors, check, shard });
   } finally {
-    for (const page of livePages) await closePage(page);
+    try {
+      for (const page of livePages) await closePage(page);
+    } finally {
+      checkPageErrors({ pageErrors, check, shard });
+    }
   }
 }
 

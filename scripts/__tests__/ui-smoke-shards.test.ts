@@ -353,10 +353,14 @@ function fakeRun(shard?: number, crashId?: string,
               calls.push({ id: scenario.id, phase, page, regression });
               if (scenario.id === crashId) throw new Error("scenario crashed");
               if ((flaky[scenario.id] ?? 0) > 0) { flaky[scenario.id]--; throw new Error(`${scenario.id} timed out`); }
+              if (abandonedPageError === scenario.id) {
+                abandonedPageError = undefined;
+                page.close.mockImplementationOnce(async () => {
+                  page.emit("pageerror", new Error("late error from the first attempt"));
+                });
+              }
               if ((failCheck[scenario.id] ?? 0) > 0) {
                 failCheck[scenario.id]--;
-                if (abandonedPageError === scenario.id)
-                  page.close.mockImplementationOnce(async () => page.emit("pageerror", new Error("late error from the first attempt")));
                 report(`${scenario.id} check`, false, "first attempt");
                 return;
               }
@@ -389,14 +393,6 @@ describe("UI smoke independent execution", () => {
 
   it("preserves full-run page sharing", async () => {
     const fixture = fakeRun();
-    fixture.check.mockImplementation((name) => {
-      if (name === "no uncaught page errors") {
-        const mainPage = fixture.calls.find(
-          (call) => call.id === "composer-editor",
-        )!.page;
-        expect(mainPage.close).not.toHaveBeenCalled();
-      }
-    });
     await fixture.run();
     expect(fixture.check).toHaveBeenCalledWith(
       "no uncaught page errors",
@@ -429,7 +425,27 @@ describe("UI smoke independent execution", () => {
       expect(interaction.page).not.toBe(recovery.page);
     expect(recovery.page.close).toHaveBeenCalledOnce();
     recovery.page.emit("pageerror", new Error("recovery page error"));
-    expect(fixture.pageErrors).toEqual(["recovery page error"]);
+    expect(fixture.pageErrors).toEqual([
+      `design-frame-recovery [page ${fixture.pages.indexOf(recovery.page) + 1}]: recovery page error`,
+    ]);
+  });
+
+  it("reports an uncaught error delivered while the full runner closes its main page", async () => {
+    const fixture = fakeRun();
+    fixture.check.mockImplementation((name) => {
+      if (name !== "composer-editor check") return;
+      const { page } = fixture.calls.find(call => call.id === "composer-editor")!;
+      page.close.mockImplementationOnce(async () => {
+        page.emit("pageerror", new Error("error while closing main"));
+      });
+    });
+    await fixture.run();
+    const { page } = fixture.calls.find(call => call.id === "composer-editor")!;
+    const last = fixture.calls.filter(call => call.page === page).at(-1)!;
+    expect(fixture.check).toHaveBeenCalledWith(
+      "no uncaught page errors", false,
+      `${last.id} [page ${fixture.pages.indexOf(page) + 1}]: error while closing main`,
+    );
   });
 
   it.each([1, 2, 3])(
@@ -464,7 +480,9 @@ describe("UI smoke independent execution", () => {
           height: 900,
         });
         core[0].page.emit("pageerror", new Error("late page error"));
-        expect(fixture.pageErrors).toEqual(["late page error"]);
+        expect(fixture.pageErrors).toEqual([
+          `core-inline (${core.at(-1)!.phase}) [page ${fixture.pages.indexOf(core[0].page) + 1}]: late page error`,
+        ]);
       }
       for (const page of fixture.pages)
         expect(page.close).toHaveBeenCalledOnce();
@@ -582,17 +600,43 @@ describe("UI smoke single retry in CI", () => {
     });
   });
 
-  it("keeps an abandoned authored-frame page error out of a successful retry", async () => {
+  it.each([0, 1])("keeps a closing page's error after its retry passes with %i failed checks", async (failedChecks) => {
     await withSummary(async (file) => {
       const id = "design-authored-frame";
       const fixture = fakeRun(undefined, undefined, {
-        retries: 1, scenarios: [id], failCheck: { [id]: 1 }, abandonedPageError: id,
+        retries: 1, scenarios: [id], failCheck: { [id]: failedChecks }, abandonedPageError: id,
       });
       await fixture.run();
       expect(fixture.calls).toHaveLength(2);
       expect(fixture.check).toHaveBeenCalledWith(`${id} check`, true);
-      expect(fixture.check).toHaveBeenCalledWith("no uncaught page errors", true, "");
-      expect(readFileSync(file, "utf8")).toContain(`${id}`);
+      expect(fixture.check).toHaveBeenCalledWith(
+        "no uncaught page errors", false,
+        "design-authored-frame [page 1]: late error from the first attempt",
+      );
+      expect(readFileSync(file, "utf8")).toContain(id);
+    });
+  });
+
+  it("attributes a late error to the still-open prior scenario without retrying the current scenario", async () => {
+    await withSummary(async (file) => {
+      const fixture = fakeRun(undefined, undefined, {
+        retries: 1, scenarios: ["core-inline", "file-prefetch"],
+      });
+      let emitted = false;
+      fixture.check.mockImplementation(name => {
+        if (name !== "file-prefetch check" || emitted) return;
+        const prior = fixture.calls.find(call => call.id === "core-inline")!;
+        expect(prior.page.close).not.toHaveBeenCalled();
+        emitted = true;
+        prior.page.emit("pageerror", new Error("late core error"));
+      });
+      await fixture.run();
+      expect(fixture.calls.filter(call => call.id === "file-prefetch")).toHaveLength(1);
+      expect(fixture.check).toHaveBeenCalledWith(
+        "no uncaught page errors", false,
+        "core-inline (model-menu) [page 1]: late core error",
+      );
+      expect(readFileSync(file, "utf8")).toBe("");
     });
   });
 
