@@ -1,4 +1,4 @@
-import { readRepositoryBehavior, repositoryBehaviorRoutes } from "./repository-behavior.js";
+import { repositoryBehaviorRoutes } from "./repository-behavior.js";
 import { z } from "zod";
 import { localDevelopmentOwner } from "../development-environment.js";
 import { githubRepositoryAccess } from "./github-repository-access.js";
@@ -394,14 +394,13 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
             // bounded retry around the complete database-only configuration.
             const availability = await execution.deps.logins.refreshPresentation(workspace.id, tx);
             // A relay room can retain its workspace snapshot across Reassign.
-            const { setup, target, baseCommit, creatorUserId, localCommandsEnabled: commandsAllowed } = await workerSourceConfiguration(tx, workspace);
+            const { setup, target, baseCommit, creatorUserId, localCommandsEnabled: commandsAllowed, behavior } = await workerSourceConfiguration(tx, workspace);
             const gitIdentity = creatorUserId ? await storedGitIdentity(tx, { organizationId: workspace.organizationId, userId: creatorUserId })
               .catch(error => {
                 // An N-1 membership writer can leave the old Creator until maintenance.
                 if (error instanceof HttpError && error.status === 404 && error.code === "not_found") return null;
                 throw error;
               }) : null;
-            const behavior = await readRepositoryBehavior(tx, workspace.organizationId, creatorUserId, target.repositoryId);
             const localCommandsEnabled = v2.promptOutbox && commandsAllowed;
             const layout = await workerRepositories(tx, workspace, { forked: await readyCopies?.isForkSandbox(workspace) ?? false });
             return { t: "config", actingUser: 1, bootstrapContextId, agents: {}, ...availability?.presentation, gitIdentity,
@@ -429,10 +428,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The stored Git identity is read last so its final membership and
     // configuration fence also covers login, environment and tool reads.
     const [access, setup] = await Promise.all([github.workerConfiguration(workspace), github.workspaceSetup(workspace, computers)]);
-    const { repositoryBinding } = access;
+    const { repositoryBinding, behavior } = access;
     const forked = await readyCopies?.isForkSandbox(workspace) ?? false;
-    const { selectedLogins, baseCommit, environment, mcpServers, layout, repositoryEnvironments, behavior } = await withSystemTx(pool, async tx => ({
-      behavior: repositoryBinding ? await readRepositoryBehavior(tx, workspace.organizationId, workspace.creatorUserId, repositoryBinding.repositoryId) : undefined,
+    const { selectedLogins, baseCommit, environment, mcpServers, layout, repositoryEnvironments } = await withSystemTx(pool, async tx => ({
       layout: await workerRepositories(tx, workspace, { forked }),
       // Creator path: each later repository's own pinned environment.
       repositoryEnvironments: await environments.resolveRepositories(workspace, tx),

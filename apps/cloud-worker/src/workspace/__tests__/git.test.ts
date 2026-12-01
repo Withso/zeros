@@ -250,7 +250,7 @@ it.each(["verified", "unavailable"])("checks untracked destinations before an or
     expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
   } else {
     await expect(push).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
-    expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], expect.any(Object));
+    expect(run).toHaveBeenCalledWith("git", ["push", "--porcelain", "-u", "origin", branch], expect.any(Object));
   }
   expect(run.mock.calls.filter(([, args]) => args[0] === "ls-remote"))
     .toEqual([["git", ["ls-remote", "--", mirror, "HEAD", "refs/heads/*"], { readOnly: true, timeout: 10_000 }]]);
@@ -327,7 +327,7 @@ it.each(["a distinct push URL", "no tracking ref"])("waits for a branch probe wi
 
   probeTimesOut = false;
   await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
-  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
+  expect(run).toHaveBeenCalledWith("git", ["push", "--porcelain", "-u", "origin", branch], { timeout: 120_000 });
 });
 
 it("pushes to a large tracked repository even when listing its remote refs would time out", async () => {
@@ -344,7 +344,7 @@ it("pushes to a large tracked repository even when listing its remote refs would
   const service = new GitService(scope, { run });
   await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
   expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
-  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
+  expect(run).toHaveBeenCalledWith("git", ["push", "--porcelain", "-u", "origin", branch], { timeout: 120_000 });
 });
 
 it.each(["the push URL differs", "the last tracking ref was pruned"])("rechecks a non-GitHub destination when %s", async firstPushEvidence => {
