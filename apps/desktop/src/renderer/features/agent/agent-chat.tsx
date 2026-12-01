@@ -3181,9 +3181,6 @@ function AgentChatBody({
   const [dismissedPlanReview, setDismissedPlanReview] = useState<string | null>(null);
   const olderPlanWorker = restoredPlanReview && historyFolder && session.cwd === historyFolder && historyConnection === "connected" &&
     capabilitiesBridge?.supportsEngineCapability(CLOUD_PLAN_REVIEW_FEATURE, historyFolder) !== true;
-  useEffect(() => {
-    if (olderPlanWorker && restoredPlanReview) setDismissedPlanReview(restoredPlanReview.id);
-  }, [olderPlanWorker, restoredPlanReview]);
   const parkedPlanReview = olderPlanWorker || restoredPlanReview?.id === dismissedPlanReview ? null : restoredPlanReview;
 
   // Approve the plan → allow the gate, then leave Plan mode (else the Plan pill
