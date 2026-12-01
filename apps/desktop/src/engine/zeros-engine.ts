@@ -186,7 +186,7 @@ import {
 import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
 import { listKnownRepoRoots } from "./db/projects";
-import { resolveRunActions } from "./settings/repo-scripts";
+import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
 import { configureSettingsOwnerLookup } from "./settings/team-context";
 import {
   filterRunActionsForPlatform,
@@ -4116,7 +4116,7 @@ export class ZerosEngine {
    *  see the workspace.create block in handleWorkspaceRequest). Platform-
    *  filtered like the renderer's tabs; best-effort — a run failure must
    *  never surface on the create flow. */
-  private startRunOnCreateActions(workspaceId: string): void {
+  private startRunOnCreateActions(workspaceId: string, setupPassed = false): void {
     // A workspace an agent created gets its setup, not the user's auto-run
     // processes (dev servers per child would compete for ports and memory).
     if (this.localOrchestrationWorkspaces.delete(workspaceId)) return;
@@ -4124,7 +4124,7 @@ export class ZerosEngine {
       const ws = getWorkspaceById(workspaceId);
       if (!ws?.path || !this.workspaceAllowsProcessStart(workspaceId)) return;
       const actions = filterRunActionsForPlatform(
-        resolveRunActions(ws.path),
+        resolveRunActions(ws.path, { setupPassed }),
         normalizeRunPlatform(process.platform),
       );
       for (const action of actions) {
@@ -4139,6 +4139,7 @@ export class ZerosEngine {
             oneShot: runActionOneShot(action),
             cwd: ws.path,
             repoRoot: ws.repoRoot,
+            exclusive: exclusiveWorkspaceRuns(ws.path),
           }),
         ).catch((err) =>
           console.error(
@@ -8176,7 +8177,7 @@ export class ZerosEngine {
                     // run-on-create actions start once the install PASSES — a
                     // dev server before node_modules exists would just crash.
                     onPassed: () =>
-                      this.startRunOnCreateActions(created.workspaceId),
+                      this.startRunOnCreateActions(created.workspaceId, true),
                   }),
                 );
               }

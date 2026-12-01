@@ -46,6 +46,7 @@ import {
   createWorkspace,
   diff,
   prepareWorkspaceCreate,
+  push,
   getWorkspaceLifecycleStatus,
   reconcileInterruptedWorkspaceLifecycles,
   deleteWorkspace,
@@ -179,6 +180,68 @@ describe("worktree lifecycle (integration)", () => {
     } catch {
       /* best effort */
     }
+  });
+
+  it("uses the personal workspaces path only for new worktrees and restores them there", async () => {
+    const old = await createWorkspace({ repoRoot });
+    const custom = path.join(workdir, "My Worktrees");
+    await mkdir(custom);
+    opSettingsWrite("repo-local", { workspaces: { path: custom } }, repoRoot);
+    const created = await createWorkspace({ repoRoot });
+    expect(path.dirname(created.path)).toBe(custom);
+    expect(getWorkspace(old.workspaceId).path).toBe(old.path);
+    await archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true });
+    await restoreWorkspace(created.workspaceId);
+    expect(existsSync(created.path)).toBe(true);
+    expect(() => opSettingsWrite("repo-local", { workspaces: { path: created.path } }, repoRoot)).toThrow();
+    expect(() => opSettingsWrite("repo-local", { workspaces: { path: repoRoot } }, repoRoot)).toThrow();
+  });
+
+  it("deletes a clean workspace branch on archive only when requested and restores its tip", async () => {
+    opSettingsWrite("repo-local", { git: { delete_branch_on_archive: true } }, repoRoot);
+    const created = await createWorkspace({ repoRoot });
+    const ref = `refs/heads/${getWorkspace(created.workspaceId).branch}`;
+    await archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true });
+    await expect(execFileAsync("git", ["show-ref", "--verify", ref], { cwd: repoRoot })).rejects.toThrow();
+    await restoreWorkspace(created.workspaceId);
+    await expect(execFileAsync("git", ["show-ref", "--verify", ref], { cwd: repoRoot })).resolves.toBeDefined();
+  });
+
+  it.each([true, false])("deletes a Zeros-published remote branch only with no open PR (%s)", async allowed => {
+    const created = await createWorkspace({ repoRoot });
+    const { branch } = getWorkspace(created.workspaceId);
+    await push({ workspaceId: created.workspaceId });
+    opSettingsWrite("repo-local", { git: { delete_branch_on_archive: true } }, repoRoot);
+    const check = vi.spyOn(github, "canDeletePublishedBranch").mockResolvedValue(allowed);
+    try {
+      await archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true });
+      const { stdout } = await execFileAsync("git", ["ls-remote", "--heads", "origin", `refs/heads/${branch}`], { cwd: repoRoot });
+      expect(check).toHaveBeenCalledOnce();
+      expect(stdout.trim() === "").toBe(allowed);
+    } finally { check.mockRestore(); }
+  });
+
+  it("auto-archives a merged PR only at its clean published head", async () => {
+    const created = await createWorkspace({ repoRoot });
+    const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: created.path });
+    updateWorkspace(created.workspaceId, { prNumber: 41, prState: "merged" });
+    const archive = () => archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true,
+      mergedPullRequest: { number: 41, head: stdout.trim() } });
+    await expect(archive()).rejects.toThrow();
+    opSettingsWrite("repo-local", { git: { archive_on_merge: true } }, repoRoot);
+    await writeFile(path.join(created.path, "untracked.txt"), "keep me");
+    await expect(archive()).rejects.toThrow();
+    expect(getWorkspace(created.workspaceId).archivedAt).toBeNull();
+    await rm(path.join(created.path, "untracked.txt"));
+    await expect(archive()).resolves.toMatchObject({ workspace: { present: false } });
+  });
+
+  it("requires confirmation to delete a branch with unpublished commits", async () => {
+    opSettingsWrite("repo-local", { git: { delete_branch_on_archive: true } }, repoRoot);
+    const created = await createWorkspace({ repoRoot });
+    await execFileAsync("git", ["commit", "--allow-empty", "-qm", "unpublished"], { cwd: created.path });
+    await expect(archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true })).rejects.toThrow(/unpushed/i);
+    expect(getWorkspace(created.workspaceId).archivedAt).toBeNull();
   });
 
   it("creates from the selected fork PR when the base repository also has main", async () => {

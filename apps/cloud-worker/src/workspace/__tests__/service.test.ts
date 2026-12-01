@@ -165,7 +165,7 @@ it("publishes the captured commit to the verified destination and confirms it be
   await expect(service.handle("workspace.prepareGithub", { ...params, branch: "old" })).rejects.toMatchObject({ code: "GIT_STATE_CHANGED" });
   expect(pushes).toHaveLength(0);
   await expect(service.handle("workspace.prepareGithub", params)).resolves.toEqual({ ...params, headSha });
-  expect(pushes).toEqual([["push", "--", "https://github.com/fixture/repo.git", `${headSha}:refs/heads/workspace/fixture`]]);
+  expect(pushes).toEqual([["push", "--porcelain", "--", "https://github.com/fixture/repo.git", `${headSha}:refs/heads/workspace/fixture`]]);
   expect(await git("rev-parse", "--abbrev-ref", "@{upstream}")).toBe("origin/workspace/fixture");
   await git("remote", "set-url", "--push", "origin", "https://github.com/another/repo.git");
   await expect(service.handle("workspace.prepareGithub", params)).rejects.toMatchObject({ code: "GITHUB_REMOTE_CHANGED" });
@@ -192,7 +192,25 @@ it("uses a configuration-confirmed transfer for publishing while retaining the c
   await service.configure({ ...scope.workspace, github: { repositoryId: "42", repository: "destination/renamed", previousRepositories: ["fixture/repo"] } });
   expect(await git("config", "--local", "--get", "remote.origin.url")).toBe(destination);
   await expect(service.handle("workspace.prepareGithub", { branch: "workspace/fixture", baseBranch: "main" })).resolves.toMatchObject({ headSha });
-  expect(pushes).toEqual([["push", "--", destination, `${headSha}:refs/heads/workspace/fixture`]]);
+  expect(pushes).toEqual([["push", "--porcelain", "--", destination, `${headSha}:refs/heads/workspace/fixture`]]);
   expect(service.scope.root).toBe(root);
   expect(service.scope.workspace.repository).toBe("fixture/repo");
+});
+
+it("keeps unconfirmed unpublished branches and restores the approved archived tip", async () => {
+  const { scope, state, git } = await repositoryFixture();
+  const service = await WorkspaceService.open(scope, state, { createdBranch: true, watch: false, lookupPr: noPr });
+  services.push(service);
+  await service.configure({ ...scope.workspace, behavior: { delete_branch_on_archive: true, archive_on_merge: true } });
+  const head = await git("rev-parse", "HEAD");
+  expect(await service.archiveStatus()).toMatchObject({ head, clean: true, published: false, deletesBranch: true });
+  await service.archiveBranch();
+  expect(await git("branch", "--show-current")).toBe(scope.workspace.branch);
+  await service.archiveBranch(head);
+  expect(await git("branch", "--list", scope.workspace.branch)).toBe("");
+  const { prepareCheckout } = await import("../checkout");
+  const resumed = await prepareCheckout(scope.workspace);
+  expect(await git("rev-parse", "HEAD")).toBe(head);
+  expect(resumed.createdBranch).toBe(false);
+  await resumed.refresh?.dispose();
 });

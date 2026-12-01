@@ -129,14 +129,22 @@ export function useRunControl(
         title: action.name,
       });
       recordWorkspaceActivity(folderKey);
-      void (async () => {
+      const start = async (confirmation?: string) => {
         try {
           const res = await workspaceStartRun({
             workspaceId,
             repoRoot,
             actionId: action.id,
+            confirmation,
             sessionId,
           });
+          if (res.confirmation) {
+            toast.info("Stop the other workspace’s run?", {
+              description: "This repository runs one workspace at a time.",
+              action: { label: "Stop and start", onClick: () => void start(res.confirmation) },
+            });
+            return;
+          }
           if (!res.hasCommand) {
             toast.error(`No command configured for "${action.name}".`);
             return;
@@ -169,7 +177,8 @@ export function useRunControl(
             `Couldn't start ${action.name}: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
-      })();
+      };
+      void start();
     },
     [
       actions,

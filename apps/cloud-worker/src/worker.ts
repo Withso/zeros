@@ -152,6 +152,34 @@ export class CloudWorker {
   private runtimePublished = false;
   private configurations = 0;
   private scope?: WorkspaceScope;
+  private archiveConfirmation?: { expires: number; heads: Map<WorkspaceService, string> };
+
+  private async archiveRead(params: Record<string, unknown>) {
+    this.scope?.assertId(params.workspaceId);
+    const services = [this.workspace, ...[...this.repositories.values()].map(entry => entry.service)];
+    if (!this.scope || services.length !== this.scope.repositories.length || services.some(service => !service))
+      throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "A repository is still loading.");
+    const merged = params.mergedPullRequest as { head?: unknown; branch?: unknown } | undefined;
+    const release = merged ? this.runtimeGate.holdArchive() : undefined;
+    if (merged && !release) return { eligible: false };
+    let heldForStop = false;
+    try {
+      const checkouts = await Promise.all(services.map(service => service!.archiveStatus()));
+      const needsApproval = checkouts.flatMap((row, i) => row.deletesBranch && !row.published && !(i === 0 && row.head === merged?.head) ? [[i, row.head] as const] : []);
+      const confirmation = needsApproval.length ? createHash("sha256").update(JSON.stringify([this.instanceId, needsApproval])).digest("hex") : undefined;
+      if (confirmation && confirmation === params.confirmedUnpushedHead)
+        this.archiveConfirmation = { expires: Date.now() + 60_000, heads: new Map(needsApproval.map(([i, head]) => [services[i]!, head])) };
+      const eligible = !merged || !this.busy && !this.terminals?.runtimeBusy && checkouts[0]?.autoArchive === true &&
+        checkouts[0]?.head === merged.head && checkouts[0]?.branch === merged.branch &&
+        checkouts.every((row, i) => row.clean && (row.published || i === 0 && row.head === merged.head));
+      if (release && eligible && !confirmation) {
+        heldForStop = true;
+        setTimeout(release, 30_000).unref(); // Lost renderer or rejected lifecycle request.
+      }
+      return { eligible, confirmation: confirmation === params.confirmedUnpushedHead ? undefined : confirmation };
+    } finally { if (!heldForStop) release?.(); }
+  }
+
   private store?: SessionStore;
   private agents?: Agents;
   private mcp?: McpGateway;
@@ -484,7 +512,7 @@ export class CloudWorker {
       this.runtimeUpdater?.stop();
       // The VM can stop only after the native turn's final rows reach the HTTP
       // mirror. Keep the transport alive until this correlated ack is sent.
-      this.stopping ??= this.prepareStop();
+      this.stopping ??= this.prepareStop(message.archive === true);
       await this.stopping;
       // A lost HTTPS response may need a retry after quiescing. Do not cache a
       // mirror failure in the promise that prevents new work from starting.
@@ -602,7 +630,10 @@ export class CloudWorker {
           await this.reportIdle();
         }
         const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
-        const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, () => service.handle(frame.op, frame.params ?? {}));
+        const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () =>
+          frame.op === "workspace.get" && frame.params?.archiveCheck === true
+            ? { archiveCheck: await this.archiveRead(frame.params) }
+            : service.handle(frame.op, frame.params ?? {}));
         if (frame.op === "attachment.write") await this.reportIdle();
         await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
       } catch (error) {
@@ -701,7 +732,13 @@ export class CloudWorker {
     } else {
       if (!changed || changed.includes("api")) { this.application!.protect([config.api?.token]); this.workspaceApi!.configure(config.api); }
       if (!changed || changed.some(key => key.startsWith("workspace.")))
-        await measureStartup("worker_reconfigure_workspace", () => this.workspace!.configure(config.workspace), timing);
+        await measureStartup("worker_reconfigure_workspace", async () => {
+          await this.workspace!.configure(config.workspace);
+          for (const repository of scope.repositories.slice(1)) {
+            const entry = this.repositories.get(repository.repository.toLowerCase());
+            await entry?.service?.configure(scope.forRepository(repository).workspace);
+          }
+        }, timing);
       await measureStartup("worker_reconfigure_mcp", () => this.mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
       if (!this.stopping) await (config.actingUser === 1 ? this.reviews!.configurePerRequester() : this.reviews!.configure(config.codeReview));
       if (!this.reviews!.enabled) this.workspaceMcp.revokeReview();
@@ -882,6 +919,7 @@ export class CloudWorker {
         onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(setup)),
         historyDiff: params => agents!.turns.historyDiff(params),
         ...this.options.workspaceServices,
+        createdBranch: checkout?.createdBranch,
         codeReview: reviews,
         onStartupTiming: timing,
         pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
@@ -1234,7 +1272,7 @@ export class CloudWorker {
         await this.seedRepositoryEnvironment(repositoryScope, directory, entry);
         const run = commandRunner(repositoryScope.root, this.gitEnvironment);
         runtime.service = await WorkspaceService.open(repositoryScope, directory, {
-          onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
+          createdBranch: checkout?.createdBranch, onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
           onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(runtime.setup)),
           pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
           activity: () => this.runtimeGate.activity(),
@@ -1380,7 +1418,7 @@ export class CloudWorker {
     await setup;
     await Promise.allSettled(others);
   }
-  private async prepareStop(): Promise<void> {
+  private async prepareStop(archive = false): Promise<void> {
     clearInterval(this.heartbeat); this.watchdog?.stop();
     const workspaceTools = this.workspaceMcp.dispose();
     // A delivery waiting behind a mutation can hold inbox/configuration drain.
@@ -1395,6 +1433,13 @@ export class CloudWorker {
     await this.promptInbox?.dispose();
     await agentsClosing;
     await this.terminals?.dispose();
+    if (archive) {
+      const approved = this.archiveConfirmation;
+      this.archiveConfirmation = undefined;
+      await Promise.allSettled([this.workspace, ...[...this.repositories.values()].map(entry => entry.service)].map(service =>
+        service?.archiveBranch(approved && approved.expires >= Date.now() ? approved.heads.get(service) : undefined,
+          commandRunner(service.scope.root, this.acting ? {} : this.gitEnvironment))));
+    }
     await this.mcp?.dispose();
     await workspaceTools;
     this.reviews?.close();

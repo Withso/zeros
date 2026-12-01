@@ -1,3 +1,4 @@
+import { branchDisplayName } from "../../shared/lib/branch-name";
 // The shared Changes/Review PR row: one derived state ("Draft PR open", "Ready
 // to merge", "Merged", …) with the button that resolves it. Inputs are net
 // change counts, gitStatus, ghPrGet and ghPrChecks. Local changes refetch on
@@ -336,6 +337,18 @@ export function PrStatusIsland({
   // Park git-mutating actions while an agent turn is in flight (see
   // isActionGatedWhileAgentWorking for the policy).
   const agentWorking = useWorkspaceAgentWorking(workspace);
+  const mergedHead = data?.pr?.state === "merged" ? data.pr.headSha : null;
+  const archiveAttempt = useRef<string | null>(null);
+  useEffect(() => {
+    if (!active || agentWorking || !mergedHead || !prNumber || workspace.prState !== "merged") return;
+    const key = JSON.stringify([workspace.id, prNumber, mergedHead, refreshKey]);
+    if (archiveAttempt.current === key) return;
+    archiveAttempt.current = key;
+    void archiveWorkspace(workspace, {
+      mergedPullRequest: { number: prNumber, head: mergedHead },
+      onArchived: () => toast.info(`Archived ${workspace.title || branchDisplayName(workspace.branch)} after its PR merged.`),
+    });
+  }, [active, agentWorking, workspace, prNumber, mergedHead, refreshKey, archiveWorkspace]);
   const pushRetryKey = active && !agentWorking ? `${dataKey}@${workspace.branch}` : null;
   const activePushRetryKey = useRef<string | null>(null);
   useEffect(() => {

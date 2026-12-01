@@ -3,7 +3,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, rm
 import { mkdir, open, readFile, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { CloudV2SetupStatusSchema, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
-import { selectRepositorySetup, type RepositorySetupSelection } from "@zeros/protocol/run-actions";
+import { parseRunActions, selectRepositorySetup, type RepositorySetupSelection } from "@zeros/protocol/run-actions";
 import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import type { WorkerConfig } from "./scope";
 import { ApplicationEnvironment } from "../credentials/application-environment";
@@ -127,7 +127,19 @@ export class WorkspaceSetup {
   private readonly controller = new AbortController();
   private operation?: Promise<void>;
   private running = false;
-  get busy(): boolean { return this.running; }
+  private autoRun?: Promise<void>;
+  get busy(): boolean { return this.running || !!this.autoRun; }
+  private startConfiguredRun(): void {
+    const { workspace } = this.options;
+    if (!workspace.behavior?.auto_run_after_setup || this.controller.signal.aborted) return;
+    const action = parseRunActions(workspace.behavior, { setupPassed: true }).find(row => row.isDefault && row.runOnCreate);
+    if (!action) return;
+    const options = { cwd: workspace.checkoutPath, env: workerChildEnvironment(undefined, {}, this.options.application?.variables),
+      signal: this.controller.signal, output: () => {} };
+    this.autoRun = (this.options.runner ?? runSetup)("bash", ["-lc", `${SETUP_INSTALL_PATHS}\n${action.command}`], options)
+      .then(() => {}, () => {}).finally(() => { this.autoRun = undefined; this.options.activity(); });
+    this.options.activity();
+  }
 
   private readonly cancel = () => { this.controller.abort(); };
   constructor(private readonly options: SetupOptions) {
@@ -279,6 +291,7 @@ export class WorkspaceSetup {
     this.cancel(); this.options.signal?.removeEventListener("abort", this.cancel);
     await this.deferredStart;
     await this.operation;
+    await this.autoRun;
   }
 
   /** A recovery's control plane also holds turns. Persist its no-op proof so
@@ -393,6 +406,7 @@ export class WorkspaceSetup {
       if (timedOut) status.reason = "timed_out";
       await this.persist(statusFile, status);
       void this.enqueueReport(() => ({ ...status }));
+      if (status.state === "succeeded") this.startConfiguredRun();
     } catch { this.options.onStorageError?.(); }
     finally { await writes; await source?.close().catch(() => {}); await snapshot?.close().catch(() => {}); await log?.close().catch(() => {}); await statusFile?.close().catch(() => {}); }
   }

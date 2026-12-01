@@ -244,3 +244,16 @@ BASHRC
   expect(log).toContain(recipeTools ? "recipe-node" : "v99.0.0");
   expect(log).toContain(recipeTools ? "recipe-bun" : "99.1.0");
 });
+
+it.each([0, 1])("starts the repository's configured run once after successful setup (setup exit %i)", async code => {
+  const f = await fixture("");
+  const runner = vi.fn<SetupRunner>(async () => code);
+  const setup = new WorkspaceSetup({ directory: f.directory, workspace: { ...config.workspace, checkoutPath: f.directory, setup: "setup-command",
+    behavior: { auto_run_after_setup: true, run: "run-command" } }, gitEnvironment: {}, runner, activity() {} });
+  cleanups.push(() => setup.dispose());
+  setup.start(true);
+  await setup.done();
+  setup.start(true);
+  await setup.done();
+  expect(runner.mock.calls.map(call => call[1].at(-1)?.split("\n").at(-1))).toEqual(code ? ["setup-command"] : ["setup-command", "run-command"]);
+});

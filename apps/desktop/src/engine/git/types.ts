@@ -314,6 +314,8 @@ export interface CreatedWorkspace {
 }
 
 export interface ArchiveOptions {
+  confirmedUnpushedHead?: string;
+  mergedPullRequest?: { number: number; head: string; branch?: string };
   workspaceId: string;
   /** Legacy flag. Archive now ALWAYS captures the working tree into a durable
    *  per-workspace snapshot ref (uncommitted + untracked), since the snapshot is

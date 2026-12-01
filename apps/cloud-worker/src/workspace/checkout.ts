@@ -170,6 +170,15 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
     const branchRef = `refs/heads/${branch}`;
     const current = await run(["symbolic-ref", "-q", "HEAD"]).then(value => value.trim(), () => "");
     const unborn = !exists && current && !await run(["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
+    if (!exists && !current) {
+      const archivedRef = `refs/zeros/archived/${branch}`;
+      const anchor = await run(["rev-parse", "--verify", archivedRef]).then(out => out.trim(), () => "");
+      if (anchor && (await run(["rev-parse", "HEAD"])).trim() === anchor) {
+        await run(["switch", "--no-track", "-c", branch, anchor]);
+        await run(["update-ref", "-d", archivedRef, anchor]);
+        return { createdBranch: false };
+      }
+    }
     if (unborn) {
       if (current === branchRef) {
         // A resumed empty workspace owns its index and worktree even if origin now has commits.

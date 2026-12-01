@@ -1,3 +1,4 @@
+import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, opMcpDeleteServer, opMcpSaveServer, type McpSettingsCommit } from "../settings/mcp-configuration";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
@@ -3129,6 +3130,8 @@ export class WorkspaceService {
           workspaceId: ws ? ws.id : null,
           actionId,
           command: action.command,
+          exclusive: !remote && exclusiveWorkspaceRuns(ws?.path ?? repoRoot),
+          confirmation: optStr(params, "confirmation"),
           oneShot: runActionOneShot(action),
           cwd: ws?.path ?? repoRoot,
           repoRoot,
@@ -3137,6 +3140,7 @@ export class WorkspaceService {
           ok: true,
           hasCommand: true,
           alreadyRunning: res.alreadyRunning,
+          ...(res.confirmation ? { confirmation: res.confirmation } : {}),
           // A Stop (or the archive reaper) landed while the env was still
           // resolving, so nothing spawned. Passed through so the renderer does
           // not open a run tab that would attach to nothing — see RunStartResult.
@@ -5350,10 +5354,16 @@ export class WorkspaceService {
       }
       case "workspace.archive": {
         const workspaceId = reqStr(params, "workspaceId");
+        const merged = params.mergedPullRequest as { number?: unknown; head?: unknown } | undefined;
+        if (merged !== undefined && (!merged || typeof merged.number !== "number" || typeof merged.head !== "string" || !/^[0-9a-f]{40,64}$/.test(merged.head))) {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "A merged pull request must identify its number and head." });
+        }
         const result = await archiveWorkspace(
           {
             workspaceId,
             stashUncommitted: optBool(params, "stashUncommitted") ?? false,
+            confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
+            ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string } } : {}),
           },
           async () => {
             // This callback runs INSIDE the engine lifecycle single-flight, so a

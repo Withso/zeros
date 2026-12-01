@@ -1,3 +1,4 @@
+import { readRepositoryBehavior, repositoryBehaviorRoutes } from "./repository-behavior.js";
 import { z } from "zod";
 import { localDevelopmentOwner } from "../development-environment.js";
 import { githubRepositoryAccess } from "./github-repository-access.js";
@@ -400,6 +401,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
                 if (error instanceof HttpError && error.status === 404 && error.code === "not_found") return null;
                 throw error;
               }) : null;
+            const behavior = await readRepositoryBehavior(tx, workspace.organizationId, creatorUserId, target.repositoryId);
             const localCommandsEnabled = v2.promptOutbox && commandsAllowed;
             const layout = await workerRepositories(tx, workspace, { forked: await readyCopies?.isForkSandbox(workspace) ?? false });
             return { t: "config", actingUser: 1, bootstrapContextId, agents: {}, ...availability?.presentation, gitIdentity,
@@ -409,6 +411,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
               ...(localCommandsEnabled ? { localCommands: 1 } : {}),
               workspace: { id: workspace.id, organizationId: workspace.organizationId, repository: workspace.repository,
                 checkoutPath: workspaceCheckoutPath(workspace), branch: workspace.branch, baseBranch: workspace.baseBranch,
+                ...(behavior ? { behavior } : {}),
                 github: { ...target, previousRepositories: [workspace.repository] }, ...(setup ?? layout.firstSetup ?? {}), ...(baseCommit ? { baseCommit } : {}),
                 ...repositoriesConfig(layout, { ...target, previousRepositories: [workspace.repository] }), ...workerSubmodules(layout) } } satisfies ConfigFrame;
           }, { serializable: true }));
@@ -428,7 +431,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     const [access, setup] = await Promise.all([github.workerConfiguration(workspace), github.workspaceSetup(workspace, computers)]);
     const { repositoryBinding } = access;
     const forked = await readyCopies?.isForkSandbox(workspace) ?? false;
-    const { selectedLogins, baseCommit, environment, mcpServers, layout, repositoryEnvironments } = await withSystemTx(pool, async tx => ({
+    const { selectedLogins, baseCommit, environment, mcpServers, layout, repositoryEnvironments, behavior } = await withSystemTx(pool, async tx => ({
+      behavior: repositoryBinding ? await readRepositoryBehavior(tx, workspace.organizationId, workspace.creatorUserId, repositoryBinding.repositoryId) : undefined,
       layout: await workerRepositories(tx, workspace, { forked }),
       // Creator path: each later repository's own pinned environment.
       repositoryEnvironments: await environments.resolveRepositories(workspace, tx),
@@ -454,6 +458,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         id: workspace.id, organizationId: workspace.organizationId, repository: workspace.repository,
         checkoutPath: workspaceCheckoutPath(workspace), branch: workspace.branch, baseBranch: workspace.baseBranch,
         github: repositoryBinding,
+        ...(behavior ? { behavior } : {}),
         ...(setup ?? layout.firstSetup ?? {}),
         ...(baseCommit ? { baseCommit } : {}),
         ...repositoriesConfig(layout, repositoryBinding, repositoryEnvironments),
@@ -493,6 +498,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     github: { service: github.service, documents: github.documents },
     githubConnections: github.connections,
     environments,
+    repositoryBehavior: repositoryBehaviorRoutes(pool, github.connections.authorizeRepositoryConfiguration.bind(github.connections)),
     ...(runtimeCanary ? { runtimeCanary, runtimeCanaryStatus: (userId: string, grantId: string) => readRuntimeCanary(pool, runtimeCanary.policy, userId, grantId) } : {}),
     bridgeBaseUrl: v2.realtimeUrl,
     promptOutbox: v2.promptOutbox === true,

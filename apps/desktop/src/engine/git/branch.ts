@@ -14,7 +14,7 @@ import { assertSafeGitRef, runGit, runGitRead } from "./git-exec";
 import { resolveRepoGit } from "../settings/repo-git";
 import { GitError } from "./errors";
 import { branchDisplayName, isValidBranchName } from "./naming";
-import { updateWorkspace } from "./state";
+import { getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
 import type { Branch } from "./types";
 import { refExists } from "./default-branch";
 import { prepareDesignSafeIntegration } from "./design-draft-guard";
@@ -233,6 +233,7 @@ export async function renameBranch(opts: RenameBranchOptions): Promise<string> {
   }
   // Name the source explicitly so a concurrent checkout cannot redirect the rename.
   await runGit(ws.path, ["branch", "-m", "--", current, target]);
+  if (getWorkspaceMeta(ws.id, "owned_branch") === ws.branch) setWorkspaceMeta(ws.id, "owned_branch", target);
   updateWorkspace(opts.workspaceId, { branch: target });
   return target;
 }
@@ -313,6 +314,7 @@ export async function checkoutBranch(
   // PR identity belongs to a branch. Publish the new branch and removal of the
   // old binding together; a failed or no-op checkout must retain that binding.
   const changedBranch = branch !== ws.branch;
+  if (opts.createIfMissing && !localBranchExists) setWorkspaceMeta(ws.id, "owned_branch", branch);
   updateWorkspace(opts.workspaceId, {
     branch,
     ...(changedBranch ? {
@@ -639,6 +641,7 @@ export async function continueOnNewBranch(
     if (!(await trackedEditsOverlap(ws.path, startCommit))) throw error;
     conflicts = await carryEditsOntoNewBranch(ws, branch, startCommit);
   }
+  setWorkspaceMeta(ws.id, "owned_branch", branch);
   updateWorkspace(opts.workspaceId, {
     branch,
     prNumber: null,

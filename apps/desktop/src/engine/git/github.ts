@@ -2169,6 +2169,16 @@ export async function getPr(
 
 export interface GithubBranch { name: string; isDefault: boolean }
 
+/** Only delete a remote head whose open PRs can be completely checked.
+ * Fork heads may have PRs against other repositories. Keep those heads. */
+export async function canDeletePublishedBranch(url: string, branch: string): Promise<boolean> {
+  const target = parseGitHubRemote(url);
+  const repository = await withAuthRetry(oct => oct.repos.get(target));
+  if (repository.data.fork !== false || branch === repository.data.default_branch) return false;
+  const prs = await withAuthRetry(oct => oct.pulls.list({ ...target, head: `${target.owner}:${branch}`, state: "open", per_page: 1 }));
+  return prs.data.length === 0;
+}
+
 export async function repositoryDefaultBranch(repository: { owner: string; repo: string }): Promise<string> {
   return (await withAuthRetry(oct => oct.repos.get(repository))).data.default_branch;
 }

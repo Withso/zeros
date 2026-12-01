@@ -41,6 +41,16 @@ export class RuntimeQuiescence {
     const scope = ticket.scope ?? "runtime";
     return ticket.generation === this.current(scope) && this.quiet(scope);
   }
+  /** Hold admission while the caller checks every checkout and commits the archive.
+   * The caller is the one admitted request. Other connected viewers can stay attached. */
+  holdArchive(): (() => void) | null {
+    const census = this.census();
+    if (!this.open || this.pending !== 1 || CATEGORIES.some(key => key !== "clients" && census[key] !== false)) return null;
+    this.phase = "sealing";
+    this.wait = new Promise(resolve => { this.resume = resolve; });
+    const hold = this.wait;
+    return () => { if (this.wait === hold) this.release(); };
+  }
   freeze(ticket: QuietTicket): boolean {
     if (this.phase !== "open" || !this.valid(ticket)) return false;
     this.phase = "sealing";

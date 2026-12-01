@@ -1721,6 +1721,20 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     ) {
       if (!this.routing.manage)
         throw new Error("Cloud workspace management is unavailable");
+      if (wire.op === "workspace.archive") {
+        const params = record(wire.params);
+        const merged = params.mergedPullRequest;
+        const generation = this.identity(target);
+        if (this.routing.canReuseForWork?.(target)) {
+          const response = await this.cloudRequest(target, { ...message, op: "workspace.get", params: { ...params, archiveCheck: true } } as Message, options);
+          if (response.type !== "WORKSPACE_RESPONSE" || generation !== this.identity(target)) throw new Error("Cloud archive check failed.");
+          const checked = record(record(record(response).result).archiveCheck);
+          if (merged && checked.eligible !== true) throw new Error("The workspace is not eligible for automatic archive.");
+          if (typeof checked.confirmation === "string") throw Object.assign(new Error("The workspace has unpublished commits."), {
+            code: "VALIDATION_FAILED", context: { unpushedHead: checked.confirmation },
+          });
+        } else if (merged) throw new Error("Automatic archive requires a running workspace.");
+      }
       return {
         type: "WORKSPACE_RESPONSE",
         op: wire.op,

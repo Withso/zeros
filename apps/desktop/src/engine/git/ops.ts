@@ -39,7 +39,7 @@ import { withStashLock } from "./stash-lock";
 import { isConflictEntry, parsePorcelainZ } from "./porcelain";
 import { getInProgressState } from "./repo";
 import { GitError, isGitError } from "./errors";
-import { getWorkspaceById, updateWorkspace } from "./state";
+import { getWorkspaceById, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
 import { resolveRepoGit } from "../settings/repo-git";
 import {
   activeDesignDirectoryNameFor,
@@ -857,16 +857,26 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   if (destination?.empty) throw new GitError({ code: "VALIDATION_FAILED",
     message: `Push the first commit to ${destination.branch ?? "the repository's default branch"} first` });
   const branch = await checkedOutBranch(ws.path, "push");
-  const args = ["push"];
+  const owned = getWorkspaceById(ws.id) && getWorkspaceMeta(ws.id, "owned_branch") === branch;
+  const pushTarget = async () => (await runGit(ws.path, ["remote", "get-url", "--push", "--all", remote])).stdout.trim();
+  const beforeUrl = owned ? await pushTarget() : null;
+  const args = ["push", "--porcelain"];
   if (opts.setUpstream !== false) args.push("-u");
   if (opts.force) args.push("--force-with-lease");
   args.push(remote, branch);
-  await runGit(ws.path, args, {
+  const pushed = await runGit(ws.path, args, {
     // Bound the renderer request even if a remote transport wedges.
     timeoutMs: 60_000,
     mapErrorCode: (stderr) =>
       classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",
   });
+  const ref = `refs/heads/${branch}`;
+  const createdRemote = pushed.stdout.split("\n").some(line => line.split("\t")[0] === "*" && line.split("\t")[1] === `${ref}:${ref}`);
+  if (createdRemote && beforeUrl && !beforeUrl.includes("\n") && beforeUrl === await pushTarget()) {
+    const { createHash } = await import("node:crypto");
+    setWorkspaceMeta(ws.id, "published_branch", JSON.stringify({ branch, remote,
+      target: createHash("sha256").update(beforeUrl).digest("hex") }));
+  }
   const ahead = await aheadBehind(ws.path, `${remote}/${branch}`, branch);
   return { remoteRef: `${remote}/${branch}`, ...ahead };
 }

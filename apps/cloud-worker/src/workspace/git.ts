@@ -11,6 +11,7 @@ import { validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseG
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
 interface GitOptions {
+  published?: (branch: string, repository: string) => Promise<void>;
   run?: CommandRunner;
   baseBranch?: () => string;
   githubRepository?: () => string;
@@ -114,6 +115,14 @@ export class GitService {
         return { url, empty: true, branch, repository };
       } catch { return { url, empty: true, branch: null, repository }; }
     } catch { return null; }
+  }
+
+  private async recordPublication(output: string, branch: string, destination: string) {
+    const repository = githubRemoteRepository(destination), ref = `refs/heads/${branch}`;
+    if (repository && output.split("\n").some(line => {
+      const [flag, refs] = line.split("\t");
+      return flag === "*" && refs?.endsWith(`:${ref}`);
+    })) await this.options.published?.(branch, repository);
   }
 
   private async requirePublishedDestination(remote: string) {
@@ -468,7 +477,8 @@ export class GitService {
           throw new WorkspaceError("GITHUB_REMOTE_CHANGED", "Origin no longer points to this workspace's GitHub repository. Refresh its connection before publishing.");
         // Capture the commit and destination: a terminal edit of HEAD or origin
         // during the request cannot silently publish a different branch/repo.
-        await this.git(["push", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
+        const output = await this.git(["push", "--porcelain", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
+        await this.recordPublication(output, branch, destination);
         const currentDestination = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
         if (destination !== currentDestination || branch !== await this.branch() || headSha !== await this.head() || baseBranch !== this.baseBranch ||
           repository !== (this.options.githubRepository?.() ?? this.scope.workspace.repository))
@@ -563,7 +573,9 @@ export class GitService {
         if (destination.empty)
           throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
         const branch = await this.requireBranch();
-        await this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
+        const output = await this.git(["push", "--porcelain", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
+        if (remote === "origin" && !destination.multiple && (await this.probe(["remote", "get-url", "--push", "--all", remote])) === destination.url)
+          await this.recordPublication(output, branch, destination.url);
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);
         return { remoteRef: `${remote}/${branch}`, ahead, behind };
       }

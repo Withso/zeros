@@ -2090,7 +2090,7 @@ export async function bridgeWorkspaceSetMode(
 
 export async function bridgeWorkspaceArchive(
   bridge: RuntimeClient,
-  args: { workspaceId: string; stashUncommitted?: boolean },
+  args: { workspaceId: string; confirmedUnpushedHead?: string; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean },
 ): Promise<{
   archivedAt: number;
   stashRef: string | null;
@@ -2298,6 +2298,7 @@ export async function bridgeWorkspaceRunInfo(
 
 /** Cancelled means Stop or archive won during env resolution; no PTY exists to open. */
 export interface RunStartReply {
+  confirmation?: string;
   ok: boolean;
   hasCommand: boolean;
   alreadyRunning: boolean;
@@ -2309,6 +2310,7 @@ export async function bridgeWorkspaceStartRun(
   bridge: RuntimeClient,
   args: {
     workspaceId: string;
+    confirmation?: string;
     repoRoot?: string;
     actionId: string;
     sessionId: string;
