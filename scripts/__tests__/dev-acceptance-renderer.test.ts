@@ -37,16 +37,20 @@ function probe(action: string, value: unknown = null) {
 
 it("creates a parent session and opens that exact peer session from the collapsed breadcrumb menu", () => {
   const folder = "/fixture";
-  const chats = ["first", "peer", "new"].map((id, createdAt) => ({ id, title: id, folder, createdAt }) as ChatThread);
-  const tree = buildSessionTree(chats, folder);
+  const chat = (id: string, createdAt: number) => ({ id, title: id, folder, createdAt }) as ChatThread;
   function SessionFixture() {
     const [activeId, select] = useState("first");
+    const [chats, setChats] = useState([chat("first", 1), chat("peer", 2)]);
+    function addParent() {
+      setChats(previous => [...previous, chat("new", 3)]);
+      select("new");
+    }
     return createElement("nav", { "data-session-switcher": "" },
       createElement(DropdownMenu, null,
         createElement(DropdownMenuTrigger, { asChild: true },
           createElement("button", { "data-session-crumb": activeId }, activeId)),
         createElement(DropdownMenuContent, null,
-          createElement(ParentMenu, { tree, folder, activeId, onSelect: select, onNewParent: () => select("new") }))),
+          createElement(ParentMenu, { tree: buildSessionTree(chats, folder), folder, activeId, onSelect: select, onNewParent: addParent }))),
       createElement("div", { "data-agent-message": "" }, createElement("p", null, "Marker")));
   }
   render(createElement(SessionFixture));
@@ -55,10 +59,12 @@ it("creates a parent session and opens that exact peer session from the collapse
   expect(probe("new-chat")).toBe(false);
   expect(document.querySelector("[data-session-switcher] [role=menu]")).toBeNull();
   expect(document.querySelector("[role=menu] [data-session-new-parent]")).not.toBeNull();
+  expect(document.querySelector('[data-session-row="new"]')).toBeNull();
   expect(probe("new-chat")).toBe(true);
   expect(probe("active-chat")).toBe("new");
   expect(probe("reply", { chatId: "peer", marker: "Marker" })).toBe(false);
   expect(probe("open-chat", "peer")).toBe(false);
+  expect(document.querySelector('[role=menu] [data-session-row="new"]')).not.toBeNull();
   expect(probe("open-chat", "peer")).toBe(false);
   expect(probe("open-chat", "peer")).toBe(true);
   expect(probe("reply", { chatId: "peer", marker: "Marker" })).toBe(true);
