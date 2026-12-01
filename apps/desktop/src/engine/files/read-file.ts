@@ -36,6 +36,8 @@ export interface ReadFileResult {
   dataUrl?: string;
   media?: FileMediaDescriptor;
   error?: string;
+  /** The native reader could not establish authority for the workspace root. */
+  code?: "WORKSPACE_ROOT_UNAVAILABLE";
   /** Advisory Design classification for the viewer; write authorization is enforced separately, and Local source repair remains available. */
   designPath?: boolean;
 }
