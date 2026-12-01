@@ -66,6 +66,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "workspace_sync_statuses",
   "workspace_sync_archived_cleanups",
   "workspace_sync_remove_archived_files",
+  "workspace_sync_keep_archived_files",
   "workspace_sync_choose",
   "workspace_sync_stop",
   "workspace_sync_open_terminal",

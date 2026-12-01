@@ -164,10 +164,9 @@ export function cloudRepositoryRoute(op: string, params: Params, layout: (target
           rows.push(...(one[field] as string[]));
           if (Array.isArray(one.designDirectories)) design.push(...(one.designDirectories as string[]));
         });
-        const ranked = op === "file.tree" && typeof params.query === "string"
-          ? rankCloudFilePaths(rows, params.query)
-          : rows;
-        merged[field] = limit !== undefined ? ranked.slice(0, limit) : ranked;
+        merged[field] = op === "file.tree" && typeof params.query === "string"
+          ? rankCloudFilePaths(rows, params.query, limit ?? rows.length)
+          : limit !== undefined ? rows.slice(0, limit) : rows;
         if (op === "file.tree" && params.includeDesignDirectories === true) merged.designDirectories = design;
         return merged;
       },

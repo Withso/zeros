@@ -86,6 +86,7 @@ const commandTable: Record<string, CommandHandler> = {
   workspace_sync_statuses: notImpl("workspace_sync_statuses", 1),
   workspace_sync_archived_cleanups: notImpl("workspace_sync_archived_cleanups", 1),
   workspace_sync_remove_archived_files: notImpl("workspace_sync_remove_archived_files", 1),
+  workspace_sync_keep_archived_files: notImpl("workspace_sync_keep_archived_files", 1),
   workspace_sync_choose: notImpl("workspace_sync_choose", 1),
   workspace_sync_stop: notImpl("workspace_sync_stop", 1),
   workspace_sync_open_terminal: notImpl("workspace_sync_open_terminal", 1),

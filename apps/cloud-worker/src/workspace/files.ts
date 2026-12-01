@@ -52,7 +52,7 @@ export class FileService {
         const limit = boundedInteger(params.limit, 20_000, 100_000);
         const paths = [...new Set(stdout.split("\0").filter(Boolean))].filter(path => this.isFilePath(path));
         if (typeof params.query !== "string") return { files: paths.sort(byBytes).slice(0, limit) };
-        return { files: rankCloudFilePaths(paths, params.query).slice(0, limit) };
+        return { files: rankCloudFilePaths(paths, params.query, limit) };
       }
       case "file.ignored": return { entries: await this.ignored(params) };
       case "fs.listDir": {

@@ -204,7 +204,7 @@ it("dismisses the parked review on a mode change and never revives it on return 
   expect(await f.readPlanRow()).toMatchObject({ status: "failed" });
 });
 
-it("dismisses the parked review even when the requested mode is invalid", async () => {
+it("keeps the parked review when the requested mode is invalid", async () => {
   const f = await fixture(true);
   await f.worker.dispose();
   const w = await start(f.directory);
@@ -213,7 +213,7 @@ it("dismisses the parked review even when the requested mode is invalid", async 
   const change = browserFrame("AGENT_SET_MODE", { ...identity, modeId: "unsupported" });
   await w.relay.request(CLIENT_A, change);
   expect(w.relay.response(change.id)).toMatchObject({ type: "AGENT_ERROR" });
-  await expect(w.agents.receiveOutbox(reviewDelivery(f.permissionId))).rejects.toThrow("no longer waiting");
+  expect(await f.readPlanRow()).toMatchObject({ status: "pending", rawOutput: { zerosPlanReview: f.permissionId } });
 });
 
 it("parks a resumable plan when the native input times out", async () => {
@@ -247,15 +247,17 @@ it.each(["epoch", "mode"] as const)("refuses a competing device and rechecks the
     if (invalidation === "epoch") {
       const { payload: { planReview: _review, ...payload }, ...delivery } = reviewDelivery(f.permissionId);
       await w.agents.receiveOutbox({ ...delivery, payload, receipt: { ...delivery.receipt, epoch: "1" } });
+      await expect.poll(f.readPlanRow).toMatchObject({ status: "failed" });
     } else {
       const executionId = w.store.snapshot("chat")!.executionId!;
       modeChange = w.relay.request(CLIENT_A, browserFrame("AGENT_SET_MODE", {
         chatId: "chat", agentId: "claude", executionId, sessionId: executionId, modeId: "plan",
       }));
+      expect(await f.readPlanRow()).toMatchObject({ status: "pending" });
     }
-    await expect.poll(f.readPlanRow).toMatchObject({ status: "failed" });
   } finally { release(); }
   await modeChange;
+  await expect.poll(f.readPlanRow).toMatchObject({ status: "failed" });
   await expect.poll(() => w.store.receipt("chat", entry.requestId)?.state).toBe("failed");
   expect(w.driver.prompts).toEqual([]);
   expect(w.driver.modes.slice(0, 2)).toEqual(["bypass", "plan"]);

@@ -25,7 +25,7 @@ import { WORKSPACE_SYNC_STATUS_EVENT } from "../../shared/workspace-sync";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Order 3 in main: folders stay on this Mac, writes happen only here, and the
- * renderer sees statuses, never paths. */
+ * renderer sees statuses and this Mac's own sync folders. */
 export function installWorkspaceSync(local: { enabled: boolean; control: DeviceControl; device(): LocalCommandDevice | undefined; onSyncHint(listener: () => void): () => void }): { dispose(): Promise<void> } {
   const store = { get: getAppSetting, set: setAppSetting };
   let ownerGeneration = 0;
@@ -119,10 +119,13 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
   const workspace = (value: unknown) => { if (typeof value !== "string" || !UUID.test(value)) throw new Error("Invalid workspace."); return value; };
   setCommand("workspace_sync_statuses", (_args, event) => { requireMainFrame(event); return withFolders(manager.statuses()); });
   setCommand("workspace_sync_archived_cleanups", (_args, event) => { requireMainFrame(event); return manager.archivedCleanups(); });
-  setCommand("workspace_sync_remove_archived_files", async (args, event) => {
+  setCommand("workspace_sync_remove_archived_files", (args, event) => {
     requireMainFrame(event);
-    await manager.removeArchivedFiles(workspace(args.workspaceId));
-    return true;
+    return manager.removeArchivedFiles(workspace(args.workspaceId));
+  });
+  setCommand("workspace_sync_keep_archived_files", (args, event) => {
+    requireMainFrame(event);
+    return manager.keepArchivedFiles(workspace(args.workspaceId));
   });
   const label = (value: unknown, name: string) => { if (typeof value !== "string" || value.length > 200) throw new Error(`Invalid ${name}.`); return value; };
   /** 12.z: the switch. No picker: ~/zeros/cloud-sync/<repository>/<workspace>, created if missing (the empty-or-own rule still applies). */

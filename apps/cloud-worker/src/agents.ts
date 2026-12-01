@@ -503,8 +503,6 @@ export class Agents {
         case "AGENT_SET_MODE": {
           const route = this.route(message);
           if (this.config.agentInteractions !== 1) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This cloud worker does not support Plan mode yet.");
-          const dismissed = await this.store.dismissParkedPlan(route.chatId);
-          if (dismissed) await this.update(route, dismissed);
           const mode = cloudPermissionMode(route.agentId, message.modeId);
           if (!mode) throw new WorkspaceError("invalid-params", "Choose Plan or Full access for a cloud workspace.");
           // Between turns nothing else checks the choice, so an open driver's
@@ -518,7 +516,7 @@ export class Agents {
           const revision = route.modeRevision = (route.modeRevision ?? 0) + 1;
           // Awaited so a refused setMode reaches the AGENT_ERROR reply below. A
           // refusal changed nothing: the running turn keeps its mode for steering.
-          return await this.withModeChange(route, async () => {
+          const changed = await this.withModeChange(route, async () => {
             if (!this.idle(route)) {
               await this.ensureDriver(route); this.assertCurrent(route);
               if (route.modeRevision !== revision) return;
@@ -531,6 +529,7 @@ export class Agents {
             await this.update(route, { sessionId: route.id, update: { sessionUpdate: "current_mode_update", currentModeId: message.modeId } });
             await client.send(createMessage({ type: "AGENT_MODE_CHANGED", source: "engine", requestId: message.id, agentId: route.agentId,
               sessionId: route.id, executionId: route.id, modeId: message.modeId }));
+            return true;
           }).catch((error: unknown) => {
             if (route.modeRevision === revision && route.nativeRunning && route.activePermissionMode === undefined) {
               route.activePermissionMode = runningMode;
@@ -540,6 +539,11 @@ export class Agents {
             }
             throw error;
           });
+          if (changed) {
+            const dismissed = await this.store.dismissParkedPlan(route.chatId);
+            if (dismissed) await this.update(route, dismissed);
+          }
+          return;
         }
         case "AGENT_SET_MODEL": {
           const route = this.route(message);

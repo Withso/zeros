@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { SyncEngine, SyncRootError, type SyncIdentity, type SyncSource } from "./engine";
 import { SyncConnectError } from "./connection";
-import type { WorkspaceSyncStatus } from "../../shared/workspace-sync";
+import type { ArchivedSyncCleanup, ArchivedSyncCleanupResult, WorkspaceSyncStatus } from "../../shared/workspace-sync";
 
 export interface SyncConnection extends SyncSource { close(): void }
 export interface SyncManagerDeps {
@@ -26,13 +26,14 @@ const UNREACHABLE_FIRST_MS = 2_000, UNREACHABLE_MAX_MS = 300_000, UNREACHABLE_ER
 const STOP_WAIT_MS = 250;
 
 interface Run { stop: AbortController; wake: () => void; wakePromise: Promise<void>; status: WorkspaceSyncStatus; done: Promise<void> }
+type ArchivedFolder = Omit<ArchivedSyncCleanup, "workspaceId">;
 
 /** Every workspace this Mac mirrors, each in its own loop: connect passively,
  * pull, wait for a hint (or a minute), repeat. Sleeping VMs show Paused and are
  * retried without waking them. */
 export class SyncManager {
   private readonly runs = new Map<string, Run>();
-  private readonly cleaning = new Map<string, Promise<void>>();
+  private readonly cleaning = new Map<string, Promise<ArchivedSyncCleanupResult | null>>();
   private log(line: string): void { (this.deps.log ?? (text => console.info(`[workspace-sync] ${text}`)))(line); }
   private account: string | null = null;
   private generation = 0;
@@ -41,18 +42,35 @@ export class SyncManager {
   private key(identity: { accountId: string; deviceId: string }): string {
     return `workspaceSync.${createHash("sha256").update(identity.accountId).digest("hex").slice(0, 32)}.${identity.deviceId}`;
   }
-  private folders(archived = false): Record<string, string> {
+  private folders(): Record<string, string> {
     const identity = this.deps.identity();
     if (!identity) return {};
     try {
-      const key = this.key(identity) + (archived ? ".archived" : "");
+      const key = this.key(identity);
       const value = JSON.parse(this.deps.settings.get(key) ?? "{}") as Record<string, unknown>;
       return Object.fromEntries(Object.entries(value).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
     } catch { return {}; }
   }
-  private saveFolders(folders: Record<string, string>, archived = false): void {
+  private saveFolders(folders: Record<string, string>): void {
     const identity = this.deps.identity();
-    if (identity) this.deps.settings.set(this.key(identity) + (archived ? ".archived" : ""), JSON.stringify(folders));
+    if (identity) this.deps.settings.set(this.key(identity), JSON.stringify(folders));
+  }
+  private archived(): Record<string, ArchivedFolder> {
+    const identity = this.deps.identity();
+    if (!identity) return {};
+    try {
+      const saved = JSON.parse(this.deps.settings.get(this.key(identity) + ".archived") ?? "{}") as Record<string, unknown>;
+      return Object.fromEntries(Object.entries(saved).flatMap<[string, ArchivedFolder]>(([id, value]) => {
+        if (typeof value === "string") return [[id, { folder: value }]];
+        if (!value || typeof value !== "object" || !("folder" in value) || typeof value.folder !== "string") return [];
+        const workspaceName = "workspaceName" in value && typeof value.workspaceName === "string" ? value.workspaceName : undefined;
+        return [[id, { folder: value.folder, workspaceName }]];
+      }));
+    } catch { return {}; }
+  }
+  private saveArchived(entries: Record<string, ArchivedFolder>): void {
+    const identity = this.deps.identity();
+    if (identity) this.deps.settings.set(this.key(identity) + ".archived", JSON.stringify(entries));
   }
 
   /** The account changed or the app started: run exactly this account's syncs. */
@@ -73,14 +91,29 @@ export class SyncManager {
 
   statuses(): WorkspaceSyncStatus[] { return [...this.runs.values()].map(run => run.status); }
   folderFor(workspaceId: string): string | undefined { return this.folders()[workspaceId]; }
-  archivedCleanups(): string[] {
+  archivedCleanups(): ArchivedSyncCleanup[] {
     const active = this.folders();
-    return Object.keys(this.folders(true)).filter(id => !active[id]);
+    return Object.entries(this.archived()).filter(([id]) => !active[id]).map(([workspaceId, entry]) => ({ workspaceId, ...entry }));
   }
 
-  removeArchivedFiles(workspaceId: string): Promise<void> {
-    const identity = this.deps.identity(), folder = this.folders(true)[workspaceId];
-    if (!identity || !folder || this.folderFor(workspaceId)) return Promise.resolve();
+  keepArchivedFiles(workspaceId: string): boolean {
+    const identity = this.deps.identity();
+    if (!identity || this.folderFor(workspaceId) || this.cleaning.has(`${this.key(identity)}:${workspaceId}`)) return false;
+    this.clearArchivedCleanup(workspaceId);
+    this.publish();
+    return true;
+  }
+
+  private clearArchivedCleanup(workspaceId: string): void {
+    const archived = this.archived();
+    if (!archived[workspaceId]) return;
+    delete archived[workspaceId];
+    this.saveArchived(archived);
+  }
+
+  removeArchivedFiles(workspaceId: string): Promise<ArchivedSyncCleanupResult | null> {
+    const identity = this.deps.identity(), folder = this.archived()[workspaceId]?.folder;
+    if (!identity || !folder || this.folderFor(workspaceId)) return Promise.resolve(null);
     const key = `${this.key(identity)}:${workspaceId}`;
     const existing = this.cleaning.get(key);
     if (existing) return existing;
@@ -88,15 +121,16 @@ export class SyncManager {
     const current = () => {
       const now = this.deps.identity();
       return generation === this.generation && now?.accountId === identity.accountId && now.deviceId === identity.deviceId &&
-        this.folders(true)[workspaceId] === folder && !this.folderFor(workspaceId);
+        this.archived()[workspaceId]?.folder === folder && !this.folderFor(workspaceId);
     };
     const cleaning = (async () => {
       const engine = await SyncEngine.open(folder, this.syncIdentity(workspaceId, identity), { archivedCleanup: true });
-      if (!current()) return;
-      await engine.removeArchivedFiles(current);
-      if (!current()) return;
-      const folders = this.folders(true); delete folders[workspaceId]; this.saveFolders(folders, true);
+      if (!current()) return null;
+      const result = await engine.removeArchivedFiles(current);
+      if (!current()) return null;
+      this.clearArchivedCleanup(workspaceId);
       this.publish();
+      return result;
     })().finally(() => this.cleaning.delete(key));
     this.cleaning.set(key, cleaning);
     return cleaning;
@@ -121,8 +155,7 @@ export class SyncManager {
     if (previous) { this.runs.delete(workspaceId); previous.stop.abort(); previous.wake(); await previous.done; }
     check();
     this.saveFolders({ ...this.folders(), [workspaceId]: engine.root });
-    const archived = this.folders(true);
-    if (archived[workspaceId]) { delete archived[workspaceId]; this.saveFolders(archived, true); }
+    this.clearArchivedCleanup(workspaceId);
     await this.deps.setSyncing(workspaceId, true).catch(() => {});
     check();
     this.run(workspaceId, engine.root, identity, false);
@@ -140,7 +173,7 @@ export class SyncManager {
     if (run) await Promise.race([run.done, new Promise(resolve => setTimeout(resolve, STOP_WAIT_MS))]);
   }
 
-  async archive(workspaceId: string, copy: (folder: string, identity: SyncIdentity, isCurrent: () => boolean) => Promise<unknown>): Promise<void> {
+  async archive(workspaceId: string, copy: (folder: string, identity: SyncIdentity, isCurrent: () => boolean) => Promise<unknown>, workspaceName?: string): Promise<void> {
     const identity = this.deps.identity(), folder = this.folderFor(workspaceId), run = this.runs.get(workspaceId);
     if (!identity || !folder) return;
     const isCurrent = () => {
@@ -158,7 +191,7 @@ export class SyncManager {
     }
     if (!isCurrent()) return;
     this.runs.delete(workspaceId);
-    this.saveFolders({ ...this.folders(true), [workspaceId]: folder }, true);
+    this.saveArchived({ ...this.archived(), [workspaceId]: { folder, workspaceName } });
     const folders = this.folders(); delete folders[workspaceId]; this.saveFolders(folders);
     this.publish();
     this.log(`stopped workspace=${short(workspaceId)} reason=archived`);

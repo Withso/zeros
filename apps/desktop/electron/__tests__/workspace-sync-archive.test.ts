@@ -37,7 +37,7 @@ describe("cloud archive through the passive workspace read and native sync manag
         negotiation.push([sharing, ownership]);
         const admitted = viewerId === creatorUserId || (sharing === "1" && (creatorUserId !== null || ownership === "1"));
         const replyStatus = admitted ? status : 404;
-        const snapshot = { workspace: { id: requestPath.split("/").at(-1), organizationId, repository: "example/project", number: 7, name: "Notes", archivedAt, creatorUserId, state: "stopped", futureField: true } };
+        const snapshot = { workspace: { id: requestPath.split("/").at(-1), organizationId, repository: "example/project", number: 7, name: "Notes", title: "Research notes", archivedAt, creatorUserId, state: "stopped", futureField: true } };
         await release;
         return replyStatus === 200 ? Response.json(snapshot) : Response.json({ error: { code: "workspace_not_found" } }, { status: replyStatus });
       }) as typeof fetch });
@@ -63,6 +63,7 @@ describe("cloud archive through the passive workspace read and native sync manag
       // Mac's connections) reads at once.
       expect(await f.archiver.inspect(workspaceId, () => true, { force: true })).toBe(true);
       expect(f.manager.folderFor(workspaceId)).toBeUndefined();
+      expect(f.manager.archivedCleanups()).toEqual([{ workspaceId, folder: f.folder, workspaceName: "Research notes" }]);
       const destination = path.join(f.channel, "archived-contexts", "project", "w-7");
       expect(await readFile(path.join(destination, "notes.md"), "utf8")).toBe("cloud notes");
       await expect(readFile(path.join(destination, "attachments", "private.txt"))).rejects.toMatchObject({ code: "ENOENT" });

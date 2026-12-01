@@ -7,7 +7,7 @@ import { SYNC_LIMITS, isSyncPath, type SyncEntry, type SyncReadBatchReply, type 
 import { admitEntries, safeParent, type SyncProblem } from "./paths";
 import { SyncChangedError, SyncRootError } from "./engine-errors";
 import { GitMirror, type GitSource, type GitState } from "./git";
-import type { WorkspaceSyncStorage } from "../../shared/workspace-sync";
+import type { ArchivedSyncCleanupResult, WorkspaceSyncStorage } from "../../shared/workspace-sync";
 
 /** The worker as the engine sees it (the relay bridge in production). */
 export interface SyncSource extends Partial<GitSource> {
@@ -103,24 +103,42 @@ export class SyncEngine {
   get position(): { epoch?: string; seq?: number; files: number } { return { epoch: this.state.epoch, seq: this.state.seq, files: Object.keys(this.state.files).length }; }
 
   /** Clean up the stopped mirror using its persisted file inventory. */
-  async removeArchivedFiles(isCurrent: () => boolean): Promise<void> {
+  async removeArchivedFiles(isCurrent: () => boolean): Promise<ArchivedSyncCleanupResult> {
+    const result = { removed: 0, kept: 0 };
     try {
       for (const [path, previous] of Object.entries(this.state.files)) {
-        if (!isCurrent()) return;
+        if (!isCurrent()) break;
         const parent = await safeParent(this.root, path, false);
         if (!parent) continue;
         const absolute = join(this.root, ...path.split("/"));
         const local = await lstat(absolute).catch(() => null);
+        if (!local) continue;
         // Older state cannot distinguish a local replacement with identical bytes and timestamps.
         const identity = previous.localIdentity;
-        if (!identity || !local || !untouched(previous, local) ||
+        if (!identity || !untouched(previous, local) ||
           local.dev !== identity.device || local.ino !== identity.inode || local.birthtimeMs !== identity.birthtimeMs ||
           (local.isFile() && (local.mode & 0o777) !== (previous.mode & 0o777)) ||
-          await this.edited(absolute, previous, local)) continue;
-        if (await safeParent(this.root, path, false) !== parent) continue;
+          await this.edited(absolute, previous, local)) {
+          result.kept++;
+          continue;
+        }
+        if (await safeParent(this.root, path, false) !== parent) {
+          result.kept++;
+          continue;
+        }
         const live = await lstat(absolute).catch(() => null);
-        if (!live || live.dev !== local.dev || live.ino !== local.ino || live.ctimeMs !== local.ctimeMs || !isCurrent()) continue;
-        await unlink(absolute).catch(error => { if (error.code !== "ENOENT") throw error; });
+        if (!isCurrent()) break;
+        if (!live) continue;
+        if (live.dev !== local.dev || live.ino !== local.ino || live.ctimeMs !== local.ctimeMs) {
+          result.kept++;
+          continue;
+        }
+        try {
+          await unlink(absolute);
+          result.removed++;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
         delete this.state.files[path];
       }
     } finally {
@@ -131,6 +149,7 @@ export class SyncEngine {
         await this.commit();
       }
     }
+    return result;
   }
 
   /** One cycle: the snapshot since our position (all pages of a full one), then

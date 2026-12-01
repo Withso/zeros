@@ -8,11 +8,12 @@ import React, { useEffect, useRef } from "react";
 import { CloudWorkspaceLifecycle } from "./state/cloud-workspace-lifecycle";
 import {
   canBackgroundSyncCloudWorkspace,
+  cloudWorkspaceDocumentById,
   refreshCloudWorkspaceTitleSoon,
 } from "./state/cloud-workspace-catalog";
 import { parseCloudWorkspaceKey } from "./platform/bridge/cloud-workspace-key";
 import { TeamSharingAccessEnded, useWorkspaceAccessEnded } from "./shell/team-sharing-access-ended";
-import { isNamedChatTitle } from "./shared/lib/workspace-name";
+import { cloudWorkspaceDocumentTitle, isNamedChatTitle } from "./shared/lib/workspace-name";
 import { isCloudWorkspace } from "./platform/bridge/cloud-workspace-key";
 import {
   useChats,
@@ -149,7 +150,8 @@ import { AppearanceProvider } from "./shared/theme/provider";
 import { getVariant, setPrefs } from "./shared/theme/store";
 import { AuthProvider, AuthGate } from "./features/auth";
 import { toast, Toaster } from "./shared/ui/primitives/elements";
-import { removeArchivedSyncFiles, watchArchivedSyncCleanups } from "./platform/workspace-sync";
+import { keepArchivedSyncFiles, removeArchivedSyncFiles, watchArchivedSyncCleanups } from "./platform/workspace-sync";
+import { Button } from "./shared/ui/primitives/button";
 import { ReassignDialogHost } from "./features/team/reassign-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
 import { useInstantViewSwitch } from "./shared/ui/use-instant-view-switch";
@@ -1163,32 +1165,52 @@ function AuthSecurityEventHandler() {
 
 function ArchivedSyncCleanupNotifications() {
   const { status, userId } = useAuth();
+  const dismissed = useRef(new Set<string>());
   useEffect(() => {
     if (status !== "authenticated" || !userId) return;
+    let active = true;
     const visible = new Set<string>();
-    const id = (workspaceId: string) => `archived-sync-${workspaceId}`;
-    const stop = watchArchivedSyncCleanups(workspaceIds => {
-      for (const workspaceId of visible) if (!workspaceIds.includes(workspaceId)) {
-        toast.dismiss(id(workspaceId));
-        visible.delete(workspaceId);
+    const stop = watchArchivedSyncCleanups(cleanups => {
+      const pendingIds = new Set(cleanups.map(({ workspaceId }) => `archived-sync-${userId}-${workspaceId}`));
+      for (const id of visible) if (!pendingIds.has(id)) {
+        toast.dismiss(id);
+        visible.delete(id);
+        dismissed.current.delete(id);
       }
-      for (const workspaceId of workspaceIds) {
-        if (visible.has(workspaceId)) continue;
-        visible.add(workspaceId);
-        const show = () => toast("A synced cloud workspace was archived", {
-          id: id(workspaceId), duration: Infinity,
-          action: { label: "Remove synced files", onClick: () => {
-            void removeArchivedSyncFiles(workspaceId).catch(() => {
-              if (!visible.has(workspaceId)) return;
-              toast.error("Couldn't remove synced files");
-              show();
-            });
-          } },
+      for (const { workspaceId, folder, workspaceName } of cleanups) {
+        const id = `archived-sync-${userId}-${workspaceId}`;
+        if (visible.has(id) || dismissed.current.has(id)) continue;
+        visible.add(id);
+        const workspace = cloudWorkspaceDocumentById(workspaceId);
+        const name = workspace ? cloudWorkspaceDocumentTitle(workspace) : workspaceName ?? folder.split("/").at(-1);
+        let choosing = false;
+        const choose = async (remove: boolean) => {
+          if (choosing || !active || !visible.has(id)) return;
+          choosing = true;
+          try {
+            if (remove) {
+              const result = await removeArchivedSyncFiles(workspaceId);
+              if (!result) throw new Error("Cleanup is unavailable.");
+              if (active) toast.success(`Removed ${result.removed} synced files. Kept ${result.kept} changed or older files.`);
+            } else if (!await keepArchivedSyncFiles(workspaceId)) {
+              throw new Error("Cleanup is unavailable.");
+            }
+            if (active) toast.dismiss(id);
+          } catch {
+            if (active && visible.has(id)) toast.error(remove ? "Couldn't remove synced files" : "Couldn't save your choice");
+          } finally { choosing = false; }
+        };
+        toast(`${name} was archived`, {
+          id, duration: Infinity, description: folder,
+          onDismiss: () => { if (active && visible.has(id)) dismissed.current.add(id); },
+          actions: <>
+            <Button onClick={() => void choose(false)}>Keep files</Button>
+            <Button variant="destructive-secondary" onClick={() => void choose(true)}>Remove synced files</Button>
+          </>,
         });
-        show();
       }
     });
-    return () => { stop(); for (const workspaceId of visible) toast.dismiss(id(workspaceId)); visible.clear(); };
+    return () => { active = false; stop(); for (const id of visible) toast.dismiss(id); };
   }, [status, userId]);
   return null;
 }
@@ -1217,9 +1239,9 @@ export function AppShell() {
         <KeepAwakeController />
         <InviteDeepLinkHandler />
         <AuthSecurityEventHandler />
+        <ArchivedSyncCleanupNotifications />
         <AuthGate>
           <AppShellBody />
-          <ArchivedSyncCleanupNotifications />
           <LocalCommandApprovalHost />
           <NotifyUserHost />
         </AuthGate>
