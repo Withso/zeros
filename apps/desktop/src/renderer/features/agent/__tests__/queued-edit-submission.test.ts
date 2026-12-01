@@ -77,6 +77,7 @@ function fixture() {
     isCloudWorkspace: () => false,
     chatThread: undefined,
     designFrameContext: { capture: vi.fn().mockReturnValue(null) },
+    resetFrameDismissal: vi.fn(),
     capabilitiesBridge: {},
     prepareDesignFrameAttachments: vi.fn().mockResolvedValue([]),
     replaceAutomaticDesignFrameAttachments,
@@ -281,6 +282,7 @@ describe("saving a queued edit before Send now", () => {
     f.designFrameContext.capture.mockReturnValue(selected);
     await f.sendNowQueued("queued-1");
     const prepare = f.session.steerQueued.mock.calls[0][1];
+    expect(f.resetFrameDismissal).toHaveBeenCalledOnce();
     await prepare({});
     expect(f.prepareDesignFrameAttachments).toHaveBeenCalledWith(f.capabilitiesBridge, selected);
   });
