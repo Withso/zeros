@@ -45,7 +45,10 @@ function checkFinderRevealPath(absolutePath: string): void {
   if (!volume) return;
   // Inspect the mount point itself before touching anything below it. A plain
   // directory on the parent device is not a mounted volume.
-  const mount = lstatSync(`/Volumes/${volume}`, { throwIfNoEntry: false });
+  const mountPath = `/Volumes/${volume}`;
+  const mount = lstatSync(mountPath, { throwIfNoEntry: false });
+  // macOS exposes the startup disk in /Volumes as a symlink to the root.
+  if (mount?.isSymbolicLink() && readlinkSync(mountPath) === "/") return;
   if (!mount?.isDirectory() || mount.dev === lstatSync("/Volumes").dev)
     throw new Error("Finder requires a mounted volume.");
 }
