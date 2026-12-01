@@ -257,6 +257,28 @@ describe("cloud v2 relay", () => {
     expect(mark).toHaveBeenLastCalledWith(workspaceId, "0");
   });
 
+  it("opens each client once and forwards its frames while the attach activity write is pending", async () => {
+    const writing = Promise.withResolvers<void>();
+    const mark = vi.fn(() => writing.promise);
+    deps.store.markMachinePersonActivity = mark;
+    const frames: any[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    try {
+      const first = await app();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "open")).toHaveLength(1));
+      const second = await app();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "open")).toHaveLength(2));
+      for (const [index, socket] of [first, second].entries()) {
+        const frame = { type: "WORKSPACE_REQUEST", id: `read-${index}`, op: "file.read", params: { path: "a" } };
+        socket.send(JSON.stringify(frame));
+        await vi.waitFor(() => expect(frames.some(item => item.t === "frame" && item.frame.id === frame.id)).toBe(true));
+      }
+      expect(mark).toHaveBeenCalledTimes(2);
+      const opens = frames.filter(frame => frame.t === "open").map(frame => frame.clientId);
+      expect(new Set(opens).size).toBe(opens.length);
+    } finally { writing.resolve(); }
+  });
+
   it("records user and legacy PTY writes at the relay and forwards all three byte sequences", async () => {
     let now = Date.now();
     deps.now = () => now;
