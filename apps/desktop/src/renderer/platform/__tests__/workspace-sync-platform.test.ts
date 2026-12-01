@@ -11,6 +11,18 @@ const status = { workspaceId: ws, state: "in_sync" as const, files: 0, problems:
 beforeEach(() => { state.reply = undefined; state.listener = undefined; resetWorkspaceSyncForTests(); });
 
 describe("this Mac's sync statuses in the renderer", () => {
+  it("keeps delivering updates to an open item menu after the Mac details popup closes", async () => {
+    const closePopup = startWorkspaceSyncStatus();
+    const closeMenu = startWorkspaceSyncStatus();
+    try {
+      await vi.waitFor(() => expect(state.listener).toBeDefined());
+      closePopup();
+      state.listener!([{ ...status, folder: "/Users/fixture/replica" }]);
+      expect(workspaceSyncStatusFor(ws)?.folder).toBe("/Users/fixture/replica");
+    } finally { closePopup(); closeMenu(); }
+    expect(workspaceSyncStatusFor(ws)).toBeNull();
+  });
+
   it("does not overwrite a newer status event with a late initial snapshot or a stopped listener", async () => {
     let release!: (reply: unknown) => void;
     const pending = new Promise(resolve => { release = resolve; }); state.reply = pending;

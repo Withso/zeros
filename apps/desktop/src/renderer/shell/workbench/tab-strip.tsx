@@ -72,6 +72,7 @@ import {
 } from "../../features/browser/browser-session-activity-store";
 import { useAgentSessions } from "../../features/agent/sessions-hooks";
 import { closeSideChat } from "../../features/agent/side-chat";
+import { FileItemContextMenu } from "./file-item-menu";
 import { SessionContextMenu } from "../conversation/session-context-menu";
 import { leaveSimulatorAnnotation } from "../../features/simulators/simulator-annotation-actions";
 import { nativeInvoke } from "../../platform/runtime";
@@ -463,6 +464,13 @@ function TabPill({
       ) : null}
     </div>
   );
+  if (tab.type === "files" && !tab.fixed && tab.filePath && !tab.skillSource && !tab.fileGroup) {
+    return (
+      <FileItemContextMenu key={JSON.stringify([folderKey, tab.filePath])} cwd={folderKey} path={tab.filePath}>
+        {pill}
+      </FileItemContextMenu>
+    );
+  }
   // A side chat is a session: right-click copies its transcript or link.
   return sideChat ? <SessionContextMenu chat={sideChat}>{pill}</SessionContextMenu> : pill;
 }

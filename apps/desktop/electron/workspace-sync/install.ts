@@ -7,7 +7,7 @@ import type { WorkspaceSyncStatus } from "../../shared/workspace-sync";
 import type { LocalCommandDevice } from "@zeros/protocol/local-commands";
 import { getAppSetting, setAppSetting } from "../ipc/commands/app";
 import { getSessionUserForMain, onBeforeMainSignOut, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
-import { openInTerminal } from "../ipc/commands/shell";
+import { openInTerminal, setCloudItemFolderResolver } from "../ipc/commands/shell";
 import { emitEvent, getMainWindow } from "../ipc/events";
 import { setCommand } from "../ipc/router";
 import type { DeviceControl } from "../local-commands/control";
@@ -117,6 +117,10 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
       throw new Error("Sync requires the app window.");
   };
   const workspace = (value: unknown) => { if (typeof value !== "string" || !UUID.test(value)) throw new Error("Invalid workspace."); return value; };
+  setCloudItemFolderResolver((workspaceId, event) => {
+    requireMainFrame(event);
+    return manager.itemFolderFor(workspace(workspaceId));
+  });
   setCommand("workspace_sync_statuses", (_args, event) => { requireMainFrame(event); return withFolders(manager.statuses()); });
   setCommand("workspace_sync_archived_cleanups", (_args, event) => { requireMainFrame(event); return manager.archivedCleanups(); });
   setCommand("workspace_sync_remove_archived_files", (args, event) => {
@@ -187,6 +191,7 @@ export function installWorkspaceSync(local: { enabled: boolean; control: DeviceC
     return true;
   });
   return { dispose: async () => {
+    setCloudItemFolderResolver(undefined);
     stopSessionWatch(); stopSignOut(); stopHints(); follower.stop();
     clearInterval(maintenanceTimer); maintenanceStop.abort();
     await Promise.all([manager.stop(), maintenance]);

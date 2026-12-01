@@ -34,6 +34,7 @@ import {
   openAgentConfig,
   openInstallTerminal,
   openInTerminal,
+  resolveOpenItem,
   revealInFinder,
   shellOpenUrl,
 } from "./shell";
@@ -170,6 +171,7 @@ export function registerAllCommands(): void {
 
   // Shell helpers
   setCommand("shell_open_url", shellOpenUrl);
+  setCommand("resolve_open_item", resolveOpenItem);
   setCommand("reveal_in_finder", revealInFinder);
   setCommand("open_in_terminal", openInTerminal);
   setCommand("open_agent_config", openAgentConfig);
