@@ -124,6 +124,17 @@ describe("a style commit that refits its frame", () => {
     host.remove();
   });
 
+  it("clears independent corners when the overall Radius field is committed", async () => {
+    const child = { ...root, oid: "child", styles: { ...root.styles, borderBottomRightRadius: "24px" } };
+    mocks.runtime.mockReturnValue(runtime(child));
+    mount(root, child);
+    await act(async () => { await mocks.editor.props!.onCommitStyles({ "border-radius": "12px" }); });
+    expect(mocks.updateStyles).toHaveBeenCalledWith("w", expect.objectContaining({ styles: {
+      "border-top-left-radius": null, "border-top-right-radius": null,
+      "border-bottom-left-radius": null, "border-bottom-right-radius": null, "border-radius": "12px",
+    } }));
+  });
+
   it("refits the frame from the proposed intrinsic measurement", async () => {
     mocks.runtime.mockReturnValue(runtime({ ...root, rect: { ...root.rect, width: 420 } }));
     mount();

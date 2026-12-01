@@ -133,9 +133,30 @@ describe("design document", () => {
     await expect(duplicateDesignFrame(root, original.file, { geometry, sourceVersion })).rejects.toThrow();
     await expect(duplicateDesignFrame(root, original.file, { geometry, sourceVersion: "0".repeat(24), cutSource: restore.source }))
       .rejects.toThrow(/changed/i);
-    const pasted = await duplicateDesignFrame(root, original.file, { geometry, sourceVersion, cutSource: restore.source });
+    const cut = { geometry, sourceVersion, cutSource: restore.source, cutFrameId: original.frameId };
+    const pasted = await duplicateDesignFrame(root, original.file, cut);
+    expect(pasted.file).toBe(original.file);
+    expect(pasted.frameId).toBe(original.frameId);
+    expect((await captureDesignFrameRestorePoint(root, pasted.file)).source).toBe(restore.source);
     expect(pasted).toMatchObject({ title: "Original", x: 40, y: 60, width: geometry.w, height: geometry.h });
     expect(await listDesignFrames(root)).toHaveLength(1);
+    const second = await duplicateDesignFrame(root, original.file, cut);
+    expect(second.frameId).not.toBe(original.frameId);
+    expect(second.file).not.toBe(pasted.file);
+  });
+
+  it("restores a cut frame's canvas name independently of its HTML title", async () => {
+    const frame = await createDesignFrame(root, { title: "Performance 1" });
+    const html = '<!doctype html><html><head><title>Card</title></head><body><p data-oid="label">Card</p></body></html>';
+    await writeFile(path.join(root, DESIGN_DIRECTORY_NAME, frame.file), html);
+    const captured = await captureDesignFrameRestorePoint(root, frame.file);
+    const { sourceVersion } = await readDesignFrameRenderIdentity(root, frame.file);
+    await deleteDesignFrame(root, frame.file);
+    const paste = { sourceVersion, geometry: captured.geometry, cutFrameId: frame.frameId, cutSource: html, cutTitle: frame.title };
+    const restored = await duplicateDesignFrame(root, frame.file, paste);
+    expect(restored.title).toBe("Performance 1");
+    expect((await listDesignFrames(root))[0]?.title).toBe("Performance 1");
+    expect((await captureDesignFrameRestorePoint(root, restored.file)).source).toBe(html);
   });
 
   it("detaches and reattaches a child atomically with exact structural undo", async () => {

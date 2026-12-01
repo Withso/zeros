@@ -1584,7 +1584,7 @@ export async function handleDesignWorkspaceRoute(
             ? designMovementGuardSchema.parse({ sourceVersion: params.sourceVersion, ...(params.geometry !== undefined ? { geometry: params.geometry } : {}) })
             : {}),
           ...(params.componentCopy !== undefined ? { componentCopy: designComponentCopySchema.parse(params.componentCopy) } : {}),
-          ...(params.cutSource !== undefined ? { cutSource: reqStr(params, "cutSource"), sourceVersion: reqStr(params, "sourceVersion") } : {}) },
+          ...(params.cutSource !== undefined ? { cutSource: reqStr(params, "cutSource"), cutFrameId: designPageIdSchema.optional().parse(params.cutFrameId), cutTitle: optStr(params, "cutTitle"), sourceVersion: reqStr(params, "sourceVersion") } : {}) },
       );
       host.recordDesignHistory(
         workspace.path,
@@ -1702,10 +1702,12 @@ export async function handleDesignWorkspaceRoute(
       const frame = reqStr(params, "frame");
       const api = getWorkspaceDesignApi(workspace.path);
       const beforeHistory: DesignLocalHistoryCheckpoint[] = [];
-      for (const file of new Set([
-        frame,
+      // A cut carries the already-removed source. Only the destination is edited by its paste.
+      const liveFrames = new Set([
+        ...(params.cutSource === undefined ? [frame] : []),
         ...(destinationFrame ? [destinationFrame] : []),
-      ])) {
+      ]);
+      for (const file of liveFrames) {
         beforeHistory.push(
           await api.captureLocalHistory(designDocumentIdForFrame(file)),
         );
@@ -1777,7 +1779,7 @@ export async function handleDesignWorkspaceRoute(
       return {
         frame: result.frame,
         nodeId: result.nodeId,
-        snapshot: await mutationSnapshot(workspace, [result.frame, frame]),
+        snapshot: await mutationSnapshot(workspace, [...new Set([result.frame, ...liveFrames])]),
       };
     }
     case "design.node.styles": {

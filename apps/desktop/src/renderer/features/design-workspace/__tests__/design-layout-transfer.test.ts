@@ -324,7 +324,7 @@ describe("canvas transfer presentation", () => {
     reveal();
     await expect(result).resolves.toBe(true);
     expect(mocks.selectNode).toHaveBeenCalledWith(
-      expect.objectContaining({ frame: confirmed, nodeId: node.oid }),
+      expect.objectContaining({ frame: confirmed, nodeId: node.oid, explicit: false }),
     );
   });
 

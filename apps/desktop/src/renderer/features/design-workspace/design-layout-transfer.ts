@@ -454,11 +454,13 @@ export async function transferDesignLayerOnCanvas(input: {
         folder,
         frame: nextFrame,
         nodeId: result.nodeId,
+        explicit: false,
         owner,
       });
     else
       await selectDesignFrame(workspaceId, nextFrame, {
         selected: true,
+        explicit: false,
         owner,
       });
   }

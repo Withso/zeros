@@ -153,6 +153,20 @@ describe("child frame insertion", () => {
     );
   });
 
+  it("ungroups a pasted wrapper and preserves its rotated child in parent coordinates", () => {
+    const layout = { parentId: parent.oid, x: 0, y: 0, parentWidth: 200, parentHeight: 200,
+      parentDisplay: "block", parentPosition: "relative", isContainingBlock: true };
+    const group = { ...parent, oid: "copy-1", selectionWrapper: true, layout,
+      styles: { position: "absolute", rotate: "90deg" } } as DesignRuntimeNodeDetails;
+    const child = { ...parent, oid: "child", layout: { ...layout, parentId: group.oid },
+      borderCoordinateSpace: [0, 2, -2, 0, 110, 80], styles: { position: "absolute" } } as DesignRuntimeNodeDetails;
+    const placement = { left: "50px", top: "30px", transform: "matrix(0,1,-1,0,0,0)", "transform-origin": "0 0" };
+    for (const oid of ["selection-group-legacy", "copy-1"]) {
+      const operations = designUngroupOperations(parent, { ...group, oid }, [{ ...child, layout: { ...child.layout!, parentId: oid } }]);
+      expect(operations.find(op => op.type === "node.set-styles")).toMatchObject({ styles: placement });
+    }
+  });
+
   it("ungroups a generated wrapper by restoring children to its parent", () => {
     const group = {
       ...parent,
@@ -163,7 +177,8 @@ describe("child frame insertion", () => {
     const child = {
       ...parent,
       oid: "a",
-      styles: { ...parent.styles, position: "absolute", left: "4px", top: "0px" },
+      borderCoordinateSpace: [1, 0, 0, 1, 38, 80],
+      styles: { ...parent.styles, rotate: "12deg", position: "absolute", left: "4px", top: "0px" },
       layout: { parentId: "selection-group-test", x: 4, y: 0, parentWidth: 138, parentHeight: 60, parentDisplay: "block", parentPosition: "absolute", isContainingBlock: true },
     } as DesignRuntimeNodeDetails;
     const ops = designUngroupOperations(parent, group, [child]);
@@ -175,6 +190,7 @@ describe("child frame insertion", () => {
         (op) => op.type === "node.set-styles" && op.nodeId === "a",
       ),
     ).toMatchObject({ styles: { left: "14px" } });
+    expect(ops.find(op => op.type === "node.set-styles")).not.toMatchObject({ styles: { rotate: "none" } });
   });
 
   it("keeps the slot block layers reserve when Shift+A wraps them", () => {

@@ -399,9 +399,9 @@ export async function runCodeReviewSmoke({
   await input().press("Control+Enter");
   await expect(last()).toHaveText("workspace create file 2–2");
   const editor = page.locator(".cm-content[contenteditable=true]");
-  await editor.focus();
-  await editor.press("Control+Home");
-  await editor.press("Control+Shift+M");
+  await editor.locator(".cm-line").first().click();
+  await editor.press("ControlOrMeta+Shift+m");
+  await expect(composer()).toHaveAccessibleName("Comment on line 1");
   await expect(input()).toBeFocused();
   await input().fill("Keyboard review.");
   await input().press("Escape");
@@ -462,7 +462,7 @@ export async function runCodeReviewSmoke({
   await expect(conflictEditor).toContainText("'shared'");
   await expect(conflictEditor).not.toContainText("<<<<<<<");
   await expect(conflictEditor).toContainText("// manual unsaved edit");
-  await conflictEditor.press("Control+z");
+  await conflictEditor.press("ControlOrMeta+z");
   await expect(conflictEditor).toContainText("<<<<<<<");
   await expect(conflictEditor).toContainText("// manual unsaved edit");
   check(

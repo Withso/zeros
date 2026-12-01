@@ -160,6 +160,7 @@ export interface DesignRuntimeChildrenLayout {
 export interface DesignRuntimeNodeDetails {
   sourceVersion: string;
   oid: string;
+  selectionWrapper?: true;
   tag: string;
   name: string;
   text: string | null;
@@ -3998,6 +3999,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
       styles: layoutOnly ? Object.fromEntries(["display", "position", "left", "top", "width", "height", "boxSizing", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "marginTop", "marginRight", "marginBottom", "marginLeft", "flexDirection", "flexWrap", "direction", "order", "gridColumnStart", "gridColumnEnd", "gridRowStart", "gridRowEnd"].map(function (key) { return [key, computed[key] || ""]; })) : stylesOf(computed, authoredStyleProperties),
       authoredStyleProperties: authoredStyleProperties
     };
+    if (layer.hasAttribute("data-zeros-selection-wrapper")) result.selectionWrapper = true;
     if (inShadowTree(element)) result.shadow = true;
     if (!layoutOnly) {
       var baseProperties = baseStylePropertiesOf(element);
@@ -5572,7 +5574,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
         var before = forward ? move.before : move.oldBefore;
         parent.insertBefore(move.element, before && before.parentNode === parent ? before : null);
       });
-      changes.forEach(function (change) {
+      (forward ? changes : changes.slice().reverse()).forEach(function (change) {
         var value = forward ? change.after : change.before;
         var priority = forward ? change.afterPriority : change.beforePriority;
         if (value) change.target.setProperty(change.property, value, priority);
@@ -6448,7 +6450,7 @@ export const DESIGN_RUNTIME_SOURCE = String.raw`(function () {
           var before = forward ? move.before : move.oldBefore;
           parent.insertBefore(move.element, before && before.parentNode === parent ? before : null);
         });
-        entry.changes.forEach(function (change) {
+        (forward ? entry.changes : entry.changes.slice().reverse()).forEach(function (change) {
           var value = forward ? change.after : change.before;
           var priority = forward ? change.afterPriority : change.beforePriority;
           if (value) change.target.setProperty(change.property, value, priority);

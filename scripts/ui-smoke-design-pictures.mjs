@@ -185,6 +185,8 @@ export async function runDesignOverviewContinuitySmoke({ page: parent, check }) 
       };
     });
     await expect.poll(() => page.evaluate(() => window.__readOverviewCoverage().covered), { timeout: 45000 }).toBe(256);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
     let expectedZoom = 0.04;
     for (const step of [{ factor: 2 }, { pan: 600 }, { pan: -600 }, { factor: 0.5 }, { factor: 2 }, { factor: 0.5 }]) {
       expectedZoom *= step.factor ?? 1;
@@ -197,7 +199,8 @@ export async function runDesignOverviewContinuitySmoke({ page: parent, check }) 
           deltaX: pan ?? 0, deltaY: factor === undefined ? 0 : -Math.log(factor) / 0.002, deltaMode: 0 }));
         for (let index = 0; index < 45; index++) {
           await new Promise((resolve) => requestAnimationFrame(resolve));
-          samples.push(window.__readOverviewCoverage());
+          const sample = window.__readOverviewCoverage();
+          samples.push({ zoom: sample.zoom, mounted: sample.mounted, missing: sample.missing.length, firstMissing: sample.missingDetails[0] });
         }
         return samples;
       }, step);
@@ -205,9 +208,10 @@ export async function runDesignOverviewContinuitySmoke({ page: parent, check }) 
       // Zooming in really retires offscreen wrappers; warm continuity must
       // come from bounded picture ownership, not keeping all frames mounted.
       if (expectedZoom === 0.08) expect(samples.at(-1).mounted).toBeLessThan(160);
-      expect(samples.filter((sample) => sample.missing.length), `warm camera step ${JSON.stringify(step)} lost frame pixels`).toEqual([]);
+      const loss = samples.find(sample => sample.missing > 0);
+      expect(loss, `warm camera step ${JSON.stringify(step)} lost frame pixels: ${JSON.stringify(loss)}`).toBeUndefined();
     }
-    check("256 overview frames keep pixels through every painted warm pan and zoom, with offscreen surfaces retired", true);
+    check("256 overview frames keep pixels through warm pans and zooms at 4× CPU throttling, with offscreen surfaces retired", true);
     expect(errors).toEqual([]);
   } finally {
     await page.close();

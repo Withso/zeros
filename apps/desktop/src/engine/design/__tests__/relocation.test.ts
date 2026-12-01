@@ -9,6 +9,7 @@ import * as preparation from "../render-preparation";
 import { recoverWorkspaceDesignMetadata } from "../metadata";
 import {
   captureDesignFrameRestorePoint,
+  deleteDesignFrame,
   commitDesignWebDocumentState,
   createDesignFrame,
   DESIGN_DIRECTORY_NAME,
@@ -150,6 +151,23 @@ describe("bounded source-preserving relocation", () => {
     expect(pasted).toContain('data-oid="copy"');
     expect(pasted).not.toContain('data-oid="child"');
     expect(pasted).toMatch(/data-oid="destination"[^>]*>\s*<div data-oid="copy"/);
+  });
+
+  it("pastes a captured layer after its resized source frame was deleted", async () => {
+    const { frame, source, input } = await fixture();
+    const geometry = { ...input.geometry, w: 523, h: 367 };
+    await updateDesignFrameGeometry(workspace, frame.file, geometry);
+    const { sourceVersion } = await readDesignFrameRenderIdentity(workspace, frame.file);
+    const destination = await createDesignFrame(workspace, { title: "Destination" });
+    const target = await readDesignFrameRenderIdentity(workspace, destination.file);
+    await deleteDesignFrame(workspace, frame.file);
+    const paste = { ...input, sourceVersion, movementGuard: { sourceVersion, geometry },
+      duplicateNodeId: "copy", destinationFrame: destination.file, destinationSourceVersion: target.sourceVersion };
+    const result = await transferDesignNode(workspace, { ...paste, cutSource: source });
+    expect(result.changes).toHaveLength(1);
+    expect((await captureDesignFrameRestorePoint(workspace, destination.file)).source).toContain('data-oid="copy"');
+    await restoreDesignFrameChanges(workspace, result.changes, "undo");
+    expect((await listDesignFrames(workspace)).map(item => item.file)).toEqual([destination.file]);
   });
 
   it("refuses a component instance inside the moving layer without changing source or catalog", async () => {
