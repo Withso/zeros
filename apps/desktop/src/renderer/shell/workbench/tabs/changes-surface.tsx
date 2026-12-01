@@ -966,7 +966,7 @@ export function ChangesSurface({
             {requestedMissing && diffFiles.length > 0 && (
               <p
                 role="status"
-                className="bg-bg2 text-fg2 border-border1 absolute inset-x-0 top-0 z-10 m-0 truncate border-b px-3 py-1.5 text-xs"
+                className="bg-bg2 text-fg2 border-border1 absolute inset-x-0 top-0 z-2 m-0 truncate border-b px-3 py-1.5 text-xs"
               >
                 {`No current changes for ${selected}`}
               </p>
