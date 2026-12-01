@@ -165,7 +165,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     return await executionCreationRuntime(pool, workspace.id, selected, activeCreateRuntime) ?? selected;
   };
   const compute = new BoatCloudV2Compute(new BoatApiClient({
-    apiKey: v2.boat.apiKey, timeoutMs: 120_000, ...(v2.boat.billingOrg ? { billingOrg: v2.boat.billingOrg } : {}),
+    ...v2.boat, timeoutMs: 120_000,
   }));
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool);

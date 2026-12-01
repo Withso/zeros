@@ -14,7 +14,7 @@ import { developmentIdentity, previewRouterProof, type DevelopmentIdentity } fro
 import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { cloudWorkspaceChannelEnabled } from "./cloud/channel-policy.js";
 import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-auth-config.js";
-import { BOAT_BILLING_ORG_PATTERN } from "./cloud/boat-client.js";
+import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
 import { loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
 import { validateReleaseLedgerUrl } from "./client-compatibility.js";
@@ -308,7 +308,7 @@ export type CloudV2Config = {
   /** How long after start a replica waits before async creates. Defaults to
    * one lifecycle scan interval, or none on the development channel. */
   asyncCreateDelayMs?: number;
-  boat: { apiKey: string; billingOrg?: string };
+  boat: BoatCredentials;
   /** https:// origin of the API service; agents reach the model proxy here. */
   apiUrl: string;
   /** wss:// origin of the realtime service; the Mac app connects here. */
@@ -327,8 +327,19 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Conf
     return null;
   }
   const apiKey = env.BOAT_API_KEY?.trim();
-  if (!apiKey) throw new Error("Invalid environment: CLOUD_V2_ENABLED requires BOAT_API_KEY");
   const billingOrg = env.BOAT_BILLING_ORG?.trim();
+  const isPreview = env.ZEROS_DEV_ENVIRONMENT === "preview";
+  let boat: BoatCredentials;
+  if (isPreview) {
+    const id = env.ZEROS_PREVIEW_ID ?? "", proof = env.ZEROS_PREVIEW_BOAT_PROOF ?? "";
+    if (channel !== "development" || !/^[a-z0-9]{8}$/.test(id) || !/^[0-9a-f]{64}$/.test(proof) || apiKey || billingOrg)
+      throw new Error("Invalid environment: preview Boat requires the lease credential");
+    boat = { preview: { id, proof } };
+  } else {
+    if (env.ZEROS_PREVIEW_BOAT_PROOF) throw new Error("Invalid environment: unexpected preview Boat credential");
+    if (!apiKey) throw new Error("Invalid environment: CLOUD_V2_ENABLED requires BOAT_API_KEY");
+    boat = { apiKey, ...(billingOrg ? { billingOrg } : {}) };
+  }
   const promptOutbox = env.CLOUD_V2_PROMPT_OUTBOX_ENABLED?.trim().toLowerCase();
   if (promptOutbox && !["true", "false"].includes(promptOutbox)) throw new Error("Invalid environment: CLOUD_V2_PROMPT_OUTBOX_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
@@ -366,7 +377,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Conf
   if (sharedBaseSetting && sharedBaseSetting !== "off" && sharedBaseSetting !== "auto" && !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(sharedBaseSetting))
     throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must be a Boat snapshot name, off or auto");
   const sharedBaseSnapshot = sharedBaseSetting === "off" || sharedBaseSetting === "auto" ? undefined : sharedBaseSetting;
-  const sharedBaseOverride: CloudV2SharedBaseOverride | null = sharedBaseSetting === "off" ? { kind: "off" }
+  if (isPreview && (readyCopies === "true" || (sharedBaseSetting && sharedBaseSetting !== "off")))
+    throw new Error("Invalid environment: preview Boat requires ready copies and shared base off");
+  const sharedBaseOverride: CloudV2SharedBaseOverride | null = isPreview || sharedBaseSetting === "off" ? { kind: "off" }
     : sharedBaseSetting === "auto" ? { kind: "auto" } : sharedBaseSetting ? { kind: "name", name: sharedBaseSetting } : null;
   const executionAuthCache = env.CLOUD_V2_EXECUTION_AUTH_CACHE?.trim().toLowerCase() || "off";
   if (!["off", "shadow", "on"].includes(executionAuthCache)) throw new Error("Invalid environment: CLOUD_V2_EXECUTION_AUTH_CACHE must be off, shadow or on");
@@ -412,7 +425,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Conf
   if (runtimeCanary?.keys.some(key => workerPublicKeys.has(key.publicKey))) throw new Error("Invalid environment: runtime canaries require a dedicated signing key");
   const release = loadRuntimeRelease(env.CLOUD_V2_RUNTIME_RELEASE_METADATA);
   return {
-    boat: { apiKey, ...(billingOrg ? { billingOrg } : {}) },
+    boat,
     promptOutbox: promptOutbox === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",

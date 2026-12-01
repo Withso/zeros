@@ -53,7 +53,7 @@ async function main(): Promise<void> {
   try { config = loadConfig(process.env, { error: () => {}, warn: () => {} }); }
   catch { console.error("code: shared_base_configuration"); process.exitCode = 1; return; }
   const v2 = config.cloudV2;
-  if (!v2) { console.error("code: shared_base_cloud_disabled"); process.exitCode = 1; return; }
+  if (!v2 || v2.boat.preview) { console.error("code: shared_base_cloud_disabled"); process.exitCode = 1; return; }
   const localOwner = localDevelopmentOwner(config.development);
   const pool = createPool(config.databaseUrl, { workload: "worker", applicationName: "zeros-shared-base", maxConnections: 2 });
   configureCloudPersonal(pool, v2.personalCloud === true);
