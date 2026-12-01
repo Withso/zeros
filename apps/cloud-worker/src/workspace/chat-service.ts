@@ -2,7 +2,7 @@
 // shared protocol is imported by the worker; Local remains a separate runtime.
 import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
-import type { SessionStore } from "../sessions/session-store";
+import type { SessionStore, WindowCursor } from "../sessions/session-store";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 import { TurnService } from "./turns";
 import { randomUUID } from "node:crypto";
@@ -113,22 +113,38 @@ export class ChatService {
         return { ok: true };
       }
       case "messages.window": {
-        const id = chatId(), before = number("before");
-        return { ...this.store.window(id, number("limit"), before), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}),
+        const id = chatId(), before = number("before"), maxBytes = this.partBytes(params);
+        const extra = { ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}),
           // The latest window holds every transcript change up to this number; messages.changes continues from it.
           ...(before === undefined ? { messageFeed: this.store.messageFeed(id) } : {}) };
+        // A reader that bounds its replies gets parts; any other reply is unchanged.
+        if (maxBytes !== undefined) return { ...this.store.boundedWindow(id, { limit: number("limit"), before }, maxBytes - Buffer.byteLength(JSON.stringify(extra))), ...extra };
+        return { ...this.store.window(id, number("limit"), before), ...extra };
+      }
+      case "messages.windowPart": {
+        const id = chatId(), maxBytes = this.partBytes(params), cursor = this.cursor(params);
+        if (maxBytes === undefined) throw new WorkspaceError("VALIDATION_FAILED", "Invalid window part.");
+        return this.store.windowPart(id, cursor, maxBytes) ?? { reset: true };
+      }
+      case "messages.rowPart": {
+        const id = chatId(), maxBytes = this.partBytes(params), offset = number("offset"), after = number("after");
+        if (maxBytes === undefined || offset === undefined || !Number.isSafeInteger(offset) || offset < 0 || after === undefined || !Number.isSafeInteger(after) || after < 0)
+          throw new WorkspaceError("VALIDATION_FAILED", "Invalid row part.");
+        return this.store.rowPart(id, reqString(params, "msgId"), offset, { epoch: reqString(params, "epoch"), after }, maxBytes) ?? { reset: true };
       }
       case "messages.changes": {
         const id = chatId(), epoch = reqString(params, "epoch"), after = params.after;
         if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new WorkspaceError("VALIDATION_FAILED", "Invalid message change number.");
         // History state is negotiated exactly as for messages.window, so a rebuilt window carries the same field.
-        return { ...this.store.messageChangesSince(id, epoch, after, number("limit")),
+        return { ...this.store.messageChangesSince(id, epoch, after, number("limit"), this.partBytes(params)),
           ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
       }
       case "messages.search": return this.store.search(params.query, params.limit, params.chatId === undefined ? undefined : chatId());
       case "messages.windowOlder": {
-        const id = chatId();
-        return { ...this.store.older(id, reqString(params, "beforeMsgId"), number("limit")), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
+        const id = chatId(), beforeMsgId = reqString(params, "beforeMsgId"), maxBytes = this.partBytes(params);
+        const extra = this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {};
+        if (maxBytes !== undefined) return { ...this.store.boundedWindow(id, { limit: number("limit"), beforeMsgId }, maxBytes - Buffer.byteLength(JSON.stringify(extra))), ...extra };
+        return { ...this.store.older(id, beforeMsgId, number("limit")), ...extra };
       }
       case "messages.import": {
         const id = chatId();
@@ -180,6 +196,19 @@ export class ChatService {
       }
       default: return unsupported();
     }
+  }
+
+  /** A reader's per-reply byte budget: at least 64 KiB, so every part makes progress. */
+  private partBytes(params: Record<string, unknown>): number | undefined {
+    const value = params.maxBytes;
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? Math.max(64 * 1024, value) : undefined;
+  }
+
+  private cursor(params: Record<string, unknown>): WindowCursor {
+    const [start, end, after] = [params.start, params.end, params.after];
+    if (![start, end, after].every(value => typeof value === "number" && Number.isSafeInteger(value) && value >= 0))
+      throw new WorkspaceError("VALIDATION_FAILED", "Invalid window position.");
+    return { start: start as number, end: end as number, after: after as number, epoch: reqString(params, "epoch") };
   }
 
   private chat(raw: unknown) {
