@@ -329,7 +329,7 @@ d("cloud v2 shared base sweeps", () => {
       for (const [index, scope] of scopes.entries())
         expect(await claimSharedBaseBuild(deps(A, { scope }))).toMatchObject({ code: "shared_base_ready", name: names[index] });
       boat.foreignSnapshots.add(cloudV2SharedBaseName("development", A));
-      for (const [index, scope] of scopes.entries())
+      for (const scope of scopes)
         expect(await dailySnapshotInventory(deps(A, { scope }))).toMatchObject({ listed: 1, accounted: 1, unaccounted: [] });
       await expect(pool.query("UPDATE cloud_v2_shared_bases SET name = $1 WHERE name = $2",
         ["zeros-dev-ab12cd34-0123456789AB-base-aaaaaaaaaaaa", names[0]]))
