@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -10,10 +11,23 @@ import { resetMigratedTestDatabase } from "./test-database.js";
 import { grantTestPro } from "./test-pro.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
-const target = databaseUrl ? new URL(databaseUrl) : null;
-const localDatabase = target && !target.search && ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname);
 
-it.skipIf(!localDatabase)("requires Pro before fixture A creates its already cloud-enabled organization", async () => {
+async function disposableDatabaseUrl(value: string): Promise<string> {
+  const refused = new Error("Use a disposable loopback TEST_DATABASE_URL named postgres, test, test_* or *_test");
+  const target = URL.parse(value);
+  if (!target || !["postgres:", "postgresql:"].includes(target.protocol) || target.search || target.hash ||
+      !/^\/(?:postgres|test|test_[a-z0-9_]+|[a-z0-9_]+_test)$/i.test(target.pathname)) throw refused;
+  if (target.hostname === "localhost") {
+    const resolved = await lookup("localhost", { all: true });
+    if (!resolved.length || resolved.some(({ address }) => address !== "127.0.0.1" && address !== "::1")) throw refused;
+    target.hostname = resolved.some(({ address }) => address === "127.0.0.1") ? "127.0.0.1" : "[::1]";
+  }
+  if (target.hostname !== "127.0.0.1" && target.hostname !== "[::1]") throw refused;
+  return target.href;
+}
+
+it.skipIf(!databaseUrl)("requires Pro before fixture A creates its already cloud-enabled organization", async () => {
+  const connectionString = await disposableDatabaseUrl(databaseUrl!);
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const jwk = { ...(await exportJWK(publicKey)), kid: "local-dev-fixture", alg: "RS256" };
   const unexpectedProviderRequests: string[] = [];
@@ -28,8 +42,8 @@ it.skipIf(!localDatabase)("requires Pro before fixture A creates its already clo
   });
   jwks.listen(0, "127.0.0.1");
   await once(jwks, "listening");
-  const ownerDb = new pg.Pool({ connectionString: databaseUrl, max: 1 });
-  const runtime = new pg.Pool({ connectionString: databaseUrl, options: "-c role=zeros_app", max: 3 });
+  const ownerDb = new pg.Pool({ connectionString, max: 1 });
+  const runtime = new pg.Pool({ connectionString, options: "-c role=zeros_app", max: 3 });
   try {
     await resetMigratedTestDatabase(ownerDb);
     const address = jwks.address();
@@ -40,7 +54,7 @@ it.skipIf(!localDatabase)("requires Pro before fixture A creates its already clo
       lease: "00000000-0000-4000-8000-000000000001", commit: "a".repeat(40),
     } as const;
     const config: Config = {
-      databaseUrl: databaseUrl!,
+      databaseUrl: connectionString,
       auth: {
         provider: "workos",
         issuer: `${identityOrigin}/user_management/client_web`,
