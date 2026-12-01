@@ -19,7 +19,8 @@ fixture and a remote-backed Personal workspace titled `Home` with an
 available agent model. Both copies must see the same workspace from the Home
 dashboard because device-local workspaces keep history in their own engine.
 To exercise a separate provisioned cloud workspace, add
-`--cloud-workspace <exact workspace title>`.
+`--cloud-workspace <exact workspace title>`. For an organization-owned
+workspace, also pass `--cloud-organization <exact organization name>`.
 
 The runner verifies the reported branch, commit and live lease before starting two
 copies through the normal native launcher. Each copy uses a private desktop

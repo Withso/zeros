@@ -61,3 +61,20 @@ it("requires a remote-backed Home workspace to test cross-device history", () =>
   document.querySelector('[data-dashboard-workspace="cloud"]')!.remove();
   expect(inspect("open-workspace", "Home")).toBeNull();
 });
+
+it("confirms the exact cloud owner through the organization switcher before advancing", () => {
+  document.body.innerHTML = `
+    <button aria-label="Switch organization" id="owner">Personal</button>
+    <div id="owners" role="menu">
+      <div role="menuitem">Fixture</div>
+      <div role="menuitem">Fixture Demo</div>
+    </div>`;
+  const trigger = document.querySelector<HTMLButtonElement>("#owner")!;
+  const menu = document.querySelector<HTMLDivElement>("#owners")!;
+  connectMenu(trigger, menu);
+  menu.children[0]!.addEventListener("click", () => { trigger.textContent = "Fixture"; });
+
+  expect(inspect("select-organization", "Fixture")).toBe(false);
+  expect(inspect("select-organization", "Fixture")).toBe(false);
+  expect(inspect("select-organization", "Fixture")).toBe(true);
+});

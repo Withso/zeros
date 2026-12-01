@@ -35,7 +35,8 @@ export async function fixtureFor(call, id) {
   finally { password.fill(0); }
 }
 
-export async function acceptDev({ revision, connect, launch, health, cloudWorkspace, signal, wait = delay, timeout = 900_000 }) {
+export async function acceptDev({ revision, connect, launch, health, cloudWorkspace, cloudOrganization, signal,
+  wait = delay, timeout = 900_000 }) {
   const steps = Object.fromEntries(probeNames.map(name => [name, { status: "unverified", reason: "prerequisite_not_completed", ms: 0 }]));
   if (!cloudWorkspace) steps.cloud.reason = "not_requested";
   steps.sweep.reason = "gateway_exposes_sweep_only_in_operator_logs";
@@ -96,7 +97,7 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
     desktop = await step("desktop", "two_native_sign_ins_unverified", () => launch(target, fixture));
     await step("home", "home_chat_sync_or_reconnect_failed", () => desktop.home()).catch(() => {});
     if (cloudWorkspace)
-      await step("cloud", "cloud_chat_sync_or_reconnect_failed", () => desktop.cloud(cloudWorkspace)).catch(() => {});
+      await step("cloud", "cloud_chat_sync_or_reconnect_failed", () => desktop.cloud(cloudWorkspace, cloudOrganization)).catch(() => {});
   } catch {
     // Reports contain only fixed reason codes, never provider or Playwright errors.
   } finally {

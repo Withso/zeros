@@ -5,11 +5,16 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { parseArgs } from "node:util";
 import { acceptDev, Unverified } from "./dev-acceptance/run.mjs";
 
-const help = "pnpm dev:acceptance [--live] [--cloud-workspace <exact fixture name>] [--report <new JSON file>]";
+const help = "pnpm dev:acceptance [--live] [--cloud-workspace <exact fixture name> [--cloud-organization <exact owner name>]] [--report <new JSON file>]";
 const { values } = parseArgs({ options: { live: { type: "boolean" }, help: { type: "boolean" },
-  "cloud-workspace": { type: "string" }, report: { type: "string" } } });
+  "cloud-workspace": { type: "string" }, "cloud-organization": { type: "string" }, report: { type: "string" } } });
 if (values.help) { console.log(help); process.exit(0); }
-if (values["cloud-workspace"]?.trim() === "Home") throw new Error("Choose a separate cloud workspace fixture");
+const cloudWorkspace = values["cloud-workspace"]?.trim();
+const cloudOrganization = values["cloud-organization"]?.trim();
+if (values["cloud-workspace"] !== undefined && (!cloudWorkspace || cloudWorkspace === "Home"))
+  throw new Error("Choose a separate cloud workspace fixture");
+if (values["cloud-organization"] !== undefined && (!cloudWorkspace || !cloudOrganization))
+  throw new Error("--cloud-organization requires --cloud-workspace and an exact owner name");
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const revision = { commit: git("rev-parse", "HEAD"), branch: git("branch", "--show-current") };
@@ -40,7 +45,7 @@ async function connect() {
 
 try {
   const report = await acceptDev({
-    revision, connect, cloudWorkspace: values["cloud-workspace"], signal: controller.signal,
+    revision, connect, cloudWorkspace, cloudOrganization, signal: controller.signal,
     async launch(target, fixture) {
       const { launchDesktops } = await import("./dev-acceptance/native.mjs");
       return launchDesktops(target, fixture, controller.signal);

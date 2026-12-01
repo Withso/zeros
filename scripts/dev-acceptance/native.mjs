@@ -54,8 +54,9 @@ export async function launchDesktops(target, fixture, signal) {
     } while (Date.now() < until);
     throw missing();
   }
-  async function chat(title) {
+  async function chat(title, organization) {
     const open = async app => {
+      if (organization) await poll(() => app("select-organization", organization), 20_000);
       await poll(() => app("click", "Home"), 20_000);
       return poll(() => app("open-workspace", title), 20_000);
     };

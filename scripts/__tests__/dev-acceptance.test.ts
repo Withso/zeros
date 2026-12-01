@@ -52,10 +52,10 @@ function scenario() {
 
 it("verifies the exact preview, decrypts its synthetic fixture, and reports redacted teardown evidence", async () => {
   const s = scenario();
-  const report = await acceptDev({ ...s.options, cloudWorkspace: "Cloud fixture" });
+  const report = await acceptDev({ ...s.options, cloudWorkspace: "Cloud fixture", cloudOrganization: "Fixture organization" });
   expect(s.calls).toEqual(["whoami", "zeros_dev_up", "zeros_dev_status", "workos_dev_sign_in_credential", "zeros_dev_down"]);
   expect(s.home).toHaveBeenCalledOnce();
-  expect(s.cloud).toHaveBeenCalledWith("Cloud fixture");
+  expect(s.cloud).toHaveBeenCalledWith("Cloud fixture", "Fixture organization");
   expect(s.stop).toHaveBeenCalledOnce();
   expect(report).toMatchObject({ status: "unverified", steps: { home: { status: "passed" }, cloud: { status: "passed" } },
     receipts: { down: { preview_id: id, status: "deleted", deleted: 1 }, sweep: { status: "unverified" } } });
