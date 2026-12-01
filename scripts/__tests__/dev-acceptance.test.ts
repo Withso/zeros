@@ -80,6 +80,15 @@ it("reports unavailable Dev access without making an admission request", async (
     receipts: { down: { status: "unverified" }, sweep: { status: "unverified" } } });
 });
 
+it("refuses a connection with access outside Dev before admitting a preview", async () => {
+  const s = scenario();
+  const broad = vi.fn(async (name: string, args: Record<string, string>) =>
+    ({ ...await s.call(name, args), environments: ["dev", "alpha"] }));
+  const report = await acceptDev({ ...s.options, connect: async () => ({ call: broad, close: async () => {} }) });
+  expect(s.calls).toEqual(["whoami"]);
+  expect(report.steps.whoami.status).toBe("unverified");
+});
+
 it("withholds provider errors and still sends down after an interrupted native check", async () => {
   const s = scenario();
   const abort = new AbortController();

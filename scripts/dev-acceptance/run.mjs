@@ -60,7 +60,7 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
       gateway = await connect();
       const caller = await call("whoami", {});
       if (typeof caller.principal !== "string" || !caller.principal || !Array.isArray(caller.environments) ||
-          !caller.environments.includes("dev") || !Array.isArray(caller.grants?.dev) ||
+          caller.environments.length !== 1 || caller.environments[0] !== "dev" || !Array.isArray(caller.grants?.dev) ||
           !requiredTools.every(tool => caller.grants.dev.includes(tool))) throw new Unverified();
     });
     await step("up", "preview_admission_or_identity_failed", async () => {
