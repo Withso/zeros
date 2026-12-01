@@ -1,12 +1,16 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
+import type { CloudGithubConnectionStatus } from "@zeros/protocol/cloud-github-connection";
+
+const cloud = vi.hoisted(() => ({ data: undefined as CloudGithubConnectionStatus | undefined }));
 
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(), useLayoutEffect: () => {} }));
 vi.mock("../../../platform/runtime", async original => ({ ...await original<typeof import("../../../platform/runtime")>(), useNativeRuntime: () => ({ ready: true }), isNativeRuntime: () => true }));
 vi.mock("../../../platform/bridge/use-bridge", () => ({ useBridgeStatus: () => "connected" }));
 vi.mock("../../../state/use-cached-read", () => ({
-  useCachedRead: () => ({ data: undefined, error: new Error("temporary read failure"), loading: false, refreshing: false, refresh: () => {} }),
+  useCachedRead: () => ({ data: cloud.data, error: cloud.data ? undefined : new Error("temporary read failure"),
+    loading: false, refreshing: false, refresh: () => {} }),
 }));
 import { ProviderInformation } from "../provider-information";
 import { CloudGithubSection } from "../cloud-github-section";
@@ -29,4 +33,22 @@ it("does not flash a GitHub integration error for an organization's first failed
 it("does not flash a Local GitHub connection error on the first failed refresh", () => {
   const html = renderToStaticMarkup(createElement(GitHubSection));
   expect(html).not.toContain("Couldn’t load GitHub authentication settings");
+});
+it.each([undefined, true] as const)("shows only eligible Cloud GitHub controls (fixtureOnly=%s)", fixtureOnly => {
+  cloud.data = {
+    generation: "a".repeat(64), selectedMethod: "github-app", appAvailable: true, fixtureOnly, installUrl: null,
+    methods: { "github-app": { configured: true, health: "connected", login: "fixture" },
+      pat: { configured: false, health: "not-connected" } },
+  };
+  try {
+    const html = renderToStaticMarkup(createElement(CloudGithubSection, {
+      userId: "member", organizationId: "organization", surfaceActive: true,
+    }));
+    expect(html).toContain("Reconnect");
+    expect(html).toContain("Disconnect");
+    expect(html.includes("Personal Access Token")).toBe(!fixtureOnly);
+    expect(html.includes("Grant Zeros access in GitHub")).toBe(!fixtureOnly);
+  } finally {
+    cloud.data = undefined;
+  }
 });

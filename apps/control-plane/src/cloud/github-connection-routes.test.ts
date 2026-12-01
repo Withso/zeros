@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { HttpError } from "../authz.js";
 import { createCloudGithubConnectionRoutes } from "./github-connection-routes.js";
 import type { CloudGithubConnections } from "./github-connections.js";
+import { createDevGithubChooser, type DevGithubChooser } from "./dev-github-chooser.js";
 
 const organizationId = "11111111-1111-4111-8111-111111111111";
 const generation = "a".repeat(64);
@@ -19,7 +20,7 @@ const status = {
   },
 };
 
-function fixture() {
+function fixture(chooser?: DevGithubChooser) {
   const userId = randomUUID();
   const service = {
     status: vi.fn(async () => ({
@@ -62,16 +63,89 @@ function fixture() {
     "/",
     createCloudGithubConnectionRoutes(
       service as unknown as CloudGithubConnections,
+      chooser,
     ),
   );
   const post = (body: unknown) =>
     app.request("/v1/cloud-v2/github/connection", {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", authorization: "Bearer synthetic-workos" },
       body: JSON.stringify(body),
     });
   return { app, post, service, scope: { organizationId, userId } };
 }
+
+describe("Dev cloud repository chooser", () => {
+  const preview = { kind: "preview", id: "abcd1234", slot: "zd-abcd1234", lease: "0123456789ab", commit: "f".repeat(40) } as const;
+  const proof = "b".repeat(64);
+  const headers = { authorization: "Bearer synthetic-workos" };
+  const readConnection = "/v1/cloud-v2/github/connection?organizationId=" + organizationId;
+  const readRepositories = "/v1/cloud-v2/github/repositories?organizationId=" + organizationId;
+
+  it("checks Cloud membership, uses the fixed lease and returns only normal chooser fields", async () => {
+    const fingerprint = vi.fn(async () => generation);
+    const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+      expect(String(url)).toMatch(/^https:\/\/dev-api.zeros.build\/p\/zd-abcd1234\/0123456789ab\/v1\/github\/fixture\//);
+      expect(new URL(String(url)).searchParams.get("organization_id")).toBe(organizationId);
+      expect(new Headers(init?.headers).get("X-Zeros-Fixture-Lease-Proof")).toBe(proof);
+      expect(new Headers(init?.headers).get("Authorization")).toBe(headers.authorization);
+      expect(init?.redirect).toBe("error");
+      const path = new URL(String(url)).pathname;
+      if (path.endsWith("/disconnect")) {
+        expect(init?.method).toBe("POST");
+        expect(new URL(String(url)).searchParams.get("expected")).toBe(generation);
+        return new Response(null, { status: 204 });
+      }
+      if (path.endsWith("/status"))
+        return Response.json({ generation, available: true, login: "zeros-dev-tester-1", accessToken: "projection-canary" });
+      return Response.json({ generation, repositories: Array.from({ length: 101 }, (_, index) => ({
+        id: index + 1, full_name: `zeros-dev-tester-1/zd-fixture-${index + 1}`, default_branch: "main",
+        private: true, token: "projection-canary", canPush: true,
+      })) });
+    });
+    const chooser = createDevGithubChooser({ development: preview, previewRouterProof: proof }, { fingerprint }, fetcher);
+    const { app, post, scope, service } = fixture(chooser);
+    const connected = await app.request(readConnection, { headers });
+    expect(await connected.json()).toEqual({
+      generation, selectedMethod: "github-app", appAvailable: true, fixtureOnly: true, installUrl: null,
+      methods: { "github-app": { configured: true, health: "connected", login: "zeros-dev-tester-1" },
+        pat: { configured: false, health: "not-connected" } },
+    });
+    const read = await app.request(readRepositories + "&page=2", { headers });
+    expect(await read.json()).toEqual({ generation, complete: true, nextPage: null,
+      repositories: [{ id: "101", owner: "zeros-dev-tester-1", name: "zd-fixture-101", defaultBranch: "main", private: true, canPush: false }] });
+    expect((await app.request(readRepositories, { headers }).then(res => res.json())).nextPage).toBe(2);
+    const oauth = await post({ organizationId, expected: generation, action: "oauth", install: true });
+    expect(await oauth.json()).toEqual({ fixtureBroker: true });
+    expect((await post({ organizationId, expected: generation, action: "pat", token: "synthetic" })).status).toBe(422);
+    expect((await post({ organizationId, expected: generation, action: "disconnect", method: "github-app" })).status).toBe(200);
+    expect(fingerprint).toHaveBeenCalledWith(scope);
+    expect(service.begin).not.toHaveBeenCalled();
+    expect(service.repositories).not.toHaveBeenCalled();
+    expect(service.connectPat).not.toHaveBeenCalled();
+  });
+
+  it("fails closed before the broker on denied membership and filters broker errors", async () => {
+    const fingerprint = vi.fn(async () => { throw new HttpError(404, "not_found", "Organization not found."); });
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ detail: "provider-secret" }, { status: 503 }));
+    const store = { fingerprint };
+    const chooser = createDevGithubChooser({ development: preview, previewRouterProof: proof }, store, fetcher);
+    const { app, post } = fixture(chooser);
+    expect((await app.request(readConnection, { headers })).status).toBe(404);
+    expect((await post({ organizationId, expected: generation, action: "oauth" })).status).toBe(404);
+    expect(fetcher).not.toHaveBeenCalled();
+    fingerprint.mockResolvedValue(generation);
+    const unavailable = await app.request(readRepositories, { headers });
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ error: { code: "github_not_configured" } });
+    fetcher.mockResolvedValueOnce(Response.json({ generation, repositories: [
+      { id: 1, full_name: "other-owner/zd-fixture-1", default_branch: "main", private: true },
+    ] }));
+    expect((await app.request(readRepositories, { headers })).status).toBe(503);
+    for (const development of [undefined, { owner: "local", runId: "personal" }, { ...preview, slot: "zd-1" }])
+      expect(createDevGithubChooser({ ...(development && { development }), previewRouterProof: proof }, store, fetcher)).toBeUndefined();
+  });
+});
 
 describe("cloud GitHub connection HTTP boundary", () => {
   it("scopes reads to the authenticated person and strips fields outside the public schemas", async () => {

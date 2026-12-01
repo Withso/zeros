@@ -180,7 +180,7 @@ export function CloudGithubSection({
         aria-label="Cloud GitHub authentication method"
         aria-busy={snapshot.loading || undefined}
       >
-        {methods.map((method) => {
+        {methods.filter(method => !snapshot.data?.fixtureOnly || method === "github-app").map((method) => {
           const summary = snapshot.data?.methods[method],
             selected = snapshot.data?.selectedMethod === method;
           const Icon = method === "github-app" ? GithubIcon : KeyRound;
@@ -271,7 +271,7 @@ export function CloudGithubSection({
                   {cloudGithubHealthCopy[summary.health]}
                 </p>
               )}
-              {method === "github-app" && summary?.configured && (
+              {method === "github-app" && summary?.configured && !snapshot.data?.fixtureOnly && (
                 <Button
                   variant="ghost"
                   className="self-start"

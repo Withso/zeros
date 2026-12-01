@@ -2,7 +2,7 @@ import { createCipheriv, createHmac, randomBytes } from "node:crypto";
 import pg from "pg";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { describe, expect, it, vi } from "vitest";
-import { createApp } from "./app.js";
+import { createApp, type CreateAppDependencies } from "./app.js";
 import type { Config } from "./config.js";
 import { PREVIEW_API_ORIGIN, PREVIEW_APP_ORIGIN } from "./development-environment.js";
 import { workosTestAuth } from "./test-workos-env.js";
@@ -136,6 +136,25 @@ describe("sealed Dev GitHub receivers", () => {
         expect([401, 404, 503]).toContain(res.status);
       }
     }
+  });
+
+  it("mounts only the sealed Cloud start with the broker and no preview App credentials", async () => {
+    const slot = "zd-abcd1234";
+    const dependencies = { cloudV2: {
+      routes: { store: {}, computers: {}, bridgeBaseUrl: "wss://api.example.test",
+        githubConnections: { store: {}, authorizeRepositoryConfiguration: vi.fn() } },
+      workers: {}, proxy: {},
+    } } as unknown as CreateAppDependencies;
+    const app = createApp({ ...config, development: { ...identity, slot }, github: null }, {} as pg.Pool,
+      { from: null, apiKey: null }, dependencies);
+    const fields = { kind: "cloud", ...startFields(), input: { action: "oauth", install: true,
+      organizationId: "12345678-1234-4123-8123-123456789abc", expected: "b".repeat(64) } };
+    const sealed = (operation: string, fields: object) => seal(operation, fields, proof, slot + "." + lease);
+    const admitted = await post(app, "start", sealed("start", fields));
+    expect(admitted.status).toBe(401);
+    expect(admitted.headers.get("X-Zeros-Github-Callback")).toBe("sealed-v1");
+    expect((await post(app, "start", sealed("start", startFields()))).status).toBe(400);
+    expect((await post(app, "callback", sealed("callback", callbackFields()))).status).toBe(503);
   });
 
   it("authenticates the original start bearer through ordinary OAuth auth", async () => {
