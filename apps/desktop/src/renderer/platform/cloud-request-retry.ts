@@ -2,9 +2,11 @@ export function retryableCloudStatus(status: unknown): boolean {
   return typeof status === "number" && ([408, 425, 429].includes(status) || status >= 500 && status < 600);
 }
 
+export class CloudResponseBodyError extends Error {}
+
 export function retryableCloudRequest(error: unknown): boolean {
   return retryableCloudStatus((error as { status?: unknown } | null)?.status) ||
-    isFetchNetworkError(error) || error instanceof DOMException &&
+    error instanceof CloudResponseBodyError || isFetchNetworkError(error) || error instanceof DOMException &&
       ["AbortError", "NetworkError", "TimeoutError"].includes(error.name);
 }
 
