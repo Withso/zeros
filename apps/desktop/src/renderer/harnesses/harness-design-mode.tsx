@@ -5,7 +5,7 @@ import "../../../../../styles/globals.css";
 import { useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ComposerAttachmentMenu } from "../features/agent/composer-attachment-menu";
-import { ComposerDesignFrameHint, useComposerDesignFrame } from "../features/agent/composer-design-frame";
+import { ComposerDesignFramePill, useComposerDesignFrame } from "../features/agent/composer-design-frame";
 import type { DesignFrameAttachmentSelection } from "../features/agent/design-frame-attachment";
 import { useDesignWorkspaceUiStore } from "../features/design-workspace/state/design-workspace-ui";
 import { designWorkspaceSnapshotCache } from "../features/design-workspace/state/design-workspace-cache";
@@ -83,12 +83,12 @@ function FrameContextFixture({ chatId, concealed }: { chatId: string; concealed:
     return presentDesignCanvas({ workspace: { id: chatId, path, placement: "local" }, directoryId: `design-${chatId}`, frames, pageTitle: "Start here" });
   }, [chatId, concealed, visible]);
   return <div data-frame-context-fixture="" className="mt-2 flex flex-wrap gap-2">
-    {context.hint && <ComposerDesignFrameHint hint={context.hint} />}
+    <ComposerDesignFramePill context={context} cwd={chatId === "a" ? folder : `${folder}/other`} />
     <Button onClick={() => setVisible(!visible)}>Toggle Design tab</Button>
     <Button onClick={() => useDesignWorkspaceUiStore.getState().setSelection(chatId, "phone.html", null, [], { frameSelected: true })}>Select phone</Button>
     <Button onClick={() => useDesignWorkspaceUiStore.getState().setSelection(chatId, "tablet.html", null, [], { frameSelected: true })}>Select tablet</Button>
     <Button onClick={() => useDesignWorkspaceUiStore.getState().setSelection(chatId, "phone.html", null, [], { frameSelected: false })}>Deselect frame</Button>
-    <Button onClick={() => setSubmitted(context.capture())}>Send selection</Button>
+    <Button onClick={() => { setSubmitted(context.capture()); context.sent(); }}>Send selection</Button>
     <output aria-label="Submitted frame target">{submitted ? JSON.stringify(submitted) : "No submitted frame"}</output>
   </div>;
 }

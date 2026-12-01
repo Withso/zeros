@@ -105,7 +105,7 @@ export async function runDesignSavedEditingOwnerAdmissionSmoke({ page, check }) 
       await control.mouse.move(pricing.x + pricing.width + 12, pricing.y - 12, { steps: 12 });
       await control.mouse.up();
       await expect.poll(async () => control.evaluate(async () => (await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts")).designWorkspaceView("ws_design_harness").selectedTargets.length)).toBe(2);
-      await expect(control.locator("[data-composer-design-hint]")).toContainText("+1 · Design");
+      await expect(control.locator("[data-composer-design-pill]")).toContainText("2 selected");
       check(`${entry} directory admission preserves the canonical two-frame marquee`, true);
     } finally {
       await control.close();

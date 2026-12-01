@@ -53,24 +53,24 @@ describe("composer selection at send", () => {
 
   it("names the selected frame and page only while Design is active", () => {
     const hide = present();
-    expect(readContext(options).hint).toBeNull();
+    expect(readContext(options).pill).toBeNull();
     select("phone.html");
-    expect(readContext(options).hint).toBe("phone · Start here");
+    expect(readContext(options).pill).toMatchObject({ label: "phone", tooltip: "phone · Start here" });
     hide();
-    expect(readContext(options).hint).toBeNull();
+    expect(readContext(options).pill).toBeNull();
   });
 
   it("has no hint or context for cloud, a different directory, or an unlisted frame", () => {
     present();
     select("phone.html");
     const cloud = readContext({ cwd: "cloud://org/workspace/repo", active: true });
-    expect(cloud.hint).toBeNull();
+    expect(cloud.pill).toBeNull();
     expect(cloud.capture()).toBeNull();
     useDesignWorkspaceUiStore.getState().bindDirectory("workspace", "another-directory");
     expect(readContext(options).capture()).toBeNull();
     useDesignWorkspaceUiStore.getState().bindDirectory("workspace", "design_directory");
     select("removed.html");
-    expect(readContext(options).hint).toBeNull();
+    expect(readContext(options).pill).toBeNull();
   });
 
   it("keeps a newly visible canvas when an older retained surface releases ownership", () => {
@@ -132,7 +132,7 @@ describe("composer selection at send", () => {
     ]);
     const context = readContext(options);
     expect(context.capture()).toMatchObject([{ frame: "tablet.html" }, { frame: "phone.html" }]);
-    expect(context.hint).toBe("tablet +1 · Start here");
+    expect(context.pill).toMatchObject({ label: "2 selected", tooltip: "tablet, phone · Start here" });
   });
 
   it("uses the current layer's authored name while retaining its oid in the reference", () => {
@@ -147,8 +147,23 @@ describe("composer selection at send", () => {
     }, sourceVersion);
     useDesignWorkspaceUiStore.getState().setSelectedTargets("workspace", [{ frame: "phone.html", nodeId: node.oid }]);
     const context = readContext(options);
-    expect(context.hint).toBe("phone / Heading · Start here");
+    expect(context.pill).toMatchObject({ label: "phone / Heading", tooltip: "phone / Heading · Start here" });
     expect(context.capture()).toMatchObject({ frame: "phone.html", nodeId: "banner-orbit" });
+  });
+
+  it("omits dismissed context until the message is sent or the selection changes", () => {
+    present();
+    select("phone.html");
+    const context = readContext(options);
+    context.dismiss();
+    expect(context.capture()).toBeNull();
+    context.sent();
+    expect(context.capture()).toMatchObject({ frame: "phone.html" });
+    context.dismiss();
+    select("tablet.html");
+    expect(context.capture()).toMatchObject({ frame: "tablet.html" });
+    select("phone.html");
+    expect(context.capture()).toMatchObject({ frame: "phone.html" });
   });
 
   it("uses only the editor's empty state for Send and pending first-turn actions", () => {

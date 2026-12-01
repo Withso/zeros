@@ -15,6 +15,8 @@ export interface DesignFrameAttachmentTarget {
   revision?: string;
   includeScreenshot?: boolean;
   pageId?: string;
+  label?: string;
+  pageTitle?: string;
   organizationId?: string | null;
   placement?: "local" | "cloud";
   selectionEvent?: number;
@@ -96,6 +98,11 @@ async function prepareDesignFrameTargetAttachments(bridge: RuntimeClient, input:
     "```",
   ].join("\n");
   const attachments = [textFileAttachment(`design-${reference.frame}.md`, text, `att-design-context-${crypto.randomUUID()}`)];
+  attachments[0].designFrame = {
+    workspaceId: reference.workspaceId, directoryId: reference.directoryId,
+    pageId: target.pageId ?? "main", frame: reference.frame, frameId: reference.frameId,
+    nodeId: reference.nodeId, label: target.label ?? inspection.title, pageTitle: target.pageTitle,
+  };
   if (target.includeScreenshot) {
     const capture = await captureDesignFrameContext(bridge, reference);
     if (!sameReference(capture.reference, reference))

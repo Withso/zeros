@@ -11,16 +11,21 @@ export async function runDesignModeSmoke({ page, check }) {
     exact: true,
   });
   const tag = page.locator("[data-composer-design-tag]");
-  const hint = page.locator("[data-composer-design-hint]");
+  const hint = page.locator("[data-composer-design-pill]");
   await expect(tag).toHaveCount(0);
-  await expect(hint).toHaveText("phone.html · Start here");
+  await expect(hint).toHaveText("phone.html");
+  await hint.getByRole("button", { name: "Remove phone.html" }).click();
+  await expect(hint).toHaveCount(0);
+  await page.getByRole("button", { name: "Send selection", exact: true }).click();
+  await expect(page.getByLabel("Submitted frame target")).toHaveText("No submitted frame");
+  await expect(hint).toHaveText("phone.html");
   await plus.click();
   await expect(page.getByRole("menuitem", { name: /Design/ })).toHaveCount(0);
-  check("the composer uses a passive selection hint and the attachment menu contains no Design mode", true);
+  check("the composer shows its selection pill and the attachment menu contains no Design mode", true);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Agent switch", exact: true }).click();
   await expect(tag).toHaveCount(0);
-  await expect(hint).toHaveText("phone.html · Start here");
+  await expect(hint).toHaveText("phone.html");
   await plus.click();
   await page.keyboard.press("Escape");
   await expect(plus).toBeFocused();
@@ -58,7 +63,7 @@ export async function runDesignModeSmoke({ page, check }) {
     true,
   );
   await page.getByRole("button", { name: "Select tablet", exact: true }).click();
-  await expect(hint).toHaveText("tablet.html · Start here");
+  await expect(hint).toHaveText("tablet.html");
   await page.getByRole("button", { name: "Send selection", exact: true }).click();
   await expect(page.getByLabel("Submitted frame target")).toContainText('"frame":"tablet.html"');
   await expect(page.getByLabel("Submitted frame target")).toContainText('"intent":"design"');
@@ -67,18 +72,18 @@ export async function runDesignModeSmoke({ page, check }) {
   await page.getByRole("button", { name: "Send selection", exact: true }).click();
   await expect(page.getByLabel("Submitted frame target")).toHaveText("No submitted frame");
   await page.getByRole("button", { name: "Toggle Design tab", exact: true }).click();
-  await expect(hint).toHaveText("tablet.html · Start here");
+  await expect(hint).toHaveText("tablet.html");
   await page.getByRole("button", { name: "Deselect frame", exact: true }).click();
   await expect(hint).toHaveCount(0);
   await page.getByRole("button", { name: "Select phone", exact: true }).click();
-  await expect(hint).toHaveText("phone.html · Start here");
+  await expect(hint).toHaveText("phone.html");
   await page.keyboard.press("Meta+Shift+F");
   await expect(page.locator("[data-composer-design-frame]")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Attach selected frame", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Toggle concealed", exact: true }).click();
   await expect(hint).toHaveCount(0);
   await page.getByRole("button", { name: "Toggle concealed", exact: true }).click();
-  await expect(hint).toHaveText("phone.html · Start here");
+  await expect(hint).toHaveText("phone.html");
   check("selection is read at send, leaving Design removes context, and the retired shortcut cannot pin it", true);
   await page.mouse.move(900, 20);
   await page.locator("[data-design-mode-fixture]").screenshot({ path: ".context/design-auto-attachment.png" });

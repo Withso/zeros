@@ -139,7 +139,7 @@ import {
 } from "./composer-shell";
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { ComposerAttachmentMenu } from "./composer-attachment-menu";
-import { ComposerDesignFrameHint, useComposerDesignFrame } from "./composer-design-frame";
+import { ComposerDesignFramePill, useComposerDesignFrame } from "./composer-design-frame";
 import { isAutomaticDesignFrameAttachment, prepareDesignFrameAttachments, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
 import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
@@ -911,10 +911,6 @@ function AgentChatBody({
     [agentSessions, chatId, dispatch, interactive],
   );
   const capabilitiesBridge = useBridge();
-  const designFrameContext = useComposerDesignFrame({
-    cwd: chatThread?.folder ?? session.cwd ?? undefined,
-    active: Boolean(chatId && capabilitiesBridge && interactive && !readOnly),
-  });
   const preparationOwner = JSON.stringify([
     chatId,
     session.agentId ?? chatThread?.agentId,
@@ -1886,6 +1882,11 @@ function AgentChatBody({
   const [editingQueuedId, setEditingQueuedId] = useState<string | null>(null);
   const queueSelectedRef = useRef<string | null>(null);
   queueSelectedRef.current = queueSelectedId;
+  const designFrameContext = useComposerDesignFrame({
+    cwd: chatThread?.folder ?? session.cwd ?? undefined,
+    messageOwner: JSON.stringify([chatId, editingQueuedId]),
+    active: Boolean(chatId && capabilitiesBridge && interactive && !readOnly),
+  });
   const editingQueuedRef = useRef<string | null>(null);
   editingQueuedRef.current = editingQueuedId;
   /** The draft that was in the composer when a queued-message edit began —
@@ -3048,7 +3049,7 @@ function AgentChatBody({
       return true;
     });
   }, [chatId, serializeComposerState, setComposerContent, readOnly]);
-  const { capture: capturePrDesignFrame } = designFrameContext;
+  const { sent: resetFrameDismissal, capture: capturePrDesignFrame } = designFrameContext;
   useEffect(() => {
     if (readOnly || !chatId) return;
     return registerPrActionDraftOwner(chatId, {
@@ -3064,10 +3065,11 @@ function AgentChatBody({
             !isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json)) return false;
         clearComposerEditor();
         composerLiveRef.current = { text: "", attachments: [], json: null };
+        resetFrameDismissal();
         return true;
       },
     });
-  }, [chatId, capturePrDesignFrame, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
+  }, [chatId, capturePrDesignFrame, resetFrameDismissal, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
   useEffect(() => {
     return () => {
       if (readOnly || !chatId) return;
@@ -3896,7 +3898,7 @@ function AgentChatBody({
           )
         : extras?.bubbleSegments;
     // The generated frame attachment is outside the editable TipTap document;
-    // include its normal file chip in the sent message's ordered segments.
+    // carry its display metadata alongside the ordered file reference.
     if (submittedDesignFrame && messageSegments) {
       for (const attachment of submittedDesignAttachments) {
         messageSegments.push(...toMessageSegments([{
@@ -3909,7 +3911,7 @@ function AgentChatBody({
       wireText, displayText, extraBlocks,
       bubbleAttachments.length > 0 ? bubbleAttachments : undefined,
       messageSegments && messageSegments.length > 0 ? messageSegments : undefined,
-      onAccepted,
+      () => { if (override === undefined) resetFrameDismissal(); onAccepted?.(); },
       undefined,
       undefined,
       extras?.followUpBehavior ?? getFollowUpBehavior(),
@@ -4261,6 +4263,7 @@ function AgentChatBody({
       if (wasEditing) session.releaseQueue?.();
     }
     const ok = await delivery;
+    if (ok === true) resetFrameDismissal();
     if (ok === false) {
       toast.error("Couldn't send now", {
         description:
@@ -5182,7 +5185,7 @@ function AgentChatBody({
                     />
                   )}
                   {composerEditorContent}
-                  {designFrameContext.hint && <ComposerDesignFrameHint hint={designFrameContext.hint} />}
+                  <ComposerDesignFramePill context={designFrameContext} cwd={chatThread?.folder ?? session.cwd} />
                   <PromptInputToolbar
                     data-permission-feedback-boundary=""
                     className="min-w-0 flex-nowrap gap-1.5 pt-1 pr-0 pb-1 pl-0"

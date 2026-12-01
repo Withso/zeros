@@ -67,6 +67,15 @@ describe("attachment references at dispatch", () => {
     expect(inactive.bubbleAttachments).toEqual([file]);
     expect(inactive.attachments).toEqual([extra, block(file)]);
   });
+  it("retains the Design destination when re-encoding a queued reference", async () => {
+    const designFrame = { workspaceId: "w", directoryId: "d", pageId: "start", frameId: "welcome",
+      frame: "start/welcome.html", nodeId: "heading", label: "Welcome / Heading", pageTitle: "Start here" };
+    const file = { ...original("att-design-context-1", "file"), designFrame };
+    const refreshed = await refreshPromptAttachments({ attachments: [block(file)], bubbleAttachments: [file],
+      segments: [{ type: "attachment", ...file }] }, context);
+    expect(refreshed.segments?.[0]).toMatchObject({ designFrame });
+    expect(refreshed.bubbleAttachments?.[0]).toMatchObject({ designFrame });
+  });
   it("refreshes image and file paths plus segment metadata while retaining other context blocks", async () => {
     const a = original("one", "image");
     const b = original("two", "file");

@@ -16,7 +16,7 @@ export async function runQueuedDesignFrameSmoke({ page, check }) {
   const edit = page.getByRole("button", { name: "Edit", exact: true });
   await edit.click();
   await expect(composer).toHaveText("Draft held during send preparation");
-  await expect(page.locator("[data-composer-design-hint]")).toHaveText("Frame · Start here");
+  await expect(page.locator("[data-composer-design-pill]")).toHaveText("Frame");
   await composer.fill("Edited follow-up");
   await expect(composer).toHaveText("Edited follow-up");
   await page.getByRole("button", { name: "Save", exact: true }).click();

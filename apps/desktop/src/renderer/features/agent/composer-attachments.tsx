@@ -53,6 +53,7 @@ export interface ComposerAttachmentPreview {
 }
 
 export interface ComposerAttachment {
+  designFrame?: import("@zeros/protocol/agent-messages").MessageDesignFrame;
   id: string;
   name: string;
   mimeType: string;

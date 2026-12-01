@@ -133,6 +133,7 @@ import {
   designResizeLayoutOffset,
   designResizeStyleAxes,
   designUnboundResizeHandle,
+  designCenterRectViewport,
   designRevealRectViewport,
   designGestureRectUnchanged,
   designSafeViewportRect,
@@ -2018,6 +2019,24 @@ export const DesignCanvas = React.memo(function DesignCanvas({
     // Only a change of frame reveals; the camera and size are read at it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, liveFrameOwner, selectedDescription?.file, view.selectionEvent, workspaceId]);
+
+  useLayoutEffect(() => {
+    const event = view.focusSelectionEvent;
+    if (!active || !workspaceId || !event || event !== view.selectionEvent ||
+        viewportSize.width <= 0 || viewportSize.height <= 0) return;
+    const files = new Set(view.selectedTargets.map(target => target.frame));
+    const frames = frameViews.filter(frame => files.has(frame.file));
+    if (frames.length !== files.size || !frames.length) return;
+    if (view.selectedTargets.length === 1) {
+      const next = designCenterRectViewport(view, viewportSize, frames[0], undefined, measureDesignCanvasInsets(viewportRef.current));
+      if (next) {
+        cancelPendingWheelGesture();
+        paintDesignCanvasCamera(worldRef.current, next, false);
+        setViewport(workspaceId, next, canvasPageOwner);
+      }
+    } else fitFrames(frames);
+    useDesignWorkspaceUiStore.getState().consumeSelectionFocus(workspaceId, event);
+  }, [active, workspaceId, view, viewportSize, frameViews, fitFrames, setViewport, canvasPageOwner, cancelPendingWheelGesture]);
 
   /** Show what an agent is writing without selecting it: one frame comes
    * into view like a Layers selection, several are fitted, and a frame on

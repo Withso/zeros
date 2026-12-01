@@ -25,13 +25,16 @@ describe("submitted Design frame attachments", () => {
   });
 
   it("freezes the target across selection changes and delivers ordinary source context", async () => {
-    const selected = { ...target };
+    const selected = { ...target, label: "Phone", pageTitle: "Landing", pageId: "landing" };
     const sending = prepareDesignFrameAttachments(bridge, selected);
     selected.frame = "other.html";
     const [attachment] = await sending;
     expect(mocks.create).toHaveBeenCalledWith(bridge, "workspace", "phone.html", undefined, "directory");
     expect(attachment).toMatchObject({ name: "design-phone.html.md", text: expect.stringContaining("Design/phone.html") });
-    expect(attachment).toMatchObject({ text: expect.stringContaining("390 × 844") });
+    expect(attachment).toMatchObject({ text: expect.stringContaining("390 × 844"), designFrame: {
+      workspaceId: "workspace", directoryId: "directory", frame: "phone.html", frameId: "frame_1",
+      pageId: "landing", pageTitle: "Landing", label: "Phone",
+    } });
   });
 
   it.each(["stale", "missing", "wrong-directory"])("does not submit a %s reference", async (status) => {

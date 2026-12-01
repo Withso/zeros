@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ComposerDesignFrameHint, useComposerDesignFrame } from "../features/agent/composer-design-frame";
+import { ComposerDesignFramePill, useComposerDesignFrame } from "../features/agent/composer-design-frame";
 import type { DesignFrameAttachmentSelection } from "../features/agent/design-frame-attachment";
 import { useComposerEditor } from "../features/agent/composer-editor/use-composer-editor";
 import { Button } from "../shared/ui/primitives";
@@ -13,7 +13,7 @@ export function DesignSelectionReferenceFixture({ folder }: { folder: string }) 
     <div className="text-fg1 text-sm">Canvas references</div>
     {composer.editorContent}
     {composer.suggestionPopup}
-    {context.hint && <ComposerDesignFrameHint hint={context.hint} />}
+    <ComposerDesignFramePill context={context} cwd={folder} />
     <div className="flex flex-wrap gap-2">
       <Button onClick={() => composer.insertTextAttachment({ sourceKey: "manual", name: "notes.txt", text: "An unrelated manual attachment." })}>Attach notes</Button>
       <Button onClick={() => { const targets = context.capture(); setSubmitted(targets); }}>Send selection</Button>

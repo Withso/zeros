@@ -234,7 +234,7 @@ export async function runPrActionsSmoke({ page, check }) {
   check("Clearing the live composer during admission sends only the PR action", true);
 
   const raceDraft = "Draft held during send preparation";
-  const frameHint = page.locator("[data-composer-design-hint]");
+  const frameHint = page.locator("[data-composer-design-pill]");
   const waitForFrameRead = () => expect.poll(() => page.evaluate(() => window.prActionsFixture.requests
     .filter(request => request.op === "design.context.inspect").length)).toBe(1);
   const includesDesignFile = (prompt, filename) => prompt.some(block => block.text?.includes(filename));
@@ -246,7 +246,7 @@ export async function runPrActionsSmoke({ page, check }) {
     await page.goto(`${base}?draftRace=frame${query}`);
     if (mounted) {
       await expect(composer()).toHaveText(empty ? "" : raceDraft);
-      await expect(frameHint).toHaveText("Frame · Start here");
+      await expect(frameHint).toHaveText("Frame");
     }
     await createButton().click();
     if (mounted) {

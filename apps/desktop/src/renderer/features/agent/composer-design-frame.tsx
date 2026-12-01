@@ -1,4 +1,6 @@
-import { useCallback, useSyncExternalStore } from "react";
+import type { MessageDesignFrame } from "@zeros/protocol/agent-messages";
+import { DesignFramePill, framePillText } from "./design-frame-pill";
+import { useCallback, useMemo, useReducer, useSyncExternalStore } from "react";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { peekWorkspacesFor, useProjectForFolder, useWorkspacesFor } from "../../state/use-projects";
 import { findWorkspaceForFolder } from "../../state/workspace-resolution";
@@ -19,34 +21,37 @@ function currentSelection(cwd: string, repoSlug: string) {
   if (!view.selectedTargets.length || canvas.directoryId !== view.directoryId || canvas.pageId !== view.activePageId)
     return null;
   const targets: DesignFrameAttachmentTarget[] = [];
-  let label: string | undefined;
+  const items: MessageDesignFrame[] = [];
   for (const target of view.selectedTargets) {
     const frame = canvas.frames.find(candidate => candidate.file === target.frame);
     if (!frame) continue;
-    targets.push({ ...target, workspaceId: workspace.id, directoryId: canvas.directoryId, pageId: canvas.pageId,
-      frameId: frame.frameId, revision: frame.sourceVersion, intent: "design", placement: "local",
-      organizationId: workspace.organizationId ?? null, ownerRevision: view.ownerRevision ?? 0,
-      selectionEvent: view.selectionEvent });
-    if (label !== undefined) continue;
-    label = frame.title;
+    let label = frame.title;
     if (target.nodeId) {
       const runtime = designRuntimeFrameState(workspace.id, frame.file);
       const tree = runtime?.sourceVersion === frame.sourceVersion ? runtime?.snapshot?.tree : undefined;
       const layer = tree && designLayerPathNodes(tree, target.nodeId).at(-1);
       label += ` / ${layer?.layerName || layer?.name || target.nodeId}`;
     }
+    const item = { workspaceId: workspace.id, directoryId: canvas.directoryId, pageId: canvas.pageId ?? "main",
+      frameId: frame.frameId, frame: target.frame, nodeId: target.nodeId, label, pageTitle: canvas.pageTitle };
+    items.push(item);
+    targets.push({ ...item, pageId: canvas.pageId, revision: frame.sourceVersion, intent: "design", placement: "local",
+      organizationId: workspace.organizationId ?? null, ownerRevision: view.ownerRevision ?? 0, selectionEvent: view.selectionEvent });
   }
   if (!targets.length) return null;
-  const name = targets.length === 1 ? label : `${label} +${targets.length - 1}`;
-  return { selection: targets.length === 1 ? targets[0] : targets, hint: [name, canvas.pageTitle].filter(Boolean).join(" · ") };
+  const key = JSON.stringify([workspace.id, canvas.directoryId, canvas.pageId, view.ownerRevision, view.selectionEvent,
+    items.map(item => [item.frameId, item.frame, item.nodeId])]);
+  return { key, selection: targets.length === 1 ? targets[0] : targets, items, ...framePillText(items) };
 }
 
-export function useComposerDesignFrame({ cwd, active }: { cwd?: string; active: boolean }) {
+export function useComposerDesignFrame({ cwd, active, messageOwner }: { cwd?: string; active: boolean; messageOwner?: string }) {
   const localCwd = active && cwd && !isCloudWorkspace(cwd) ? cwd : undefined;
   const project = useProjectForFolder(localCwd);
   const slug = localCwd ? project?.repoSlug : undefined;
   useWorkspacesFor(slug ?? null);
-  const read = useCallback(() => localCwd && slug ? currentSelection(localCwd, slug) : null, [localCwd, slug]);
+  const dismissal = useMemo<{ cwd?: string; messageOwner?: string; key?: string }>(() => ({ cwd, messageOwner }), [cwd, messageOwner]);
+  const [, redraw] = useReducer(count => count + 1, 0);
+  const current = useCallback(() => localCwd && slug ? currentSelection(localCwd, slug) : null, [localCwd, slug]);
   const subscribe = useCallback((notify: () => void) => {
     if (!slug) return () => {};
     const canvas = visibleDesignCanvas.subscribe(notify);
@@ -55,7 +60,7 @@ export function useComposerDesignFrame({ cwd, active }: { cwd?: string; active: 
       if (!id) return;
       const current = next.byWorkspace[id];
       const before = previous.byWorkspace[id];
-      if (current?.selectedTargets !== before?.selectedTargets || current?.directoryId !== before?.directoryId ||
+      if (current?.selectionEvent !== before?.selectionEvent || current?.selectedTargets !== before?.selectedTargets || current?.directoryId !== before?.directoryId ||
           current?.activePageId !== before?.activePageId) notify();
     });
     const runtime = useDesignRuntimeStore.subscribe((next, previous) => {
@@ -66,11 +71,26 @@ export function useComposerDesignFrame({ cwd, active }: { cwd?: string; active: 
     });
     return () => { canvas(); selection(); runtime(); };
   }, [slug]);
-  const hint = useSyncExternalStore(subscribe, () => read()?.hint ?? null, () => read()?.hint ?? null);
+  const read = useCallback(() => {
+    const value = current();
+    return value && value.key !== dismissal.key ? value : null;
+  }, [current, dismissal]);
+  const signature = useCallback(() => {
+    const value = read();
+    return value ? JSON.stringify([value.key, value.tooltip]) : null;
+  }, [read]);
+  const version = useSyncExternalStore(subscribe, signature, signature);
+  const pill = useMemo(() => version === null ? null : read(), [read, version]);
   const capture = useCallback(() => read()?.selection ?? null, [read]);
-  return { hint, capture };
+  const dismiss = () => { dismissal.key = pill?.key; redraw(); };
+  const sent = useCallback(() => {
+    if (!dismissal.key) return;
+    delete dismissal.key;
+    redraw();
+  }, [dismissal]);
+  return { pill, capture, dismiss, sent };
 }
 
-export function ComposerDesignFrameHint({ hint }: { hint: string }) {
-  return <p data-composer-design-hint="" className="text-fg3 truncate py-1 text-3xxs">{hint}</p>;
+export function ComposerDesignFramePill({ context, cwd }: { context: ReturnType<typeof useComposerDesignFrame>; cwd?: string | null }) {
+  return context.pill && <DesignFramePill items={context.pill.items} cwd={cwd} onDismiss={context.dismiss} />;
 }

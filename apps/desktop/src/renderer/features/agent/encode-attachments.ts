@@ -135,6 +135,7 @@ export async function encodeAttachments(
       text: fileAttachmentReference(a.name, written),
     });
     const bubble: AgentTextMessageAttachment = {
+      ...(a.designFrame ? { designFrame: a.designFrame } : {}),
       name: a.name,
       mimeType: written.mimeType,
       kind: a.kind,

@@ -18,7 +18,7 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
         '[data-design-frame="home.html"] iframe[data-design-document-ready]',
       )
       .waitFor();
-    const pill = page.locator("[data-composer-design-hint]");
+    const pill = page.locator("[data-composer-design-pill]");
     const row = file => page.locator(`[data-design-frame-row="${file}"]`);
     const layer = id => page.locator(`[data-design-layer-id="${id}"]`);
     await row("home.html").click();
@@ -28,7 +28,7 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
     await expect(page.locator('[data-design-element-overlay="home-hero"]')).toHaveCount(1);
     await layer("home-heading").click({ modifiers: ["Shift"] });
     await row("pricing.html").click({ modifiers: ["Shift"] });
-    await expect(pill).toContainText("+2");
+    await expect(pill).toContainText("3 selected");
     await expect(layer("home-hero")).toHaveAttribute("aria-selected", "true");
     await expect(layer("home-heading")).toHaveAttribute("aria-selected", "true");
     await expect(row("pricing.html")).toHaveAttribute("aria-selected", "true");
@@ -50,7 +50,7 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
         const outline = frame.querySelector("[data-design-secondary-selection]");
         return Boolean(draft && outline && (draft.compareDocumentPosition(outline) & Node.DOCUMENT_POSITION_FOLLOWING));
       })).toBe(true);
-      await expect(pill).toContainText("+2");
+      await expect(pill).toContainText("3 selected");
       await page.screenshot({ path: ".context/design-selection-agent-draft-overlay.png" });
       check("an agent draft overlay and cross-frame secondary selection outlines coexist without changing canonical references", true);
     } finally {
@@ -64,10 +64,10 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
     expect(submitted.map(target => [target.frame, target.nodeId ?? null])).toEqual([
       ["pricing.html", null], ["home.html", "home-heading"], ["home.html", "home-hero"],
     ]);
-    await expect(pill).toContainText("+2");
+    await expect(pill).toContainText("3 selected");
     await expect(page.locator("[data-attachment-pill]")).toHaveCount(1);
     await page.getByRole("button", { name: "Clear composer", exact: true }).click();
-    await expect(pill).toContainText("+2");
+    await expect(pill).toContainText("3 selected");
     await row("home.html").click();
     await expect(pill).toContainText("Launch home");
     check("send freezes every selected frame and layer while unrelated attachments and canvas selection stay intact", true);
@@ -95,7 +95,7 @@ export async function runDesignSelectionReferencesSmoke({ page, check }) {
       steps: 12,
     });
     await page.mouse.up();
-    await expect(pill).toContainText("+1");
+    await expect(pill).toContainText("2 selected");
     check(
       "a real outer marquee selects every intersecting scene frame instead of only one",
       true,
@@ -141,11 +141,11 @@ export async function runDesignSelectedFrameDeletionSmoke({ page, check }) {
     await page.locator('[data-design-frame-row="home.html"]').click();
     const pricing = page.locator('[data-design-frame-row="pricing.html"]');
     await pricing.click({ modifiers: ["Shift"] });
-    await expect(page.locator("[data-composer-design-hint]")).toContainText("+1");
+    await expect(page.locator("[data-composer-design-pill]")).toContainText("2 selected");
     await pricing.press("Delete");
     await expect(page.locator('[data-design-frame="pricing.html"]')).toHaveCount(0);
     await expect(page.locator('[data-design-frame="home.html"]')).toHaveCount(1);
-    await expect(page.locator("[data-composer-design-hint]")).toContainText("Launch home");
+    await expect(page.locator("[data-composer-design-pill]")).toContainText("Launch home");
     expect(await page.evaluate(async () => {
       const { designWorkspaceView } = await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts");
       const { selectedTargets, selectedFrame, frameSelected } = designWorkspaceView("ws_design_harness");
@@ -181,8 +181,8 @@ export async function runDesignSelectionLimitSmoke({ page, check }) {
   await page.mouse.down();
   await page.mouse.move(last.x + last.width + 12, last.y + last.height + 12, { steps: 12 });
   await page.mouse.up();
-  const pill = page.locator("[data-composer-design-hint]");
-  await expect(pill).toContainText("+31");
+  const pill = page.locator("[data-composer-design-pill]");
+  await expect(pill).toContainText("32 selected");
   await expect(page.getByText("Selection limited to 32 targets", { exact: true })).toBeVisible();
   const outlined = await page.locator("[data-design-frame].zd-design-selection-outline").evaluateAll(nodes => nodes.map(node => node.dataset.designFrame));
   await page.getByRole("button", { name: "Send selection", exact: true }).click();
@@ -205,7 +205,7 @@ export async function runDesignSelectionLimitSmoke({ page, check }) {
   await page.mouse.up();
   await page.keyboard.up("Meta");
   await expect.poll(async () => page.evaluate(async () => (await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts")).designWorkspaceView("ws_design_harness").selectedTargets.length)).toBe(32);
-    await expect(pill).toContainText("+31");
+    await expect(pill).toContainText("32 selected");
   const targets = await page.evaluate(async () => (await import("/apps/desktop/src/renderer/features/design-workspace/state/design-workspace-ui.ts")).designWorkspaceView("ws_design_harness").selectedTargets);
   expect(targets[0]).toEqual({ frame: "probe-39.html", nodeId: "node-39" });
   await expect(page.locator('[data-design-frame="probe-39.html"] [data-design-element-overlay="node-39"]')).toHaveCount(1);
