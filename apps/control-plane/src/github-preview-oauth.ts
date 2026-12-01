@@ -7,6 +7,9 @@ import { PREVIEW_API_ORIGIN, PREVIEW_APP_ORIGIN, PREVIEW_LEASE_HEADER } from "./
 import { HttpError } from "./authz.js";
 
 const startPath = "/v1/github/oauth/start";
+// The independent edge and API clocks can differ. Allow positive skew only on
+// the maximum lifetime check, so an already-expired envelope still fails.
+const MAX_ROUTER_CLOCK_LEAD_MS = 5_000;
 const envelope = z.strictObject({ version: z.literal(1), iv: z.string().length(16), ciphertext: z.string() });
 const start = z.strictObject({
   expiresAt: z.int(),
@@ -63,7 +66,8 @@ async function open(c: Context, router: Router, operation: "start" | "callback")
     const payload = JSON.parse(Buffer.concat([cipher.update(ciphertext.subarray(0, -16)), cipher.final()]).toString("utf8"));
     const now = Date.now();
     const windowMs = operation === "start" ? 30_000 : 600_000;
-    if (!Number.isSafeInteger(payload?.expiresAt) || payload.expiresAt <= now || payload.expiresAt > now + windowMs) throw invalid();
+    if (!Number.isSafeInteger(payload?.expiresAt) || payload.expiresAt <= now ||
+        payload.expiresAt > now + windowMs + MAX_ROUTER_CLOCK_LEAD_MS) throw invalid();
     return payload;
   } catch { throw invalid(); }
 }

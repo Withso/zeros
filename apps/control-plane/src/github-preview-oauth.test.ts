@@ -101,6 +101,12 @@ describe("sealed Dev GitHub receivers", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
   });
 
+  it("accepts a full start window when the router clock leads the receiver by two seconds", async () => {
+    const response = await post(makeApp(), "start", seal("start", { ...startFields(), expiresAt: Date.now() + 32_000 }));
+    expect(response.status).toBe(401);
+    expect(response.headers.get("X-Zeros-Github-Callback")).toBe("sealed-v1");
+  });
+
   it.skipIf(!process.env.TEST_DATABASE_URL)("verifies a desktop JWT, exchanges with PKCE and consumes a racing callback once", async () => {
     const pool = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL });
     const { publicKey, privateKey } = await generateKeyPair("RS256");
