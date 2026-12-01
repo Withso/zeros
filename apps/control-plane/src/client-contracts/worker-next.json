@@ -734,10 +734,6 @@
                           "auto_run_after_setup": {
                             "type": "boolean"
                           },
-                          "run": {
-                            "type": "string",
-                            "maxLength": 2048
-                          },
                           "review": {
                             "type": "string",
                             "minLength": 1,
@@ -829,10 +825,6 @@
                                 },
                                 "auto_run_after_setup": {
                                   "type": "boolean"
-                                },
-                                "run": {
-                                  "type": "string",
-                                  "maxLength": 2048
                                 },
                                 "review": {
                                   "type": "string",
@@ -1804,10 +1796,6 @@
                           "auto_run_after_setup": {
                             "type": "boolean"
                           },
-                          "run": {
-                            "type": "string",
-                            "maxLength": 2048
-                          },
                           "review": {
                             "type": "string",
                             "minLength": 1,
@@ -1899,10 +1887,6 @@
                                 },
                                 "auto_run_after_setup": {
                                   "type": "boolean"
-                                },
-                                "run": {
-                                  "type": "string",
-                                  "maxLength": 2048
                                 },
                                 "review": {
                                   "type": "string",

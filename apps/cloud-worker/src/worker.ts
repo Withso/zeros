@@ -153,7 +153,7 @@ export class CloudWorker {
   private runtimePublished = false;
   private configurations = 0;
   private scope?: WorkspaceScope;
-  private archiveConfirmation?: { expires: number; keepBranch: boolean; heads: Map<WorkspaceService, string> };
+  private archiveConfirmation?: { keepBranch: true } | { keepBranch: false; expires: number; heads: Map<WorkspaceService, string> };
 
   private async archiveRead(params: Record<string, unknown>) {
     this.scope?.assertId(params.workspaceId);
@@ -166,11 +166,12 @@ export class CloudWorker {
     let heldForStop = false;
     try {
       const checkouts = await Promise.all(services.map(service => service!.archiveStatus()));
-      const needsApproval = checkouts.flatMap((row, i) => row.deletesBranch && !row.published ? [[i, row.head] as const] : []);
+      const keepBranch = params.keepBranch === true;
+      const needsApproval = checkouts.flatMap((row, i) => !keepBranch && row.deletesBranch && !row.published ? [[i, row.head] as const] : []);
       const confirmation = needsApproval.length ? createHash("sha256").update(JSON.stringify([this.instanceId, needsApproval])).digest("hex") : undefined;
-      this.archiveConfirmation = undefined;
+      this.archiveConfirmation = keepBranch ? { keepBranch: true } : undefined;
       if (confirmation && confirmation === params.confirmedUnpushedHead)
-        this.archiveConfirmation = { expires: Date.now() + 60_000, keepBranch: params.keepBranch === true, heads: new Map(needsApproval.map(([i, head]) => [services[i]!, head])) };
+        this.archiveConfirmation = { keepBranch: false, expires: Date.now() + 60_000, heads: new Map(needsApproval.map(([i, head]) => [services[i]!, head])) };
       const eligible = !merged || !this.busy && !this.terminals?.runtimeBusy && canArchiveMergedCheckouts(checkouts, merged);
       if (release && eligible && !confirmation) {
         heldForStop = true;
