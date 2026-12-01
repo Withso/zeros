@@ -31,7 +31,7 @@ it("keeps a negotiated minute-long poll open and retains shorter caller deadline
 
 it("keeps one minute-long waiter per workspace and frees its slot on cancellation", async () => {
   vi.useFakeTimers();
-  const signals = new CloudV2PromptSignals(), controller = new AbortController();
+  const signals = new CloudV2PromptSignals({ singleLongPollPerKey: true }), controller = new AbortController();
   const first = signals.wait("workspace", 60_000, controller.signal);
   const other = signals.wait("other-workspace", 60_000, new AbortController().signal);
   try {

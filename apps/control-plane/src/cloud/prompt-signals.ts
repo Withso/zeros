@@ -11,9 +11,11 @@ export class CloudV2PromptSignals {
   private readonly waiters = new Map<string, Set<() => void>>();
   private readonly longPolls = new Set<string>();
   private count = 0;
+  constructor(private readonly options: { singleLongPollPerKey?: boolean } = {}) {}
+
   wait(workspaceId: string, milliseconds: number, signal: AbortSignal) {
     const listeners = this.waiters.get(workspaceId) ?? new Set<() => void>();
-    const long = milliseconds > CLOUD_V2_PROMPT_POLL_MS;
+    const long = this.options.singleLongPollPerKey && milliseconds > CLOUD_V2_PROMPT_POLL_MS;
     if (this.count >= MAX_WAITERS || listeners.size >= MAX_WORKSPACE_WAITERS || long && this.longPolls.has(workspaceId))
       throw new HttpError(429, "prompt_polls_full", "Too many delivery polls");
     let resolve!: () => void, settled = false;

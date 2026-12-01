@@ -547,7 +547,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     logger: console,
   }) : null;
   const relay = roles.relay ? connections : null;
-  const promptSignals = new CloudV2PromptSignals();
+  const promptSignals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
   const environmentSignals = new CloudV2PromptSignals();
   // Every instance answers worker pulls from its own barrier, so each one runs it (one transaction per 10 s).
   const authorityBarrier = new AuthorityBarrier(pool, Date.now, console);
