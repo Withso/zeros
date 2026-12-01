@@ -45,7 +45,6 @@ const HEARTBEAT_MS = 60_000;
 export const SHARED_BASE_CACHE_MS = 60_000;
 
 export type SharedBaseScope = { channel: string; owner?: CloudV2ResourceOwner | undefined };
-/** The start every name of this deployment's shared bases has: `zeros-<channel>-base-` or `zeros-local-<owner>-base-`. */
 export function sharedBasePrefix(scope: SharedBaseScope): string {
   return `${cloudV2ResourcePrefix(scope.channel, scope.owner)}base-`;
 }
