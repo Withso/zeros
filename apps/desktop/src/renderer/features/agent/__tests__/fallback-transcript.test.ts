@@ -160,7 +160,11 @@ describe("fallback transcript persistence", () => {
       "Withdrawn failure",
     );
   });
-  it.each(["local", "session"] as const)("keeps Claude model changes and exports one-response fallbacks only in full copy (%s)", scope => {
+  it.each([
+    { scope: "local", reason: "refusal", visible: true },
+    { scope: "session", reason: "refusal", visible: true },
+    { scope: "local", reason: "overloaded", visible: false },
+  ] as const)("keeps actionable Claude model changes visible ($scope, $reason)", ({ scope, reason, visible }) => {
     const messages = applyUpdate([], {
       sessionId: "s",
       update: {
@@ -168,7 +172,7 @@ describe("fallback transcript persistence", () => {
         noticeId: "n",
         provider: "claude",
         scope,
-        reason: "refusal",
+        reason,
         fromModel: "claude-sonnet-5",
         toModel: "claude-opus-5",
       },
@@ -176,13 +180,13 @@ describe("fallback transcript persistence", () => {
     const { finalOutput, working } = partitionTurn(messages);
     expect(finalOutput).toHaveLength(0);
     const output = formatTranscript(messages, "full").text;
-    if (scope === "session") {
+    expect(output).toContain("Opus 5");
+    if (visible) {
       expect(working).toHaveLength(1);
-      expect(output).toContain("Opus 5");
+      expect(output).not.toContain("Provider notice");
     } else {
       expect(working).toHaveLength(0);
       expect(output).toContain("Provider notice");
-      expect(output).toContain("Opus 5");
       expect(formatTranscript(messages, "concise").text).not.toContain("Opus 5");
       expect(formatTranscript(messages, "handoff").text).not.toContain("Opus 5");
     }
