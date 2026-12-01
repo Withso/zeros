@@ -153,7 +153,15 @@ export class ReviewAnnotationCache {
       lineNumber: number,
       side: CodeReviewAnchor["side"],
     ): ReviewAnnotation => {
-      const nativeSide = side === "old" ? "deletions" : "additions";
+      // A file-level slot lands on a side the diff has: a deleted file has
+      // only deletions, so its notes can't sit on the absent additions side.
+      const oneSided =
+        lineNumber === 0 && snapshot.kind === "diff" && snapshot.fileDiff.additionLines.length === 0
+          ? "deletions"
+          : lineNumber === 0 && snapshot.kind === "diff" && snapshot.fileDiff.deletionLines.length === 0
+            ? "additions"
+            : null;
+      const nativeSide = oneSided ?? (side === "old" ? "deletions" : "additions");
       const id =
         snapshot.kind === "file"
           ? `review:${lineNumber}`
