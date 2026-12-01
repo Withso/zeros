@@ -137,7 +137,9 @@ export async function answerCloudV2Offline(store: HistoryStore,
 /** How long a new replica waits before returning creates early. */
 export const CLOUD_V2_ASYNC_CREATE_DELAY_MS = 10 * 60_000;
 
-export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boolean; lifecycle: boolean }, securityEvents?: PostgresSecurityEventBroker, listenerPool: pg.Pool = pool, lockPool: pg.Pool = pool) {
+export function createCloudV2(config: Config, pool: pg.Pool, roles: {
+  relay: boolean; lifecycle: boolean; strictDesktopSessionAuthority?: boolean;
+}, securityEvents?: PostgresSecurityEventBroker, listenerPool: pg.Pool = pool, lockPool: pg.Pool = pool) {
   const v2 = config.cloudV2;
   if (!v2) return null;
   // Retention's document fields and Keep routes exist only where retention runs (CLOUD_V2_RETENTION_ENABLED).
@@ -529,6 +531,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       workerTokenHash: route.workerTokenHash, accessEpoch: route.accessEpoch }, "dial").catch(() => {});
   };
   const connections = roles.relay || roles.lifecycle ? new CloudV2Relay({
+    strictDesktopSessionAuthority: !!config.previewWorkOS && roles.strictDesktopSessionAuthority === true,
     apiConfiguration, execution, ...(providerStop ? { providerStop: providerStopRoute } : {}),
     localCommandsEnabled: id => localCommands.enabled(id), historyBatch: true, turnEvents: v2.promptOutbox === true,
     retireLocalSender: (id, userId, epoch, sessionId) => store.prompts.retireLocalSender(id, userId, epoch, sessionId),

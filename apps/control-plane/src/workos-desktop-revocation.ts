@@ -83,7 +83,7 @@ export async function revokeWorkOSDesktopSessions(options: {
   return { revoked: sessionIds.size };
 }
 
-function bearerToken(request: Request): string | null {
+export function bearerToken(request: Request): string | null {
   const header = request.headers.get("authorization") ?? "";
   if (
     !header.startsWith("Bearer ") ||
@@ -96,7 +96,7 @@ function bearerToken(request: Request): string | null {
   return header.slice(7);
 }
 
-async function boundedJson(request: Request): Promise<unknown | null> {
+export async function boundedJson(request: Request): Promise<unknown | null> {
   if (
     !(request.headers.get("content-type") ?? "")
       .toLowerCase()

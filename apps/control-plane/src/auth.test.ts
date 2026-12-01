@@ -15,6 +15,7 @@ import { Hono } from "hono";
 import type pg from "pg";
 import { createAuthMiddleware } from "./auth.js";
 import type { Config } from "./config.js";
+import { verifyPreviewDesktopBearer } from "./preview-workos-revocation.js";
 
 const AUDIENCE = "https://api.zeros.build";
 const ISSUER = "https://identity.test/user_management/client_web";
@@ -136,6 +137,15 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise<void>((resolve) => jwksServer.close(() => resolve()));
+});
+
+it("verifies the exact desktop session for preview revocation", async () => {
+  const verify = verifyPreviewDesktopBearer(config.auth);
+  const desktop = { ...validClaims(), client_id: DESKTOP_CLIENT_ID };
+  await expect(verify(await sign(desktop))).resolves.toEqual({ subject: "user_example", sessionId: "session_example" });
+  await expect(verify(await sign(validClaims()))).rejects.toThrow();
+  await expect(verify(await sign(desktop, { key: wrongKey }))).rejects.toThrow();
+  await expect(verify(await sign(desktop, { expiresIn: "-1h" }))).rejects.toThrow();
 });
 
 it("authenticates a preview fixture through Internal before resolving its product account", async () => {

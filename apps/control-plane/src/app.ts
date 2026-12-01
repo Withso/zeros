@@ -43,6 +43,7 @@ import {
 } from "./workos-desktop-revocation.js";
 import { createWorkOSDesktopAuthorizationRoutes } from "./workos-desktop-authorization.js";
 import { previewDesktopAuthorization } from "./preview-workos.js";
+import { blockPreviewDesktopSessions, createPreviewDesktopRevocationRoutes, verifyPreviewDesktopBearer } from "./preview-workos-revocation.js";
 import { createDevAuthConfigurationRoutes } from "./dev-auth-configuration.js";
 import { createZerosDevAuthRoutes, zerosDevAuthEnabled, ZEROS_DEV_AUTH_PATHS, type ZerosDevAuthDependencies } from "./zeros-dev-auth.js";
 import { DatabaseZerosDevAuthRepository } from "./zeros-dev-auth-repository.js";
@@ -76,6 +77,8 @@ export type CreateAppDependencies = {
   clientCompatibility?: ClientCompatibility;
   securityEventBroker?: PostgresSecurityEventBroker;
   workosProvider?: RailwayWorkOSProvider;
+  /** Injected only by the synthetic preview sign-out rehearsal. */
+  previewWorkOSRevocation?: typeof fetch;
   migrationStatus?: MigrationStatus;
 };
 
@@ -312,6 +315,14 @@ export function createApp(
       previewDesktopAuthorization(config.auth),
       config.previewWorkOS.appOrigin,
     ));
+    if (dependencies.previewWorkOSRevocation && !config.workos) {
+      app.route("/", createPreviewDesktopRevocationRoutes(
+        config.previewWorkOS,
+        verifyPreviewDesktopBearer(config.auth),
+        (subject, sessions) => blockPreviewDesktopSessions(pool, subject, sessions),
+        dependencies.previewWorkOSRevocation,
+      ));
+    }
   }
 
   // /v1 uses explicit bearer tokens, with credentialed CORS disabled;

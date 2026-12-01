@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { ensureUser, type AuthedUser } from "./auth.js";
-import { withSystemTx } from "./db.js";
+import { ensureUser, resolveAuthenticatedUser, type AuthedUser } from "./auth.js";
+import { blockPreviewDesktopSessions } from "./preview-workos-revocation.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 import { createSecurityEventRoutes, PostgresSecurityEventBroker } from "./security-events.js";
 import { CloudV2Store } from "./cloud/store.js";
@@ -106,16 +106,31 @@ database("security event stream token lifetime through the router and PostgreSQL
     const holder = await pool.connect(), controller = new AbortController(), decoder = new TextDecoder();
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
+      const sid = user.authentication.sessionId!;
+      const subject = user.identity.subject;
+      const fresh = "session_fresh", unseen = "session_unseen";
+      const signIn = (id: string) => resolveAuthenticatedUser(pool, {
+        provider: "workos", providerSubject: subject, email: user.email, displayName: "Stream", avatarUrl: null,
+        session: { id, clientKind: "desktop", authTime: null, tokenExpiresAt: Math.floor(Date.now() / 1000) + 300 },
+      });
+      const org = randomUUID();
+      await grantTestPro(pool, user.id);
+      await pool.query("INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Sign-out',$3,false,true)", [org, `signout-${org}`, user.id]);
+      await pool.query("INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')", [org, user.id]);
+      const store = new CloudV2Store(pool);
+      const workspace = await store.createWorkspace({ id: randomUUID(), organizationId: org, creatorUserId: user.id,
+        repository: "fixture/project", branch: "topic", baseBranch: "main", name: "Sign-out", computerBuildId: null });
+      const ticketOptions = { workspaceId: workspace.id, kind: "connect" as const, userId: user.id, authority: user, ttlMs: 30_000 };
+      const { token } = await store.issueToken(ticketOptions);
+      expect((await store.appAccessSnapshot(workspace.id, [sid]))?.activeSessionIds).toEqual([sid]);
       await holder.query("BEGIN");
       // Publish after the event commits; an earlier scan may legitimately send the fallback revocation.
       await holder.query("SELECT pg_advisory_xact_lock(1936024437,1702258030) /*lock_purpose='security-event-publish'*/");
       const response = await app.request("/v1/auth/events", { signal: controller.signal });
       reader = response.body!.getReader();
       expect(decoder.decode((await reader.read()).value)).toContain("event: ready\n");
-      await withSystemTx(pool, async tx => {
-        await tx.query("UPDATE auth_sessions SET status='revoked',revoked_at=now() WHERE provider_session_id=$1", [user.authentication.sessionId]);
-        await tx.query("INSERT INTO security_events(kind,user_id,provider_session_id) VALUES('session.revoked',$1,$2)", [user.id, user.authentication.sessionId]);
-      });
+      await blockPreviewDesktopSessions(pool, subject, [sid, unseen]);
+      await blockPreviewDesktopSessions(pool, subject, [sid, unseen]);
       await holder.query("COMMIT");
       let text = "";
       for (;;) { const chunk = await reader.read(); if (chunk.done) break; text += decoder.decode(chunk.value); }
@@ -123,6 +138,13 @@ database("security event stream token lifetime through the router and PostgreSQL
       const data = text.split("\n").find(line => line.startsWith("data: ") && line.includes('"kind":"session.revoked"'));
       expect(data).toBeDefined();
       expect(JSON.parse(data!.slice(6))).toMatchObject({ kind: "session.revoked", sequence: expect.any(Number) });
+      expect(await store.consumeConnectTicket(token, workspace.id)).toBeNull();
+      expect((await store.appAccessSnapshot(workspace.id, [sid]))?.activeSessionIds).toEqual([]);
+      await expect(store.issueToken(ticketOptions)).rejects.toMatchObject({ code: "session_revoked" });
+      await expect(signIn(sid)).rejects.toMatchObject({ code: "session_revoked" });
+      await expect(signIn(unseen)).rejects.toMatchObject({ code: "session_revoked" });
+      await expect(signIn(fresh)).resolves.toMatchObject({ authentication: { sessionId: fresh } });
+      expect((await pool.query("SELECT 1 FROM security_events WHERE provider_session_id=$1 AND kind='session.revoked'", [sid])).rowCount).toBe(1);
     } finally { controller.abort(); await holder.query("ROLLBACK"); holder.release(); await reader?.cancel(); }
   });
 });

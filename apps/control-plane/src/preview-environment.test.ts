@@ -1,5 +1,5 @@
 import type pg from "pg";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createApp } from "./app.js";
 import { loadConfig, type Config } from "./config.js";
 import { createHmac } from "node:crypto";
@@ -126,6 +126,21 @@ describe("Zeros Dev preview lease", () => {
       expect(await response.json()).toEqual({ error: "preview_lease_ended" });
     }
     expect((await app.request("/v1/me", { headers: { "x-zeros-preview-lease": identity.lease } })).status).not.toBe(410);
+  });
+
+  it("requires the exact preview lease and an explicitly provided desktop revocation transport", async () => {
+    const previewConfig = loadConfig({ ...preview }, quiet);
+    const previewWorkOSRevocation = vi.fn<typeof fetch>();
+    const request = (app: ReturnType<typeof createApp>, lease: string) => app.request("/auth/desktop-revoke", {
+      method: "POST",
+      headers: { "x-zeros-preview-lease": lease, authorization: "Bearer malformed", "content-type": "application/json" },
+      body: JSON.stringify({ scope: "current" }),
+    });
+    expect((await request(createApp(previewConfig, pool, emailConfig as never), identity.lease)).status).toBe(404);
+    const rehearsal = createApp(previewConfig, pool, emailConfig as never, { previewWorkOSRevocation });
+    expect((await request(rehearsal, "ffffffffffff")).status).toBe(410);
+    expect((await request(rehearsal, identity.lease)).status).toBe(401);
+    expect(previewWorkOSRevocation).not.toHaveBeenCalled();
   });
 
   it("leaves every other deployment unfenced", () => {

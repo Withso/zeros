@@ -49,6 +49,7 @@ export type CloudV2RelayDeps = {
   store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
     Partial<Pick<CloudV2Store, "markMachinePersonActivity">>;
   securityEvents?: Pick<PostgresSecurityEventBroker, "start" | "subscribe">;
+  strictDesktopSessionAuthority?: boolean;
   /** proof, when present, comes from this room's current allowed database read. */
   config(workspace: CloudV2Workspace, mode?: "admission" | "continuation", proof?: CloudSourceProof): Promise<ConfigFrame>;
   apiConfiguration?(workspaceId: string): Promise<ConfigFrame["api"]>;
@@ -285,10 +286,10 @@ export class CloudV2Relay {
   }
   /** The relay's own re-checks share the app frame window; outside it they read. */
   private current(room: Room): Promise<Authority> {
-    return this.fresh(room) ? Promise.resolve("allowed") : this.authorized(room);
+    return !this.deps.strictDesktopSessionAuthority && this.fresh(room) ? Promise.resolve("allowed") : this.authorized(room);
   }
   private authorized(room: Room, admittingSessionId: string | null = null, admission = false): Promise<Authority> {
-    if (!admission && room.authorityFlight) return room.authorityFlight;
+    if (!admission && !this.deps.strictDesktopSessionAuthority && room.authorityFlight) return room.authorityFlight;
     const flight = this.authorize(room, admittingSessionId, admission).finally(() => {
       if (room.authorityFlight === flight) delete room.authorityFlight;
     });
@@ -566,7 +567,7 @@ export class CloudV2Relay {
     const binding = room.workerBinding;
     let activityPending = false;
     type Output = Extract<ReturnType<typeof CloudV2WorkerFrameSchema.parse>, { t: "frame" }>;
-    let pending: Output[] | undefined, queuedBytes = 0;
+    let pending: { frame: Output; bytes: number }[] | undefined, queuedBytes = 0;
     const forward = (frame: Output) => {
       if (room.worker !== ws || room.revoked) return;
       const requestId = (frame.frame as { requestId?: unknown } | null)?.requestId;
@@ -602,20 +603,35 @@ export class CloudV2Relay {
         if (frame.t !== "frame") { ws.close(4003, "invalid_carrier"); return; }
         // Keep normal streaming synchronous. Only buffer while a due authority
         // read is in flight, with both frame and byte bounds against a stalled DB.
-        if (!pending && this.fresh(room)) { forward(frame); return; }
+        if (!pending && !this.deps.strictDesktopSessionAuthority && this.fresh(room)) { forward(frame); return; }
         const bytes = Array.isArray(data) ? data.reduce((sum, chunk) => sum + chunk.byteLength, 0) : data.byteLength;
         if ((pending?.length ?? 0) >= MAX_QUEUED_OUTPUT_FRAMES || queuedBytes + bytes > MAX_QUEUED_OUTPUT_BYTES) {
           pending = []; queuedBytes = 0; ws.close(1013, "relay_backpressure"); return;
         }
         queuedBytes += bytes;
-        if (pending) { pending.push(frame); return; }
-        pending = [frame];
+        const output = { frame, bytes };
+        if (pending) { pending.push(output); return; }
+        pending = [output];
         void (async () => {
+          if (this.deps.strictDesktopSessionAuthority) {
+            // A frame arriving after this read starts needs its own authority read.
+            while (pending?.length) {
+              const count = pending.length;
+              if (await this.authorized(room) !== "allowed" || !this.fresh(room)) {
+                ws.close(1013, "workspace_verification_unavailable"); return;
+              }
+              for (const output of pending.splice(0, count)) {
+                queuedBytes -= output.bytes;
+                forward(output.frame);
+              }
+            }
+            return;
+          }
           // An allowed read can still leave no window when a device attached during it: check the new
           // roster again (bounded) instead of treating that as failed verification.
           for (let attempt = 0; attempt < OUTPUT_AUTHORITY_ATTEMPTS; attempt++) {
             if (await this.authorized(room) !== "allowed") return;
-            if (this.fresh(room)) { for (const output of pending ?? []) forward(output); return; }
+            if (this.fresh(room)) { for (const output of pending ?? []) forward(output.frame); return; }
           }
           ws.close(1013, "workspace_verification_unavailable");
         })().catch(() => ws.close(1013, "workspace_verification_unavailable")).finally(() => { pending = undefined; queuedBytes = 0; });
@@ -659,6 +675,8 @@ export class CloudV2Relay {
   private async forwardCurrent(room: Room, worker: WebSocket, clientId: string, frame: unknown): Promise<void> {
     const client = room.clients.get(clientId), epoch = room.accessEpoch, admitting = this.clock();
     if (!client || room.revoked || room.worker !== worker) return;
+    if (this.deps.strictDesktopSessionAuthority &&
+        (await this.authorized(room) !== "allowed" || room.clients.get(clientId) !== client || room.worker !== worker)) return;
     if (room.acting && this.deps.execution) {
       try {
         if (client.openedOn !== worker && !await this.openClient(room, worker, clientId)) return;
@@ -838,6 +856,7 @@ export class CloudV2Relay {
     let workspace: CloudV2Workspace | null = null, epoch: string | undefined, wake = false, sessionId: string | null = null, executionGrant: CloudV2AppGrant | undefined;
     try {
       const grant = await this.deps.store.consumeConnectTicket(ticket, workspaceId);
+      if (this.deps.strictDesktopSessionAuthority && !grant?.sessionId) return reject(socket);
       if (grant && await this.deps.store.accessEpoch(workspaceId) === grant.accessEpoch) {
         if (grant.execution) {
           if (!this.deps.execution) return reject(socket);
@@ -1094,7 +1113,8 @@ export class CloudV2Relay {
     // A recent allowance covers the next app frames, so interactive requests
     // do not each wait on a database read. Revocation clears it immediately on
     // this replica; proof, context and token expiry bound a lost notice.
-    if (room.ready && room.worker && room.clients.has(clientId) && this.fresh(room)) {
+    if (room.ready && room.worker && room.clients.has(clientId) &&
+        (this.deps.strictDesktopSessionAuthority || this.fresh(room))) {
       await this.forward(room, room.worker, clientId, frame); return;
     }
     const waited = this.clock();

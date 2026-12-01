@@ -1571,6 +1571,35 @@ describe("cloud v2 relay", () => {
     expect(opens.some(frame => frame.frame?.id === "after-signout")).toBe(false);
   });
 
+  it.each(["input", "output"])("checks preview session revocation before %s despite a cached allowance and a lost notification", async direction => {
+    deps.strictDesktopSessionAuthority = true;
+    deps.now = () => 1000;
+    const w = await worker(), frames: any[] = [];
+    w.on("message", raw => frames.push(JSON.parse(String(raw))));
+    const a = await app();
+    const delivered: string[] = [];
+    a.on("message", raw => delivered.push(JSON.parse(String(raw)).id));
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "open")).toBe(true));
+    ticketSession = "session-b";
+    const b = await app();
+    await vi.waitFor(() => expect(frames.filter(frame => frame.t === "open")).toHaveLength(2));
+    const warm = nextMessage(b);
+    w.send(JSON.stringify({ t: "frame", clientId: "*", frame: { type: "BOOTSTRAP", id: "warm" } }));
+    await warm;
+    revokedSessions.add("session-a");
+    if (direction === "input") {
+      a.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "after-signout", op: "file.write" }));
+    } else {
+      const kept = nextMessage(b);
+      w.send(JSON.stringify({ t: "frame", clientId: "*", frame: { type: "BOOTSTRAP", id: "after-signout" } }));
+      expect(await kept).toMatchObject({ id: "after-signout" });
+    }
+    await vi.waitFor(() => expect(a.readyState).toBe(WebSocket.CLOSED));
+    expect(b.readyState).toBe(WebSocket.OPEN);
+    expect(delivered).not.toContain("after-signout");
+    expect(frames.some(frame => frame.frame?.id === "after-signout")).toBe(false);
+  });
+
   it("fences a queued frame when authority is revoked during an offline read", async () => {
     let release!: () => void;
     vi.mocked(deps.answerOffline).mockImplementation(async () => new Promise(resolve => { release = () => resolve(null); }));
