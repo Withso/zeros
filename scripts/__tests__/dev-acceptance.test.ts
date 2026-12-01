@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { constants, createPublicKey, publicEncrypt } from "node:crypto";
+import { constants, createPublicKey, publicEncrypt, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { acceptDev, Unverified } from "../dev-acceptance/run.mjs";
@@ -187,7 +187,7 @@ it("requires confirmed A Pro before creating an organization", async () => {
 });
 
 it("passes the issued bare token verbatim to B's existing Join dialog", async () => {
-  const token = "Synthetic_Invite-0123456789";
+  const token = randomBytes(20).toString("base64url");
   const member = vi.fn(async () => true);
   const poll = (probe: () => Promise<unknown>) => probe();
   await expect(joinWithInvite(member, `https://dev-app.zeros.build/invite?token=${token}`, poll)).rejects.toBeInstanceOf(Unverified);
