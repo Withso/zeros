@@ -222,6 +222,16 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
   const wait = nativeAgentWait(tool);
   if (wait) return { Icon: Hourglass, label: wait.label, expandable: !!wait.result };
 
+  const claudeMessage = tool.title === "SendMessage";
+  const codexMessage = kind === "other" && (input.tool === "sendMessage" || input.tool === "sendInput");
+  if (claudeMessage || codexMessage) {
+    const recipient = pickString(input.recipient, input.to);
+    const targets = Array.isArray(input.receiverThreadIds) ? input.receiverThreadIds.length : 0;
+    const name = recipient ?? (targets > 1 ? `${targets} agents` : "agent");
+    const message = pickString(input.message, input.content, input.prompt);
+    return { Icon: Wrench, label: `Message to ${name}`, target: message?.replace(/\s+/g, " ").slice(0, 120), expandable: true };
+  }
+
   if (tool.title === "Chrome setup" || tool.title === "OfferChromeSetup") {
     return { Icon: ChromeIcon, label: "Chrome setup", target: pickString(input.reason) ?? undefined,
       expandable: tool.status === "failed" || toolCompletionUnreported(tool.rawOutput) };

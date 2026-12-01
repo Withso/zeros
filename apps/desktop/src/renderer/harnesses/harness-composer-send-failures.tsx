@@ -8,6 +8,7 @@ import { AgentChat } from "../features/agent/agent-chat";
 import { ActionsCtx, type SessionsActions } from "../features/agent/sessions-context";
 import { useChatSession } from "../features/agent/sessions-hooks";
 import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
+import { closeActivityForSession } from "../features/agent/session-close-lifecycle";
 import { getLiveChatDraft } from "../features/agent/composer-live-drafts";
 import { warmCloudAgentRegistry } from "../features/agent/workspace-agent-registry";
 import { loadAgents } from "../features/agent/agents-cache";
@@ -96,6 +97,16 @@ const stopRuntime = cloudRuntime?.start();
 
 const actions = {
   getSession: (chatId: string) => useSessionsStore.getState().sessions[chatId],
+  getCloseActivity: (chatId) => {
+    const { sessions, pendingLocalTurns } = useSessionsStore.getState();
+    const slot = sessions[chatId];
+    return closeActivityForSession(slot, {
+      localSendInFlight: !!pendingLocalTurns[chatId] || slot?.activeTurnStartedAt != null ||
+        !!slot?.cloudStop || !!slot?.cloudPromptPending || !!slot?.pendingPermission ||
+        !!slot?.pendingPermissions.length || !!slot?.pendingQuestions.length,
+      queuedCount: slot?.cloudOutbox?.pendingCount ?? 0,
+    });
+  },
   getSendGeneration: () => 0,
   prepareForSend: () => null,
   listAgents: async () => agents,

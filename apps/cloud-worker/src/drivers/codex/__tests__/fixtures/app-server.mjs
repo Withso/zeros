@@ -69,6 +69,29 @@ input.on("line", async (line) => {
       if (mode === "slow-ack") await new Promise((resolve) => setTimeout(resolve, 75));
       reply(frame.id, { turn: { id: turnId, status: "inProgress" } });
       notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
+      if (mode.startsWith("retry-exhausted")) {
+        if (nextTurn === 2 && !["retry-exhausted-twice", "retry-exhausted-after-output"].includes(mode)) {
+          text("connected"); complete(); return;
+        }
+        if (mode === "retry-exhausted-after-output") text("already ran");
+        const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
+        notify("error", { threadId, turnId, error, willRetry: true });
+        if (mode === "retry-exhausted-steered" || mode === "retry-exhausted-stopping") return;
+        if (mode === "retry-exhausted-question") {
+          await ask("item/tool/requestUserInput", { threadId, turnId, itemId: "ask",
+            questions: [{ id: "route", question: "Which route?", options: [{ label: "A" }] }] });
+        }
+        if (mode === "retry-exhausted-approval") {
+          await ask("item/permissions/requestApproval", { threadId, turnId, itemId: "approval",
+            permissions: { network: { enabled: true } } });
+        }
+        notify("error", { threadId, turnId, error, willRetry: false });
+        if (mode === "retry-exhausted-late-output") {
+          notify("item/completed", { threadId, turnId: "stale-turn", item: { id: "stale", type: "agentMessage", text: "stale output" } });
+          notify("item/completed", { threadId, turnId, item: { id: "answer", type: "agentMessage", text: "original turn output" } });
+        }
+        return;
+      }
       if (mode.startsWith("fixture:")) {
         for (const frame of JSON.parse(mode.slice(8))) {
           const params = { ...frame.params, threadId, turnId };
@@ -164,6 +187,11 @@ input.on("line", async (line) => {
         return;
       }
       reply(frame.id, {});
+      if (mode === "retry-exhausted-stopping") {
+        const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
+        notify("error", { threadId, turnId, error, willRetry: false });
+        return;
+      }
       if (mode !== "ignore-interrupt") complete("interrupted");
       return;
     case "turn/steer":
@@ -172,6 +200,11 @@ input.on("line", async (line) => {
         return;
       }
       reply(frame.id, { turnId });
+      if (mode === "retry-exhausted-steered") {
+        const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
+        notify("error", { threadId, turnId, error, willRetry: false });
+        return;
+      }
       text(params.input.map((part) => part.text ?? "").join(""));
       return;
     default:

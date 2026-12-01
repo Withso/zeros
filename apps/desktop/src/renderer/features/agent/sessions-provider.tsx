@@ -1553,6 +1553,8 @@ export function AgentSessionsProvider({
     [bridge],
   );
 
+  const releaseArchivedSessionRef = useRef<(chatId: string) => void>(() => {});
+
   /** Release payloads that are outside the committed deck and no longer owned
    *  by a local operation. The slot itself stays: session routing, active-turn
    *  status, gates, questions, task wake-ups and config updates remain live. */
@@ -1585,6 +1587,11 @@ export function AgentSessionsProvider({
           ensuring: ensureInFlightRef.current.has(chatId),
         })
       ) {
+        continue;
+      }
+
+      if (chat.archived && useWorkspaceStore.getState().pendingAutoSend[chatId] === undefined) {
+        releaseArchivedSessionRef.current(chatId);
         continue;
       }
 
@@ -6566,9 +6573,9 @@ export function AgentSessionsProvider({
     [getStore],
   );
 
-  const getCloseActivity = useCallback<SessionsActions["getCloseActivity"]>(
-    (chatId) => {
-      const store = getStore(), slot = store.sessions[chatId];
+  const getCloseActivity = useCallback(
+    (chatId: string, store = getStore()) => {
+      const slot = store.sessions[chatId];
       return closeActivityForSession(slot, {
         localSendInFlight: sendingChatsRef.current.has(chatId) || cloudSendPreparationRef.current.has(chatId) ||
           !!store.pendingLocalTurns[chatId] || slot?.activeTurnStartedAt != null || !!slot?.cloudStop ||
@@ -6751,6 +6758,33 @@ export function AgentSessionsProvider({
     },
     [bridge, cancel, getStore, cloudPrompts, migrateCloudSends, getCloseActivity],
   );
+
+  useEffect(() => {
+    releaseArchivedSessionRef.current = (chatId) => {
+      const { running, queuedCount } = getCloseActivity(chatId);
+      if (running || queuedCount > 0) return;
+      const chat = useWorkspaceStore.getState().chats.find((candidate) => candidate.id === chatId);
+      if (!chat?.archived) return;
+      if (isCloudWorkspace(chat.folder)) void closeSession(chatId, { reason: "idle-tab" });
+      else closeSession(chatId);
+    };
+    // Cloud work can settle on a subscribed renderer with no local send to
+    // invoke its finally block. Wait for the current store notification to
+    // finish before rechecking ownership and closing the archived chat.
+    return useSessionsStore.subscribe((state, previous) => {
+      if (state.sessions === previous.sessions && state.pendingLocalTurns === previous.pendingLocalTurns) return;
+      const ended = useWorkspaceStore.getState().chats.some(({ id, archived }) => {
+        const slot = state.sessions[id], previousSlot = previous.sessions[id];
+        if (!archived || !slot || slot.status === "streaming" ||
+            (slot === previousSlot && state.pendingLocalTurns[id] === previous.pendingLocalTurns[id])) return false;
+        const current = getCloseActivity(id, state);
+        if (current.running || current.queuedCount > 0) return false;
+        const before = getCloseActivity(id, previous);
+        return !previousSlot || before.running || before.queuedCount > 0;
+      });
+      if (ended) queueMicrotask(evictUnretainedTranscripts);
+    });
+  }, [closeSession, evictUnretainedTranscripts, getCloseActivity]);
 
   // Stable across renders; consumers read sessions from the store directly.
   const actions = useMemo<SessionsActions>(

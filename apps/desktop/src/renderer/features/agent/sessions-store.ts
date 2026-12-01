@@ -1996,14 +1996,12 @@ export function useChatStreaming(chatId: string | null | undefined): boolean {
   });
 }
 
-/** What a chat's agent is asking: "plan" (plan review), "input" (a question or
- *  a permission gate), or null (agent-awaiting-indicator.tsx). */
-export type ChatAwaitingKind = "plan" | "input" | null;
+export type ChatAwaitingKind = "plan" | "input" | "approval" | null;
 
 export function awaitingKindOfSlot(slot: AgentSessionState): ChatAwaitingKind {
   if (slot.pendingQuestions?.some((entry) => entry.request.blocking)) return "input";
   const p = slot.pendingPermission;
-  if (p) return isPlanReviewRequest(p.request) ? "plan" : "input";
+  if (p) return isPlanReviewRequest(p.request) ? "plan" : "approval";
   // Codex's async questions wait beside a turn that keeps working.
   return slot.pendingQuestions?.length ? "input" : null;
 }
@@ -2019,10 +2017,7 @@ export function useChatAwaitingKind(
   });
 }
 
-/** Any-chat variant of {@link useChatAwaitingKind} for the sidebar's
- *  workspace rows (a workspace hosts several chats). "input" wins over "plan"
- *  when different chats pend different kinds — the generic marker covers
- *  both, while a clipboard would hide the harder question/permission block. */
+/** Questions and permission gates take precedence over plan review. */
 export function useAnyChatAwaitingKind(
   chatIds: readonly string[],
 ): ChatAwaitingKind {
@@ -2033,7 +2028,7 @@ export function useAnyChatAwaitingKind(
       if (!slot) continue;
       const k = awaitingKindOfSlot(slot);
       if (k === "input") return "input";
-      if (k) kind = k;
+      if (k === "approval" || kind === null) kind = k;
     }
     return kind;
   });

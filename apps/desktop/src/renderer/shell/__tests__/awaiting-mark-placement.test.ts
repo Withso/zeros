@@ -10,6 +10,7 @@ import {
   AgentAwaitingIndicator,
 } from "../../features/agent/agent-awaiting-indicator";
 import { ChatUnreadDot } from "../../features/agent/chat-unread-dot";
+import { awaitingKindOfSlot, BLANK } from "../../features/agent/sessions-store";
 import { TooltipProvider } from "../../shared/ui/primitives/tooltip";
 
 const source = (path: string) => readFileSync(resolve(process.cwd(), path), "utf8");
@@ -22,6 +23,16 @@ const tabRow = TABS.slice(TABS.indexOf("function TabRow("), TABS.indexOf("\n}\n"
 const row = ROW.slice(ROW.indexOf("export function SidebarWorkspaceRow("), ROW.indexOf("/** Placeholder row"));
 
 describe("awaiting mark", () => {
+  it("gives permissions their own kind and icon", () => {
+    const kind = awaitingKindOfSlot({ ...BLANK, pendingPermission: {
+      request: { toolCall: { title: "Bash" } },
+    } as NonNullable<typeof BLANK.pendingPermission> });
+    expect(kind).toBe("approval");
+    if (kind === null) throw new Error("Expected permission to be awaiting");
+    const icon = renderToStaticMarkup(createElement(AgentAwaitingIcon, { kind, strokeWidth: 1.5 }));
+    expect(icon).toContain('data-agent-awaiting="approval"');
+    expect(icon).toContain('stroke-width="1.5"');
+  });
   it("labels a plan review and a pending question or permission", () => {
     const inTooltips = (kind: "plan" | "input") =>
       renderToStaticMarkup(

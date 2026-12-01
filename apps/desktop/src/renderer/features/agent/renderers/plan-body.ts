@@ -26,6 +26,10 @@ export function hasPlanBody(input: unknown): boolean {
   return readPlan(input) !== null;
 }
 
+export function isCursorPlan(tool: { title?: string; toolKind?: string }): boolean {
+  return tool.toolKind === "other" && tool.title === "Creating plan";
+}
+
 /** True when a pending PERMISSION REQUEST is Claude's plan review (ExitPlanMode
  *  by title, or any tool call carrying a plan body) rather than a regular
  *  Allow/Deny gate. ONE predicate shared by the composer (agent-chat's

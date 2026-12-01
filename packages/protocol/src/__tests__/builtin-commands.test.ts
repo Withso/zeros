@@ -102,8 +102,7 @@ describe("composerCommandsFor", () => {
 
   it("falls back to the curated floor when nothing is discovered (new-chat)", () => {
     const out = composerCommandsFor("codex", []);
-    expect(out.length).toBeGreaterThan(0);
-    expect(out.some((c) => c.name === "init")).toBe(true);
+    expect(out.some((c) => c.name === "compact")).toBe(true);
   });
 
   it("is never empty for a known agent (so typing / always opens)", () => {
@@ -152,14 +151,19 @@ describe("slashCommandKind (Claude command behavior)", () => {
   it("/model is NOT inline yet (falls through to text)", () => {
     expect(slashCommandKind("claude", "model")).toBe("text");
   });
-  it("codex: /compact and explicit /goal are inline; everything else is text", () => {
+  it("codex: only supported commands appear, with model and MCP routing inline", () => {
+    expect(composerCommandsFor("codex").map(command => command.name)).toEqual(["compact", "goal", "mcp", "model", "review"]);
     expect(slashCommandKind("codex", "compact")).toBe("inline");
     expect(slashCommandKind("openai-codex", "compact")).toBe("inline");
     expect(slashCommandKind("codex", "goal")).toBe("inline");
     expect(
       getBuiltinCommands("codex").some((item) => item.name === "goal"),
     ).toBe(true);
-    for (const name of ["plan", "clear", "mcp", "my-custom"]) {
+    for (const name of ["mcp", "model"]) {
+      expect(slashCommandKind("codex", name)).toBe("inline");
+      expect(bareInlineSlashCommand("codex", `/${name}`, false)).toBe(name);
+    }
+    for (const name of ["plan", "clear", "my-custom"]) {
       expect(slashCommandKind("codex", name)).toBe("text");
     }
   });

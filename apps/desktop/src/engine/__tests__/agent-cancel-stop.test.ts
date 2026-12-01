@@ -64,7 +64,9 @@ interface TestEngineInternals {
   router: MessageRouter;
   agents: {
     events: {
+      onAgentExit(agentId: string, code: number | null, signal: string | null, sessionId: string): void;
       onPermissionRequest(agentId: string, permissionId: string, request: RequestPermissionRequest): void;
+      onPermissionSettled(agentId: string, permissionId: string, sessionId: string): void;
       onSessionUpdate(agentId: string, notification: SessionNotification): void;
     };
     ensureAgent: (...args: unknown[]) => Promise<unknown>;
@@ -255,9 +257,45 @@ afterEach(() => {
 });
 
 describe("dismissed Local plan history", () => {
+  it("persists a dismissal when the SDK settles the gate before reporting a crash", async () => {
+    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-sdk-plan-crash-"));
+    setZerosDbPathForTesting(path.join(dbDir, "zeros.db"));
+    try {
+      openZerosDb().prepare("INSERT INTO chats (id, folder, agent_id, title) VALUES (?, ?, ?, ?)")
+        .run("chat-1", process.cwd(), "claude", "Plan the redirect");
+      const { state } = testEngine(30_058);
+      const { client } = testClient();
+      state.router.register(client);
+      state.sessionAgent.set("session-1", "claude");
+      state.sessionChat.set("session-1", "chat-1");
+      vi.spyOn(state, "beginTurn").mockResolvedValue(null);
+      vi.spyOn(state.agents, "prompt").mockImplementation(async () => {
+        state.agents.events.onPermissionRequest("claude", "plan", {
+          sessionId: "session-1",
+          toolCall: { toolCallId: "native-plan", title: "ExitPlanMode", kind: "other", rawInput: { plan: "1. Retain the redirect." } },
+          options: [],
+        });
+        state.agents.events.onPermissionSettled("claude", "plan", "session-1");
+        throw new AgentFailureError({
+          kind: "transport-closed", stage: "prompt", agentId: "claude", message: "SDK process exited.",
+        });
+      });
+      await state.handleMessage(promptMessage({ agentId: "claude" }), client);
+      closeZerosDb();
+      expect(windowChatMessages("chat-1", 10).map((row) => JSON.parse(row.payload))).toContainEqual(expect.objectContaining({
+        status: "failed", rawOutput: { zerosInputDismissal: "dismissed when the agent exited" },
+      }));
+    } finally {
+      closeZerosDb();
+      setZerosDbPathForTesting(null);
+      fs.rmSync(dbDir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { boundary: "Stop", reason: "dismissed when the turn stopped", hasToolRow: false },
     { boundary: "Stop", reason: "dismissed when the turn stopped", hasToolRow: true },
+    { boundary: "crash", reason: "dismissed when the agent exited", hasToolRow: false },
     { boundary: "quit", reason: "dismissed when Zeros quit", hasToolRow: true },
   ])("keeps one readable plan on disk after $boundary (existing row: $hasToolRow)", async ({ boundary, reason, hasToolRow }) => {
     const dbDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-dismissed-plan-"));
@@ -280,7 +318,7 @@ describe("dismissed Local plan history", () => {
       }
       state.agents.events.onPermissionRequest("claude", "plan-review", {
         sessionId: "session-1",
-        toolCall: { toolCallId: "native-plan", title: "ExitPlanMode", kind: "other", rawInput: { plan } },
+        toolCall: { toolCallId: "native-plan", parentToolId: "parent-tool", title: "ExitPlanMode", kind: "other", rawInput: { plan } },
         options: [],
       });
       state.agents.events.onPermissionRequest("claude", "write-review", {
@@ -304,8 +342,13 @@ describe("dismissed Local plan history", () => {
         });
       };
       if (boundary === "Stop") {
-        vi.spyOn(state.agents, "cancel").mockImplementation(emitLateResult);
+        vi.spyOn(state.agents, "cancel").mockImplementation(async () => {
+          expect(windowChatMessages("chat-1", 10).some((row) => row.payload.includes("zerosInputDismissal"))).toBe(false);
+          await emitLateResult();
+        });
         await state.handleMessage(cancelMessage("claude"), client);
+      } else if (boundary === "crash") {
+        state.agents.events.onAgentExit("claude", null, "SIGKILL", "session-1");
       } else {
         vi.spyOn(state.agents, "dispose").mockImplementation(emitLateResult);
         state.transports = [];
@@ -318,8 +361,9 @@ describe("dismissed Local plan history", () => {
       const rows = windowChatMessages("chat-1", 10).map((row) => JSON.parse(row.payload));
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({
-        toolCallId: hasToolRow ? "engine-plan" : "dismissed-plan-plan-review",
+        toolCallId: hasToolRow || boundary === "Stop" ? "engine-plan" : "dismissed-plan-plan-review",
         nativeToolCallId: "native-plan",
+        ...(boundary === "crash" ? { parentToolId: "parent-tool" } : {}),
         toolKind: "switch_mode",
         status: "failed",
         rawInput: { plan },

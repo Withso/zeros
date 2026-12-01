@@ -48,6 +48,14 @@ describe.each(PLACEMENTS)("expanded command output (%s)", (_placement, cwd) => {
     expect(run("git diff", diff, "failed")).not.toContain("data-diff");
   });
 
+  it("prints clean command output and only the latest overwritten progress line", () => {
+    const output = "\x1b7\x1b[32m✓ login.test.ts\x1b[39m\r\nStarting 0%\rRunning 50%\r\x1b[2KDone 100%\x1b8\n";
+    const html = run("pnpm test", output);
+    expect(html).toContain("✓ login.test.ts\nDone 100%");
+    expect(html).not.toContain("\x1b");
+    expect(html).not.toMatch(/Starting 0%|Running 50%/);
+  });
+
   it("renders a comparison's differences although its exit code 1 marked the tool failed", () => {
     const plain = "--- old.txt\t2026-01-01\n+++ new.txt\t2026-01-02\n@@ -1 +1 @@\n-a\n+b";
     expect(run("diff -u old.txt new.txt", plain, "failed", 1)).toContain('<output data-diff="new.txt">');

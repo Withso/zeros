@@ -5,7 +5,13 @@ import { toolRecord } from "./native-tool-presentation";
  * as source. Native results also cover stored turns without canonical content. */
 export function readToolText(tool: AgentToolMessage): string | null {
   if (tool.status === "failed" || failedResult(tool.rawOutput)) return null;
-  return sourceText(tool.rawOutput) ?? textBlocks(tool.content);
+  const text = sourceText(tool.rawOutput) ?? textBlocks(tool.content);
+  if (text === null || !/^[ \t]*\d+→/.test(text)) return text;
+  // Claude numbers source lines but appends its reminders outside the file.
+  let end = text.indexOf("\n<system-reminder>");
+  if (end < 0) return text;
+  while (text[end - 1] === "\r" || text[end - 1] === "\n") end -= 1;
+  return text.slice(0, end);
 }
 
 export function readLineCount(tool: AgentToolMessage): number | null {

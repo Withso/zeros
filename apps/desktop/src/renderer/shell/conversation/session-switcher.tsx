@@ -4,7 +4,7 @@ import { leafIds } from "../../state/chat-panes";
 import { useChatPanesStore } from "../../state/chat-panes-store";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { requestFocusedPaneSplit } from "./pane-split-requests";
-import { AgentAwaitingIcon } from "../../features/agent/agent-awaiting-indicator";
+import { AGENT_AWAITING_LABEL, AgentAwaitingIcon } from "../../features/agent/agent-awaiting-indicator";
 import { AgentIcon } from "../../features/agent/agent-icon";
 import { useAnyChatAgentActivity, useAnyChatAwaitingKind } from "../../features/agent/sessions-store";
 import { useOptionalAgentSessions } from "../../features/agent/sessions-hooks";
@@ -53,7 +53,11 @@ const CRUMB_CLS = "text-fg1 min-w-0 max-w-60 gap-1.5 aria-expanded:bg-selected-b
 function SessionStatus({ ids }: { ids: readonly string[] }) {
   const activity = useAnyChatAgentActivity(ids);
   const awaiting = useAnyChatAwaitingKind(ids);
-  if (awaiting) return <AgentAwaitingIcon kind={awaiting} className="size-3.5 shrink-0" strokeWidth={1.25} />;
+  if (awaiting) return (
+    <span className="shrink-0" title={AGENT_AWAITING_LABEL[awaiting]} aria-label={AGENT_AWAITING_LABEL[awaiting]} role="img">
+      <AgentAwaitingIcon kind={awaiting} className="size-3.5" strokeWidth={1.25} />
+    </span>
+  );
   if (activity === "running") return <RunStream size={12} className="text-accent-text shrink-0" />;
   return null;
 }

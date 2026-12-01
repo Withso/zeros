@@ -1,6 +1,6 @@
 import path from "node:path";
 import os from "node:os";
-import { lstatSync, existsSync, realpathSync, mkdtempSync, rmSync } from "node:fs";
+import { lstatSync, existsSync, realpathSync, mkdtempSync, readlinkSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 
@@ -19,6 +19,7 @@ vi.mock("node:fs", async (original) => {
   return {
     ...fs,
     lstatSync: vi.fn(fs.lstatSync),
+    readlinkSync: vi.fn(fs.readlinkSync),
     existsSync: vi.fn(fs.existsSync),
     realpathSync: vi.fn(fs.realpathSync),
   };
@@ -72,15 +73,36 @@ it.each(["//net/share/a.png", "/Network/share/a.png", "/tmp/../net/a.png", "~/..
 
 const externalFile = "/Volumes/External Disk/worktree/image.png";
 
+it.each([
+  ["/net/share/report.txt", false],
+  ["/Volumes/Unavailable/report.txt", false],
+  ["/net/share/workspace", true],
+  ["/Volumes/Unavailable/workspace", true],
+])("rejects an unavailable symlink target before following it (%s, open %s)", async (target, open) => {
+  const link = "/tmp/zeros-finder-link";
+  vi.mocked(lstatSync).mockImplementation((entry) => entry === link
+    ? { isSymbolicLink: () => true } as ReturnType<typeof lstatSync>
+    : entry === "/tmp" ? { isSymbolicLink: () => false } as ReturnType<typeof lstatSync> : undefined);
+  vi.mocked(readlinkSync).mockReturnValue(target);
+  vi.mocked(existsSync).mockClear();
+  vi.mocked(realpathSync).mockClear();
+  try {
+    await expect(revealInFinder({ path: link, open }, {} as never)).rejects.toThrow(/automount|mounted volume/);
+    expect(existsSync).not.toHaveBeenCalledWith(link);
+    expect(realpathSync).not.toHaveBeenCalledWith(link);
+  } finally {
+    vi.mocked(lstatSync).mockReset();
+    vi.mocked(readlinkSync).mockReset();
+  }
+});
+
 function mockVolume(dev: number) {
   vi.mocked(lstatSync).mockImplementation((entry) =>
-    ({ dev: entry === "/Volumes" ? 10 : dev, isDirectory: () => true }) as ReturnType<typeof lstatSync>);
+    ({ dev: entry === "/Volumes" ? 10 : dev, isDirectory: () => true, isSymbolicLink: () => false }) as ReturnType<typeof lstatSync>);
 }
 
 it("reveals a file on an already mounted volume", async () => {
   mockVolume(20);
-  vi.mocked(existsSync).mockReturnValueOnce(true);
-  vi.mocked(realpathSync).mockReturnValueOnce(externalFile);
   try {
     await revealInFinder({ path: externalFile }, {} as never);
     expect(lstatSync).toHaveBeenCalledWith("/Volumes/External Disk", { throwIfNoEntry: false });
@@ -90,14 +112,48 @@ it("reveals a file on an already mounted volume", async () => {
   }
 });
 
+it("opens a workspace through the startup disk alias", async () => {
+  const folder = path.dirname(fileURLToPath(import.meta.url));
+  const mount = "/Volumes/Macintosh HD";
+  const alias = `${mount}${folder}`;
+  const actualFs = await vi.importActual<typeof import("node:fs")>("node:fs");
+  vi.mocked(lstatSync).mockImplementation((entry, options) => {
+    if (entry === mount)
+      return { isDirectory: () => false, isSymbolicLink: () => true } as ReturnType<typeof lstatSync>;
+    if (entry === "/Volumes") return actualFs.lstatSync("/");
+    return actualFs.lstatSync(entry, options);
+  });
+  vi.mocked(readlinkSync).mockImplementation((entry, options) =>
+    entry === mount ? "/" : actualFs.readlinkSync(entry, options));
+  vi.mocked(realpathSync).mockImplementation((entry, options) =>
+    actualFs.realpathSync(entry === alias ? folder : entry, options));
+  try {
+    await revealInFinder({ path: alias, open: true }, {} as never);
+    expect(execFile).toHaveBeenLastCalledWith(
+      "/usr/bin/open",
+      ["-a", "/System/Library/CoreServices/Finder.app", "--", actualFs.realpathSync(folder)],
+      expect.any(Object),
+      expect.any(Function),
+    );
+  } finally {
+    vi.mocked(lstatSync).mockReset();
+    vi.mocked(readlinkSync).mockReset();
+    vi.mocked(realpathSync).mockReset();
+  }
+});
+
 it.each(["missing", "unmounted", "symlink"])("refuses a %s volume before probing the file", async (state) => {
   shell.showItemInFolder.mockClear();
   vi.mocked(existsSync).mockClear();
   vi.mocked(realpathSync).mockClear();
   if (state === "missing") vi.mocked(lstatSync).mockReturnValueOnce(undefined);
   else if (state === "symlink")
-    vi.mocked(lstatSync).mockReturnValueOnce({ isDirectory: () => false } as ReturnType<typeof lstatSync>);
+    vi.mocked(lstatSync).mockReturnValueOnce({
+      isDirectory: () => false,
+      isSymbolicLink: () => true,
+    } as ReturnType<typeof lstatSync>);
   else mockVolume(10);
+  if (state === "symlink") vi.mocked(readlinkSync).mockReturnValueOnce("/net/unavailable");
   try {
     await expect(revealInFinder({ path: externalFile }, {} as never)).rejects.toThrow(/mounted volume/i);
     expect(existsSync).not.toHaveBeenCalledWith(externalFile);
@@ -105,6 +161,7 @@ it.each(["missing", "unmounted", "symlink"])("refuses a %s volume before probing
     expect(shell.showItemInFolder).not.toHaveBeenCalled();
   } finally {
     vi.mocked(lstatSync).mockReset();
+    vi.mocked(readlinkSync).mockReset();
   }
 });
 

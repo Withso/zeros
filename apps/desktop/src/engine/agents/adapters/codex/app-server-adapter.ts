@@ -57,6 +57,7 @@ import { codexMcpServers } from "./mcp-overrides";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { readCodexSessionInventory } from "./session-inventory";
 import { createCodexToolArtworkResolver } from "./tool-artwork";
 import {
@@ -1438,7 +1439,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
 
     const nativeWorkingTreeReview = isCodexWorkingTreeReviewPrompt(opts.prompt);
     session.modelSelection.beginTurn();
-    session.notifications.startRootTurn({ review: nativeWorkingTreeReview });
+    session.notifications.startRootTurn({ review: nativeWorkingTreeReview, allowRetryBeforeOutput: !nativeWorkingTreeReview });
     session.activeTurnId = null;
     session.sawCollabTurns = false;
     session.cancelRequested = false;
@@ -1530,28 +1531,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
           }
         },
       };
-      const result = nativeWorkingTreeReview
-        ? await (async () => {
-            // review/start has no per-turn model controls. Synchronize the
-            // thread first so the live composer selection remains authoritative
-            // for native review just as it is for turn/start.
-            await session.runtime.requestTyped("thread/settings/update", {
-              threadId: session.threadId,
-              model: model ?? session.threadModel ?? null,
-              effort: effort ?? null,
-              serviceTier: fast ? "fast" : null,
-            });
-            if (model) session.threadModel = model;
-            return session.runtime.runReview(
-              {
-                threadId: session.threadId,
-                target: { type: "uncommittedChanges" },
-                delivery: "inline",
-              },
-              turnOptions,
-            );
-          })()
-        : await session.runtime.runTurn(
+      const runTurn = () => session.runtime.runTurn(
             {
               threadId: session.threadId,
               input,
@@ -1581,6 +1561,34 @@ export class CodexAppServerAdapter implements AgentAdapter {
             },
             turnOptions,
           );
+      const runReview = async () => {
+        // review/start uses the thread's live settings.
+        await session.runtime.requestTyped("thread/settings/update", {
+          threadId: session.threadId,
+          model: model ?? session.threadModel ?? null,
+          effort: effort ?? null,
+          serviceTier: fast ? "fast" : null,
+        });
+        if (model) session.threadModel = model;
+        return session.runtime.runReview(
+          { threadId: session.threadId, target: { type: "uncommittedChanges" }, delivery: "inline" },
+          turnOptions,
+        );
+      };
+      let result = await (nativeWorkingTreeReview ? runReview() : runTurn());
+      const canRetry = () => session.translator.shouldRetryTurn && !session.cancelRequested &&
+        !session.sawCollabTurns && !session.exactModelFailure && session.runtimeAlive &&
+        this.sessions.get(opts.sessionId) === session;
+      if (result.status === "failed" && canRetry()) {
+        session.activeTurnId = null;
+        await delay(1000, undefined, { signal });
+        if (signal.aborted || session.cancelRequested) return cancelledTurn();
+        if (canRetry()) {
+          session.notifications.startRootTurn({ retrying: true });
+          result = await runTurn();
+        }
+      }
+      session.translator.flushDeferredTerminalNotice();
       session.activeTurnId = null;
       if (session.exactModelFailure) throw session.exactModelFailure;
       if (session.cancelRequested || result.status === "cancelled") {
@@ -1655,7 +1663,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       session.activeTurnId = null;
       this.refreshModelsAfterRejection(session, err);
       if (session.exactModelFailure) throw session.exactModelFailure;
-      if (session.cancelRequested) return cancelledTurn();
+      if (signal.aborted || session.cancelRequested) return cancelledTurn();
       // The child exited during this turn — but early enough that runTurn
       // REJECTED (the turn/start RPC was cut off by the client close) rather
       // than resolving "failed". Surface the same recoverable transport-closed
@@ -1720,6 +1728,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       session.activeTurnId !== turnId
     )
       return "queued";
+    // A fresh turn would omit steering input that may already have been delivered.
+    session.translator.disallowTurnRetry();
     try {
       await session.runtime.requestTyped("turn/steer", {
         threadId: session.threadId,
@@ -3534,6 +3544,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session: CodexSession,
     request: CodexApprovalRequest,
   ): void {
+    session.translator.disallowTurnRetry();
     // Approve for me auto-settles in-sandbox tool gates only. Permission-profile
     // escalations (network / out-of-workspace paths) still require a user card.
     if (session.modeId === "auto-edit" && autoEditCanAutoApprove(request)) {
@@ -3711,6 +3722,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     session: CodexSession,
     request: CodexUserInputRequest,
   ): void {
+    session?.translator.disallowTurnRetry();
     if (
       request.method === "mcpServer/elicitation/request" &&
       request.params.mode === "openai/userVerification"

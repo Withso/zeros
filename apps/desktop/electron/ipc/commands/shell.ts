@@ -12,7 +12,7 @@
 
 import { shell } from "electron";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
@@ -45,9 +45,35 @@ function checkFinderRevealPath(absolutePath: string): void {
   if (!volume) return;
   // Inspect the mount point itself before touching anything below it. A plain
   // directory on the parent device is not a mounted volume.
-  const mount = lstatSync(`/Volumes/${volume}`, { throwIfNoEntry: false });
+  const mountPath = `/Volumes/${volume}`;
+  const mount = lstatSync(mountPath, { throwIfNoEntry: false });
+  // macOS exposes the startup disk in /Volumes as a symlink to the root.
+  if (mount?.isSymbolicLink() && readlinkSync(mountPath) === "/") return;
   if (!mount?.isDirectory() || mount.dev === lstatSync("/Volumes").dev)
     throw new Error("Finder requires a mounted volume.");
+}
+
+function checkFinderRevealSymlinks(absolutePath: string): void {
+  let folder = "/";
+  let parts = absolutePath.split("/");
+  let links = 0;
+  while (parts.length > 0) {
+    const part = parts.shift();
+    if (!part || part === ".") continue;
+    const next = path.resolve(folder, part);
+    checkFinderRevealPath(next);
+    const entry = lstatSync(next, { throwIfNoEntry: false });
+    if (!entry) throw new Error(`path does not exist: ${absolutePath}`);
+    if (entry.isSymbolicLink()) {
+      if (++links > 40) throw new Error("Finder cannot reveal a symbolic link loop.");
+      const target = readlinkSync(next);
+      checkFinderRevealPath(path.resolve(folder, target));
+      if (path.isAbsolute(target)) folder = "/";
+      parts = [...target.split("/"), ...parts];
+    } else {
+      folder = next;
+    }
+  }
 }
 
 /** Reveal an item, or explicitly open a regular workspace folder in Finder. */
@@ -59,17 +85,15 @@ export const revealInFinder: CommandHandler = async (args) => {
     ? path.join(os.homedir(), rawPath.slice(2))
     : rawPath;
   if (!p) throw new Error("reveal_in_finder: missing path");
+  if (!path.isAbsolute(p))
+    throw new Error(args.open === true ? "Finder requires an absolute folder path." : "Finder requires an absolute path.");
+  const normalized = path.normalize(p);
+  checkFinderRevealPath(normalized);
+  checkFinderRevealSymlinks(normalized);
   if (args.open !== true) {
-    if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute path.");
-    const normalized = path.normalize(p);
-    checkFinderRevealPath(normalized);
-    if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-    const resolved = realpathSync(p);
-    if (resolved !== normalized) checkFinderRevealPath(resolved);
     shell.showItemInFolder(p);
     return;
   }
-  if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute folder path.");
   const folder = realpathSync(p);
   if (!statSync(folder).isDirectory()) throw new Error("Finder requires a folder.");
   const packageExtension = /\.(app|xcodeproj|xcworkspace)$/i;

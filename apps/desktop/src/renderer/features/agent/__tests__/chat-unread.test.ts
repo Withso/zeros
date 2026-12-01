@@ -65,10 +65,35 @@ describe("finishedChats", () => {
     ).toEqual(["a"]);
   });
 
+  it.each(["/personal/project", "/organization/project", "cloud://org/workspace"])(
+    "keeps %s unread clear between queued turns",
+    (cwd) => {
+      const pending = slot({ ...done, cwd, messages: [{
+        kind: "text", role: "user", id: "queued", text: "Follow up", createdAt: 2, queued: true,
+      }] });
+      expect(finishedChats(snapshot({ a: working }), snapshot({ a: pending }))).toEqual([]);
+      expect(finishedChats(snapshot({ a: pending }), snapshot({ a: working }))).toEqual([]);
+      expect(finishedChats(snapshot({ a: working }), snapshot({ a: done }))).toEqual(["a"]);
+    },
+  );
+
   it("reports a turn that ended in a failure, which also wants a look", () => {
     expect(
       finishedChats(snapshot({ a: working }), snapshot({ a: slot({ status: "failed", error: "boom" }) })),
     ).toEqual(["a"]);
+  });
+
+  it("waits for the Cloud outbox receipt after the native turn ends", () => {
+    const outbox = { rows: [], states: { turn: "accepted" as const }, waiting: false, pendingCount: 1 };
+    const foreground = { cwd: "cloud://org/workspace", foregroundTurnId: "turn" };
+    const awaitingReceipt = slot({ ...done, ...foreground, cloudOutbox: outbox });
+    const settled = slot({
+      ...done, ...foreground,
+      cloudOutbox: { ...outbox, states: { turn: "completed" }, pendingCount: 0 },
+    });
+    expect(finishedChats(snapshot({ a: working }), snapshot({ a: awaitingReceipt }))).toEqual([]);
+    expect(finishedChats(snapshot({ a: awaitingReceipt }), snapshot({ a: settled }))).toEqual(["a"]);
+    expect(finishedChats(snapshot({ a: awaitingReceipt }), snapshot({ a: slot({ ...done, ...foreground }) }))).toEqual([]);
   });
 
   it("ignores a Stop, a closed session and unchanged chats", () => {

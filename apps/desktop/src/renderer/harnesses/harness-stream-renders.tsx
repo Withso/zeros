@@ -14,6 +14,7 @@ import {
 } from "../features/agent/sessions-context";
 import { useChatSession } from "../features/agent/sessions-hooks";
 import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
+import { closeActivityForSession } from "../features/agent/session-close-lifecycle";
 import { loadAgents } from "../features/agent/agents-cache";
 import { ChatTabs } from "../shell/conversation/chat-tabs";
 import { WorkspaceHeader } from "../shell/conversation/workspace-header";
@@ -111,6 +112,9 @@ for (const chat of chats)
   });
 const actions = {
   getSession: (id: string) => useSessionsStore.getState().sessions[id],
+  getCloseActivity: (id: string) => closeActivityForSession(
+    useSessionsStore.getState().sessions[id], { localSendInFlight: false, queuedCount: 0 },
+  ),
   getSendGeneration: () => 0,
   listAgents: async () => agents,
   hydrateChat: async () => {},

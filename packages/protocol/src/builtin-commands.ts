@@ -40,28 +40,17 @@ const BUILTIN_COMMANDS: Record<string, AvailableCommand[]> = {
 
   // Codex runtime discovery finds file prompts and skills, not all CLI built-ins.
   codex: [
-    { name: "init", description: "Generate an AGENTS.md scaffold" },
     {
       name: "compact",
       description: "Summarize the conversation to preserve context",
     },
-    { name: "diff", description: "Show the current git diff" },
     { name: "review", description: "Review the working tree for issues" },
     {
       name: "goal",
       description: "Set or manage a persistent goal for this conversation",
     },
-    { name: "plan", description: "Switch to planning mode" },
-    {
-      name: "mention",
-      description: "Attach a specific file to the conversation",
-      input: { hint: "file" },
-    },
-    { name: "model", description: "Choose the model and reasoning effort" },
-    { name: "status", description: "Show session config and token usage" },
-    { name: "mcp", description: "List configured MCP tools" },
-    { name: "skills", description: "Browse and apply local skills" },
-    { name: "new", description: "Start a fresh conversation" },
+    { name: "model", description: "Open the model picker" },
+    { name: "mcp", description: "Show MCP servers in Tools" },
   ],
 
   // Cursor discovery arrives through available_commands_update.
@@ -86,6 +75,8 @@ const BUILTIN_COMMANDS: Record<string, AvailableCommand[]> = {
     { name: "help", description: "Show help" },
   ],
 };
+
+const RETIRED_CODEX_COMMANDS = new Set(["init", "diff", "plan", "mention", "status", "skills", "new"]);
 
 /** Curated entries belong in the Commands tab, never Skills. */
 export function getBuiltinCommands(
@@ -118,9 +109,14 @@ export function composerCommandsFor(
   discovered: readonly AvailableCommand[] = [],
 ): AvailableCommand[] {
   const builtins = getBuiltinCommands(agentId);
-  const merged = mergeCommands(builtins, discovered);
+  const id = (agentId ?? "").toLowerCase();
+  const isCodex = id.includes("codex") || id.includes("openai");
   // For Zeros-handled inline commands, describe what Zeros does, not the provider's action.
   const curated = new Map(builtins.map((c) => [c.name, c]));
+  const merged = mergeCommands(
+    builtins,
+    isCodex ? discovered.filter((command) => !RETIRED_CODEX_COMMANDS.has(command.name)) : discovered,
+  );
   return merged.map((c) => {
     const floor = curated.get(c.name);
     return floor && slashCommandKind(agentId, c.name) === "inline"
@@ -157,7 +153,7 @@ const CLAUDE_TERMINAL_COMMANDS = new Set<string>([
 ]);
 
 /** Codex needs thread/compact/start: sending /compact as text does not compact its context. */
-const CODEX_INLINE_ACTIONS = new Set<string>(["compact", "goal"]);
+const CODEX_INLINE_ACTIONS = new Set<string>(["compact", "goal", "mcp", "model"]);
 
 export function slashCommandKind(
   agentId: string | null | undefined,

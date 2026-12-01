@@ -17,7 +17,7 @@ import { reconcileSetupFailureAcknowledgements } from "../state/setup-failure-ac
 
 /** What the sidebar knows about a workspace's chats, read once for the list. */
 export interface SidebarWorkspaceSignal {
-  awaiting: "plan" | "input" | null;
+  awaiting: "plan" | "input" | "approval" | null;
   working: boolean;
   unread: boolean;
   draft: boolean;
