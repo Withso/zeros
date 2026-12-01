@@ -37,6 +37,27 @@ describe("CSS provenance and mutation", () => {
     } })).toThrow(DesignStyleAmbiguityError);
   });
 
+  it.each([true, false])("refuses an inline shorthand that would mask a hover corner in either property order (%s)", shorthandFirst => {
+    const html = '<style>.featured[data-oid="card"] { border-radius: 8px; }' +
+      '.featured[data-oid="card"]:hover { border-bottom-right-radius: 24px; }</style><main class="featured" data-oid="card"></main>';
+    const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
+    const styles = shorthandFirst ? { "border-radius": "12px", "border-bottom-right-radius": null } :
+      { "border-bottom-right-radius": null, "border-radius": "12px" };
+    expect(() => mutateDesignNodeStyles(state, { nodeId: "card", scope: "auto", styles })).toThrow(DesignStyleAmbiguityError);
+    expect(state.files["index.html"]).toBe(html);
+  });
+
+  it("permits a normal inline radius when the hover corner is important", () => {
+    const hover = '.featured[data-oid="card"]:hover { border-bottom-right-radius: 24px !important; }';
+    const html = '<style>' + hover + '</style><main class="featured" data-oid="card"></main>';
+    const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
+    const result = mutateDesignNodeStyles(state, { nodeId: "card", scope: "auto", styles: {
+      "border-bottom-right-radius": null, "border-radius": "12px",
+    } });
+    expect(result.files["index.html"]).toContain(hover);
+    expect(result.files["index.html"]).toMatch(/style="[^"]*border-radius:\s*12px/);
+  });
+
   it("leaves an empty inline style attribute intact when all radius edits belong to CSS", () => {
     const html = '<style>[data-oid="card"] { border-radius: 8px; }</style><main style="" data-oid="card"></main>';
     const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
@@ -44,6 +65,7 @@ describe("CSS provenance and mutation", () => {
       "border-bottom-right-radius": null, "border-radius": "12px",
     } });
     expect(result.files["index.html"]).toBe(html.replace("8px", "12px"));
+    expect(result.decisions.map(edit => edit.property)).toEqual(["border-radius"]);
   });
 
   it.each(["", '[data-oid="card"] { border-bottom-right-radius: 4px; }'])(

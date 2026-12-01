@@ -925,13 +925,15 @@ export function mutateDesignNodeStyles(
   const inlineMutations = new Map<string, DesignStyleMutationValue>();
   const stylesheetEdits = new Map<string, SourceEdit[]>();
   const decisions: DesignStyleMutationDecision[] = [];
+  const stateRadiusRules: DesignAuthoredDeclaration[] = [];
   for (const [property, value] of normalized) {
     const validateFor = (file: string) =>
       value === null ? null : validateDesignCssValue(property, value, file);
     const inline = inlineAuthoredDeclarations(state, input.nodeId, property);
-    // An explicit or existing inline declaration owns the mutation; enumerating
-    // unrelated stylesheets cannot alter that decision.
-    if (scope === "inline" || inline.length > 0) {
+    const clearBaseCorner = scope === "auto" && value === null && typeof input.styles["border-radius"] === "string" &&
+      /^border-(top|bottom)-(left|right)-radius$/.test(property);
+    // When clearing a corner, also check the cascade it will reveal.
+    if (scope === "inline" || (inline.length > 0 && !clearBaseCorner)) {
       inlineMutations.set(property, validateFor(state.entryFile));
       decisions.push({ property, requestedScope: scope, appliedScope: "inline", file: state.entryFile, selector: null,
         reason: inline.length > 0 ? "existing-inline" : "explicit-inline" });
@@ -954,15 +956,26 @@ export function mutateDesignNodeStyles(
                 input.nodeId,
               ),
           );
-    if (scope === "auto" && value === null && typeof input.styles["border-radius"] === "string" &&
-        /^border-(top|bottom)-(left|right)-radius$/.test(property)) {
+    if (clearBaseCorner) {
       // Only a rule targeting this node exclusively in an interaction state can
       // be left out of a base radius edit without leaving a competing base corner.
       const editable = new Set(rules);
-      if (allRules.some(rule => !editable.has(rule) &&
-          (!rule.declaration.selector || !requiresInteractionState(rule.declaration.selector))))
-        throw new DesignStyleAmbiguityError(input.nodeId, property, allRules.length);
+      for (const rule of allRules) {
+        if (editable.has(rule)) continue;
+        if (!rule.declaration.selector || !requiresInteractionState(rule.declaration.selector))
+          throw new DesignStyleAmbiguityError(input.nodeId, property, allRules.length);
+        stateRadiusRules.push(rule.declaration);
+      }
+      if (inline.length) {
+        inlineMutations.set(property, null);
+        decisions.push({ property, requestedScope: scope, appliedScope: "inline", file: state.entryFile, selector: null, reason: "existing-inline" });
+      }
       if (!rules.length) continue;
+    }
+    if (scope === "auto" && property === "border-radius") {
+      for (const { declaration } of allRules) {
+        if (declaration.selector && requiresInteractionState(declaration.selector)) stateRadiusRules.push(declaration);
+      }
     }
     if (rules.length === 1) {
       const rule = rules[0]!;
@@ -1022,6 +1035,13 @@ export function mutateDesignNodeStyles(
           ? "inline-fallback-no-rule"
           : "inline-fallback-ambiguous-rule",
     });
+  }
+  // A new inline shorthand would outrank the retained state selectors. Check
+  // after planning every corner so the caller's property order cannot mask it.
+  if (stateRadiusRules.length && inlineMutations.has("border-radius")) {
+    const important = inlineAuthoredDeclarations(state, input.nodeId, "border-radius").some(item => item.important);
+    if (important || stateRadiusRules.some(rule => !rule.important))
+      throw new DesignStyleAmbiguityError(input.nodeId, "border-radius", stateRadiusRules.length);
   }
   // These spans refer to the original source. Inline edits can shift them,
   // especially when the body editor materializes omitted document tags.
