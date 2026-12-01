@@ -71,11 +71,38 @@ describe("CSS provenance and mutation", () => {
     expect(result.files["a.html"]).toMatch(/border-radius:\s*12px/);
   });
 
-  it("keeps shared linked corner rules read-only when two frames use the same layer ID", () => {
+  it.each(["", 'style="border-radius:3px"'])("uses a winning frame-local radius over competing linked and embedded defaults (%s)", inline => {
+    const css = '[data-oid="card"] { border-radius:8px; }';
+    const html = '<style>[data-oid="card"] { border-radius:4px; }</style><link rel="stylesheet" href="cards.css">' +
+      '<main data-oid="card" ' + inline + '></main>';
+    const state = createDesignWebDocumentState({ documentId: "a", entryFile: "a.html", files: { "a.html": html, "cards.css": css } });
+    const result = mutateDesignNodeStyles(state, { nodeId: "card", styles: { "border-bottom-right-radius": null, "border-radius": "12px" } });
+    expect(result.files["cards.css"]).toBe(css);
+    expect(result.decisions.find(d => d.property === "border-radius")?.appliedScope).toBe("inline");
+    expect(result.files["a.html"]).toMatch(/style="[^"]*border-radius:\s*12px/);
+  });
+
+  it("refuses a normal inline edit when a linked important shorthand wins", () => {
+    const html = '<link rel="stylesheet" href="cards.css"><main data-oid="card" style="border-radius:3px"></main>';
+    const state = createDesignWebDocumentState({ documentId: "a", entryFile: "a.html",
+      files: { "a.html": html, "cards.css": '[data-oid="card"] {border-radius:8px!important}' } });
+    expect(() => mutateDesignNodeStyles(state, { nodeId: "card", styles: { "border-bottom-right-radius": null, "border-radius": "12px" } }))
+      .toThrow(DesignStyleAmbiguityError);
+  });
+
+  it("clears an inline corner when a later shorthand wins over the retained embedded corner", () => {
+    const html = '<style>[data-oid="card"] { border-bottom-right-radius:24px; border-radius:8px; }</style>' +
+      '<main data-oid="card" style="border-bottom-right-radius:16px"></main>';
+    const state = createDesignWebDocumentState({ documentId: "a", entryFile: "a.html", files: { "a.html": html } });
+    const result = mutateDesignNodeStyles(state, { nodeId: "card", styles: { "border-bottom-right-radius": null, "border-radius": "12px" } });
+    expect(result.files["a.html"]).toBe(html.replace("8px", "12px").replace(' style="border-bottom-right-radius:16px"', ""));
+  });
+
+  it.each([false, true])("preserves linked corner rules when authoring the default radius (shared=%s)", shared => {
     const css = '[data-oid="card"] { border-bottom-right-radius:24px; }';
     const html = '<link rel="stylesheet" href="../cards.css"><main data-oid="card"></main>';
     const state = createDesignWebDocumentState({ documentId: "a", entryFile: "pages/a.html",
-      files: { "pages/a.html": html, "pages/b.html": html, "cards.css": css } });
+      files: { "pages/a.html": html, ...(shared ? { "pages/b.html": html } : {}), "cards.css": css } });
     expect(() => mutateDesignNodeStyles(state, { nodeId: "card", styles: { "border-bottom-right-radius": null, "border-radius": "12px" } }))
       .toThrow(DesignStyleAmbiguityError);
     expect(state.files["cards.css"]).toBe(css);

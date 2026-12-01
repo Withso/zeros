@@ -944,6 +944,7 @@ export function mutateDesignNodeStyles(
   const radiusSheets = uniformRadius ? authoredStylesheets(state.files, state.entryFile) : undefined;
   const previousRadius = uniformRadius ? inlineAuthoredDeclarations(state, input.nodeId, "border-radius") : [];
   const retainedCorners: { declaration: DesignAuthoredDeclaration; previousInline: DesignAuthoredDeclaration[] }[] = [];
+  let editedRadiusRule: DesignAuthoredDeclaration | undefined;
   for (const [property, value] of normalized) {
     const validateFor = (file: string) =>
       value === null ? null : validateDesignCssValue(property, value, file);
@@ -951,14 +952,15 @@ export function mutateDesignNodeStyles(
     const clearBaseCorner = uniformRadius && value === null && isCorner(property);
     const radiusProperty = clearBaseCorner || (uniformRadius && property === "border-radius");
     // When clearing a corner, also check the cascade it will reveal.
-    if (scope === "inline" || (inline.length > 0 && !clearBaseCorner)) {
+    const setUniformRadius = uniformRadius && property === "border-radius";
+    if (scope === "inline" || (inline.length > 0 && !radiusProperty)) {
       inlineMutations.set(property, validateFor(state.entryFile));
       decisions.push({ property, requestedScope: scope, appliedScope: "inline", file: state.entryFile, selector: null,
         reason: inline.length > 0 ? "existing-inline" : "explicit-inline" });
       continue;
     }
     const allRules = stylesheetCandidates(state, input.nodeId, property, undefined, radiusProperty ? radiusSheets : undefined);
-    const rules =
+    let rules =
       scope === "rule"
         ? allRules
         : allRules.filter(
@@ -988,11 +990,24 @@ export function mutateDesignNodeStyles(
       }
       if (keepSheetCorners || !rules.length) continue;
     }
-    if (uniformRadius && property === "border-radius") {
-      for (const { declaration } of allRules) {
-        if (declaration.selector && requiresInteractionState(declaration.selector))
-          retainedCorners.push({ declaration, previousInline: previousRadius });
+    if (setUniformRadius) {
+      const baseRules = allRules.filter(({ declaration }) => {
+        if (!declaration.selector || !requiresInteractionState(declaration.selector)) return true;
+        retainedCorners.push({ declaration, previousInline: previousRadius });
+        return false;
+      });
+      // A second authored default can outrank the editable one. Prefer a
+      // frame-local override only if it can win and preserve interaction states.
+      if (inline.length || baseRules.length !== 1) rules = [];
+      if (!rules.length) {
+        if (baseRules.some(rule => rule.declaration.important) && !inline.some(rule => rule.important))
+          throw new DesignStyleAmbiguityError(input.nodeId, property, baseRules.length);
+        inlineMutations.set(property, validateFor(state.entryFile));
+        decisions.push({ property, requestedScope: scope, appliedScope: "inline", file: state.entryFile, selector: null,
+          reason: inline.length ? "existing-inline" : allRules.length ? "inline-fallback-ambiguous-rule" : "inline-fallback-no-rule" });
+        continue;
       }
+      editedRadiusRule = rules[0]!.declaration;
     }
     if (rules.length === 1) {
       const rule = rules[0]!;
@@ -1061,7 +1076,13 @@ export function mutateDesignNodeStyles(
     const wins = inlineRadius && (!declaration.important || importantRadius);
     const stateOnly = declaration.selector && requiresInteractionState(declaration.selector);
     const wasMasked = [...previousRadius, ...previousInline].some(rule => !declaration.important || rule.important);
-    if (stateOnly ? wins && !wasMasked : !wins || !wasMasked)
+    // Equal selectors in unconditional embedded CSS have known specificity
+    // and source order, even if an inline corner previously hid both.
+    const embeddedWins = editedRadiusRule && declaration.file === editedRadiusRule.file &&
+      declaration.conditions.length === 0 && declaration.selector === editedRadiusRule.selector &&
+      (Boolean(editedRadiusRule.important) !== Boolean(declaration.important) ? editedRadiusRule.important :
+        editedRadiusRule.span.startOffset > declaration.span.startOffset);
+    if (stateOnly ? wins && !wasMasked : !embeddedWins && (!wins || !wasMasked))
       throw new DesignStyleAmbiguityError(input.nodeId, declaration.property, retainedCorners.length);
   }
   // These spans refer to the original source. Inline edits can shift them,
