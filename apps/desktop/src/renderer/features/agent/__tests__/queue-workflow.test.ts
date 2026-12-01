@@ -143,6 +143,7 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     hasCloudWorkspaceAccountAccess: () => true,
     useWorkspaceStore: { getState: () => ({ chats: [] }) },
     getAgentsSnapshot: () => [],
+    listAgents: vi.fn(),
     pendingAuthenticationPrompts: () => [],
     prepareForSend: vi.fn(() => null),
     authPersistenceRef: { current: new Map() },

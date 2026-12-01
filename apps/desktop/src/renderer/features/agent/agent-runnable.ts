@@ -18,6 +18,8 @@ import { isApiKeyOnly } from "../settings/provider-prefs";
 export function isRunnableAgent(a: BridgeRegistryAgent): boolean {
   if (a.cloud) return false;
   if (a.authenticated === true) return true;
+  // A configured Bedrock route can retry after an external AWS refresh.
+  if (a.id === "claude" && a.bedrockRegion) return true;
   // An unavailable auth probe is infrastructure uncertainty, not a negative
   // credential verdict. Keep an installed provider sendable so the real
   // admission failure (for example an unavailable execution prerequisite)

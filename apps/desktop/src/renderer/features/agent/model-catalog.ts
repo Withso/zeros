@@ -23,6 +23,8 @@ import {
   getClaudeIdleTimeoutMinutes,
 } from "./reliability-settings";
 import catalogJson from "../../../../../../catalogs/models-v1.json";
+import { bedrockSupportsModel } from "@zeros/protocol/claude-bedrock";
+import type { BridgeRegistryAgent } from "../../platform/bridge/messages";
 
 export type ModelOption = {
   value: string;
@@ -1059,7 +1061,13 @@ export function overlayLiveCapabilities(
 export function modelsForAgent(
   agentId: string | null,
   initialize: InitializeResponse | null,
+  agent?: Pick<BridgeRegistryAgent, "bedrockRegion">,
 ): ModelOption[] {
+  const models = catalogModels(agentId, initialize);
+  return agent?.bedrockRegion ? models.filter(model => bedrockSupportsModel(model.value)) : models;
+}
+
+function catalogModels(agentId: string | null, initialize: InitializeResponse | null): ModelOption[] {
   const family = agentFamily(agentId);
   const curated = CURATED_FAMILIES[family] ?? [];
   const advertised = extractMetaModels(initialize);

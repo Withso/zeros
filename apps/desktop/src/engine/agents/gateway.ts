@@ -61,6 +61,8 @@ import { workspacePushEnvironment } from "../git/workspace-push-default";
 import { listKnownRepoRoots } from "../db/projects";
 import { resolveWorkspaceTargetRef } from "../git/target-branch";
 import { mergeSpawnEnv } from "../settings/spawn-env";
+import { bedrockCredentialFileSignal, isBedrockEnvKey, resolveBedrockRegion } from "../settings/bedrock-env";
+import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
 import {
   applyUserProviderConfig,
   providerAuthMode,
@@ -416,6 +418,9 @@ const PROVIDER_CONNECTION_ENV: Readonly<Record<string, readonly string[]>> = {
     "CLAUDE_CODE_OAUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "AWS_REGION",
+    "AWS_PROFILE",
   ],
   codex: ["OPENAI_API_KEY", "CODEX_HOME", CODEX_AUTH_ENV],
   cursor: ["CURSOR_API_KEY"],
@@ -1734,7 +1739,7 @@ export class AgentGateway {
    *  so a long-running app doesn't get stuck. */
   private readonly runtimeAuthFailed = new Map<
     string,
-    { at: number; secretFingerprint: string | null; configFingerprint: string }
+    { at: number; secretFingerprint: string | null; configFingerprint: string; bedrockFileSignal?: string }
   >();
   /** Last provider-owned auth verdict. A utility-boundary outage is not an auth
    * event, so revalidation retains this per-provider snapshot instead of
@@ -1748,11 +1753,14 @@ export class AgentGateway {
     this.registryGeneration++;
     this.cachedAgents = null;
     this.cachedAgentsAt = null;
+    const bedrock = agentId === "claude" && (this.claudeBedrockRegion !== undefined ||
+      claudeUsesBedrock(applyUserProviderConfig(this.projectRoot, agentId, {}).env?.CLAUDE_CODE_USE_BEDROCK));
     this.lastConfirmedAuthentication.set(agentId, false);
     const entry = {
       at: Date.now(),
       secretFingerprint: null as string | null,
       configFingerprint: this.providerAuthConfigFingerprint(agentId),
+      ...(bedrock ? { bedrockFileSignal: bedrockCredentialFileSignal() } : {}),
     };
     this.runtimeAuthFailed.set(agentId, entry);
     // Snapshot the credential blob AT failure time (secret-account probes
@@ -3887,6 +3895,11 @@ export class AgentGateway {
       this.runtimeAuthFailed.delete(agentId);
       return false;
     }
+    if (entry.bedrockFileSignal !== undefined) {
+      if (entry.bedrockFileSignal === bedrockCredentialFileSignal()) return true;
+      this.runtimeAuthFailed.delete(agentId);
+      return false;
+    }
     // Device entries follow their native CLI credentials. Only isolated roots
     // (and Cursor's privately projected credential) must ignore device probes.
     const profile = providerAccountProfile(agentId);
@@ -3924,6 +3937,9 @@ export class AgentGateway {
             "ANTHROPIC_AUTH_TOKEN",
             "CLAUDE_CODE_OAUTH_TOKEN",
             "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "AWS_REGION",
+            "AWS_PROFILE",
           ]
         : agentId === "codex"
           ? ["OPENAI_API_KEY"]
@@ -4023,7 +4039,7 @@ export class AgentGateway {
           Promise.resolve(
             updateCredentials({
               sessionId,
-              keys,
+              keys: connection.keys,
               env: connection.env,
               ...(connection.cliBinary ? { cliBinary: connection.cliBinary } : {}),
               authenticationContext: fingerprint,
@@ -4054,7 +4070,7 @@ export class AgentGateway {
     agentId: string,
     sessionId: string,
     keys: readonly string[],
-  ): { env: Record<string, string>; cliBinary?: string } {
+  ): { env: Record<string, string>; keys: readonly string[]; cliBinary?: string } {
     const source = this.executionConnectionSources.get(sessionId);
     const spawn = normalizeProviderSpawn(
       applyUserProviderConfig(
@@ -4069,6 +4085,15 @@ export class AgentGateway {
     );
     const env =
       this.sanitizeProviderEnv(stripBrowserServiceCredentials(spawn.env)) ?? {};
+    // A live switch to Bedrock replaces the same AWS variables a fresh launch
+    // would filter, including any that were removed from the projected env.
+    if (agentId === "claude" && claudeUsesBedrock(env.CLAUDE_CODE_USE_BEDROCK)) {
+      keys = [...new Set([
+        ...keys,
+        ...Object.keys(source?.env ?? {}).filter(isBedrockEnvKey),
+        ...Object.keys(env).filter(isBedrockEnvKey),
+      ])];
+    }
     const connection: Record<string, string> = {};
     for (const key of keys) {
       const value = env[key];
@@ -4076,6 +4101,7 @@ export class AgentGateway {
     }
     return {
       env: connection,
+      keys,
       ...(spawn.cliBinary ? { cliBinary: spawn.cliBinary } : {}),
     };
   }
@@ -4346,6 +4372,7 @@ export class AgentGateway {
     const flight = this.listAgentsImpl()
       .then((result) => {
         if (generation === this.registryGeneration) {
+          this.claudeBedrockRegion = result.find((agent) => agent.id === "claude")?.bedrockRegion;
           this.cachedAgents = result;
           this.cachedAgentsAt = Date.now();
         }
@@ -4359,6 +4386,9 @@ export class AgentGateway {
   }
 
   private async listAgentsImpl(): Promise<EnrichedRegistryAgent[]> {
+    const claudeEnv = applyUserProviderConfig(this.projectRoot, "claude", {}).env;
+    let bedrockRegion = claudeUsesBedrock(claudeEnv?.CLAUDE_CODE_USE_BEDROCK)
+      ? claudeEnv?.AWS_REGION : undefined;
     const apiKeySources = new Map<
       string,
       NonNullable<EnrichedRegistryAgent["apiKeySource"]>
@@ -4425,21 +4455,23 @@ export class AgentGateway {
                   );
                 }
               }
-              const confirmed =
-                !invalidated &&
-                (profile
-                  ? profile.state === "connected"
-                  : usesKey
-                    ? Boolean(effectiveKey)
-                    : await evaluateAuthProbe(
-                      // The CLI owns its current login, including API keys and
-                      // custom config roots. Legacy files/keychain entries are
-                      // change hints, not proof of a usable device connection.
-                      m.id === "claude"
-                        ? { kind: "command", binary: m.cliBinary, args: ["auth", "status", "--json"] }
-                        : m.authProbe,
-                      this.providerProbeRunner(m.id),
-                      ));
+              let confirmed = false;
+              if (m.id === "claude" && (bedrockRegion || this.claudeBedrockRegion || (!invalidated && !profile && !usesKey))) {
+                const status = await this.probeClaudeAuth(m.cliBinary);
+                if (status.apiProvider) {
+                  bedrockRegion = status.apiProvider === "bedrock"
+                    ? resolveBedrockRegion(claudeEnv?.AWS_REGION, claudeEnv?.AWS_PROFILE)
+                    : undefined;
+                }
+                const useNativeAuth = bedrockRegion !== undefined || (!profile && !usesKey);
+                confirmed = !invalidated && (useNativeAuth
+                  ? status.authenticated
+                  : profile ? profile.state === "connected" : Boolean(effectiveKey));
+              } else if (!invalidated) {
+                confirmed = profile ? profile.state === "connected" :
+                  usesKey ? Boolean(effectiveKey) :
+                  await evaluateAuthProbe(m.authProbe, this.providerProbeRunner(m.id));
+              }
               this.lastConfirmedAuthentication.set(m.id, confirmed);
               if (confirmed) {
                 authenticated.add(m.id);
@@ -4519,9 +4551,32 @@ export class AgentGateway {
       AGENT_MANIFEST,
       authenticationUnavailable,
     ).map((agent) => {
+      if (agent.id === "claude" && bedrockRegion) return { ...agent, bedrockRegion };
       const apiKeySource = apiKeySources.get(agent.id);
       return apiKeySource ? { ...agent, apiKeySource } : agent;
     });
+  }
+
+  private claudeBedrockRegion: string | undefined;
+
+  private async probeClaudeAuth(binary: string) {
+    let apiProvider: string | undefined;
+    const runner = this.providerProbeRunner("claude");
+    const authenticated = await evaluateAuthProbe(
+      { kind: "command", binary, args: ["auth", "status", "--json"] },
+      {
+        ...runner,
+        run: async (...args) => {
+          const result = await runner.run(...args);
+          try {
+            const provider = JSON.parse(result.stdout)?.apiProvider;
+            if (typeof provider === "string") apiProvider = provider;
+          } catch { /* The exit code remains the auth verdict. */ }
+          return result;
+        },
+      },
+    );
+    return { authenticated, apiProvider };
   }
 
   private providerProbeRunner(providerId: string): ProbeCommandRunner {
