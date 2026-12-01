@@ -12,7 +12,7 @@ export interface TurnFailure {
   kind: string;
   newChatAllowed: boolean;
   title?: string;
-  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry";
+  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry" | "bedrock";
   provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
@@ -143,8 +143,21 @@ export function turnFailureForCard(input: {
   // A new conversation cannot fix account verification or cloud credentials.
   // Authentication has its own Sign in action. The caller also gates ownership
   // and Design scope before supplying any retry callbacks.
-  const provider = cloud?.source === "provider" ? cloud.provider : input.provider ?? undefined;
-  const raw = notice?.rawMessage ?? notice?.message ?? message;
+  const provider = cloud?.source === "provider" ? cloud.provider : input.provider ?? input.fallback?.agentId;
+  const raw = [notice?.rawMessage, notice?.message, fallback?.message].filter(Boolean).join("\n");
+  if (!cloud && provider === "claude") {
+    const bedrock = /\bAmazon Bedrock\b/i.test(raw);
+    const credentials = bedrock && (kind === "auth-required" || kind === "cloud-credentials-unavailable") ||
+      /\b(?:ExpiredToken(?:Exception)?|UnrecognizedClientException|InvalidClientTokenId|InvalidSignatureException|CredentialsProviderError)\b|security token included in the request is (?:invalid|expired)|(?:refresh|load|invalid|expired) (?:your )?(?:AWS|Bedrock) credentials|could not load credentials from any providers|(?:config )?profile [^\n]*could not be found/i.test(raw);
+    const access = /\bValidationException\b.*(?:model identifier is invalid|inference profile)/is.test(raw) ||
+      (/(?:AccessDeniedException|access denied|not authorized|not supported|access to (?:the |this )?model)/i.test(raw) &&
+       /\b(?:bedrock|inference profile|AccessDeniedException.*model)\b/i.test(raw));
+    if (credentials || access) return {
+      kind, provider, remedy: "bedrock", newChatAllowed: false,
+      title: credentials ? "Amazon Bedrock credentials need attention" : "Amazon Bedrock model access denied",
+      message: credentials ? "Refresh your AWS credentials and check the selected profile." : "Check model access in the selected AWS region.",
+    };
+  }
   const cleaned = failureLine(message) || "The provider could not complete the request.";
   const disabledSubscription = /your organization has disabled Claude subscription access for Claude Code/i.test(raw);
   const invalidKey = /\b(?:invalid|incorrect|expired|missing|revoked) (?:[\w-]+ )?API key\b|\bAPI key (?:is |was )?(?:invalid|incorrect|expired|missing|revoked)\b/i.test(raw);
@@ -189,6 +202,8 @@ export function turnFailureDisplay(failure: TurnFailure, creatorName: string | n
   // viewer can connect fixes it, whoever pays. Provider actions stay for the provider rejecting the viewer's own login.
   if (reason === "credentials-unavailable")
     return { message: "Couldn't start this turn. Try again.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: false };
+  if (failure.remedy === "bedrock")
+    return { message: failure.message, retry: true, reconnect: true, reconnectLabel: "Open Claude settings", reassign: false };
   if (failure.remedy === "api-key" || failure.remedy === "sign-in") {
     return { message: failure.message, retry: true, reconnect: true, reassign: false,
       reconnectLabel: failure.remedy === "api-key" ? "Use API key" : "Sign in" };

@@ -6,8 +6,10 @@ import { AgentGateway } from "../gateway";
 import { seedProviderCredentials } from "../provider-credentials";
 import * as probes from "../probes";
 import { cloudAgentManifest } from "../registry";
+import { resolveBundledClaudeCli } from "../adapters/claude-sdk/binary-resolver";
 import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 
+const evaluateAuthProbe = probes.evaluateAuthProbe;
 const empty = {
   claude: null,
   codex: null,
@@ -72,6 +74,45 @@ async function agent(provider = "cursor") {
 }
 
 describe("registry API key source", () => {
+  it.each(["environment", "profile", "missing profile"])("reports Bedrock mode from the native status probe with %s, without attesting model access", async source => {
+    vi.stubEnv("HOME", directory);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(directory, "claude-config"));
+    vi.stubEnv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+    vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("AWS_") && key !== "AWS_EC2_METADATA_DISABLED") vi.stubEnv(key, undefined);
+    }
+    vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+    vi.stubEnv("AWS_REGION", source === "environment" ? "eu-west-1" : "");
+    vi.stubEnv("AWS_DEFAULT_REGION", "");
+    vi.stubEnv("AWS_CONFIG_FILE", path.join(directory, "aws-config"));
+    vi.stubEnv("AWS_SHARED_CREDENTIALS_FILE", path.join(directory, "aws-credentials"));
+    vi.stubEnv("AWS_PROFILE", source === "environment" ? "" : "fixture");
+    vi.stubEnv("AWS_ACCESS_KEY_ID", "");
+    vi.stubEnv("AWS_SECRET_ACCESS_KEY", "");
+    if (source === "environment") {
+      vi.stubEnv("AWS_ACCESS_KEY_ID", "synthetic-access");
+      vi.stubEnv("AWS_SECRET_ACCESS_KEY", "synthetic-secret");
+    } else if (source === "profile") {
+      writeFileSync(path.join(directory, "aws-config"), "[profile fixture]\nregion = eu-west-1\n");
+      writeFileSync(path.join(directory, "aws-credentials"), "[fixture]\naws_access_key_id = synthetic-access\naws_secret_access_key = synthetic-secret\n");
+    }
+    // Use only the pinned CLI and an isolated home. Even a missing profile
+    // returns a successful Bedrock status; the first request resolves AWS auth.
+    const binary = resolveBundledClaudeCli();
+    expect(binary).toBeTruthy();
+    writeFileSync(path.join(directory, "settings.toml"), `[providers.claude]\nexecutable_path = ${JSON.stringify(binary)}\n`);
+    vi.mocked(probes.evaluateAuthProbe).mockImplementation((probe, runner) =>
+      probe.kind === "command" && probe.binary === "claude" ? evaluateAuthProbe(probe, runner) : Promise.resolve(false));
+    const entry = await agent("claude");
+    expect(entry).toMatchObject({ authenticated: true, bedrockRegion: source === "missing profile" ? "us-east-1" : "eu-west-1" });
+    expect(JSON.stringify(entry)).not.toMatch(/synthetic-|fixture/);
+    expect(cloudAgentManifest().some(row => "bedrockRegion" in row)).toBe(false);
+    gateway.markAuthFailed("claude");
+    // AWS refresh can use SSO, credential_process or roles without touching
+    // Claude's credential files. A new native probe must permit another try.
+    expect((await agent("claude")).authenticated).toBe(true);
+  });
   it.each(providers)(
     "reports an inherited %s key without exposing its value",
     async (provider, variable) => {

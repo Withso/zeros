@@ -42,6 +42,7 @@ import { subscribeProviderAuth } from "../../platform/provider-auth-state";
 import { AgentIcon } from "../agent/agent-icon";
 import { InlineLoginTerminal } from "./inline-login-terminal";
 import { ProviderConnectionDialog } from "./provider-connection-dialog";
+import { BedrockConnectionFields } from "./bedrock-connection-fields";
 import { CloudAgentConnection, CloudProviderConnections } from "./cloud-provider-connections";
 import { getActiveOrganizationIdSnapshot, useActiveOrganization, useTeams } from "../team/team-store";
 import { usableCloudOrganization } from "../team/personal-cloud";
@@ -572,9 +573,11 @@ function ProviderCard({
     subscription.data?.method,
     surfaceActive,
   ]);
+  const bedrockSelected = agent.id === "claude" && (agent.bedrockRegion !== undefined ||
+    (method === "cli" && prefs.bedrock === true));
   const connected =
     !changingMethod &&
-    (method === "apiKey"
+    (bedrockSelected ? agent.authenticated === true && !!agent.bedrockRegion : method === "apiKey"
       ? agent.authenticated === true && keyAvailable
       : (!subscription.data?.method || subscription.data.method === method) &&
         subscription.data?.state === "connected" &&
@@ -644,8 +647,8 @@ function ProviderCard({
     [agent.id],
   );
 
-  const handleAuthMethod = async (nextMethod: ConnectionMethod) => {
-    if (methodInFlight.current || nextMethod === method) return;
+  const handleAuthMethod = async (nextMethod: ConnectionMethod, bedrock = false) => {
+    if (methodInFlight.current || (nextMethod === method && bedrock === bedrockSelected)) return;
     methodInFlight.current = true;
     setChangingMethod(true);
     setCliOpen(false);
@@ -658,7 +661,10 @@ function ProviderCard({
           method: nextMethod,
         });
       rememberConnectionMethod(agent.id, nextMethod);
-      writePrefs({ authMethod: nextMethod === "apiKey" ? "apiKey" : "cli" });
+      writePrefs({
+        authMethod: nextMethod === "apiKey" ? "apiKey" : "cli",
+        ...(agent.id === "claude" ? { bedrock } : {}),
+      });
       setMethod(nextMethod);
       await flushAgentPreferences();
       await onRefresh();
@@ -855,7 +861,7 @@ function ProviderCard({
               onFocus={warmConnection}
               onClick={() => setConnectionOpen(true)}
             >
-              {connectionLabel(
+              {bedrockSelected && agent.bedrockRegion ? `Amazon Bedrock · ${agent.bedrockRegion}` : connectionLabel(
                 connected,
                 prefs,
                 agent.id === "claude" ? "Claude" : agent.name,
@@ -866,7 +872,7 @@ function ProviderCard({
               )}
             </Button>
           </div>
-          {isSubscriptionProvider(agent.id) && (
+          {!bedrockSelected && isSubscriptionProvider(agent.id) && (
             <ProviderInformation provider={agent.id} connected={connected} method={method} status={subscription.data} surfaceActive={surfaceActive} />
           )}
           <ProviderConnectionDialog
@@ -882,6 +888,16 @@ function ProviderCard({
             connected={connected}
             connectedIdentity={method !== "apiKey" ? subscription.data?.email : undefined}
             busy={changingMethod || savingApiKey}
+            bedrock={agent.id === "claude" ? {
+              selected: bedrockSelected,
+              onSelect: () => void handleAuthMethod("cli", true),
+              fields: <BedrockConnectionFields key={JSON.stringify([prefs.awsRegion, prefs.awsProfile])}
+                region={prefs.awsRegion} profile={prefs.awsProfile} onSave={async (awsRegion, awsProfile) => {
+                  writePrefs({ awsRegion, awsProfile });
+                  await flushAgentPreferences();
+                  await onRefresh();
+                }} />,
+            } : undefined}
           >
             {method === "apiKey" ? (
               <div className="flex flex-col gap-2 py-3.5">

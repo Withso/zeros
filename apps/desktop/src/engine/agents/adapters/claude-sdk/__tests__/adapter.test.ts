@@ -378,6 +378,36 @@ describe("Claude user-turn accounting", () => {
 });
 
 describe("Claude fallback model persistence", () => {
+  it("retains the Bedrock route when the SDK reports an unlabelled model-access rejection", async () => {
+    const mock = makeScriptedQuery([[initMsg("bedrock-access"), {
+      type: "result", subtype: "error_during_execution", is_error: true,
+      errors: ["403 You don't have access to the model with the specified model ID."],
+      uuid: "bedrock-denied",
+    }]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1",
+      } });
+      await expect(adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] }))
+        .rejects.toMatchObject({ failure: { message: expect.stringContaining("Amazon Bedrock") } });
+    } finally { await adapter.dispose(); }
+  });
+  it("uses Bedrock inference profiles for initial and live model choices", async () => {
+    const { queryFn, control, captured } = makeScriptedQuery([[initMsg("bedrock-fixture")]]);
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        CLAUDE_CODE_USE_BEDROCK: "1", AWS_REGION: "eu-west-1", ANTHROPIC_MODEL: "claude-haiku-4-5",
+      } });
+      void adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("hi")] as never });
+      await tick();
+      expect(captured[0]?.model).toBe("eu.anthropic.claude-haiku-4-5-20251001-v1:0");
+      await adapter.setModel({ sessionId: session.sessionId, model: "claude-opus-4-8[1m]" });
+      expect(control.models).toContain("eu.anthropic.claude-opus-4-8[1m]");
+      await expect(adapter.setModel({ sessionId: session.sessionId, model: "unknown-model" })).rejects.toThrow(/Bedrock/);
+    } finally { await adapter.dispose(); }
+  });
   it("rejects a different model reported at native initialization", async () => {
     const mock = makeScriptedQuery([[{ type: "system", subtype: "init", model: "claude-sonnet-5", session_id: "native-exact" },
       { type: "result", subtype: "success", result: "unexpected", uuid: "exact-init-end" }]]);

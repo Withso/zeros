@@ -20,6 +20,23 @@ const notice: AgentMessage = {
 };
 
 describe("persistent turn failure card", () => {
+  it.each([
+    ["ExpiredTokenException: The security token included in the request is expired", "Refresh your AWS credentials"],
+    ["UnrecognizedClientException: The security token included in the request is invalid", "Refresh your AWS credentials"],
+    ["Could not load credentials from any providers", "Refresh your AWS credentials"],
+    ["The config profile (fixture) could not be found.", "Refresh your AWS credentials"],
+    ["Amazon Bedrock: 403 You don't have access to the model with the specified model ID.", "Check model access"],
+    ["AccessDeniedException: User arn:aws:iam::000000000000:user/fixture cannot perform bedrock:InvokeModel", "Check model access"],
+    ["ValidationException: The provided model identifier is invalid.", "Check model access"],
+    ["ValidationException: Invocation of model ID with on-demand throughput isn’t supported. Retry your request with the ID or ARN of an inference profile.", "Check model access"],
+  ])("routes a Claude Bedrock rejection to Claude settings: %s", (message, detail) => {
+    const failure = turnFailureForCard({ events: [{ ...notice, message }], turnId: "u1", provider: "claude" })!;
+    expect(failure.provider).toBe("claude");
+    const html = renderToStaticMarkup(createElement(TurnFailureCard, { failure, onReconnect: vi.fn() }));
+    expect(html).toContain("Open Claude settings");
+    expect(html).toContain(detail);
+    expect(html).not.toMatch(/arn:aws|Exception|Retry in new chat/);
+  });
   it("gives Claude subscription restrictions one settings-first card", () => {
     const message = "Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access";
     const event = { ...notice, message: `Claude Code error: ${message}` };

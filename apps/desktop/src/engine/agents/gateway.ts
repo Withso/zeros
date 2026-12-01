@@ -416,6 +416,9 @@ const PROVIDER_CONNECTION_ENV: Readonly<Record<string, readonly string[]>> = {
     "CLAUDE_CODE_OAUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "AWS_REGION",
+    "AWS_PROFILE",
   ],
   codex: ["OPENAI_API_KEY", "CODEX_HOME", CODEX_AUTH_ENV],
   cursor: ["CURSOR_API_KEY"],
@@ -1748,6 +1751,14 @@ export class AgentGateway {
     this.registryGeneration++;
     this.cachedAgents = null;
     this.cachedAgentsAt = null;
+    // Bedrock status confirms a configured route. AWS resolves and refreshes
+    // credentials per request, including sources with no Claude file change.
+    if (
+      agentId === "claude" &&
+      applyUserProviderConfig(this.projectRoot, agentId, {}).env?.CLAUDE_CODE_USE_BEDROCK === "1"
+    ) {
+      return;
+    }
     this.lastConfirmedAuthentication.set(agentId, false);
     const entry = {
       at: Date.now(),
@@ -3924,6 +3935,9 @@ export class AgentGateway {
             "ANTHROPIC_AUTH_TOKEN",
             "CLAUDE_CODE_OAUTH_TOKEN",
             "ANTHROPIC_BASE_URL",
+            "CLAUDE_CODE_USE_BEDROCK",
+            "AWS_REGION",
+            "AWS_PROFILE",
           ]
         : agentId === "codex"
           ? ["OPENAI_API_KEY"]
@@ -4359,6 +4373,8 @@ export class AgentGateway {
   }
 
   private async listAgentsImpl(): Promise<EnrichedRegistryAgent[]> {
+    const claudeEnv = applyUserProviderConfig(this.projectRoot, "claude", {}).env;
+    const bedrockRegion = claudeEnv?.CLAUDE_CODE_USE_BEDROCK === "1" ? claudeEnv.AWS_REGION : undefined;
     const apiKeySources = new Map<
       string,
       NonNullable<EnrichedRegistryAgent["apiKeySource"]>
@@ -4519,6 +4535,7 @@ export class AgentGateway {
       AGENT_MANIFEST,
       authenticationUnavailable,
     ).map((agent) => {
+      if (agent.id === "claude" && bedrockRegion) return { ...agent, bedrockRegion };
       const apiKeySource = apiKeySources.get(agent.id);
       return apiKeySource ? { ...agent, apiKeySource } : agent;
     });

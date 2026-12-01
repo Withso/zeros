@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { opSettingsResolve } from "./ops";
+import { applyBedrockEnv } from "./bedrock-env";
 import { CODEX_AUTH_ENV } from "../agents/adapters/shared/provider-connection";
 import {
   providerCredential,
@@ -146,6 +147,22 @@ export function applyUserProviderConfig(
     else delete env[CODEX_AUTH_ENV];
   }
 
+  if (agentId === "claude") {
+    const enabled = trusted("providers.claude.bedrock")
+      ? cfg.bedrock === true
+      : process.env.CLAUDE_CODE_USE_BEDROCK === "1";
+    applyBedrockEnv(
+      env,
+      enabled && selection.auth !== "api-key" && !profile &&
+        providerAuthenticationMethod("claude") !== "account",
+      trusted("providers.claude.aws_region") && typeof cfg.aws_region === "string"
+        ? cfg.aws_region
+        : undefined,
+      trusted("providers.claude.aws_profile") && typeof cfg.aws_profile === "string"
+        ? cfg.aws_profile
+        : undefined,
+    );
+  }
   const gatewayVar = GATEWAY_ENV_VAR[agentId];
   const baseUrl = cfg.base_url;
   if (

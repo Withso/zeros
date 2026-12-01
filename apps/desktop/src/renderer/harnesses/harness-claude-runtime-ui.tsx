@@ -15,10 +15,11 @@ import type { Workspace } from "../platform/git";
 import type { ChatThread } from "../state/store";
 import { setActiveBridge } from "../platform/bridge/active-bridge";
 import type { RuntimeClient } from "../platform/bridge/ws-client";
+import { BridgeContext } from "../platform/bridge/use-bridge";
 import { acceptOrganizationSnapshot } from "../features/team/team-store";
 import { setActiveOrganizationSelection } from "../features/team/active-team";
 import { controlPlane } from "../features/team/control-plane";
-import { requestUserSettingsSection } from "../features/settings/settings-navigation";
+import { requestProviderSettings, requestUserSettingsSection } from "../features/settings/settings-navigation";
 import { envForChatSettings } from "../features/agent/model-catalog";
 import { pendingAgentPreferences } from "../platform/agent-preferences";
 import { loadAgents } from "../features/agent/agents-cache";
@@ -43,10 +44,11 @@ const agents = [{ id: "claude", name: "Claude Code", description: "", version: "
 const updates: Array<{ chatId: string; env: Record<string, string> }> = [];
 const calls: Array<{ op: string }> = [];
 Object.assign(window, { __ZEROS_NATIVE__: { invoke: async () => null, on: () => () => {} } });
-setActiveBridge({
+const bridge = {
   executionIdentity: { kind: "local", sidecar: "active" },
   status: "connected", onStatusChange: () => () => {}, onMessage: () => () => {}, on: () => () => {},
-  request: async ({ op, args }: { op: string; args?: { archived?: boolean } }) => {
+  request: async ({ type, op, args }: { type?: string; op: string; args?: { archived?: boolean } }) => {
+    if (type === "AGENT_LIST_AGENTS") return { type: "AGENT_AGENTS_LIST", agents };
     calls.push({ op });
     let result: unknown = {};
     if (op === "project.list") result = { projects: [project] };
@@ -55,7 +57,8 @@ setActiveBridge({
     if (op === "settings.read") result = { doc: {}, exists: true, path: "/fixture/settings.toml" };
     return { result };
   },
-} as unknown as RuntimeClient);
+} as unknown as RuntimeClient;
+setActiveBridge(bridge);
 if (query.get("owner") === "organization") {
   const organization = { id: organizationId, name: "Fixture organization", slug: "fixture", logo: null, isPersonal: false,
     role: "owner" as const, defaultTeamId: organizationId, workspaceCapabilities: { local: true, cloud: true },
@@ -106,18 +109,23 @@ const { SettingsPage } = await import("../features/settings/settings-page");
 function Harness() {
   const activePage = useWorkspaceStore(state => state.activePage);
   return (
+    <BridgeContext.Provider value={bridge}>
     <AuthContext.Provider value={auth}>
       <ActionsCtx.Provider value={sessions}>
         <TooltipProvider>
           {activePage === "settings" ? <div id="claude-runtime-settings" className="bg-bg1 text-fg1 flex h-screen flex-col"><SettingsPage /></div> : (
             <main data-zeros-root="" className="bg-bg1 text-fg1 mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-6">
               <Button onClick={() => openSettings("models")}>Claude provider settings</Button>
-              <ClaudeRuntimeUiFixture ctx={ctx} connected={agents[0].authenticated} />
+              <ClaudeRuntimeUiFixture ctx={ctx} connected={agents[0].authenticated} openProviderSettings={provider => {
+                requestProviderSettings(provider ?? "claude");
+                useWorkspaceStore.getState().dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+              }} />
             </main>
           )}
         </TooltipProvider>
       </ActionsCtx.Provider>
     </AuthContext.Provider>
+    </BridgeContext.Provider>
   );
 }
 createRoot(document.getElementById("root")!).render(<Harness />);

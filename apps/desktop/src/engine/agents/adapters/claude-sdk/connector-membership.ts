@@ -197,7 +197,7 @@ export function createClaudeConnectorMembershipReader(
           "ANTHROPIC_API_KEY",
           "ANTHROPIC_AUTH_TOKEN",
           "CLAUDE_CODE_OAUTH_TOKEN",
-        ].some((key) => env[key]?.trim()) ||
+        ].some((key) => env[key]?.trim()) || env.CLAUDE_CODE_USE_BEDROCK === "1" ||
         (env.ANTHROPIC_BASE_URL &&
           env.ANTHROPIC_BASE_URL !== "https://api.anthropic.com")
       )
