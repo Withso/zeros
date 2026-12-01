@@ -165,6 +165,7 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
   const database = new URL("postgresql://aws-eu-central-1-1.pg.psdb.cloud:5432/postgres?sslmode=verify-full");
   database.username = "pscale_api_runtime.zdab12cd34"; database.password = "synthetic-test-password";
   const preview = { ...base, BOAT_API_KEY: undefined, ZEROS_PREVIEW_BOAT_PROOF: "c".repeat(64), NODE_ENV: "production", HOST: "0.0.0.0", RAILWAY_PROJECT_ID: "eb9b82dc-f117-48f1-8806-e63e9d2984c6",
+    WORKOS_API_KEY: undefined, ZEROS_PREVIEW_WORKOS_PROOF: "d".repeat(64),
     RAILWAY_ENVIRONMENT_NAME: "zd-ab12cd34", DATABASE_URL: database.toString(), DATABASE_MIGRATIONS_ON_BOOT: "false",
     ZEROS_DEV_ENVIRONMENT: "preview", ZEROS_PREVIEW_ID: "ab12cd34", ZEROS_PREVIEW_LEASE: "0123456789ab", ZEROS_PREVIEW_COMMIT: "a".repeat(40), ZEROS_PREVIEW_ROUTER_PROOF: "b".repeat(64), AUTH_PROVIDER: "workos",
     AUTH_AUDIENCE: "https://dev-api.zeros.build", APP_ORIGIN: "https://dev-app.zeros.build", INVITE_LINK_BASE: "https://dev-app.zeros.build/invite",
