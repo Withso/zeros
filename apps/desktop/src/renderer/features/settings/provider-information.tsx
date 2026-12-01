@@ -113,7 +113,6 @@ export function ProviderInformation({
     getCodexQuota,
   );
   const data = connected && read.data ? applyCodexQuota(read.data, codexQuota) : undefined;
-  const limits = data?.windows;
   const coldLoading = active && !data && !read.error;
   const refreshing = active && read.refreshing;
   const subscription = connected && method !== "apiKey" ? status : undefined;
