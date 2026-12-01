@@ -14,7 +14,7 @@ export interface ContextsDeps {
 }
 type Lease = CloudV2TurnLease | CloudV2TerminalLease | CloudV2ClientLease | CloudV2BootstrapLease;
 type RetirementReason = "outcome" | "stop" | "revoked" | "generation_changed" | "terminal_closed" | "operation_done" | "expired" | "setup_done";
-interface Entry { lease: Lease; expiresAt: number; ended?: CloudV2ContextReason; listeners: Set<(reason: CloudV2ContextReason) => void>; retirementId?: string; retired?: boolean;
+interface Entry { lease: Lease; expiresAt: number; background?: { until: number; blocked?: () => boolean }; ended?: CloudV2ContextReason; listeners: Set<(reason: CloudV2ContextReason) => void>; retirementId?: string; retired?: boolean;
   /** Ends the context at its own deadline, between renewal ticks (J-3A1). */
   deadline?: ReturnType<typeof setTimeout> }
 
@@ -164,6 +164,12 @@ export class ExecutionContexts {
     return !!entry && !entry.ended;
   }
   expiresAt(contextId: string): number | undefined { return this.entries.get(contextId)?.expiresAt; }
+  retainBackground(contextId: string, until: number, blocked?: () => boolean): void {
+    const entry = this.entries.get(contextId);
+    if (!entry || entry.ended || entry.background) return;
+    entry.background = { until, ...(blocked ? { blocked } : {}) };
+    this.expire(contextId, entry, entry.expiresAt);
+  }
   userOf(contextId: string): string | undefined { const entry = this.entries.get(contextId); return entry && !entry.ended ? entry.lease.userId : undefined; }
   /** Called once when the context ends (refused, revoked, expired); the owner then cleans up and retires it. */
   onEnd(contextId: string, listener: (reason: CloudV2ContextReason) => void): () => void {
@@ -186,12 +192,20 @@ export class ExecutionContexts {
     entry.listeners.clear();
   }
 
+  private checkDeadlines(): void {
+    const now = this.now();
+    for (const [contextId, entry] of this.entries) {
+      if (entry.ended) continue;
+      if (now >= entry.expiresAt) this.end(contextId, "expired");
+      else if (entry.background?.blocked?.()) this.end(contextId, "actor_changed");
+    }
+  }
+
   /** One ordered batch for every live context; refusals end theirs; a failed batch extends nothing. */
   async renew(): Promise<void> {
     // §10a: nothing renews before this boot's clean attestation is accepted.
     if (this.gate && !(await this.gate.then(() => true, () => false))) return;
-    const now = this.now();
-    for (const [contextId, entry] of this.entries) if (!entry.ended && now >= entry.expiresAt) this.end(contextId, "expired");
+    this.checkDeadlines();
     const ids = [...this.entries].filter(([, entry]) => !entry.ended).map(([contextId]) => contextId);
     for (let start = 0; start < ids.length; start += MAX_BATCH) {
       const contextIds = ids.slice(start, start + MAX_BATCH);
@@ -211,11 +225,10 @@ export class ExecutionContexts {
    * acknowledgement covers a sequence only after every live context was listed and its ended ones were stopped. */
   async pull(): Promise<void> {
     if (this.gate && !(await this.gate.then(() => true, () => false))) return;
-    const now = this.now();
-    for (const [contextId, entry] of this.entries) if (!entry.ended && now >= entry.expiresAt) this.end(contextId, "expired");
+    this.checkDeadlines();
     const live = [...this.entries].filter(([, entry]) => !entry.ended).map(([contextId]) => contextId);
     const contextIds = live.slice(0, MAX_BATCH);
-    const asked = contextIds.filter(contextId => this.unchecked.has(contextId));
+    const asked = contextIds.filter(contextId => this.unchecked.has(contextId) || this.entries.get(contextId)?.background);
     // Freshness is timed from the request, so a slow reply never stretches either bound.
     const sent = this.now();
     let reply: z.infer<typeof CloudV2AuthorityReplySchema>;
@@ -257,10 +270,10 @@ export class ExecutionContexts {
   }
   /** The control plane's latest accepted deadline, exactly: it may clamp one shorter (token or source horizon); a failed renewal never calls this. */
   private expire(contextId: string, entry: Entry, expiresAt: number): void {
-    entry.expiresAt = expiresAt;
+    entry.expiresAt = Math.min(expiresAt, entry.background?.until ?? Infinity);
     clearTimeout(entry.deadline);
     if (entry.ended) return;
-    entry.deadline = setTimeout(() => { if (this.entries.get(contextId) === entry) this.live(contextId); }, Math.max(0, expiresAt - this.now()));
+    entry.deadline = setTimeout(() => { if (this.entries.get(contextId) === entry) this.live(contextId); }, Math.max(0, entry.expiresAt - this.now()));
     entry.deadline.unref?.();
   }
 

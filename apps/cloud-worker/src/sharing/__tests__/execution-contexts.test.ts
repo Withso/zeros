@@ -221,6 +221,32 @@ it("J-3A1: ends a context at its own deadline between renewal ticks, honours a s
 });
 
 describe("message-authority-v1 (R2)", () => {
+  it("checks retained background turns on every authority pull and never extends the two-hour deadline", async () => {
+    const twoHours = 2 * 60 * 60_000;
+    const f = fixture((path, body) => path === "turn-lease" ? lease(String(body.contextId), 1_030_000)
+      : { sequence: "0", fresh: true, ageMs: 0, untilMs: twoHours + 30_000, ended: [] });
+    f.contexts.setMessageAuthority(true);
+    await f.contexts.turnLease({ chatId: "c", userMessageId: "m", dispatchId: A, generation: "1", contextId: A });
+    const ended = vi.fn();
+    f.contexts.onEnd(A, ended);
+    const deadline = 1_000_000 + twoHours;
+    f.contexts.retainBackground(A, deadline);
+    await f.contexts.pull();
+    f.advance(1000);
+    f.contexts.retainBackground(A, deadline + 1000);
+    await f.contexts.pull();
+    const pulls = f.calls.filter(call => call.path === "execution-leases/authority");
+    expect(pulls).toHaveLength(2);
+    for (const pull of pulls) expect(pull.body).toEqual({ acked: "0", contextIds: [A], check: true });
+    expect(f.contexts.expiresAt(A)).toBe(deadline);
+    f.advance(twoHours - 1001);
+    expect(f.contexts.live(A)).toBe(true);
+    f.advance(1);
+    expect(f.contexts.live(A)).toBe(false);
+    expect(ended).toHaveBeenCalledOnce();
+    expect(ended).toHaveBeenCalledWith("expired");
+  });
+
   it("never renews; one pull ends revoked contexts, moves every live deadline to the horizon and acknowledges what it saw", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"] });
     let reply: Record<string, unknown> = { sequence: "4", fresh: false, ageMs: 0, untilMs: 0, ended: [{ contextId: B, reason: "access_revoked" }] };

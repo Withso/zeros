@@ -23,6 +23,7 @@ import { executionContextAuthority, matchesExecutionSignature, type VersionedExe
 import { openExecution, sealExecution } from "./envelope.js";
 import type { ExecutionAuthorizationCache } from "./authorization-cache.js";
 import { EXECUTION_MINIMUM_LIFETIME_MS, assertExecutionLifetime, withExecutionLifetimeRetry } from "./lifetime.js";
+import { backgroundTurnCurrentSql, reusableBackgroundPromptSql, revokeStaleBackgroundTurns } from "./background-turn.js";
 
 export { EXECUTION_LEASE_MS } from "./lifetime.js";
 export const BOOTSTRAP_MINIMUM_LIFETIME_MS = EXECUTION_MINIMUM_LIFETIME_MS;
@@ -310,7 +311,10 @@ export class CloudExecutionContexts {
       if (!existing.rowCount && input.mode === "steer") {
         parent = (await tx.query<ExecutionContext>(`SELECT c.* FROM cloud_v2_prompt_chats chat JOIN cloud_v2_execution_contexts c
           ON c.id=chat.active_context_id AND c.workspace_id=chat.workspace_id WHERE chat.workspace_id=$1 AND chat.chat_id=$2
-            AND c.user_id=$3 AND c.kind='turn' AND c.state='active' AND c.agent=$4 AND c.sender_ended_at IS NULL`, [id, input.chatId, userId, agent])).rows[0];
+            AND c.user_id=$3 AND c.kind='turn' AND c.state='active' AND c.agent=$4 AND c.sender_ended_at IS NULL
+            AND EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=c.workspace_id AND p.chat_id=c.chat_id
+              AND p.execution_context_id=c.id AND p.state IN ('dispatching','accepted')
+              AND (p.execution_parent_context_id IS NULL OR p.payload->>'mode' IS DISTINCT FROM 'steer'))`, [id, input.chatId, userId, agent])).rows[0];
         if (parent) await this.assertContext(tx, parent, proof);
       }
       const selection = existing.rowCount ? null : parent
@@ -428,8 +432,14 @@ export class CloudExecutionContexts {
             ORDER BY sequence DESC LIMIT 1`, [workspace.id, row.chat_id, active!.id])).rows[0]?.user_message_id ?? null;
         }
         const reuse = sameActor && input.reuseContextId === active!.id && active!.state === "active" && active!.material !== null &&
-          active!.agent === agent && sameSenderBinding(active!, row) && row.payload?.mode !== "steer" && !row.payload?.planReview &&
-          (await this.prompt(tx, workspace.id, active!.user_message_id!)).state === "completed";
+          active!.agent === agent && (await tx.query(`SELECT 1 FROM cloud_v2_execution_contexts c
+            JOIN cloud_v2_prompt_outbox p ON p.workspace_id=c.workspace_id AND p.user_message_id=c.user_message_id
+            JOIN cloud_v2_prompt_outbox next ON next.workspace_id=c.workspace_id AND next.user_message_id=$2
+            WHERE c.id=$1 AND p.state='completed' AND ${reusableBackgroundPromptSql("c", "p", "next")}
+              AND ${backgroundTurnCurrentSql("c", "p")}
+              AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox running WHERE running.workspace_id=c.workspace_id
+                AND running.chat_id=c.chat_id AND running.execution_context_id=c.id AND running.state IN ('dispatching','accepted'))`,
+            [active!.id, row.user_message_id])).rowCount;
         if ((active && !foreground && !reuse) || (input.reuseContextId && !reuse)) throw actorBusy("chat_busy", workspace.id);
         const older = (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2 AND sequence<$3
           AND state IN ('queued','inboxed','dispatching','accepted') AND ($4::text IS NULL OR user_message_id<>$4) LIMIT 1`,
@@ -443,8 +453,12 @@ export class CloudExecutionContexts {
           await this.assertContext(tx, active!, proof, reuse ? active! : undefined);
           await this.deps.logins.select(workspace.org_id, row.creator_user_id, active!.agent!, active!.selection!, tx);
           if (foreground) active = await this.issueLease(tx, active!, proof);
-          await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=$3,execution_context_id=$4,execution_parent_context_id=$4,updated_at=clock_timestamp()
-            WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, row.user_message_id, input.dispatchId, active!.id]);
+          // Persist the admitted mode for idempotent begin and active Steer routing. The receipt hash still describes the submitted payload.
+          const normalizeSteer = !!reuse && row.payload?.mode === "steer";
+          await tx.query(`UPDATE cloud_v2_prompt_outbox SET state='dispatching',dispatch_id=$3,execution_context_id=$4,execution_parent_context_id=$4,updated_at=clock_timestamp(),
+            payload=CASE WHEN $5::boolean THEN jsonb_set(payload,'{mode}','"prompt"') ELSE payload END,
+            payload_bytes=payload_bytes+CASE WHEN $5 THEN 1 ELSE 0 END
+            WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, row.user_message_id, input.dispatchId, active!.id, normalizeSteer]);
           if (reuse) await this.assertContext(tx, active!, proof, active!);
           else await this.deps.authority.assert(proof, tx);
           assertExecutionLifetime(active!.expires_at.getTime());
@@ -766,9 +780,7 @@ export class CloudExecutionContexts {
 
   async ended(tx: Tx, workspaceId: string, chatId: string, messageId?: string) {
     const rows = await tx.query<{ id: string }>(`SELECT id FROM cloud_v2_execution_contexts WHERE workspace_id=$1 AND chat_id=$2
-      AND ($3::text IS NULL OR user_message_id=$3 OR EXISTS(SELECT 1 FROM cloud_v2_prompt_outbox p
-        WHERE p.workspace_id=$1 AND p.chat_id=$2 AND p.user_message_id=$3
-          AND p.execution_parent_context_id=cloud_v2_execution_contexts.id AND p.payload->>'mode' IS DISTINCT FROM 'steer'))
+      AND ($3::text IS NULL OR user_message_id=$3)
       AND state='active' AND kind='turn'`, [workspaceId, chatId, messageId ?? null]);
     for (const row of rows.rows) await this.revoke(tx, row.id, messageId ? "completed" : "cancelled");
   }
@@ -802,7 +814,7 @@ export class CloudExecutionContexts {
     }
   }
 
-  async renew(identity: ExecutionWorker, ids: readonly string[]) {
+  async renew(identity: ExecutionWorker, ids: readonly string[], sharedFollowUps = false) {
     const initial = await withSystemTx(this.pool, async tx => {
       const workspace = await this.worker(tx, identity, false, true);
       if (workspace.state !== "stopping") await this.boots.assertClean(tx, workspace);
@@ -846,6 +858,7 @@ export class CloudExecutionContexts {
       }
       return withSystemTx(this.pool, async tx => {
         const workspace = await this.worker(tx, identity, true, true);
+        if (sharedFollowUps) await revokeStaleBackgroundTurns(tx, workspace.worker_token_hash, identity.bootId, ids);
         const leases: Array<{ contextId: string; expiresAt: number } | { contextId: string; refused: CloudV2ContextReason }> = [];
         // Authority triggers take context locks in UUID order too.
         for (const id of [...ids].sort()) {

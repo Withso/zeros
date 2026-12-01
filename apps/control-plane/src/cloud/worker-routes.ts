@@ -323,7 +323,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
       const auth = await session(c, deps);
       if (!workerFeatures(c).has(ACTING_USER_FEATURE)) throw executionWorkerRequired();
       const input = await body(c, CloudV2RenewRequestSchema);
-      return c.json(await execution.renew(auth, input.contextIds));
+      return c.json(await execution.renew(auth, input.contextIds, workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE)));
     });
     app.post(`${CLOUD_V2_WORKER_API}/bootstrap-lease`, async c => {
       const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
@@ -487,7 +487,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
     if (!workerFeatures(c).has(MESSAGE_AUTHORITY_FEATURE) || !deps.authority) throw new HttpError(404, "not_found", "Authority freshness is unavailable.");
     const token = bearer(c), bootId = c.req.header("x-zeros-worker-boot");
     if (!bootId || !z.string().uuid().safeParse(bootId).success) throw unauthorized();
-    const reply = await deps.authority.reply(token, bootId, await body(c, CloudV2AuthorityRequestSchema));
+    const reply = await deps.authority.reply(token, bootId, await body(c, CloudV2AuthorityRequestSchema), workerFeatures(c).has(SHARED_TURN_FOLLOW_UPS_FEATURE));
     // Not yet in this instance's barrier (a new boot, a restarted instance): no freshness, never a database read.
     return c.json(reply ?? { sequence: "0", fresh: false, ageMs: 0, untilMs: 0, ended: [] });
   });

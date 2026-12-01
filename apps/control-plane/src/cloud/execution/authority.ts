@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AuthedUser } from "../../auth.js";
 import { HttpError } from "../../authz.js";
 import { withSystemTx, type Tx } from "../../db.js";
+import { backgroundTurnBeforeDeadlineSql } from "./background-turn.js";
 import { isGithubAccessRevoked, isGithubTemporary } from "../../github-availability.js";
 import { memberOnHoldSql } from "../../organization-seats.js";
 import { securityStreamAuthority } from "../../security-events.js";
@@ -75,7 +76,8 @@ export class CloudExecutionAuthority {
           AND chat.chat_id=c.chat_id AND chat.active_context_id=c.id AND chat.epoch=c.chat_epoch
           AND p.dispatch_id=c.dispatch_id AND NOT p.cancel_requested
           AND (p.state IN ('dispatching','accepted')
-            OR (p.state='completed' AND p.execution_context_id=c.id AND c.material IS NOT NULL AND c.sender_ended_at IS NULL)))))) AS context_current,
+            OR (p.state='completed' AND p.execution_context_id=c.id AND c.material IS NOT NULL AND c.sender_ended_at IS NULL
+              AND ${backgroundTurnBeforeDeadlineSql("p")})))))) AS context_current,
       CASE WHEN $3::text IS NULL THEN '[]'::jsonb ELSE coalesce((SELECT jsonb_agg(jsonb_build_object('repositoryId',v.repository_id::text,'verifiedAt',extract(epoch FROM v.verified_at)*1000,
         'failureCode',v.failure_code,'failureStatus',v.failure_status)) FROM cloud_github_source_verifications v
         WHERE v.org_id=w.org_id AND v.owner_user_id=$2 AND v.fingerprint=$3

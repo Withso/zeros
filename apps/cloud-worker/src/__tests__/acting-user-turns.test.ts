@@ -24,12 +24,12 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
 });
 const until = (read: () => unknown) => expect.poll(read, { timeout: 2000, interval: 5 });
-const delivery = (sender: string, chatId = "chat", sequence = "1") => {
+const delivery = (sender: string, chatId = "chat", sequence = "1"): Delivery => {
   const id = randomUUID();
   return { receipt: { workspaceId: WORKSPACE_ID, chatId, userMessageId: id, epoch: "0", sequence, acceptedAt: new Date(0).toISOString(), workspaceState: "running" as const },
     deliveryId: randomUUID(), senderUserId: sender,
     payload: { chatId, userMessageId: id, agentId: "claude" as const, model: "claude-opus-4-8", effort: "low", prompt: [{ type: "text" as const, text: "ok" }], startedAt: 1,
-      mode: undefined as "steer" | undefined } };
+      mode: undefined } };
 };
 type Delivery = CloudV2PromptDelivery & { senderUserId: string };
 
@@ -40,6 +40,7 @@ class ActingRelay extends FakeRelay {
   generation = 0; lastUser?: string;
   beginReply?: (body: any, reuseContextId?: string) => unknown;
   leaseReply?: (body: any) => unknown;
+  renewalRefusals = new Set<string>();
   waiting?: (batch: { prompts: Delivery[]; stops: [] }) => void;
   authorizations: unknown[][] = [];
   clientUsers = new Map<string, string>();
@@ -98,7 +99,8 @@ class ActingRelay extends FakeRelay {
       if (body.processes > 0) throw Object.assign(new Error("not retired"), { status: 409, contextCode: "execution_not_retired" });
       return { retired: 0 };
     }
-    if (path === "execution-leases/renew") return { leases: body.contextIds.map((contextId: string) => ({ contextId, expiresAt: Date.now() + 30_000 })) };
+    if (path === "execution-leases/renew") return { leases: body.contextIds.map((contextId: string) => this.renewalRefusals.has(contextId)
+      ? { contextId, refused: "actor_changed" } : { contextId, expiresAt: Date.now() + 30_000 }) };
     if (/^execution-leases\/.+\/retired$/.test(path)) return { retired: true };
     throw new Error(`unexpected ${path}`);
   }
@@ -803,36 +805,57 @@ it("names why a person's push failed: a closed Git detail in the journal and on 
   expect(lines).toContain("workspace-request op=git.push failed class=operation_failed code=GIT_COMMAND_FAILED detail=remote_rejected");
 });
 
-it("queues a different person's follow-up behind credential-bound background work", async () => {
-  const f = await setup();
+it.each(["different person", "different binding", "different model", "different effort", "different mode", "steer that needs a new driver"])(
+  "retires the context before dispatching non-reusable work (%s)", async change => {
+  const f = await setup({ interactions: true });
   const opening = delivery(ALEX);
-  const followUp = delivery(SAM, "chat", "2");
+  const sender = change === "different person" ? SAM : ALEX;
+  const followUp = delivery(sender, "chat", "2");
+  if (change === "different model") followUp.payload.model = "claude-sonnet-4-6";
+  if (change === "different effort") followUp.payload.effort = "high";
+  if (change === "different mode") followUp.payload.permissionMode = "plan";
+  if (change === "steer that needs a new driver") followUp.payload.mode = "steer";
   const called = (op: string, messageId: string) =>
     f.relay.calls.some(call => call.op === op && call.body.userMessageId === messageId);
   f.relay.deliver(opening);
   await until(() => f.drivers[0]?.prompts.length).toBe(1);
+  const contextId = f.relay.calls.find(call => call.op === "turn-lease")!.body.contextId;
   f.drivers[0]!.emit({ sessionUpdate: "background_tasks_update", tasks: [
     { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
   ], waiting: true, activity: { state: "idle", startedAt: 1 } });
   f.drivers[0]!.complete();
   await until(() => called("outcome", opening.payload.userMessageId)).toBe(true);
+  if (change === "steer that needs a new driver") Object.assign(f.drivers[0]!, { promptRequiresRestart: true });
+  f.relay.beginReply = (_, reuse) => {
+    if (reuse) throw Object.assign(new Error("busy"), { status: 409, contextCode: "actor_busy" });
+  };
 
   f.relay.deliver(followUp);
   await until(() => called("ack", followUp.payload.userMessageId) && !!f.relay.waiting).toBe(true);
-  expect(called("begin", followUp.payload.userMessageId)).toBe(false);
-  expect(f.drivers[0]!.disposed).toBe(false);
-
-  f.drivers[0]!.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  if (change === "different binding") {
+    await until(() => called("begin", followUp.payload.userMessageId)).toBe(true);
+    expect(f.drivers[0]!.disposed).toBe(false);
+    f.relay.renewalRefusals.add(contextId);
+  }
   await until(() => f.drivers[1]?.prompts.length).toBe(1);
   expect(f.drivers[0]!.disposed).toBe(true);
-  expect(f.drivers[1]!.opened).toMatchObject({ apiKey: "sam-personal-key-0000" });
+  expect(f.drivers[1]!.opened).toMatchObject({ apiKey: sender === SAM ? "sam-personal-key-0000" : "alex-personal-key-0000" });
+  const begins = f.relay.calls.filter(call => call.op === "begin" && call.body.userMessageId === followUp.payload.userMessageId);
+  expect(new Set(begins.map(call => call.body.dispatchId)).size).toBe(1);
+  const retired = f.relay.calls.findIndex(call => call.op === `execution-leases/${contextId}/retired`);
+  expect(retired).toBeGreaterThan(-1);
+  expect(f.relay.calls.indexOf(begins.at(-1)!)).toBeGreaterThan(retired);
   f.drivers[1]!.complete();
 });
 
-it.each([false, true])("runs a same-person follow-up on the existing lease (background finishes during begin: %s)", async drainsDuringBegin => {
+it.each([
+  { drainsDuringBegin: false }, { drainsDuringBegin: true }, { mode: "steer" as const, drainsDuringBegin: false },
+  { outcome: "failed", drainsDuringBegin: false }, { outcome: "cancelled", drainsDuringBegin: false },
+])("runs a same-person follow-up on the existing lease ($mode, background drains: $drainsDuringBegin, outcome: $outcome)", async ({ drainsDuringBegin, mode, outcome }) => {
   const f = await setup();
   const opening = delivery(ALEX);
   const followUp = delivery(ALEX, "chat", "2");
+  followUp.payload.mode = mode;
   f.relay.deliver(opening);
   await until(() => f.drivers[0]?.prompts.length).toBe(1);
   const contextId = f.relay.calls.find(call => call.op === "turn-lease")!.body.contextId;
@@ -860,7 +883,11 @@ it.each([false, true])("runs a same-person follow-up on the existing lease (back
   expect(f.drivers[0]!.disposed).toBe(false);
   expect(retired()).toBe(false);
   expect(f.relay.calls.filter(call => call.op === "turn-lease")).toHaveLength(1);
-  f.drivers[0]!.complete();
+  if (outcome === "failed") f.drivers[0]!.fail();
+  else f.drivers[0]!.complete({ stopReason: outcome === "cancelled" ? "cancelled" : "end_turn" });
+  await until(() => f.relay.calls.find(call => call.op === "outcome" && call.body.userMessageId === followUp.payload.userMessageId)?.body.state)
+    .toBe(outcome ?? "completed");
+  if (!drainsDuringBegin) expect(retired()).toBe(false);
   if (!drainsDuringBegin) drain();
   await until(retired).toBe(true);
 });
