@@ -3,6 +3,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { runtimeObjectMissing, runtimeStorageClient } from "./runtime-source.js";
 import { cloudV2RuntimeKey, type CloudV2RuntimeStore } from "./runtime.js";
+import type { CloudStorage } from "./storage-credentials.js";
 import { RuntimeReleaseSchema, type RuntimeRelease } from "./runtime-release.js";
 import type { RuntimeCanaryAdmission } from "./runtime-canary.js";
 
@@ -22,7 +23,7 @@ export type RuntimeCapabilitiesClient = {
 };
 type RuntimeObject = { Body?: AsyncIterable<Uint8Array>; ContentLength?: number };
 
-export async function readRuntimeCapabilities(sha256: string, store: CloudV2RuntimeStore, provided?: RuntimeCapabilitiesClient,
+export async function readRuntimeCapabilities(sha256: string, store: CloudStorage, provided?: RuntimeCapabilitiesClient,
   signal?: AbortSignal): Promise<RuntimeCapabilities | null> {
   const owned = provided ? undefined : runtimeStorageClient(store), client = provided ?? owned!;
   const request = signal ? { abortSignal: signal } : undefined;
@@ -68,7 +69,7 @@ const unavailable = () => new HttpError(409, "worker_update_required", "Update t
 /** A signed release canary substitutes only for its not-yet-earned release
  * receipt. Its create scope and one-use grant are checked by the create path. */
 export function activeRuntimeQualification(channel: string | undefined,
-  runtime: { sha256: string; release?: RuntimeRelease; store: CloudV2RuntimeStore }) {
+  runtime: { sha256: string; release?: RuntimeRelease; store: CloudStorage }) {
   const records = new Map<string, Promise<RuntimeCapabilities | null>>();
   return async (canary?: RuntimeCanaryAdmission, developmentSha256?: string): Promise<RuntimeCapabilities> => {
     if (developmentSha256 !== undefined && channel !== "development") throw unavailable();

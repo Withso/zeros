@@ -11,7 +11,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import { HttpError } from "../authz.js";
 import type { CloudV2Compute } from "./boat.js";
 import { installRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
-import { cloudV2SandboxName, cloudV2SharedSnapshotReference, cloudV2SnapshotName } from "./resource-names.js";
+import { cloudV2SandboxName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { CloudSourceTargetSchema, type CloudSourceTarget } from "./source-authority.js";
 import { computerSourceReviewRequired, readComputerSourceTargets, type CloudV2ComputerSourceResolver } from "./computer-provenance.js";
 import { RepositorySetupPathSchema } from "./repository-setup-contract.js";
@@ -1382,7 +1382,7 @@ export class CloudV2ComputerBuilder {
     computers: CloudV2Computers;
     compute: CloudV2Compute;
     channel: string;
-    localOwner?: string | undefined;
+    owner?: CloudV2ResourceOwner | undefined;
     /** The worker runtime cached into every build. */
     runtime: CloudV2Runtime;
     /** The worker's grant verification keys, installed as workspace creation
@@ -1543,7 +1543,7 @@ export class CloudV2ComputerBuilder {
   private builderInput(job: { id: string; baseSnapshot: string | null }) {
     return {
       key: job.id,
-      name: cloudV2SandboxName(this.deps.channel, "build", job.id, this.deps.localOwner), env: {},
+      name: cloudV2SandboxName(this.deps.channel, "build", job.id, this.deps.owner), env: {},
     };
   }
 
@@ -1582,7 +1582,7 @@ export class CloudV2ComputerBuilder {
     } else if (!resource.active && !kept && !resource.pinned && !resource.snapshot_deleted_at) {
       // Older builds may have cleared snapshot_id before a failed delete. Their
       // deterministic names still let org erasure verify every named snapshot.
-      const name = resource.snapshot_id ?? (resource.cleanup_requested_at ? cloudV2SnapshotName(this.deps.channel, resource.org_id, resource.version, this.deps.localOwner) : null);
+      const name = resource.snapshot_id ?? (resource.cleanup_requested_at ? cloudV2SnapshotName(this.deps.channel, resource.org_id, resource.version, this.deps.owner) : null);
       if (name) {
         assertHeld(); await compute.deleteSnapshot(name);
         assertHeld(); await computers.confirmDeleted(id, "snapshot");
@@ -1658,7 +1658,7 @@ export class CloudV2ComputerBuilder {
       ...(this.deps.publicKeys ? { publicKeys: this.deps.publicKeys } : {}), installScript: base.installScript },
       { log, assertHeld, runtimeInstalled: installed => computers.setRuntime(job.id, installed), running: () => computers.running(job.id) })) return;
     const policy = await computers.sourcePolicy(job.id);
-    const name = cloudV2SnapshotName(this.deps.channel, job.organizationId, job.version, this.deps.localOwner);
+    const name = cloudV2SnapshotName(this.deps.channel, job.organizationId, job.version, this.deps.owner);
     const capture = async (): Promise<boolean> => {
       await compute.exec(sandboxId, "sync", 120);
       assertHeld();

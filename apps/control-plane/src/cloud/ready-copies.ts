@@ -25,7 +25,7 @@ import { SUBMODULE_FETCHED, composeSubmodulePlan, readSubmoduleLevel, remembered
 import { copySubmodulesReadable } from "./workspace-submodules.js";
 import { IGNORED_BASELINE_DIR, ignoredBaselineCommand } from "./checkpoint.js";
 import { installRuntimeCommand, type CloudV2Runtime } from "./runtime.js";
-import { cloudV2BoatSnapshotName, cloudV2SandboxName } from "./resource-names.js";
+import { cloudV2BoatSnapshotName, cloudV2SandboxName, type CloudV2ResourceOwner } from "./resource-names.js";
 import type { CloudSourceTarget } from "./source-authority.js";
 import type { ReadyCopySecrets } from "./ready-copy-secrets.js";
 import type { CloudProjectLevel } from "./projects.js";
@@ -801,7 +801,7 @@ export type ReadyCopyBuilderDeps = {
   /** Before a copy is promoted, read its checkouts back through one throwaway fork of its archive (off by default). */
   verifyArchiveByFork?: boolean;
   channel: string;
-  localOwner?: string | undefined;
+  owner?: CloudV2ResourceOwner | undefined;
   runtime: CloudV2Runtime;
   publicKeys?: readonly string[];
   /** A short-lived token able to clone one repository, as one member (a personal project's). */
@@ -985,7 +985,7 @@ export class CloudV2ReadyCopyBuilder {
   /** The generation's machine, by its own key: from the base, or a fork of the previous generation. */
   private async machine(job: CloudV2ReadyCopy): Promise<string> {
     const { compute, copies } = this.deps;
-    const name = cloudV2SandboxName(this.deps.channel, "copy", job.id, this.deps.localOwner);
+    const name = cloudV2SandboxName(this.deps.channel, "copy", job.id, this.deps.owner);
     if (job.builtFromBase?.startsWith("copy:")) {
       const previous = await copies.get(job.builtFromBase.slice("copy:".length));
       if (!previous?.machineId || previous.machineDeletedAt) throw failure("ready_copy_source_missing");

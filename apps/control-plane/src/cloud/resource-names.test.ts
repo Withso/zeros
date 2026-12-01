@@ -1,9 +1,39 @@
 import { describe, expect, it } from "vitest";
 import { cloudV2SnapshotName } from "./computer.js";
-import { cloudV2ResourcePrefix, cloudV2SandboxName, cloudV2SharedBaseName, parseCloudV2SharedBaseName } from "./resource-names.js";
+import { cloudV2ResourceOwner, cloudV2ResourcePrefix, cloudV2SandboxName, cloudV2SharedBaseName, parseCloudV2SharedBaseName } from "./resource-names.js";
 
 const organizationId = "12345678-1234-4123-8123-123456789abc";
 const first = "a".repeat(24), second = "b".repeat(24);
+
+describe("preview Cloud Computer resource names", () => {
+  const identity = { kind: "preview", id: "ab12cd34", slot: "zd-1", lease: "0123456789ab", commit: "a".repeat(40) } as const;
+  const runtime = "e".repeat(64);
+
+  it("separates all Boat names and inventory prefixes even when the preview ID and slot are reused", () => {
+    const names = (lease: string) => {
+      const owner = cloudV2ResourceOwner({ ...identity, lease });
+      const prefix = cloudV2ResourcePrefix("development", owner);
+      const shared = cloudV2SharedBaseName("development", runtime, 999, owner);
+      expect(parseCloudV2SharedBaseName(shared)).toEqual({ scope: `dev-ab12cd34-${lease}`, runtime12: runtime.slice(0, 12), rebuild: 999 });
+      return { prefix, resources: [shared, cloudV2SnapshotName("development", organizationId, 2_147_483_647, owner),
+        ...(["ws", "copy", "build"] as const).map(kind => cloudV2SandboxName("development", kind, organizationId, owner))] };
+    };
+    const a = names(identity.lease), b = names("fedcba987654");
+    expect(a.prefix).toBe("zeros-dev-ab12cd34-0123456789ab-");
+    expect(b.prefix).toBe("zeros-dev-ab12cd34-fedcba987654-");
+    const listed = [...a.resources, ...b.resources, "zeros-development-base-eeeeeeeeeeee"];
+    for (const preview of [a, b]) {
+      expect(listed.filter(name => name.startsWith(preview.prefix))).toEqual(preview.resources);
+      expect(preview.resources.every(name => /^[a-z0-9-]{1,63}$/.test(name))).toBe(true);
+    }
+  });
+
+  it("rejects invalid preview namespaces", () => {
+    expect(() => cloudV2ResourcePrefix("development", { ...identity, id: "../other" })).toThrow();
+    expect(() => cloudV2ResourcePrefix("development", { ...identity, lease: "0123456789AB" })).toThrow();
+    expect(() => cloudV2ResourcePrefix("production", identity)).toThrow();
+  });
+});
 
 describe("local Cloud Computer resource names", () => {
   it("separates the same WorkOS organization and build version in two local databases", () => {

@@ -4,9 +4,9 @@
 // shipping a new worker never needs an image rebuild. Cloud Computer builds
 // cache the current runtime in the org snapshot, so a new workspace rarely
 // downloads anything.
-import { GetObjectCommand, S3Client } from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { createPublicKey } from "node:crypto";
+import { cloudStorageClient, presignCloudStorage, type CloudStorage, type StaticCloudStorage } from "./storage-credentials.js";
 
 const SHA256 = /^[0-9a-f]{64}$/;
 const URL_TTL_SECONDS = 15 * 60;
@@ -18,23 +18,21 @@ const CURRENT = "/opt/zeros/worker";
 // exit, so the old worker cannot write its entries back.
 const COMPILE_CACHE = "/home/user/.cache/zeros/node-compile-cache";
 
-export type CloudV2RuntimeStore = { endpoint: string; bucket: string; accessKeyId: string; secretAccessKey: string };
+export type CloudV2RuntimeStore = StaticCloudStorage;
 /** The pinned runtime. `url` presigns it, or another published runtime by its sha256. */
 export type CloudV2Runtime = { sha256: string; url(sha256?: string): Promise<string> };
 
 export const cloudV2RuntimeKey = (sha256: string) => `cloud-v2/runtime/${sha256}.tar.gz`;
 
-export function cloudV2Runtime(sha256: string, store: CloudV2RuntimeStore): CloudV2Runtime {
+export function cloudV2Runtime(sha256: string, store: CloudStorage, previewScope?: string): CloudV2Runtime {
   if (!SHA256.test(sha256)) throw new Error("Invalid runtime sha256");
-  const client = new S3Client({
-    region: "auto", endpoint: store.endpoint, forcePathStyle: true,
-    credentials: { accessKeyId: store.accessKeyId, secretAccessKey: store.secretAccessKey },
-  });
+  const client = cloudStorageClient(store);
   return {
     sha256,
     url: async (target = sha256) => {
       if (!SHA256.test(target)) throw new Error("Invalid runtime sha256");
-      return getSignedUrl(client, new GetObjectCommand({ Bucket: store.bucket, Key: cloudV2RuntimeKey(target) }), { expiresIn: URL_TTL_SECONDS });
+      const Key = previewScope ? `cloud-v2/runtime/${previewScope}/${target}.tar.gz` : cloudV2RuntimeKey(target);
+      return presignCloudStorage(client, new GetObjectCommand({ Bucket: store.bucket, Key }), URL_TTL_SECONDS, store);
     },
   };
 }
