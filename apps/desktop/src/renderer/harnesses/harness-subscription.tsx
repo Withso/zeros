@@ -42,6 +42,7 @@ import { createMessage } from "../platform/bridge/messages";
 import type { AgentTextMessage } from "../features/agent/use-agent-session";
 import { Button } from "../shared/ui";
 import { TooltipProvider } from "../shared/ui/primitives/tooltip";
+import { providerQuotaCache } from "../state/read-caches";
 import { providerAuthChanged } from "../platform/provider-auth-state";
 import { useWorkspaceStore } from "../state/workspace-store";
 
@@ -97,7 +98,6 @@ const cliIdentities = new Map<string, { state: "connected" | "disconnected"; ema
 let holdIdentityReads = false;
 const pendingIdentityReads = new Set<() => void>();
 let holdUsage = params.has("holdUsage");
-let observedUsage: { percent: number; resetAt: number } | undefined;
 const pendingUsage = new Set<() => void>();
 const pendingUsageAccounts = new Map<() => void, string | undefined>();
 const usageObservation = params.has("observeUsage");
@@ -283,9 +283,8 @@ window.__ZEROS_NATIVE__ = {
         ...(provider === "claude" ? { organization: "Example team" } : {}),
         windows: (provider === "cursor" ? ["cursor", "third-party"] : ["five-hour", "weekly"]).map((id, index) => ({
           id,
-          usedPercent: (status.email === "second@example.test" ? 70 : observedUsage?.percent ?? 20) + index * 10,
-          resetsAt: index === 0 && observedUsage ? observedUsage.resetAt
-            : Date.now() + (index === 0 && provider !== "cursor" ? 5 : 48) * 3_600_000,
+          usedPercent: (status.email === "second@example.test" ? 70 : 20) + index * 10,
+          resetsAt: Date.now() + (index === 0 && provider !== "cursor" ? 5 : 48) * 3_600_000,
         })),
         fetchedAt: Date.now(),
       } as T;
@@ -420,8 +419,15 @@ if (usageFixture && usageObservation) {
       statusReads: () => counts.reads,
       registryReads: () => counts.registryReads,
       hold: () => { holdUsage = true; },
-      setUsage: (percent: number, resetInMs: number) => {
-        observedUsage = { percent, resetAt: Date.now() + resetInMs };
+      publishQuota: (slot: "a" | "b", percent: number) => {
+        const id = accountId(slot);
+        const account = statuses.get(usageFixture)?.accounts?.find(row => row.id === id);
+        providerQuotaCache.setData(usageFixture, {
+          providerId: usageFixture,
+          fetchedAt: Date.now(),
+          settingsUsageOwner: { method: "account", accountId: id, identity: JSON.stringify([account?.email ?? null, account?.organization ?? null]) },
+          primary: { usedPercent: percent, windowDurationMinutes: 300, resetsAt: Date.now() + 90_000 },
+        });
       },
       release: (slot: "a" | "b") => {
         for (const release of pendingUsage)

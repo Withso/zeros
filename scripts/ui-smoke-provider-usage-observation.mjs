@@ -112,7 +112,7 @@ export async function runProviderUsageObservationSmoke({ page, check }) {
         "20",
       );
       await expect(refresh).toHaveAttribute("aria-busy", "false");
-      await expect.poll(timers).toBe(2);
+      await expect.poll(timers).toBe(provider === "codex" ? 1 : 2);
 
       await probe.evaluate(() => {
         window.__usageTimers.visibility("hidden");
@@ -206,20 +206,15 @@ export async function runProviderUsageObservationSmoke({ page, check }) {
         true,
       );
       if (provider === "codex") {
-        await probe.evaluate(() => window.__providerUsageObservation.setUsage(84, 90_000));
+        const readsBeforeObservation = await reads();
+        const limit = info.getByRole("progressbar").first();
+        await probe.evaluate(() => window.__providerUsageObservation.publishQuota("b", 83));
+        await expect(limit).toHaveAttribute("aria-valuenow", "20");
+        await probe.evaluate(() => window.__providerUsageObservation.publishQuota("a", 84));
+        await expect(limit).toHaveAttribute("aria-valuenow", "84");
         await probe.clock.fastForward(60_000);
-        await expect.poll(() => pending("a")).toBe(1);
-        await release("a");
-        await expect(info.getByRole("progressbar").first()).toHaveAttribute("aria-valuenow", "84");
-        await expect(refresh).toHaveAttribute("aria-busy", "false");
-
-        await probe.evaluate(() => window.__providerUsageObservation.setUsage(6, 5 * 3_600_000));
-        await probe.clock.fastForward(35_000);
-        await expect.poll(() => pending("a")).toBe(1);
-        await release("a");
-        await expect(info.getByRole("progressbar").first()).toHaveAttribute("aria-valuenow", "6");
-        await expect(info.getByText("Reset pending")).toHaveCount(0);
-        check("Visible Codex usage refreshes during observation and when its reset time passes", true);
+        expect(await reads()).toBe(readsBeforeObservation);
+        check("Visible Codex usage observes only the selected account quota without polling the native runtime", true);
       }
       expect(errors).toEqual([]);
     } finally {

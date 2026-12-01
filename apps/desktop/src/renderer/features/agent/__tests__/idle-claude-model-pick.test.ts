@@ -20,16 +20,16 @@ function visit(node: ts.Node) {
     const name = node.name.getText(ast);
     if (switchCallbacks.includes(name)) callbacks.set(name, node.initializer.arguments[0].getText(ast));
   }
-  if (ts.isJsxAttribute(node) && node.name.getText(ast) === "onChange" &&
+  if (ts.isJsxAttribute(node) && ["onChange", "onSelectAgentModel"].includes(node.name.getText(ast)) &&
       ts.isJsxSelfClosingElement(node.parent.parent) && node.parent.parent.tagName.getText(ast) === "ModelPill" &&
       node.initializer && ts.isJsxExpression(node.initializer) && node.initializer.expression) {
-    callbacks.set("onChange", node.initializer.expression.getText(ast));
+    callbacks.set(node.name.getText(ast), node.initializer.expression.getText(ast));
   }
   ts.forEachChild(node, visit);
 }
 visit(ast);
 const code = ts.transpileModule(
-  [...switchCallbacks, "onChange"].map(name => {
+  [...switchCallbacks, "onChange", "onSelectAgentModel"].map(name => {
     const callback = callbacks.get(name);
     if (!callback) throw new Error(`Missing AgentChat callback ${name}`);
     return `globalThis.${name} = ${callback};`;
@@ -49,7 +49,7 @@ const placements = [
 const fromModel = "claude-opus-4-8[1m]";
 const toModel = "claude-sonnet-5[1m]";
 
-function setup(folder: string, status: "ready" | "streaming", local = { localSendInFlight: false, queuedCount: 0 }) {
+function setup(folder: string, status: "ready" | "streaming", local = { localSendInFlight: false, queuedCount: 0 }, stagedPick: AgentModelPick | null = null) {
   const chatId = isCloudWorkspace(folder) ? cloudScopedId(target, "chat") : "chat";
   const chatThread = { id: chatId, folder, agentId: "claude", agentName: "Claude", model: fromModel };
   const select = { agentId: "claude", agentName: "Claude", model: toModel };
@@ -59,10 +59,11 @@ function setup(folder: string, status: "ready" | "streaming", local = { localSen
   const updateConfig = vi.fn();
   const updateChatSettings = vi.fn();
   const stagePick = vi.fn();
+  const setStagedPickState = vi.fn();
   const request = vi.fn(async (_request: { op: string; params: { chatId: string; messages: { payload: string }[] } }) =>
     ({ type: "WORKSPACE_RESPONSE", result: { imported: 1 } }));
   const sandbox = vm.createContext({
-    chatId, chatThread, conversationStarted: true, stagedPick: null,
+    chatId, chatThread, conversationStarted: true, stagedPick, setStagedPickState,
     agentSessions: { getCloseActivity: (id: string) => closeActivityForSession(store().sessions[id], local) },
     session: { setModel, updateConfig }, capabilitiesBridge: { request },
     stagePick, updateChatSettings, maybeShowCostBumpToast: vi.fn(),
@@ -71,11 +72,21 @@ function setup(folder: string, status: "ready" | "streaming", local = { localSen
   });
   vm.runInContext(code, sandbox);
   const onChange = sandbox.onChange as (model: AgentModelPick["model"]) => void;
-  return { pick: (model = toModel) => onChange(model), select, slot: () => store().sessions[chatId], chatId,
-    setModel, updateConfig, updateChatSettings, stagePick, request };
+  const pickAgent = sandbox.onSelectAgentModel as (pick: AgentModelPick) => void;
+  return { pick: (model = toModel) => onChange(model), pickAgent, select, slot: () => store().sessions[chatId], chatId,
+    setModel, updateConfig, updateChatSettings, stagePick, setStagedPickState, request };
 }
 
 afterEach(() => useSessionsStore.getState().clearAll());
+
+it.each(placements)("applies a pick back to the live idle Claude agent in $placement", ({ folder }) => {
+  const h = setup(folder, "ready", undefined, { agentId: "codex", agentName: "Codex", model: "gpt-5.2" });
+  h.pickAgent(h.select);
+  expect(h.stagePick).not.toHaveBeenCalled();
+  expect(h.setStagedPickState).toHaveBeenCalledExactlyOnceWith(null);
+  expect(h.setModel).toHaveBeenCalledExactlyOnceWith(toModel);
+  expect(h.request).toHaveBeenCalledOnce();
+});
 
 it.each(placements)("applies and persists an idle Claude model pick in $placement", ({ folder }) => {
   const h = setup(folder, "ready");

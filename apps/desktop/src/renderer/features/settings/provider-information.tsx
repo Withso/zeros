@@ -13,6 +13,7 @@ import {
   providerAuthRevision,
   subscribeProviderAuth,
 } from "../../platform/provider-auth-state";
+import { providerQuotaCache } from "../../state/read-caches";
 import { useRecoveringRead } from "../../state/use-recovering-read";
 import {
   documentIsVisible,
@@ -20,6 +21,7 @@ import {
 } from "../../state/use-document-active";
 import {
   PROVIDER_USAGE_MAX_AGE_MS,
+  applyCodexQuota,
   providerUsageCache,
   providerUsageKey,
   readProviderUsage,
@@ -30,7 +32,8 @@ import { RunStream } from "@/renderer/shared/ui/loading/run-stream";
 
 const vendors = { claude: "Anthropic", codex: "OpenAI", cursor: "Cursor" };
 const noSubscription = () => () => {};
-const CODEX_USAGE_OBSERVATION_MS = 60_000;
+const subscribeCodexQuota = (listener: () => void) => providerQuotaCache.subscribe("codex", listener);
+const getCodexQuota = () => providerQuotaCache.getSnapshot("codex").data;
 const labels = {
   "five-hour": "5-hour limit",
   weekly: "Weekly limit",
@@ -93,12 +96,10 @@ export function ProviderInformation({
     // Retained reset labels must account for hidden time before the next clock tick.
     setNow(Date.now());
     const clock = setInterval(() => setNow(Date.now()), 60_000);
-    const timer = setInterval(
-      () => revalidate(true),
-      provider === "codex" ? CODEX_USAGE_OBSERVATION_MS : PROVIDER_USAGE_MAX_AGE_MS,
-    );
+    const timer = provider === "codex" ? undefined
+      : setInterval(() => revalidate(true), PROVIDER_USAGE_MAX_AGE_MS);
     const onFocus = () => revalidate();
-    window.addEventListener("focus", onFocus);
+    if (provider !== "codex") window.addEventListener("focus", onFocus);
     return () => {
       retired = true;
       clearInterval(timer);
@@ -106,22 +107,13 @@ export function ProviderInformation({
       window.removeEventListener("focus", onFocus);
     };
   }, [active, key, provider]);
-  const data = connected ? read.data : undefined;
+  const codexQuota = useSyncExternalStore(
+    active && provider === "codex" ? subscribeCodexQuota : noSubscription,
+    getCodexQuota,
+    getCodexQuota,
+  );
+  const data = connected && read.data ? applyCodexQuota(read.data, codexQuota) : undefined;
   const limits = data?.windows;
-  useEffect(() => {
-    if (!active || !key || provider !== "codex" || !limits) return;
-    const observedAt = Date.now();
-    const resetTimes = new Set(limits.map(limit => limit.resetsAt));
-    const timers = [...resetTimes].flatMap(resetAt => {
-      if (!resetAt || resetAt <= observedAt || resetAt - observedAt > 2_147_483_647) return [];
-      return [setTimeout(() => {
-        if (!documentIsVisible()) return;
-        setNow(Date.now());
-        void providerUsageCache.load(key, () => readProviderUsage(key, true), { force: true }).catch(() => {});
-      }, resetAt - observedAt)];
-    });
-    return () => timers.forEach(clearTimeout);
-  }, [active, key, limits, provider]);
   const coldLoading = active && !data && !read.error;
   const refreshing = active && read.refreshing;
   const subscription = connected && method !== "apiKey" ? status : undefined;

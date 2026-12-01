@@ -227,9 +227,10 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
   if (claudeMessage || codexMessage) {
     const recipient = pickString(input.recipient, input.to);
     const targets = Array.isArray(input.receiverThreadIds) ? input.receiverThreadIds.length : 0;
-    const name = recipient ?? (targets > 1 ? `${targets} agents` : "agent");
+    const name = recipient ?? (targets > 1 ? `${targets} agents` : "a subagent");
+    const label = claudeMessage && input.type === "broadcast" ? "Broadcast message" : `Message to ${name}`;
     const message = pickString(input.message, input.content, input.prompt);
-    return { Icon: Wrench, label: `Message to ${name}`, target: message?.replace(/\s+/g, " ").slice(0, 120), expandable: true };
+    return { Icon: Wrench, label, target: message?.replace(/\s+/g, " ").slice(0, 120), expandable: true };
   }
 
   if (tool.title === "Chrome setup" || tool.title === "OfferChromeSetup") {

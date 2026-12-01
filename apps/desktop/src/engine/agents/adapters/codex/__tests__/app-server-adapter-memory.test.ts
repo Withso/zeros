@@ -286,6 +286,7 @@ vi.mock("../../session-paths", () => ({
 
 import { CodexAppServerAdapter } from "../app-server-adapter";
 import { bootCodexAppServerRuntime } from "../app-server";
+import * as providerCredentials from "../../../provider-credentials";
 
 describe("Codex native memory capability", () => {
   beforeEach(() => {
@@ -838,6 +839,43 @@ describe("Codex native memory capability", () => {
       expect.objectContaining({ ordinaryUsageAllowed: true }),
     );
     await instance.dispose();
+  });
+
+  it("publishes rolling quota for the exact Settings account when account/read resolves after the notification", async () => {
+    const instance = adapter();
+    const publish = vi.fn();
+    (instance as unknown as { ctx: AgentAdapterContext }).ctx.emit.onProviderQuotaUpdated = publish;
+    const configDir = "/nonexistent/zeros-test-codex-home";
+    const method = vi.spyOn(providerCredentials, "providerAuthenticationMethod").mockReturnValue("account");
+    const profile = vi.spyOn(providerCredentials, "providerAccountProfile").mockReturnValue({
+      id: "fixture-profile", state: "connected", configDir,
+    });
+    let releaseAccount!: () => void;
+    const accountPending = new Promise<void>(resolve => { releaseAccount = resolve; });
+    const request = native.requestTyped.getMockImplementation()!;
+    native.requestTyped.mockImplementation(async (method, params) => {
+      if (method !== "account/read") return request(method, params);
+      await accountPending;
+      return { account: { type: "chatgpt", email: "user@example.test", planType: "pro" } };
+    });
+    try {
+      await instance.newSession({ cwd: "/tmp/proj", env: { CODEX_HOME: configDir } });
+      native.state.notificationHandlers.get("account/rateLimits/updated")?.({
+        rateLimits: { primary: { usedPercent: 84, windowDurationMins: 300, resetsAt: null } },
+      });
+      expect(publish.mock.lastCall?.[1]).not.toHaveProperty("settingsUsageOwner");
+      releaseAccount();
+      await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith("codex", expect.objectContaining({
+        primary: expect.objectContaining({ usedPercent: 84 }),
+        settingsUsageOwner: { method: "account", accountId: "fixture-profile", identity: '["user@example.test",null]' },
+      })));
+    } finally {
+      releaseAccount();
+      native.requestTyped.mockImplementation(request);
+      method.mockRestore();
+      profile.mockRestore();
+      await instance.dispose();
+    }
   });
 
   it("clears account-scoped quota immediately when Codex signs out", async () => {

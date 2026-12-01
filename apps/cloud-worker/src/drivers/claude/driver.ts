@@ -492,14 +492,18 @@ export class ClaudeDriver implements Driver {
     const control = { process };
     this.contextUsageModelControl = control;
     this.contextUsageRevision++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await process.query.setModel(model);
+      await Promise.race([process.query.setModel(model), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Claude model update timed out.")), 5_000);
+        timer.unref?.();
+      })]);
+    } finally {
+      clearTimeout(timer);
       if (this.contextUsageModelControl === control) {
         this.contextUsageModelControl = undefined;
         if (!this.disposed && this.process === process) this.emitContextUsage(process);
       }
-    } finally {
-      if (this.contextUsageModelControl === control) this.contextUsageModelControl = undefined;
     }
   }
 

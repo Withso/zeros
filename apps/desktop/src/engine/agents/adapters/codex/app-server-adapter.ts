@@ -57,6 +57,8 @@ import { codexMcpServers } from "./mcp-overrides";
 import * as fsp from "node:fs/promises";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
+import { providerUsageIdentity } from "@zeros/protocol/provider-auth";
+import { providerAccountProfile, providerAuthenticationMethod } from "../../provider-credentials";
 import { setTimeout as delay } from "node:timers/promises";
 import { readCodexSessionInventory } from "./session-inventory";
 import { createCodexToolArtworkResolver } from "./tool-artwork";
@@ -457,6 +459,7 @@ export interface CodexSession {
    * rate-limit events and an already-in-flight initial read from resurrecting
    * the previous account's quota after logout. */
   quotaUpdatesSuppressed: boolean;
+  settingsUsageOwner?: AgentProviderQuota["settingsUsageOwner"];
   /** True between `prompt()` start and settle. Lets the runtime-exit
    *  handler tell a mid-turn crash (owned by the in-flight prompt()'s
    *  recoverable retry) from an idle crash (broadcast so the chat shows
@@ -1580,12 +1583,22 @@ export class CodexAppServerAdapter implements AgentAdapter {
         !session.sawCollabTurns && !session.exactModelFailure && session.runtimeAlive &&
         this.sessions.get(opts.sessionId) === session;
       if (result.status === "failed" && canRetry()) {
+        const failedTurnId = result.turnId ?? session.activeTurnId;
         session.activeTurnId = null;
         await delay(1000, undefined, { signal });
         if (signal.aborted || session.cancelRequested) return cancelledTurn();
         if (canRetry()) {
-          session.notifications.startRootTurn({ retrying: true });
-          result = await runTurn();
+          // A native review does not send a user input. A failed turn/start
+          // that did may be replayed only after Codex removes it from history.
+          const safeToReplay = nativeWorkingTreeReview || (!!failedTurnId &&
+            await session.runtime.requestTyped("thread/revert", {
+              threadId: session.threadId, beforeTurnId: failedTurnId,
+            }).then(() => true, () => false));
+          if (signal.aborted || session.cancelRequested) return cancelledTurn();
+          if (safeToReplay && canRetry()) {
+            session.notifications.startRootTurn({ retrying: true });
+            result = await runTurn();
+          }
         }
       }
       session.translator.flushDeferredTerminalNotice();
@@ -3072,6 +3085,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     this.latestRateLimitSnapshot = null;
     for (const active of this.sessions.values()) {
       active.latestRateLimits = null;
+      active.settingsUsageOwner = undefined;
       active.quotaUpdatesSuppressed = true;
     }
     this.ctx.emit.onProviderQuotaUpdated?.(this.agentId, null);
@@ -3114,25 +3128,37 @@ export class CodexAppServerAdapter implements AgentAdapter {
   ): void {
     const epoch = this.quotaSnapshotEpoch;
     const revision = ++this.quotaSnapshotRevision;
-    // Diagnostics never delay admission. A failed or superseded refresh keeps
-    // the last confirmed exact-account snapshot rather than publishing empty.
-    void this.readProviderRateLimitSnapshot(runtime)
-      .then((snapshot) => {
-        if (
-          !session.runtimeAlive ||
-          session.quotaUpdatesSuppressed ||
-          this.sessions.get(session.zerosSessionId) !== session ||
-          epoch !== this.quotaSnapshotEpoch ||
-          revision !== this.quotaSnapshotRevision
-        )
-          return;
-        this.adoptQuotaSnapshot(snapshot, session);
-        this.ctx.emit.onProviderQuotaUpdated?.(
-          this.agentId,
-          normalizeCodexQuota(snapshot),
-        );
-      })
-      .catch(() => undefined);
+    const ownsQuota = () =>
+      session.runtimeAlive && !session.quotaUpdatesSuppressed &&
+      this.sessions.get(session.zerosSessionId) === session && epoch === this.quotaSnapshotEpoch;
+    // A sparse quota notification can arrive before account/read completes.
+    // Resolve its Settings owner independently from the full quota read.
+    const method = providerAuthenticationMethod(this.agentId);
+    const profile = providerAccountProfile(this.agentId);
+    const exactProfile = method === "cli" ||
+      (method === "account" && !!profile?.configDir && profile.configDir === session.env?.CODEX_HOME);
+    if (exactProfile && !session.env?.OPENAI_API_KEY) {
+      void this.readAccount(runtime).then(account => {
+        const identity = account && providerUsageIdentity({ email: account.email?.trim() });
+        if (!identity || !ownsQuota() || session.modelState.identity !== this.modelDiscovery.current().identity) return;
+        session.settingsUsageOwner = { method, ...(method === "account" ? { accountId: profile?.id } : {}), identity };
+        if (session.latestRateLimits && session.latestRateLimits === this.latestRateLimitSnapshot)
+          this.emitSessionQuota(session, session.latestRateLimits);
+      }).catch(() => undefined);
+    }
+    void this.readProviderRateLimitSnapshot(runtime).then(snapshot => {
+      if (!ownsQuota() || revision !== this.quotaSnapshotRevision) return;
+      this.adoptQuotaSnapshot(snapshot, session);
+      this.emitSessionQuota(session, snapshot);
+    }).catch(() => undefined);
+  }
+
+  private emitSessionQuota(session: CodexSession, snapshot: CodexRateLimitSnapshotLike): void {
+    const owner = session.modelState.identity === this.modelDiscovery.current().identity ? session.settingsUsageOwner : undefined;
+    this.ctx.emit.onProviderQuotaUpdated?.(this.agentId, {
+      ...normalizeCodexQuota(snapshot),
+      ...(owner ? { settingsUsageOwner: owner } : {}),
+    });
   }
 
   /** Subscribe to the codex app-server's structured auth + rate-limit

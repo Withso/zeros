@@ -12,6 +12,7 @@ let developerInstructions;
 let threadPermissions;
 let turnId;
 let nextTurn = 0;
+const userInputs = new Map();
 let mode;
 let nextRequest = 1000;
 const pending = new Map();
@@ -47,6 +48,17 @@ input.on("line", async (line) => {
       }
       reply(frame.id, { thread: { id: threadId }, model: params.model ?? "fixture-model" });
       return;
+    case "thread/revert": {
+      const turns = [...userInputs.keys()];
+      const index = turns.indexOf(params.beforeTurnId);
+      if (params.threadId !== threadId || index === -1) {
+        output({ id: frame.id, error: { code: -32602, message: "Unknown turn for revert" } });
+        return;
+      }
+      for (const id of turns.slice(index)) userInputs.delete(id);
+      reply(frame.id, { thread: { id: threadId } });
+      return;
+    }
     case "turn/start": {
       // turn/start overrides persist on the native thread. Local clears them
       // through the complete default collaboration settings on the next turn.
@@ -54,6 +66,7 @@ input.on("line", async (line) => {
       if (params.collaborationMode?.settings) threadEffort = params.collaborationMode.settings.reasoning_effort ?? undefined;
       turnId = `turn-${++nextTurn}`;
       mode = params.input.map((part) => part.text ?? "").join("");
+      if (mode.startsWith("retry-exhausted")) userInputs.set(turnId, mode);
       if (mode.startsWith("refusal:")) {
         output({ id: frame.id, error: { code: -32000, ...JSON.parse(mode.slice(8)) } }); return;
       }
@@ -71,7 +84,9 @@ input.on("line", async (line) => {
       notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
       if (mode.startsWith("retry-exhausted")) {
         if (nextTurn === 2 && !["retry-exhausted-twice", "retry-exhausted-after-output"].includes(mode)) {
-          text("connected"); complete(); return;
+          text("connected");
+          if (mode === "retry-exhausted-check-history") text(` (${userInputs.size} native input)`);
+          complete(); return;
         }
         if (mode === "retry-exhausted-after-output") text("already ran");
         const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
