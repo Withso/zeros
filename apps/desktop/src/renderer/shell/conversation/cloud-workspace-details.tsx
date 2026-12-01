@@ -34,6 +34,8 @@ export function cloudStatusLabel(status: string, availability?: WorkspaceAvailab
 
 const formatBytes = (bytes: number) => `${(bytes / 2 ** 30).toFixed(bytes < 10 * 2 ** 30 ? 1 : 0).replace(/\.0$/, "")} GB`;
 const formatPercent = (value: number) => `${Math.round(value)}% used`;
+const DISK_WARNING = "Disk almost full";
+const isDiskAlmostFull = (resources: CloudWorkspaceResources | null) => resources !== null && resources.disk.usedPercent >= 90;
 type LifecycleChange = "wake" | "stop" | "restart" | "recover";
 const SETUP_LABELS = { running: "Running", succeeded: "Succeeded", failed: "Failed", interrupted: "Interrupted" } as const;
 function setupLabel(setup: NonNullable<CloudWorkspaceDocument["setup"]>): string {
@@ -70,7 +72,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
   const repositoryUrl = /^[\w.-]+$/.test(workspace.repository.owner) && /^[\w.-]+$/.test(workspace.repository.name)
     ? `https://github.com/${encodeURIComponent(workspace.repository.owner)}/${encodeURIComponent(workspace.repository.name)}` : null;
   const createdAge = formatCompactAge(Date.parse(workspace.createdAt), Date.now());
-  const diskAlmostFull = resources !== null && resources.disk.usedPercent >= 90;
+  const diskAlmostFull = isDiskAlmostFull(resources);
   const rows: Array<{ Icon: LucideIcon; label: string; value: ReactNode }> = [
     { Icon: Cloud, label: "Environment", value: "Zeros Cloud" },
     { Icon: FolderGit2, label: "Repository", value: <span className="inline-flex min-w-0 items-center justify-end gap-1">
@@ -122,7 +124,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
           </div>
         ))}
       </dl>
-      {diskAlmostFull && <p className="mt-2 text-xs text-yellow-text">Disk almost full. Agents may fail soon.</p>}
+      {diskAlmostFull && <p className="mt-2 text-xs text-yellow-text">{DISK_WARNING}. Agents may fail soon.</p>}
       {workspace.capabilities.canStart && ["stopped", "failed"].includes(workspace.status) && (
         <Button className="mt-3" disabled={changing} onClick={() => onChange(cloudStartOperation(workspace))}>
           {changing ? "Starting…" : "Start workspace"}
@@ -182,7 +184,8 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
   const checkedOut = useCheckedOutBranch(folder, checkout?.id,
     shown && running && !readOnly && !reader && availability.connection === "connected");
   const checkedOutBranch = checkedOut?.data;
-  const resources = useCloudWorkspaceResources(target && allowed && !reader ? target : null, shown && running);
+  const resourcesActive = surfaceActive && running && availability.connection === "connected";
+  const resources = useCloudWorkspaceResources(target && allowed && !reader ? target : null, resourcesActive);
   const macs = useWorkspaceMacs(target && allowed && !reader ? target.workspaceId : null, shown,
     workspace ? { repository: workspace.repository.name, workspace: workspaceNumberName(workspace) ?? workspace.name } : undefined);
   if (!target || !allowed) return <WorkspaceIdentityLabel name={name} title={title} placement="cloud" />;
@@ -196,7 +199,8 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
   };
   return (
     <Popover open={shown} onOpenChange={setOpen}>
-      <WorkspaceIdentityTrigger name={name} title={title} placement="cloud" open={shown} />
+      <WorkspaceIdentityTrigger name={name} title={title} placement="cloud" open={shown}
+        warning={resourcesActive && !reader && isDiskAlmostFull(resources) ? DISK_WARNING : undefined} />
       <PopoverContent align="start" sideOffset={6} className="w-[320px]" aria-label="Cloud workspace details">
         {workspace ? (
           <CloudWorkspaceDetailsCard workspace={workspace} title={title} creatorName={creatorName} runnerName={runnerName} followers={followers}

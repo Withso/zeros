@@ -209,7 +209,8 @@ export function useOpenChatFileInWorkbench(): (
   const openTab = openDirectFileTab;
   return useCallback(
     (cwd, rawPath) => {
-      let path = rawPath.trim();
+      const reference = rawPath.trim();
+      let path = reference;
       if (!path || !cwd) return;
       const cloud = parseCloudWorkspaceKey(cwd);
       if (cloud) {
@@ -220,7 +221,9 @@ export function useOpenChatFileInWorkbench(): (
         const bridge = getActiveBridge();
         if (bridge instanceof WorkspaceRuntimeClient && bridge.statusForWorkspace(cwd) !== "connected" && canOpenCloudWorkspace(cloud)) {
           const files = peekWorkspaceFiles(cwd);
-          openTab(cwd, files ? pickFileMatch(files, path) ?? path : path);
+          const match = files ? pickFileMatch(files, path) : null;
+          if (!match && !reference.includes("/")) return;
+          openTab(cwd, match ?? path);
           void bridge.openWorkspace(cloud, { reason: "interaction" }).catch(() => {});
           return;
         }

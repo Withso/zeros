@@ -117,6 +117,70 @@ describe("sync engine", () => {
     } finally { await kept.close(); }
   });
 
+  it("prunes only the empty directories created by sync, including its empty metadata", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await mkdir(join(s.root, "local"));
+    await engine.pull(cloud({ "local/nested/copy.txt": "cloud", "synced/a.txt": "cloud", "synced/b/deep.txt": "cloud" }).source);
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 3, kept: 0 });
+    expect(await readdir(s.root)).toEqual(["local"]);
+    expect(await readdir(join(s.root, "local"))).toEqual([]);
+  });
+
+  it("counts tracked files with unsafe or missing parents as kept", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "missing/file.txt": "cloud", "unsafe/secret.txt": "cloud", "remove.txt": "cloud" }).source);
+    await rm(join(s.root, "missing"), { recursive: true });
+    await rm(join(s.root, "unsafe"), { recursive: true });
+    await symlink(s.outside, join(s.root, "unsafe"));
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 2 });
+    expect(await readFile(join(s.outside, "secret.txt"), "utf8")).toBe("keep\n");
+    await expect(lstat(join(s.root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("preserves replaced directories and older metadata without recorded ownership", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "replaced/file.txt": "cloud", "legacy/file.txt": "cloud" }).source);
+    const original = join(s.root, "replaced"), held = join(s.base, "previous");
+    await rename(original, held);
+    await mkdir(original);
+    const statePath = join(s.root, ".zeros-sync", "state.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    delete state.directories["legacy"];
+    delete state.directories[".zeros-sync"];
+    await writeFile(statePath, JSON.stringify(state));
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    expect((await readdir(s.root)).sort()).toEqual([".zeros-sync", "legacy", "replaced"]);
+    expect(await readdir(original)).toEqual([]);
+    expect(await readFile(join(held, "file.txt"), "utf8")).toBe("cloud");
+  });
+
+  it("preserves metadata containing locally retained files", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    const source = cloud({ "file.txt": "cloud" });
+    await engine.pull(source.source);
+    await writeFile(join(s.root, "file.txt"), "saved local edit");
+    source.set({ "file.txt": "updated cloud" });
+    await engine.pull(source.source);
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    const metadata = join(s.root, ".zeros-sync");
+    const [stamp] = await readdir(join(metadata, "overwritten"));
+    expect(await readFile(join(metadata, "overwritten", stamp!, "file.txt"), "utf8")).toBe("saved local edit");
+    expect(await readFile(join(metadata, "root.json"), "utf8")).toContain(identity.workspaceId);
+  });
+
+  it("removes empty owned metadata even if a restart ended before the next pull", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "file.txt": "cloud" }).source);
+    await open(s.root);
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    expect(await readdir(s.root)).toEqual([]);
+  });
+
   it("mirrors files, permission bits and inside links; reports outside links, case twins and traversal; writes nothing outside the root", async () => {
     const s = await sandbox(), c = cloud({ "README.md": "hi\n", "bin/run": { text: "#!/bin/sh\n", mode: 0o755 }, "docs/link": { symlink: "../README.md" } });
     const bad = (path: string, extra: Partial<SyncEntry> = {}): SyncEntry => ({ path, size: 1, mode: 0o644, mtimeMs: 1, sha256: sha("x"), ...extra });

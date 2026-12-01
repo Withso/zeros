@@ -1,3 +1,4 @@
+import type { Stats } from "node:fs";
 import { lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isSyncLinkTarget, isSyncPath, type SyncEntry } from "@zeros/protocol/workspace-sync";
@@ -37,7 +38,7 @@ export function admitEntries(entries: readonly SyncEntry[]): { admitted: SyncEnt
 /** Every parent of `path` under `root` is a real directory (never a symlink),
  * created one level at a time when missing. Returns the absolute parent, or
  * null when any component is unsafe. Nothing is created outside the root. */
-export async function safeParent(root: string, path: string, create = true): Promise<string | null> {
+export async function safeParent(root: string, path: string, create = true, onCreated?: (path: string, info: Stats) => void): Promise<string | null> {
   if (!isSyncPath(path)) return null;
   const parts = path.split("/").slice(0, -1);
   let current = root;
@@ -45,8 +46,12 @@ export async function safeParent(root: string, path: string, create = true): Pro
     current = join(current, part);
     let info = await lstat(current).catch(() => null);
     if (!info && create) {
-      await mkdir(current).catch(error => { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; });
+      const created = await mkdir(current).then(() => true, error => {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        return false;
+      });
       info = await lstat(current).catch(() => null);
+      if (created && info?.isDirectory()) onCreated?.(current.slice(root.length + 1), info);
     }
     if (!info || info.isSymbolicLink() || !info.isDirectory()) return null;
   }

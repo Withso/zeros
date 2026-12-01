@@ -151,7 +151,7 @@ import { AppearanceProvider } from "./shared/theme/provider";
 import { getVariant, setPrefs } from "./shared/theme/store";
 import { AuthProvider, AuthGate } from "./features/auth";
 import { toast, Toaster } from "./shared/ui/primitives/elements";
-import { keepArchivedSyncFiles, removeArchivedSyncFiles, watchArchivedSyncCleanups } from "./platform/workspace-sync";
+import { archivedSyncCleanupMessage, keepArchivedSyncFiles, removeArchivedSyncFiles, watchArchivedSyncCleanups } from "./platform/workspace-sync";
 import { Button } from "./shared/ui/primitives/button";
 import { ReassignDialogHost } from "./features/team/reassign-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
@@ -1188,7 +1188,7 @@ function ArchivedSyncCleanupNotifications() {
             if (remove) {
               const result = await removeArchivedSyncFiles(workspaceId);
               if (!result) throw new Error("Cleanup is unavailable.");
-              if (active) toast.success(`Removed ${result.removed} synced files. Kept ${result.kept} changed or older files.`);
+              if (active) toast.success(archivedSyncCleanupMessage(result));
             } else if (!await keepArchivedSyncFiles(workspaceId)) {
               throw new Error("Cleanup is unavailable.");
             }

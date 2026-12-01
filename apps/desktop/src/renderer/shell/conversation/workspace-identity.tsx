@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Cloud, Laptop } from "lucide-react";
+import { Cloud, Laptop, TriangleAlert } from "lucide-react";
 import { Button, Tooltip } from "../../shared/ui/primitives";
 import { PopoverTrigger } from "../../shared/ui/primitives/popover";
 
@@ -39,25 +39,28 @@ function describedTitle(name: string, title: string | undefined): string | undef
  * Local workspace (branch, folder or unpublished), a cloud for cloud. One ghost
  * control inside a Popover that opens the workspace's details. The title
  * matches the sidebar. */
-export function WorkspaceIdentityTrigger({ name, title, placement, open }: {
+export function WorkspaceIdentityTrigger({ name, title, placement, open, warning }: {
   name: string;
   title?: string;
   placement: WorkspacePlacement;
   open: boolean;
+  warning?: string;
 }) {
   const described = describedTitle(name, title);
+  const tooltip = [described, name, warning].filter(Boolean).join(" · ");
   return (
-    <Tooltip label={described ? `${described} · ${name}` : name} disabled={open}>
+    <Tooltip label={tooltip} disabled={open}>
       <PopoverTrigger asChild>
         <Button
           variant="ghost"
           // The Tooltip stamps its own data-state on this button, so the open
           // fill keys off aria-expanded, which only the popover sets.
           className={`${IDENTITY_CLS} aria-expanded:bg-selected-bg aria-expanded:text-fg1`}
-          aria-label={`${name}${described ? `, ${described}` : ""}, ${placement === "cloud" ? "Cloud" : "Local"} workspace`}
+          aria-label={`${name}${described ? `, ${described}` : ""}, ${placement === "cloud" ? "Cloud" : "Local"} workspace${warning ? `, ${warning}` : ""}`}
           data-workspace-identity=""
         >
           <IdentityContent name={name} title={described} placement={placement} />
+          {warning && <TriangleAlert className="size-3.5 shrink-0 text-yellow-text" aria-hidden="true" />}
         </Button>
       </PopoverTrigger>
     </Tooltip>
