@@ -13,6 +13,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { CLOUD_CLIENT_ROLLOVER_FEATURE } from "./client-auth-contract.js";
 import { WORKSPACE_REPOSITORIES_FEATURE } from "./contract.js";
+import { fileEditAgeMs } from "./file-edit-activity.js";
 import type { CloudWorkspaceSync } from "./workspace-sync/store.js";
 import { createCloudWorkspaceSyncRoutes } from "./workspace-sync/routes.js";
 import type { CloudWorkspaceGithubReadTokens } from "./workspace-sync/github-read-token.js";
@@ -87,7 +88,7 @@ export type CloudV2RouteDeps = {
   workspaceSync?: CloudWorkspaceSync;
   workspaceGithubReadTokens?: CloudWorkspaceGithubReadTokens;
   localDevices?: CloudLocalDeviceRoutes;
-  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markActive" | "rename"> & Partial<Pick<CloudV2Store, "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
+  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
   computers: Pick<CloudV2Computers, "requireMember" | "requireAdmin" | "overview" | "enqueue" | "buildConfigured" | "buildSourceTargets" | "saveRecipe" | "discardRecipe" | "reactivate" | "log" | "logRepositories" | "ensureBase" | "baseState">
@@ -351,16 +352,18 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     });
   });
 
-  /** A focused app window counts as activity, like the worker's reports.
-   * It keeps a running VM awake and never wakes a stopped one; the store
-   * writes at most every 30 seconds per workspace. */
-  app.post("/v1/cloud-v2/workspaces/:id/activity", rateLimit("cloud-workspace-activity", 12, 60_000), async c => {
+  /** Older desktops send empty focus pings. Only explicit editor input resets the machine clocks. */
+  app.post("/v1/cloud-v2/workspaces/:id/activity", json, rateLimit("cloud-workspace-activity", 12, 60_000), async c => {
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
+    const edit = fileEditAgeMs(await c.req.json().catch(() => null));
+    if (edit !== undefined) {
+      const { workspace, proof } = await deps.store.promptContext(id.data, c.get("user").id);
+      if (workspace.state === "running") await deps.store.markMachinePersonActivity(id.data, proof.accessEpoch, edit);
+      return c.json({ running: workspace.state === "running" });
+    }
     const workspace = await deps.store.get(id.data, c.get("user").id);
-    const running = workspace.state === "running";
-    if (running) await deps.store.markActive(workspace.id);
-    return c.json({ running });
+    return c.json({ running: workspace.state === "running" });
   });
 
   /** Retention: the person has seen that a restore came back without some work (`lostWork`). */

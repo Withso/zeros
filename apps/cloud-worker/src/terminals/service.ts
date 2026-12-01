@@ -4,12 +4,10 @@ import { mkdir, readdir, readFile, readlink, realpath, rename, rm, stat, writeFi
 import { join } from "node:path";
 import { createMessage, type BridgeMessage, type PtyCreateMessage, type PtySpawnFailure, type PtyTerminalInfo } from "@zeros/protocol/messages";
 import type { AppClient } from "../agents";
-import { RECENT_ACTIVITY_MS, WORKSPACE_IDLE_KEEP_AWAKE_MS } from "../activity";
 import { workerChildEnvironment, mergeGitEnvironment } from "../drivers/shared/agent-environment";
 import { CheckedFiles, descriptorPath } from "../workspace/checked-files";
 import type { WorkspaceScope } from "../workspace/scope";
 import { TerminalMirror } from "./mirror";
-import { TERMINAL_PROCESS_TAG, TerminalProcessActivity, type TerminalProcessScope } from "./process-activity";
 import { ClosedFailure, closedFailure, failingAs, failureLine } from "../sharing/closed-failure";
 
 export interface TerminalProcess {
@@ -68,21 +66,12 @@ interface Session extends PtyTerminalInfo {
   subscribers: Set<AppClient>; disposers: Array<{ dispose(): void }>;
   tail: Promise<void>; pendingBytes: number; paused: boolean; removed: boolean;
   attachments: number; hasOutput: boolean; exitPublished: boolean; lastActivityAt: number;
-  processActivity: ProcessActivity;
   exit?: { exitCode: number; signal?: number }; retirement?: Promise<void>;
   /** Asked for restore and shared, so its screen and directory are kept. */
   restorable: boolean; restored: boolean; recordTimer?: ReturnType<typeof setTimeout>;
   /** Activated: the opener, the only person who may list, attach, type, resize or close it. */
   userId?: string; contextId?: string;
 }
-interface ProcessActivity extends TerminalProcessScope { sessionId: string; working: boolean; command?: symbol }
-type DetachedProcess = Pick<ProcessActivity, "pid" | "tag" | "sessionId">;
-const isDetachedProcess = (value: unknown): value is DetachedProcess => {
-  if (!value || typeof value !== "object") return false;
-  const process = value as Record<string, unknown>;
-  return typeof process.pid === "number" && Number.isSafeInteger(process.pid) && process.pid > 0 &&
-    typeof process.tag === "string" && /^[\da-f-]{36}$/.test(process.tag) && typeof process.sessionId === "string";
-};
 /** What a restorable shell leaves for the next worker on this disk. */
 interface TerminalRecord { version: 1; sessionId: string; cwd: string; cols: number; rows: number; screen: string; savedAt: number }
 const withoutApi = (values: Readonly<Record<string, string>> = {}): Record<string, string> => {
@@ -111,7 +100,7 @@ export function terminalName(workspaceId: string, repositories: readonly string[
 }
 
 /** Keep the ready hook in its own array slot so assigning a custom
- * PROMPT_COMMAND updates slot zero without losing activity tracking. */
+ * PROMPT_COMMAND updates slot zero without losing the prompt marker. */
 const setupPrompt = (name: string): string => {
   const ready = "case \\$PS1 in *'133;A'*) ;; *) builtin printf '\\033]133;A\\007';; esac";
   return `PS1='\\[\\e]133;A\\a\\]\\[\\e[32m\\]${name}\\[\\e[0m\\]:\\[\\e[34m\\]\\w\\[\\e[0m\\]\\$ '; PS0+=$'\\e]133;C\\a'; PROMPT_COMMAND=("" "${ready}")`;
@@ -128,7 +117,6 @@ const nativeSpawn = async ({ shell, args, cwd, cols, rows, env }: TerminalSpawnO
 /** Shared shells survive app disconnects. Each shell has a serialized screen
  * and subscription queue so replay and live bytes never overlap on reattach. */
 const TERMINAL_OUTPUT_MAX_BYTES = 256 * 1024;
-const PROCESS_CHECK_MS = 15_000;
 
 export class Terminals {
   private readonly sessions = new Map<string, Session>();
@@ -136,89 +124,13 @@ export class Terminals {
   private readonly retiredClients = new WeakSet<AppClient>();
   private readonly retiring = new Set<Promise<void>>();
   private readonly files: CheckedFiles;
-  private readonly terminalProcesses = new TerminalProcessActivity();
-  private readonly trackedProcesses = new Set<ProcessActivity>();
-  private sampling?: Promise<void>;
-  private processCheckTimer?: ReturnType<typeof setTimeout>;
-  private processCheckFailedAt?: number;
-  private lastPersonActivityAt = -Infinity;
   private disposed = false;
   constructor(private readonly scope: WorkspaceScope, private readonly options: Options = {}) {
     this.files = new CheckedFiles(scope);
     if (options.records) void this.pruneRecords(options.records);
   }
 
-  get busy(): boolean {
-    const now = Date.now();
-    return [...this.pending.keys()].some(id => this.withinKeepAwakeWindow(id, now)) ||
-      [...this.sessions.values()].some(session => this.withinKeepAwakeWindow(session.sessionId, now) &&
-        !session.exit && now - session.lastActivityAt < RECENT_ACTIVITY_MS) ||
-      (this.processCheckFailedAt === undefined || now - this.processCheckFailedAt < PROCESS_CHECK_MS) &&
-      [...this.trackedProcesses].some(process => this.withinKeepAwakeWindow(process.sessionId, now) &&
-        (process.working || !process.closed && process.command !== undefined));
-  }
   get runtimeBusy(): boolean { return this.pending.size > 0 || this.retiring.size > 0 || [...this.sessions.values()].some(session => !session.exit || session.pendingBytes > 0 || session.attachments > 0); }
-
-  personActivity(at = Date.now()): void {
-    at = Math.min(at, Date.now());
-    if (at <= this.lastPersonActivityAt) return;
-    this.lastPersonActivityAt = at;
-    this.signalActivity();
-  }
-
-  private withinKeepAwakeWindow(_sessionId: string, now = Date.now()): boolean {
-    return now - this.lastPersonActivityAt < WORKSPACE_IDLE_KEEP_AWAKE_MS;
-  }
-
-  sampleCommandActivity(): Promise<void> | undefined {
-    if (this.sampling) return this.sampling;
-    if (this.disposed) return;
-    const tracked = [...this.trackedProcesses].filter(process => this.withinKeepAwakeWindow(process.sessionId));
-    if (!tracked.length) return;
-    const snapshot = tracked.map(process => ({ ...process }));
-    this.sampling = this.terminalProcesses.sample(snapshot).then(({ working, foreground }) => {
-      this.processCheckFailedAt = undefined;
-      for (const [i, process] of tracked.entries()) {
-        if (process.closed !== snapshot[i].closed) continue;
-        process.working = working.has(process.tag);
-        if (process.closed && !process.working) this.trackedProcesses.delete(process);
-        if (!process.working && foreground.has(process.pid) && process.command === snapshot[i].command) process.command = undefined;
-      }
-    }, () => {
-      if (this.processCheckFailedAt === undefined) {
-        this.processCheckFailedAt = Date.now();
-        this.options.log?.("terminal process activity: process list unavailable");
-      }
-    }).finally(() => { this.sampling = undefined; this.armProcessCheck(); });
-    return this.sampling;
-  }
-
-  private signalActivity(): void {
-    this.options.activity?.();
-    this.armProcessCheck();
-  }
-
-  private armProcessCheck(): void {
-    if (this.disposed || this.processCheckTimer || !this.trackedProcesses.size || !this.busy) return;
-    const now = Date.now();
-    let delay = PROCESS_CHECK_MS;
-    for (const process of this.trackedProcesses) {
-      if (this.withinKeepAwakeWindow(process.sessionId, now)) {
-        delay = Math.min(delay, this.lastPersonActivityAt + WORKSPACE_IDLE_KEEP_AWAKE_MS - now);
-        break;
-      }
-    }
-    for (const session of this.sessions.values()) {
-      if (session.exit || !this.withinKeepAwakeWindow(session.sessionId, now)) continue;
-      const remaining = session.lastActivityAt + RECENT_ACTIVITY_MS - now;
-      if (remaining > 0) delay = Math.min(delay, remaining);
-    }
-    this.processCheckTimer = setTimeout(() => {
-      this.processCheckTimer = undefined;
-      void Promise.resolve(this.sampleCommandActivity()).then(() => this.signalActivity());
-    }, delay);
-    this.processCheckTimer.unref?.();
-  }
 
   async handle(client: AppClient, frame: BridgeMessage): Promise<void> {
     if (this.disposed || this.retiredClients.has(client)) return;
@@ -254,7 +166,6 @@ export class Terminals {
         const session = this.access(client, frame.sessionId);
         if (session && !session.exit && frame.data) try {
           session.native.write(frame.data);
-          if (frame.inputSource !== "auto" && !isRunSessionId(session.sessionId)) this.personActivity();
           this.activity(session);
         } catch { /* Exit owns the final status. */ }
         return;
@@ -316,7 +227,6 @@ export class Terminals {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    clearTimeout(this.processCheckTimer);
     for (const pending of this.pending.values()) pending.cancelled = true;
     // A stopping VM takes its shells with it. Keep each restorable one's last
     // screen and directory first; the kills below then leave the records alone.
@@ -359,7 +269,6 @@ export class Terminals {
         }
         pending = { ...(message.ephemeral ? { owner: client } : {}), ...(userId ? { userId } : {}), cancelled: false, promise: undefined! };
         this.pending.set(message.sessionId, pending);
-        if (!isRunSessionId(message.sessionId)) this.personActivity();
         const current = pending;
         pending.promise = this.spawn(message, pending, people ? client : undefined).finally(() => {
           if (this.pending.get(message.sessionId) === current) this.pending.delete(message.sessionId);
@@ -383,7 +292,6 @@ export class Terminals {
         replay: replay.data, replayBytes: replay.bytes, replayTruncated: replay.truncated }));
       if (this.retiredClients.has(client)) return;
       current.attachments++; current.subscribers.add(client);
-      if (!isRunSessionId(current.sessionId)) this.personActivity();
       if (current.exitPublished && current.exit) await client.send(this.exitFrame(current));
     });
   }
@@ -406,7 +314,6 @@ export class Terminals {
       : this.files.directory(message.cwd ?? this.scope.root));
     let native: TerminalProcess | undefined;
     try {
-      const tag = randomUUID();
       const cwd = await as("cwd_unavailable", () => realpath(descriptorPath(descriptor)));
       const cols = dim(message.cols, record?.cols ?? 80), rows = dim(message.rows, record?.rows ?? 24);
       const application = this.options.currentApplicationEnvironment?.(cwd) ?? this.options.applicationEnvironment;
@@ -419,30 +326,25 @@ export class Terminals {
         cwd: `/proc/${process.pid}/fd/${descriptor.fd}`, cols, rows,
         // bash keeps an inherited PWD that names its working directory, so the
         // prompt shows the checkout instead of the held descriptor's /proc path.
-        env: { ...environment, TERM: "xterm-256color", PWD: cwd, [TERMINAL_PROCESS_TAG]: tag,
+        env: { ...environment, TERM: "xterm-256color", PWD: cwd,
           PROMPT_COMMAND: setupPrompt(terminalName(this.scope.workspace.id, [this.scope.workspace.repository])) },
       }));
       await as("cwd_unavailable", () => this.files.assertDescriptor(descriptor));
       const mirror = await this.mirror(cols, rows, record);
-      const processActivity = { pid: native.pid, tag, sessionId: message.sessionId, closed: false, working: false } satisfies ProcessActivity;
       const session: Session = { sessionId: message.sessionId, workspaceId: this.scope.workspace.id, cwd, createdAt: Date.now(), cols, rows,
-        native, descriptor, mirror, processActivity, owner: pending.owner,
+        native, descriptor, mirror, owner: pending.owner,
         subscribers: new Set(), disposers: [], tail: Promise.resolve(), pendingBytes: 0, paused: false, removed: false,
         attachments: 0, hasOutput: !!record, exitPublished: false, lastActivityAt: Date.now(), restorable, restored: !!record,
         ...(lease ? { userId: lease.userId, contextId: lease.contextId } : {}) };
-      session.disposers.push(mirror.onShellActivity(running => {
-        session.processActivity.command = running ? Symbol() : undefined;
-        this.signalActivity();
-      }), native.onData(data => this.data(session, data)), native.onExit(exit => this.exited(session, exit)));
+      session.disposers.push(native.onData(data => this.data(session, data)), native.onExit(exit => this.exited(session, exit)));
       if (lease) {
         const stop = this.options.people!.ended(lease.contextId, () => { void this.retire(session, true); });
         session.disposers.push({ dispose: stop });
       }
       this.sessions.set(session.sessionId, session);
-      this.trackedProcesses.add(processActivity);
       if (pending.cancelled || this.disposed) { await this.retire(session, true); return session; }
       if (!session.owner) this.changed();
-      this.signalActivity();
+      this.options.activity?.();
       this.scheduleRecord(session);
       return session;
     } catch (error) {
@@ -469,16 +371,12 @@ export class Terminals {
     });
   }
 
-  private activity(session: Session): void { session.lastActivityAt = Date.now(); this.signalActivity(); }
+  private activity(session: Session): void { session.lastActivityAt = Date.now(); this.options.activity?.(); }
 
   private exited(session: Session, exit: { exitCode: number; signal?: number }): void {
     if (session.exit) return;
     session.exit = exit;
-    session.processActivity.closed = true;
-    if (!this.withinKeepAwakeWindow(session.sessionId) && !session.processActivity.working) this.trackedProcesses.delete(session.processActivity);
-    const inFlight = this.sampling;
-    // Sample after closure, even if another check began before the shell exited.
-    void Promise.resolve(inFlight).then(() => this.sampleCommandActivity()).then(() => this.signalActivity());
+    this.options.activity?.();
     // The shell is gone, so is its person's authority here.
     if (session.contextId) void this.options.people?.retire(session.contextId).catch(() => {});
     clearTimeout(session.recordTimer); session.recordTimer = undefined;
@@ -534,28 +432,6 @@ export class Terminals {
   }
   private recordPath(sessionId: string): string | undefined {
     return this.options.records && join(this.options.records, `${createHash("sha256").update(sessionId).digest("hex")}.json`);
-  }
-
-  async saveDetachedActivity(path: string, handoffId: string): Promise<void> {
-    const processes = [...this.trackedProcesses].filter(process => process.closed).map(({ pid, tag, sessionId }) => ({ pid, tag, sessionId }));
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temporary, JSON.stringify({ handoffId, lastPersonActivityAt: this.lastPersonActivityAt, processes }), { mode: 0o600, flag: "wx" });
-      await rename(temporary, path);
-    } finally { await rm(temporary, { force: true }); }
-  }
-
-  async restoreDetachedActivity(path: string, handoffId: string): Promise<void> {
-    try {
-      const record = JSON.parse(await readFile(path, "utf8"));
-      if (record?.handoffId !== handoffId || !Array.isArray(record.processes)) return;
-      if (typeof record.lastPersonActivityAt === "number" && Number.isFinite(record.lastPersonActivityAt))
-        this.lastPersonActivityAt = Math.min(record.lastPersonActivityAt, Date.now());
-      for (const process of record.processes.filter(isDetachedProcess)) this.trackedProcesses.add({ ...process, closed: true, working: false });
-      await this.sampleCommandActivity();
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.options.log?.("terminal process activity: handoff read failed");
-    }
   }
 
   private scheduleRecord(session: Session): void {

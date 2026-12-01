@@ -35,7 +35,7 @@ export interface Transport {
   localCommand?(request: { chatId: string; executionId: string; input: LocalCommandInput; contextId?: string }, signal: AbortSignal): Promise<{ result: LocalCommandResult; acknowledge(): Promise<void> }>;
   /** Before dispatching a legacy relay prompt or steer: a narrow secondary fence; never restores authority. */
   retireLocalCommandSender?(request: { chatId: string; executionId: string }): Promise<void>;
-  /** Local commands awaiting their terminal result count as busy work. */
+  /** Pending local commands fence runtime replacement until they settle. */
   readonly localCommandsPending?: number;
   reportGithubCheckout?: ReportGithubCheckout;
   reportCheckoutFailure?: () => Promise<void>;

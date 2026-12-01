@@ -12,7 +12,6 @@ import { safeParseClientBridgeMessage } from "@zeros/protocol/schemas";
 import { CodeReviewError, CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { Agents, type AppClient, type DriverFactories } from "./agents";
-import { RECENT_ACTIVITY_MS } from "./activity";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import type { TimingObserver } from "./agent-timings";
 import { CodexDriver } from "./drivers/codex/driver";
@@ -29,7 +28,6 @@ import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
-import { SyncTransferActivity } from "./workspace/sync-activity";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
 import { WorkspaceService, type WorkspaceServiceOptions } from "./workspace/service";
@@ -164,7 +162,6 @@ export class CloudWorker {
   /** workspace-repositories-v1: the repositories after the first, each with its own checkout, services and setup. */
   private repositories = new Map<string, RepositoryRuntime>();
   private sync?: SyncService;
-  private readonly syncTransfers = new SyncTransferActivity();
   private terminals?: Terminals;
   private application?: ApplicationEnvironment;
   private watchdog?: MemoryWatchdog;
@@ -218,7 +215,6 @@ export class CloudWorker {
   private environmentMutation?: Promise<number>;
   private idle?: boolean;
   private activeMutations = 0;
-  private lastMutationAt = -Infinity;
   private heartbeat?: ReturnType<typeof setInterval>;
   private unsubscribers: Array<() => void> = [];
 
@@ -496,7 +492,6 @@ export class CloudWorker {
     if (message.t === "close") {
       this.pendingClients.delete(message.clientId);
       const client = this.clients.get(message.clientId); if (client) this.terminals?.detach(client);
-      if (client && !client.passive && !client.rejected) this.terminals?.personActivity();
       if (client?.passive) this.options.onSync?.(`sync served client=${client.id.slice(0, 8)} reads=${client.served ?? 0}`);
       if (client?.contextId) this.contexts?.release(client.contextId);
       clearInterval(this.resourceWatchers.get(message.clientId)); this.resourceWatchers.delete(message.clientId);
@@ -527,7 +522,6 @@ export class CloudWorker {
       this.clients.set(client.id, client);
       await this.configuring;
       if (!this.scope || !this.online || this.disposed || this.stopping || this.clients.get(client.id) !== client) return;
-      if (!client.passive) this.terminals?.personActivity();
       await client.send(this.readyFrame());
       return;
     }
@@ -558,10 +552,7 @@ export class CloudWorker {
       try {
         if (!this.sync) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Sync is not available.");
         const result = await this.sync.handle(frame.op, frame.params ?? {});
-        // A Mac moving bytes keeps the VM awake (bounded); an in-sync mirror's snapshots never do.
-        // Per Mac (device), across its sockets: a reconnect loop cannot restart the 30-minute allowance.
         if (client.passive && SYNC_TRANSFER_OPS.has(frame.op)) {
-          this.syncTransfers.transferred(client.device ?? client.id, Date.now());
           client.served = (client.served ?? 0) + 1;
         }
         await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
@@ -574,7 +565,6 @@ export class CloudWorker {
     }
     if (frame.type.startsWith("AGENT_")) {
       if (frame.type !== "AGENT_LIST_AGENTS" && frame.type !== "AGENT_INIT_AGENT") await this.touchCheckout();
-      if (frame.type === "AGENT_PROMPT" || frame.type === "AGENT_STEER") this.terminals?.personActivity();
       if ((frame.type === "AGENT_PROMPT" || frame.type === "AGENT_STEER") && this.localCommandsEnabled) await this.retireLocalCommandSender(frame.sessionId);
       return this.agents!.handle(client, frame);
     }
@@ -598,12 +588,9 @@ export class CloudWorker {
         if (mutation) {
           this.activeMutations++;
           activeMutation = true;
-          this.lastMutationAt = Date.now();
-          await this.reportIdle();
         }
         const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
         const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, () => service.handle(frame.op, frame.params ?? {}));
-        if (frame.op === "attachment.write") await this.reportIdle();
         await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
       } catch (error) {
         // Activated: one journal line names the refusing step (closed class and code, never a path or value).
@@ -617,10 +604,7 @@ export class CloudWorker {
           message: error instanceof WorkspaceError || error instanceof CodeReviewError ? error.message : "The workspace request could not be completed.",
           ...(this.acting && failure ? { failure: failure.failure } : {}), ...(detail ? { detail } : {}) }));
       } finally {
-        if (activeMutation) {
-          this.activeMutations--;
-          this.lastMutationAt = Date.now();
-        }
+        if (activeMutation) this.activeMutations--;
       }
     }
   }
@@ -740,8 +724,6 @@ export class CloudWorker {
           const batch = CloudV2PromptPullReplySchema.safeParse(reply);
           if (batch.success && batch.data.prompts.length) {
             await this.touchCheckout();
-            for (const { receipt, personActivity } of batch.data.prompts)
-              if (personActivity !== false) this.terminals?.personActivity(Date.parse(receipt.acceptedAt));
           }
         }
         return reply;
@@ -765,10 +747,9 @@ export class CloudWorker {
     if (config.runtimeUpdate === 1 && this.options.transport.runtimeUpdate && this.options.runtimePermit && !this.runtimeUpdater) {
       this.runtimeUpdater = new RuntimeUpdate({ gate: this.runtimeGate, permit: this.options.runtimePermit, instanceId: this.instanceId,
         revision: () => this.configurationRevision?.toString(), request: this.options.transport.runtimeUpdate.bind(this.options.transport),
-        flush: async handoffId => {
+        flush: async () => {
           await this.flushServices();
           if (!await this.history!.flush()) throw new Error("History mirror is unavailable.");
-          await this.terminals?.saveDetachedActivity(join(this.options.directory, "terminal-activity.json"), handoffId);
         } });
       this.runtimeUpdater.setPushSignals(this.pushSignals);
       this.runtimeUpdater.start();
@@ -824,7 +805,6 @@ export class CloudWorker {
       storeOpening.catch(() => {});
       reviews = new WorkerCodeReview(scope, this.options.directory, deletion => {
         if (this.reviews !== reviews) return;
-        this.lastMutationAt = Date.now(); void this.reportIdle();
         void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["codeReview"], workspaceIds: [scope.workspace.id],
           ...(deletion ? { reviewDeletion: deletion } : {}) }));
       });
@@ -943,9 +923,7 @@ export class CloudWorker {
         zerosEnvironment: () => workspaceApi.variables(), redact: text => application.text(text),
         ...(config.actingUser === 1 && this.contexts ? { people: this.terminalPeople(this.contexts, application) } : {}),
         ...(this.options.log ? { log: this.options.log } : {}),
-        records: join(this.options.directory, "terminals"), broadcast: frame => this.broadcast(frame), activity: () => { this.runtimeGate.activity("terminal"); void this.reportIdle(); } });
-      if (this.options.runtimeResume?.handoffId)
-        await terminals.restoreDetachedActivity(join(this.options.directory, "terminal-activity.json"), this.options.runtimeResume.handoffId);
+        records: join(this.options.directory, "terminals"), broadcast: frame => this.broadcast(frame), activity: () => this.runtimeGate.activity("terminal") });
       const chats = new ChatService(store, rootScope, (chatId) => agents!.closeChat(chatId), agents.turns, {
         historyReplacement: () => this.historyReplacementEnabled,
         mutate: agents.mutateChat.bind(agents),
@@ -1333,12 +1311,8 @@ export class CloudWorker {
   private armIdleHeartbeat(): void {
     clearInterval(this.heartbeat);
     if (!this.started || this.disposed) return;
-    this.heartbeat = setInterval(() => { void this.reportIdleHeartbeat(); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
+    this.heartbeat = setInterval(() => { void this.reportIdle(this.busy); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
     this.heartbeat.unref?.();
-  }
-  private async reportIdleHeartbeat(): Promise<void> {
-    await this.terminals?.sampleCommandActivity();
-    await this.reportIdle(this.busy);
   }
 
   /** A context's Git author env; its include file is removed when the context ends. */
@@ -1405,9 +1379,7 @@ export class CloudWorker {
     catch { this.options.onError?.("transport"); return false; }
   }
   private get busy(): boolean {
-    return Boolean(this.agents?.busy || this.terminals?.busy || this.setup?.busy || [...this.repositories.values()].some(entry => entry.setup?.busy) || this.workspace?.uploading ||
-      this.activeMutations || (this.options.transport.localCommandsPending ?? 0) > 0 || Date.now() - this.lastMutationAt < RECENT_ACTIVITY_MS ||
-      this.syncTransfers.active(Date.now()));
+    return Boolean(this.agents?.busy || this.setup?.busy || [...this.repositories.values()].some(entry => entry.setup?.busy));
   }
   get runtimeCensus(): RuntimeCensus {
     return {

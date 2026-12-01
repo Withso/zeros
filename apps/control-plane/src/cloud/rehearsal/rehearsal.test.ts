@@ -1289,7 +1289,7 @@ describe("rehearsal on the Personal route", () => {
     expect(state.stages.setup?.notes).toEqual(["cloud_computer:base_none"]);
     expect(alpha.writes.some(write => write.includes("/computer/builds") && !write.startsWith("POST /v1/cloud-v2/organizations/:id/computer/builds"))).toBe(false);
     expect(state.created.bases).toHaveLength(1);
-    // Pro ended: the machine stopped after the 20-minute idle stop; four reads and the list were hidden from the second user.
+    // Pro ended: the machine stopped after the 15-minute idle stop; four reads and the list were hidden from the second user.
     expect(state.stages.personal?.counts).toMatchObject({ workspaces: 1, hiddenReads: 9, minutesToStop: 20 });
     expect(state.stages.personal?.notes).toEqual(["worker_token:not_observable"]);
     expect(alpha.proChanges.map(grant => grant.enabled)).toEqual([true, false, true]);
