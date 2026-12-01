@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { RefreshCw } from "lucide-react";
 import type {
@@ -98,8 +98,8 @@ export function ProviderInformation({
     const clock = setInterval(() => setNow(Date.now()), 60_000);
     const timer = provider === "codex" ? undefined
       : setInterval(() => revalidate(true), PROVIDER_USAGE_MAX_AGE_MS);
-    const onFocus = () => revalidate();
-    if (provider !== "codex") window.addEventListener("focus", onFocus);
+    const onFocus = () => revalidate(provider === "codex");
+    window.addEventListener("focus", onFocus);
     return () => {
       retired = true;
       clearInterval(timer);
@@ -112,7 +112,27 @@ export function ProviderInformation({
     getCodexQuota,
     getCodexQuota,
   );
-  const data = connected && read.data ? applyCodexQuota(read.data, codexQuota) : undefined;
+  const data = useMemo(
+    () => connected && read.data ? applyCodexQuota(read.data, codexQuota) : undefined,
+    [connected, read.data, codexQuota],
+  );
+  const limits = data?.windows;
+  useEffect(() => {
+    if (!active || !key || provider !== "codex" || !limits) return;
+    const observedAt = Date.now();
+    const resetTimes = new Set(limits.map(limit => limit.resetsAt));
+    const timers = [...resetTimes].flatMap(resetAt => {
+      if (!resetAt || resetAt <= observedAt || resetAt - observedAt > 2_147_483_647) return [];
+      return [setTimeout(() => {
+        if (!documentIsVisible()) return;
+        setNow(Date.now());
+        void providerUsageCache
+          .load(key, () => readProviderUsage(key, true), { force: true })
+          .catch(() => {});
+      }, resetAt - observedAt)];
+    });
+    return () => timers.forEach(clearTimeout);
+  }, [active, key, limits, provider]);
   const coldLoading = active && !data && !read.error;
   const refreshing = active && read.refreshing;
   const subscription = connected && method !== "apiKey" ? status : undefined;

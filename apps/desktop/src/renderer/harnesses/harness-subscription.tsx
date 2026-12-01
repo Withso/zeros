@@ -98,6 +98,7 @@ const cliIdentities = new Map<string, { state: "connected" | "disconnected"; ema
 let holdIdentityReads = false;
 const pendingIdentityReads = new Set<() => void>();
 let holdUsage = params.has("holdUsage");
+let observedCodexUsage: { percent: number; resetAt: number } | undefined;
 const pendingUsage = new Set<() => void>();
 const pendingUsageAccounts = new Map<() => void, string | undefined>();
 const usageObservation = params.has("observeUsage");
@@ -283,8 +284,12 @@ window.__ZEROS_NATIVE__ = {
         ...(provider === "claude" ? { organization: "Example team" } : {}),
         windows: (provider === "cursor" ? ["cursor", "third-party"] : ["five-hour", "weekly"]).map((id, index) => ({
           id,
-          usedPercent: (status.email === "second@example.test" ? 70 : 20) + index * 10,
-          resetsAt: Date.now() + (index === 0 && provider !== "cursor" ? 5 : 48) * 3_600_000,
+          usedPercent: provider === "codex" && index === 0 && observedCodexUsage
+            ? observedCodexUsage.percent
+            : (status.email === "second@example.test" ? 70 : 20) + index * 10,
+          resetsAt: provider === "codex" && index === 0 && observedCodexUsage
+            ? observedCodexUsage.resetAt
+            : Date.now() + (index === 0 && provider !== "cursor" ? 5 : 48) * 3_600_000,
         })),
         fetchedAt: Date.now(),
       } as T;
@@ -419,6 +424,9 @@ if (usageFixture && usageObservation) {
       statusReads: () => counts.reads,
       registryReads: () => counts.registryReads,
       hold: () => { holdUsage = true; },
+      setUsage: (percent: number, resetInMs: number) => {
+        observedCodexUsage = { percent, resetAt: Date.now() + resetInMs };
+      },
       publishQuota: (slot: "a" | "b", percent: number) => {
         const id = accountId(slot);
         const account = statuses.get(usageFixture)?.accounts?.find(row => row.id === id);

@@ -215,6 +215,45 @@ export async function runProviderUsageObservationSmoke({ page, check }) {
         await probe.clock.fastForward(60_000);
         expect(await reads()).toBe(readsBeforeObservation);
         check("Visible Codex usage observes only the selected account quota without polling the native runtime", true);
+
+        await probe.evaluate(() => window.__providerUsageObservation.setUsage(100, 90_000));
+        await refresh.click();
+        await expect.poll(() => pending("a")).toBe(1);
+        await release("a");
+        await expect(limit).toHaveAttribute("aria-valuenow", "100");
+        await expect(refresh).toHaveAttribute("aria-busy", "false");
+        const readsBeforeReset = await reads();
+        await probe.clock.fastForward(60_000);
+        expect(await reads()).toBe(readsBeforeReset);
+        await probe.evaluate(() => window.__providerUsageObservation.setUsage(6, 5 * 3_600_000));
+        await probe.clock.fastForward(35_000);
+        await expect.poll(() => pending("a")).toBe(1);
+        expect(await reads()).toBe(readsBeforeReset + 1);
+        await release("a");
+        await expect(limit).toHaveAttribute("aria-valuenow", "6");
+        await expect(info.getByText("Reset pending")).toHaveCount(0);
+        await expect(refresh).toHaveAttribute("aria-busy", "false");
+        await probe.clock.fastForward(60_000);
+        expect(await reads()).toBe(readsBeforeReset + 1);
+        check("Visible Codex usage re-reads once at its reset without a live quota notification", true);
+
+        await probe.evaluate(() => {
+          window.__providerUsageObservation.setUsage(7, 90_000);
+          window.dispatchEvent(new Event("focus"));
+          window.dispatchEvent(new Event("focus"));
+        });
+        await expect.poll(() => pending("a")).toBe(1);
+        expect(await reads()).toBe(readsBeforeReset + 2);
+        await release("a");
+        await expect(limit).toHaveAttribute("aria-valuenow", "7");
+        await expect(refresh).toHaveAttribute("aria-busy", "false");
+        await probe.evaluate(() => {
+          window.__usageTimers.visibility("hidden");
+          window.dispatchEvent(new Event("focus"));
+        });
+        await probe.clock.fastForward(95_000);
+        expect(await reads()).toBe(readsBeforeReset + 2);
+        check("Visible Codex usage re-reads on focus and ignores focus and reset while hidden", true);
       }
       expect(errors).toEqual([]);
     } finally {
