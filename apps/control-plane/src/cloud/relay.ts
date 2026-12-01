@@ -708,7 +708,11 @@ export class CloudV2Relay {
     const now = this.clock();
     if (room.lastPersonActivityMarkAt !== undefined && now - room.lastPersonActivityMarkAt < PERSON_ACTIVITY_MARK_INTERVAL_MS) return;
     room.lastPersonActivityMarkAt = now;
-    void this.deps.store.markMachinePersonActivity?.(room.workspace.id, room.accessEpoch).catch(() => {
+    this.recordPersonActivity(room, room.accessEpoch);
+  }
+
+  private recordPersonActivity(room: Room, epoch: string): void {
+    void this.deps.store.markMachinePersonActivity?.(room.workspace.id, epoch).catch(() => {
       if (room.personActivityMarkFailed) return;
       room.personActivityMarkFailed = true;
       this.deps.logger?.warn("[cloud-v2] could not mark machine person activity", { workspaceId: room.workspace.id.slice(0, 8) });
@@ -872,8 +876,9 @@ export class CloudV2Relay {
         if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
         this.armClientExpiry(room, clientId);
       }
-      await this.deps.store.markMachinePersonActivity?.(workspace.id, epoch);
-      if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
+      // Never await this write here: the client is already in room.clients, so a worker that becomes ready
+      // meanwhile opens it, and a second open makes the worker close the whole leg (4003).
+      this.recordPersonActivity(room, epoch);
       // The window predates this session's expiry; the next app frame re-reads.
       delete room.authorizedUntil;
       if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
