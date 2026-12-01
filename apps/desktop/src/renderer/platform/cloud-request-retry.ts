@@ -2,9 +2,18 @@ export function retryableCloudStatus(status: unknown): boolean {
   return typeof status === "number" && ([408, 425, 429].includes(status) || status >= 500 && status < 600);
 }
 
+export class CloudResponseBodyError extends Error {}
+
 export function retryableCloudRequest(error: unknown): boolean {
   return retryableCloudStatus((error as { status?: unknown } | null)?.status) ||
-    error instanceof TypeError || error instanceof DOMException && ["NetworkError", "TimeoutError"].includes(error.name);
+    error instanceof CloudResponseBodyError || isFetchNetworkError(error) || error instanceof DOMException &&
+      ["AbortError", "NetworkError", "TimeoutError"].includes(error.name);
+}
+
+// Fetch reports network failures as TypeErrors with engine-specific messages.
+export function isFetchNetworkError(error: unknown): boolean {
+  return error instanceof TypeError &&
+    ["Failed to fetch", "fetch failed", "NetworkError when attempting to fetch resource.", "Load failed"].includes(error.message);
 }
 
 export function parseRetryAfter(value: string | null): number | undefined {

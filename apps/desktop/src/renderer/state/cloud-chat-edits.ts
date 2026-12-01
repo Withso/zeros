@@ -8,10 +8,13 @@ import { useWorkspaceStore, type Action } from "./workspace-store";
 
 export type ChatEdit = { title: string } | { archived: boolean };
 
+const REOPEN_RETRY_MS = 120_000;
+
 interface PendingEdit {
   generation: number;
   reopen: boolean;
   timer?: ReturnType<typeof setTimeout>;
+  deadlineTimer?: ReturnType<typeof setTimeout>;
 }
 
 const titles = new Map<string, PendingEdit>();
@@ -57,6 +60,7 @@ export function editChat(dispatch: (action: Action) => void, chatId: string, cha
   const previous = pending.get(chatId);
   if (reopen && previous?.reopen && previous.generation === generation) return;
   clearTimeout(previous?.timer);
+  clearTimeout(previous?.deadlineTimer);
   const before = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId);
   const scoped = parseCloudScopedId(chatId);
   const priorTitle = closing ? titles.get(chatId) : undefined;
@@ -72,19 +76,36 @@ export function editChat(dispatch: (action: Action) => void, chatId: string, cha
   dispatch(actionFor(chatId, change));
   const owns = () => pending.get(chatId) === request;
   const isCurrent = () => owns() && generation === getOrganizationStoreGeneration();
-  const release = () => { if (owns()) pending.delete(chatId); };
+  const release = () => {
+    clearTimeout(request.timer);
+    clearTimeout(request.deadlineTimer);
+    if (owns()) pending.delete(chatId);
+  };
   const idempotencyKey = crypto.randomUUID();
+  const controller = reopen ? new AbortController() : undefined;
+  const deadline = Date.now() + REOPEN_RETRY_MS;
+  const stillOpen = () => useWorkspaceStore.getState().chats.some(chat => chat.id === chatId && !chat.archived);
+  const expire = () => {
+    if (isCurrent() && stillOpen()) {
+      dispatch(actionFor(chatId, { archived: true }));
+      toast.info("Couldn't reopen the chat. Try again.");
+    }
+    release();
+    controller?.abort();
+  };
   let failures = 0;
   const attempt = () => {
-    if (!isCurrent() || (reopen && !useWorkspaceStore.getState().chats.some(chat => chat.id === chatId && !chat.archived))) {
+    if (!isCurrent() || (reopen && !stillOpen())) {
       release();
       return;
     }
-    void editCloudV2Chat(scoped, scoped.id, change, idempotencyKey).then(release, (error: unknown) => {
+    if (reopen && Date.now() >= deadline) { expire(); return; }
+    void editCloudV2Chat(scoped, scoped.id, change, idempotencyKey, controller?.signal).then(release, (error: unknown) => {
       if (!isCurrent()) { release(); return; }
       if (reopen && retryableCloudRequest(error)) {
         const backoff = Math.min(30_000, 1_000 * 2 ** failures++);
-        request.timer = setTimeout(attempt, Math.min(2_147_483_647, Math.max(backoff, cloudRetryAfterMs(error))));
+        const delay = Math.max(backoff, cloudRetryAfterMs(error));
+        if (Date.now() + delay < deadline) request.timer = setTimeout(attempt, delay);
         return;
       }
       refuse(error);
@@ -107,5 +128,6 @@ export function editChat(dispatch: (action: Action) => void, chatId: string, cha
     toast.error("title" in change ? "Couldn't rename the chat" : change.archived ? "Couldn't close the chat" : "Couldn't reopen the chat",
       { description: error instanceof Error && error.message ? error.message : "Try again." });
   };
+  if (reopen) request.deadlineTimer = setTimeout(expire, REOPEN_RETRY_MS);
   attempt();
 }

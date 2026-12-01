@@ -11,6 +11,7 @@ vi.mock("../../features/team/control-plane", () => ({
   },
 }));
 import { editCloudV2Chat, listCloudV2Workspaces } from "../cloud-v2";
+import { retryableCloudRequest } from "../cloud-request-retry";
 import { CloudWorkspaceDocumentSchema, changeCloudWorkspaceLifecycle, cloudAccountRequest, createCloudWorkspaceDocument,
   getCloudWorkspaceDocument } from "../cloud-workspaces";
 
@@ -26,6 +27,33 @@ beforeEach(() => { state.generation = 0; state.session.mockReset(); state.source
 afterEach(() => vi.unstubAllGlobals());
 
 describe("cloud request account boundaries", () => {
+  it("retains retry classification when a successful Cloud response disconnects during the body", async () => {
+    state.session.mockResolvedValue(session);
+    const interrupted = new TypeError("terminated");
+    let sentChunk = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sentChunk) controller.error(interrupted);
+        else {
+          sentChunk = true;
+          controller.enqueue(new TextEncoder().encode('{"result":'));
+        }
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+    const error = await cloudAccountRequest("/v1/history", z.unknown()).catch((error: unknown) => error);
+    expect(sentChunk).toBe(true);
+    expect(retryableCloudRequest(error)).toBe(true);
+  });
+
+  it("does not classify a fully downloaded malformed body as a network failure", async () => {
+    state.session.mockResolvedValue(session);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"result":')));
+    const error = await cloudAccountRequest("/v1/history", z.unknown()).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(SyntaxError);
+    expect(retryableCloudRequest(error)).toBe(false);
+  });
+
   it.each([
     ["45", 45_000],
     [new Date(240_000).toUTCString(), 120_000],

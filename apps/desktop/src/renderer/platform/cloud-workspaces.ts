@@ -20,7 +20,7 @@ import { reportWorkspaceReadOnly } from "./team-sharing-registry";
 import { CloudWorkspaceReadOnlyError } from "./cloud-workspace-read-only";
 import { changeCloudV2Workspace, cloudV2Document, createCloudV2WorkspaceReply, getCloudV2Workspace, getCloudV2WorkspaceByNumber, listCloudV2Workspaces, setCloudV2WorkspaceKeep } from "./cloud-v2";
 import { getTeamStoreState } from "../features/team/team-store";
-import { parseRetryAfter, retryableCloudStatus } from "./cloud-request-retry";
+import { CloudResponseBodyError, isFetchNetworkError, parseRetryAfter, retryableCloudStatus } from "./cloud-request-retry";
 
 async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024): Promise<unknown> {
   const reader = response.body?.getReader();
@@ -30,7 +30,12 @@ async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024): Pr
   let text = "";
   try {
     for (;;) {
-      const chunk = await reader.read();
+      const chunk = await reader.read().catch((error: unknown) => {
+        // The reader stays locked here. A TypeError at this boundary comes from the fetch body stream.
+        if (response.ok && error instanceof TypeError)
+          throw new CloudResponseBodyError("Cloud response was interrupted", { cause: error });
+        throw error;
+      });
       if (chunk.done) break;
       size += chunk.value.byteLength;
       if (size > maxBytes) {
@@ -130,8 +135,8 @@ export async function cloudAccountRequest<T>(
   let response: Response;
   try { response = await send(offered); }
   catch (error) {
-    // A preflight refusal is indistinguishable from other fetch TypeErrors.
-    if (!offered || !(error instanceof TypeError) || options?.signal?.aborted) throw error;
+    // A preflight refusal is indistinguishable from other fetch network failures.
+    if (!offered || !isFetchNetworkError(error) || options?.signal?.aborted) throw error;
     response = await send(false);
     rolloverRefused.set(CONTROL_PLANE_URL, Date.now() + ROLLOVER_REFUSED_MS);
   }

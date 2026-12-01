@@ -82,7 +82,7 @@ async function ticketTarget(
         break;
       } catch (error) {
         waiting.check();
-        if (!retryableCloudRequest(error)) throw error;
+        if ((error instanceof DOMException && error.name === "AbortError") || !retryableCloudRequest(error)) throw error;
         const delay = recordCloudConnectFailure(backoff, Date.now(), cloudRetryAfterMs(error));
         if (attempt + 1 >= TICKET_ATTEMPTS || performance.now() + delay >= windowEnd) throw error;
         let timer: ReturnType<typeof setTimeout> | undefined;

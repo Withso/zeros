@@ -48,7 +48,7 @@ export function useChatSession(
       agentId: string,
       options?: StartForChatOptions,
     ): Promise<void>;
-    hydrateChat(): Promise<void>;
+    hydrateChat(options?: { retry?: boolean }): Promise<void>;
   } {
   const ctx = useContext(ActionsCtx);
   if (!ctx) {
@@ -134,7 +134,7 @@ export function useChatSession(
     reset: () => ctx.reset(chatId),
     ensureSession: (agentId, options) =>
       ctx.ensureSession(chatId, agentId, options),
-    hydrateChat: () => ctx.hydrateChat(chatId),
+    hydrateChat: (options) => ctx.hydrateChat(chatId, options),
   };
 }
 
