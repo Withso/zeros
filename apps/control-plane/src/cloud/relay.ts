@@ -36,6 +36,7 @@ const MAX_QUEUED_FRAMES = 64;
 const MAX_QUEUED_OUTPUT_FRAMES = 1024;
 const MAX_QUEUED_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_COALESCED_WRITE_BYTES = 64 * 1024;
+const PERSON_ACTIVITY_MARK_INTERVAL_MS = 60_000;
 const INVALID_FRAME = Symbol("invalid_frame");
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 type ActivityReply = Omit<Extract<CloudV2ControlFrame, { t: "activity-reply" }>, "t" | "id">;
@@ -93,6 +94,8 @@ type Room = {
   worker: WebSocket | null; ready: boolean; loginRevision: string | null; configAt: number;
   workerBinding?: CloudV2WorkerBinding;
   runtimeUpdateHints?: boolean;
+  lastPersonActivityMarkAt?: number;
+  personActivityMarkFailed?: boolean;
   configFlight?: ConfigFlight; dialing?: Promise<void>; idleTimer?: NodeJS.Timeout;
   authorityFlight?: Promise<Authority>; authorityCheckAt: number;
   /** App frames and the relay's own re-checks skip the read until this time, at this security revision. */
@@ -687,8 +690,7 @@ export class CloudV2Relay {
       if (legacySend && typeof request.id === "string" && request.id.length <= 256) {
         const pending = room.delivered.get(clientId) ?? new Map<string, DeliveredPrompt>();
         if (pending.size >= MAX_QUEUED_FRAMES && !pending.has(request.id)) { this.closeApp(client.ws, 1013, "too_many_prompts"); return; }
-        await this.deps.store.markMachinePersonActivity?.(room.workspace.id, epoch);
-        if (room.revoked || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
+        this.markPersonActivity(room);
         pending.set(request.id, { worker, ...(typeof request.agentId === "string" ? { agentId: request.agentId } : {}) });
         room.delivered.set(clientId, pending);
       }
@@ -697,10 +699,20 @@ export class CloudV2Relay {
     const write = terminalWrite(frame);
     if (write?.source === "browser" && typeof write.id === "string" && Number.isFinite(write.timestamp) &&
         write.sessionId && write.data && (write.inputSource === "user" || write.inputSource === undefined)) {
-      await this.deps.store.markMachinePersonActivity?.(room.workspace.id, epoch);
-      if (room.revoked || room.worker !== worker || room.clients.get(clientId) !== client) return;
+      this.markPersonActivity(room);
     }
     send(worker, { t: "frame", clientId, frame });
+  }
+
+  private markPersonActivity(room: Room): void {
+    const now = this.clock();
+    if (room.lastPersonActivityMarkAt !== undefined && now - room.lastPersonActivityMarkAt < PERSON_ACTIVITY_MARK_INTERVAL_MS) return;
+    room.lastPersonActivityMarkAt = now;
+    void this.deps.store.markMachinePersonActivity?.(room.workspace.id, room.accessEpoch).catch(() => {
+      if (room.personActivityMarkFailed) return;
+      room.personActivityMarkFailed = true;
+      this.deps.logger?.warn("[cloud-v2] could not mark machine person activity", { workspaceId: room.workspace.id.slice(0, 8) });
+    });
   }
 
   /** A no-timeout legacy prompt RPC cannot survive losing its reply channel.

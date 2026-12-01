@@ -386,7 +386,7 @@ describe("activated relay read admission", () => {
     await expect.poll(writes).toEqual([
       ["user", "a"], ["auto", "\x1b[1;1R\x1b[?1;2c"], ["user", "bc"], [undefined, "d"],
     ]);
-    expect(markPersonActivity).toHaveBeenCalledTimes(4); // Attach, two user batches, one legacy batch.
+    expect(markPersonActivity).toHaveBeenCalledTimes(2); // Attach and one mark across the typing batches.
   });
 
   it("does not refresh person activity for a refused execution client", async () => {

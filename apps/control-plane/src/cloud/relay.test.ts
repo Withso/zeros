@@ -258,6 +258,8 @@ describe("cloud v2 relay", () => {
   });
 
   it("records user and legacy PTY writes at the relay and forwards all three byte sequences", async () => {
+    let now = Date.now();
+    deps.now = () => now;
     const mark = vi.fn(async () => {});
     deps.store.markMachinePersonActivity = mark;
     const frames: unknown[] = [];
@@ -272,11 +274,77 @@ describe("cloud v2 relay", () => {
       [{ id: "user", data: "入力", inputSource: "user" }, 2],
       [{ id: "legacy", data: "x" }, 3],
     ] as const) {
+      now += 60_000;
       const frame = { source: "browser", timestamp: 1, type: "PTY_WRITE", sessionId: "terminal", ...fields };
       client.send(JSON.stringify(frame));
       await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
       expect(mark).toHaveBeenCalledTimes(count);
     }
+  });
+
+  it("forwards typing and legacy prompts while sharing one activity mark per room per minute", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const writing = Promise.withResolvers<void>();
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.t === "frame") frames.push(item.frame);
+    }));
+    const client = await app();
+    const second = await app();
+    const forward = async (socket: WebSocket, frame: object) => {
+      socket.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+    };
+    const write = (i: number) => ({
+      type: "PTY_WRITE", sessionId: "terminal", id: `key-${i}`, data: String(i), inputSource: "user", source: "browser", timestamp: now,
+    });
+    try {
+      await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(2)); // Both attaches.
+      mark.mockClear();
+      mark.mockImplementation(() => writing.promise);
+      await forward(client, write(0));
+      now += 59_999;
+      for (let i = 1; i < 5; i++) await forward(i % 2 ? second : client, write(i));
+      await forward(second, { type: "AGENT_PROMPT", id: "within-window", sessionId: "native-execution" });
+      expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0");
+
+      now += 1;
+      await forward(second, { type: "AGENT_STEER", id: "next-window", sessionId: "native-execution" });
+      await forward(client, write(5));
+      expect(mark).toHaveBeenCalledTimes(2);
+    } finally { writing.resolve(); }
+  });
+
+  it("keeps forwarding after activity writes fail and warns once per room", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const warn = vi.fn();
+    deps.logger = { warn };
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.t === "frame") frames.push(item.frame);
+    }));
+    const client = await app();
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledOnce());
+    mark.mockRejectedValue(new Error("fixture database unavailable"));
+    for (const frame of [
+      { type: "PTY_WRITE", id: "typing", sessionId: "terminal", data: "x", source: "browser", timestamp: now },
+      { type: "AGENT_STEER", id: "steer", sessionId: "native-execution" },
+    ]) {
+      client.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+      expect(client.readyState).toBe(WebSocket.OPEN);
+      now += 60_000;
+    }
+    expect(mark).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it("does not record a relay-initiated disconnect", async () => {
