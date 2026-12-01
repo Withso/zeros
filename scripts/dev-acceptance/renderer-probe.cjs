@@ -25,6 +25,19 @@ module.exports = function inspect(action, value) {
   switch (action) {
     case "click": return click(named(value));
     case "present": return !!named(value);
+    case "focus-input": {
+      const selectors = { invite: 'input[aria-label="Invite link or code"]', model: "[cmdk-input]" };
+      const input = Object.hasOwn(selectors, value) && only(all(selectors[value]));
+      if (!input || input.disabled) return false;
+      input.focus();
+      input.select();
+      return document.activeElement === input;
+    }
+    case "invite-filled": return only(all('input[aria-label="Invite link or code"]'))?.value === value;
+    case "model-menu": return all("[cmdk-input]").length === 1 ||
+      click(only(all("[data-model-pill-label]").map(element => element.closest("button"))));
+    case "pick-model": return click(only(all("[cmdk-item][data-value]").filter(element =>
+      element.dataset.value === `${value.provider}:${value.model}` && !element.hasAttribute("data-model-unavailable"))));
     case "select-organization": {
       const trigger = named("Switch organization");
       if (trigger?.textContent.trim() === value && trigger.getAttribute("aria-expanded") !== "true") return true;

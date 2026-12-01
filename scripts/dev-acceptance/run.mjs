@@ -1,6 +1,7 @@
 import { constants, generateKeyPairSync, privateDecrypt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { parsePreviewTarget } from "../dev-preview-profile.mjs";
+import { fullStages, runFullScenario } from "./full.mjs";
 
 const previewId = /^[a-z0-9]{8}$/;
 const sha = /^[0-9a-f]{40}$/;
@@ -22,12 +23,12 @@ export function targetFor(preview) {
   return target;
 }
 
-export async function fixtureFor(call, id) {
+async function fixtureFor(call, id, request = {}) {
   const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const result = await call("workos_dev_sign_in_credential", {
-    environment: "dev", preview_id: id, public_key: publicKey.export({ type: "spki", format: "der" }).toString("base64url"),
+    ...request, environment: "dev", preview_id: id, public_key: publicKey.export({ type: "spki", format: "der" }).toString("base64url"),
   });
-  if (result.preview_id !== id || !/^zd-test-[1-9][0-9]{0,29}@zeros\.build$/.test(result.email) ||
+  if (result.preview_id !== id || !fixtureEmail.test(result.email) ||
       !/^[A-Za-z0-9_-]{342}$/.test(result.encrypted_password)) throw new Error("fixture_mismatch");
   const password = privateDecrypt({ key: privateKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" },
     Buffer.from(result.encrypted_password, "base64url"));
@@ -35,13 +36,17 @@ export async function fixtureFor(call, id) {
   finally { password.fill(0); }
 }
 
-export async function acceptDev({ revision, connect, launch, health, cloudWorkspace, cloudOrganization, signal,
+const fixtureEmail = /^zd-test-[1-9][0-9]{0,29}@zeros\.build$/;
+
+export async function acceptDev({ revision, connect, launch, health, cloudWorkspace, cloudOrganization, full = false, signal,
   wait = delay, timeout = 900_000 }) {
-  const steps = Object.fromEntries(probeNames.map(name => [name, { status: "unverified", reason: "prerequisite_not_completed", ms: 0 }]));
-  if (!cloudWorkspace) steps.cloud.reason = "not_requested";
+  const names = full ? [...probeNames.filter(name => name !== "home" && name !== "cloud"), ...fullStages] : probeNames;
+  const steps = Object.fromEntries(names.map(name => [name, { status: "unverified", reason: "prerequisite_not_completed", ms: 0 }]));
+  if (!full && !cloudWorkspace) steps.cloud.reason = "not_requested";
   steps.sweep.reason = "gateway_exposes_sweep_only_in_operator_logs";
   let gateway, id, desktop, down;
   const report = { schema: "zeros.dev-acceptance/v1", environment: "dev", commit: revision.commit, steps };
+  if (full) report.scenario = "full";
   async function step(name, reason, run) {
     const start = performance.now();
     try {
@@ -64,6 +69,9 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
           caller.environments.length !== 1 || caller.environments[0] !== "dev" || !Array.isArray(caller.grants?.dev) ||
           !requiredTools.every(tool => caller.grants.dev.includes(tool))) throw new Unverified();
     });
+    if (full && !gateway.fullFixtures) {
+      await step("fixture", "two_synthetic_credentials_unavailable", async () => { throw new Unverified(); });
+    }
     await step("up", "preview_admission_or_identity_failed", async () => {
       signal?.throwIfAborted();
       // A timeout can leave admission queued; do not retry an ambiguous create.
@@ -93,11 +101,23 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
         await wait(3000, undefined, { signal });
       }
     });
-    const fixture = await step("fixture", "synthetic_credential_unavailable", () => fixtureFor(call, id));
+    const fixture = await step("fixture", full ? "two_synthetic_credentials_unavailable" : "synthetic_credential_unavailable", async () => {
+      if (!full) return fixtureFor(call, id);
+      const fixtures = await gateway.fullFixtures(id, request => fixtureFor(call, id, request));
+      if (!Array.isArray(fixtures) || fixtures.length !== 2 ||
+          !fixtures.every(user => fixtureEmail.test(user?.email) && typeof user?.password === "string" && user.password) ||
+          fixtures[0].email === fixtures[1].email)
+        throw new Error("distinct_fixture_users_required");
+      return fixtures;
+    });
     desktop = await step("desktop", "two_native_sign_ins_unverified", () => launch(target, fixture));
-    await step("home", "home_chat_sync_or_reconnect_failed", () => desktop.home()).catch(() => {});
-    if (cloudWorkspace)
-      await step("cloud", "cloud_chat_sync_or_reconnect_failed", () => desktop.cloud(cloudWorkspace, cloudOrganization)).catch(() => {});
+    if (full) {
+      await runFullScenario({ id, target, gateway, desktop, cloudWorkspace, step, Unverified, report, signal });
+    } else {
+      await step("home", "home_chat_sync_or_reconnect_failed", () => desktop.home()).catch(() => {});
+      if (cloudWorkspace)
+        await step("cloud", "cloud_chat_sync_or_reconnect_failed", () => desktop.cloud(cloudWorkspace, cloudOrganization)).catch(() => {});
+    }
   } catch {
     // Reports contain only fixed reason codes, never provider or Playwright errors.
   } finally {
@@ -120,9 +140,9 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
     }
     await gateway?.close().catch(() => {});
   }
-  report.receipts = { down: { ...(id ? { preview_id: id } : {}), ...(down ?? { status: "unverified" }) },
+  report.receipts = { ...report.receipts, down: { ...(id ? { preview_id: id } : {}), ...(down ?? { status: "unverified" }) },
     sweep: { status: "unverified", reason: steps.sweep.reason } };
-  const required = probeNames.filter(name => name !== "cloud" || cloudWorkspace);
+  const required = names.filter(name => name !== "cloud" || cloudWorkspace);
   report.status = required.some(name => steps[name].status === "failed") ? "failed"
     : required.every(name => steps[name].status === "passed") ? "passed" : "unverified";
   return report;

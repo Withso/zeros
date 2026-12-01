@@ -5,9 +5,9 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { parseArgs } from "node:util";
 import { acceptDev, Unverified } from "./dev-acceptance/run.mjs";
 
-const help = "pnpm dev:acceptance [--live] [--cloud-workspace <exact fixture name> [--cloud-organization <exact owner name>]] [--report <new JSON file>]";
+const help = "pnpm dev:acceptance [--live] [--cloud-workspace <exact fixture name> [--cloud-organization <exact owner name>] | --full-e2e --cloud-workspace <fixture name>] [--report <new JSON file>]";
 const { values } = parseArgs({ options: { live: { type: "boolean" }, help: { type: "boolean" },
-  "cloud-workspace": { type: "string" }, "cloud-organization": { type: "string" }, report: { type: "string" } } });
+  "full-e2e": { type: "boolean" }, "cloud-workspace": { type: "string" }, "cloud-organization": { type: "string" }, report: { type: "string" } } });
 if (values.help) { console.log(help); process.exit(0); }
 const cloudWorkspace = values["cloud-workspace"]?.trim();
 const cloudOrganization = values["cloud-organization"]?.trim();
@@ -15,6 +15,8 @@ if (values["cloud-workspace"] !== undefined && (!cloudWorkspace || cloudWorkspac
   throw new Error("Choose a separate cloud workspace fixture");
 if (values["cloud-organization"] !== undefined && (!cloudWorkspace || !cloudOrganization))
   throw new Error("--cloud-organization requires --cloud-workspace and an exact owner name");
+if (values["full-e2e"] && (!cloudWorkspace || cloudOrganization))
+  throw new Error("--full-e2e requires a workspace title and creates its own organization");
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
 const revision = { commit: git("rev-parse", "HEAD"), branch: git("branch", "--show-current") };
@@ -39,13 +41,16 @@ async function connect() {
       if (result.isError || !result.structuredContent) throw new Unverified();
       return result.structuredContent;
     },
+    async fullFixtures(_id, issue) {
+      return [await issue({ fixture: "a" }), await issue({ fixture: "b" })];
+    },
     close: () => client.close(),
   };
 }
 
 try {
   const report = await acceptDev({
-    revision, connect, cloudWorkspace, cloudOrganization, signal: controller.signal,
+    revision, connect, cloudWorkspace, cloudOrganization, full: values["full-e2e"], signal: controller.signal,
     async launch(target, fixture) {
       const { launchDesktops } = await import("./dev-acceptance/native.mjs");
       return launchDesktops(target, fixture, controller.signal);

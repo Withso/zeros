@@ -10,11 +10,13 @@ import { completeHostedSignIn } from "../native-alpha/signin.mjs";
 import { previewInstanceSlugs } from "../dev-preview-profile.mjs";
 import { Unverified } from "./run.mjs";
 
+const longActions = new Set(["create-organization", "invite", "file-edit", "terminal", "commit", "push", "pr-open", "pr-close"]);
+
 function nativeRequest(socketPath, action, value) {
   return new Promise(resolve => {
     const socket = connect(socketPath);
     let result = "";
-    socket.setTimeout(5000, () => socket.destroy());
+    socket.setTimeout(longActions.has(action) ? 145_000 : 5000, () => socket.destroy());
     socket.on("connect", () => socket.write(`${JSON.stringify({ action, value })}\n`));
     socket.on("data", buffer => {
       result += buffer.toString("utf8");
@@ -43,6 +45,7 @@ export async function launchDesktops(target, fixture, signal) {
     if (!stopped && !signal.aborted) throw new Error("native_shutdown_unconfirmed");
   }
   const apps = ["a", "b"].map(copy => (action, value) => nativeRequest(path.join(directory, `${copy}.sock`), action, value));
+  const fixtures = Array.isArray(fixture) ? fixture : [fixture, fixture];
   async function poll(probe, maxMs, missing = () => new Unverified()) {
     const until = Date.now() + maxMs;
     do {
@@ -54,20 +57,23 @@ export async function launchDesktops(target, fixture, signal) {
     } while (Date.now() < until);
     throw missing();
   }
-  async function chat(title, organization) {
-    const open = async app => {
-      if (organization) await poll(() => app("select-organization", organization), 20_000);
-      await poll(() => app("click", "Home"), 20_000);
-      return poll(() => app("open-workspace", title), 20_000);
-    };
-    const workspace = await open(apps[0]);
-    if (await open(apps[1]) !== workspace) throw new Error("native_workspace_mismatch");
-    const previous = await poll(() => apps[0]("active-chat"), 20_000);
-    await poll(() => apps[0]("new-chat"), 20_000);
-    const chatId = await poll(async () => {
-      const active = await apps[0]("active-chat");
+  async function open(app, title, organization) {
+    if (organization) await poll(() => app("select-organization", organization), 20_000);
+    await poll(() => app("click", "Home"), 20_000);
+    return poll(() => app("open-workspace", title), 20_000);
+  }
+  async function createChat(sender) {
+    const previous = await poll(() => sender("active-chat"), 20_000);
+    await poll(() => sender("new-chat"), 20_000);
+    return poll(async () => {
+      const active = await sender("active-chat");
       return active !== previous && active;
     }, 20_000);
+  }
+  async function chat(title, organization) {
+    const workspace = await open(apps[0], title, organization);
+    if (await open(apps[1], title, organization) !== workspace) throw new Error("native_workspace_mismatch");
+    const chatId = await createChat(apps[0]);
     const turn = async (sender, receiver) => {
       const marker = `DEV-${randomBytes(12).toString("hex")}`;
       const prompt = `Reply with exactly ${marker} and perform no actions.`;
@@ -80,10 +86,82 @@ export async function launchDesktops(target, fixture, signal) {
     await turn(apps[0], apps[1]);
     const last = await turn(apps[1], apps[0]);
     if (!await apps[1]("reload")) throw new Error("native_reconnect_unavailable");
-    if (await open(apps[1]) !== workspace) throw new Error("native_reconnect_workspace_mismatch");
+    if (await open(apps[1], title, organization) !== workspace) throw new Error("native_reconnect_workspace_mismatch");
     await poll(() => apps[1]("open-chat", chatId), 45_000, () => new Error("native_reconnect_missing_chat"));
     await poll(() => apps[1]("reply", { chatId, marker: last }), 45_000, () => new Error("native_reconnect_missing_history"));
     await turn(apps[0], apps[1]);
+  }
+  async function organization() {
+    const [owner, member] = apps;
+    const name = `ZD acceptance ${target.lease} ${randomBytes(4).toString("hex")}`;
+    const ownerScope = { email: fixtures[0].email, role: "owner", name };
+    const id = await owner("create-organization", ownerScope);
+    if (!id) throw new Unverified();
+    await poll(() => owner("organization", { ...ownerScope, id }), 30_000);
+    const token = await owner("invite", { ...ownerScope, id, invitee: fixtures[1].email });
+    if (!/^[A-Za-z0-9_-]{20,200}$/.test(token)) throw new Unverified();
+    if (!await member("open-invite-dialog")) throw new Unverified();
+    await poll(() => member("fill", { field: "invite", text: token }), 20_000);
+    await poll(() => member("click", "Join"), 20_000);
+    await poll(() => member("organization", { email: fixtures[1].email, role: "member", name, id }), 45_000);
+    return { id, name };
+  }
+  async function openShared(app, team, fixture, title, viewerRole) {
+    const context = { ...fixture, organizationId: team.id, title, viewerRole };
+    await poll(() => app("select-organization", team.name), 20_000);
+    await poll(() => app("click", "Home"), 20_000);
+    await poll(() => app("workspace", context), 60_000);
+    if (await poll(() => app("open-workspace", title), 20_000) !== fixture.workspaceId)
+      throw new Error("native_workspace_mismatch");
+    return context;
+  }
+  async function sharedWorkspace(team, fixture, title) {
+    const context = await openShared(apps[0], team, fixture, title, "creator");
+    await openShared(apps[1], team, fixture, title, "member");
+    return context;
+  }
+  async function stream(workspace, provider, model) {
+    const [sender, receiver] = provider === "codex" ? [apps[1], apps[0]] : apps;
+    await createChat(sender);
+    await poll(() => sender("model-menu"), 20_000);
+    await poll(() => sender("fill", { field: "model", text: model }), 20_000);
+    await poll(() => sender("pick-model", { provider, model }), 20_000);
+    // Choosing a different provider can create another parent chat.
+    const chatId = await poll(async () => {
+      const active = await sender("active-chat");
+      return active && await sender("model-selected", { chatId: active, provider, model }) && active;
+    }, 20_000);
+    const { organizationId, workspaceId } = workspace;
+    const selection = { chatId, provider, model, organizationId, workspaceId };
+    await poll(() => receiver("open-chat", chatId), 45_000);
+    const marker = `DEV-${randomBytes(12).toString("hex")}`;
+    const prompt = `Reply with exactly ${marker} and perform no actions.`;
+    try {
+      await Promise.all(apps.map(app => poll(() => app("arm-turn", selection), 20_000)));
+      await poll(() => sender("send", { chatId, prompt }), 20_000);
+      const results = await Promise.all(apps.map(app => poll(() => app("turn-result"), 90_000)));
+      if (results.some(result => result !== "streamed")) throw new Error("native_stream_delta_missing");
+      await Promise.all(apps.map(app => poll(() => app("reply", { chatId, marker }), 45_000)));
+      return { chatId, marker };
+    } finally {
+      await Promise.all(apps.map(app => app("disarm-turn")));
+    }
+  }
+  async function reconnect(team, fixture, title, completed) {
+    const member = apps[1];
+    if (!await member("reload")) throw new Error("native_reconnect_unavailable");
+    await openShared(member, team, fixture, title, "member");
+    for (const turn of completed) {
+      await poll(() => member("open-chat", turn.chatId), 45_000);
+      await poll(() => member("reply", turn), 45_000);
+    }
+    if (!completed.length) throw new Unverified();
+  }
+  let writeFixture;
+  async function fixtureAction(action) {
+    const result = await apps[0](action, writeFixture);
+    if (!result) throw new Unverified();
+    return result;
   }
   let proxy;
   try {
@@ -95,14 +173,26 @@ export async function launchDesktops(target, fixture, signal) {
       throw new Error("native_profile_isolation_failed");
     proxy = await startEgressGuard({ allowed: ["dev-app.zeros.build", "api.workos.com", "forwarder.workos.com", ".authkit.app"] });
     // Each invocation creates and destroys its own browser and context.
-    for (const app of apps) {
+    for (const [index, app] of apps.entries()) {
       await poll(() => app("click", "Sign in"), 30_000);
       const authorizeUrl = await poll(() => app("authorize"), 30_000);
-      const result = await completeHostedSignIn({ ...fixture, authorizeUrl, proxyUrl: proxy.url });
+      const result = await completeHostedSignIn({ ...fixtures[index], authorizeUrl, proxyUrl: proxy.url });
       if (signal.aborted || !await app("callback", result.link)) throw new Error("native_sign_in_callback_failed");
       await poll(() => app("present", "Home"), 90_000);
+      if (Array.isArray(fixture)) await poll(() => app("account", { email: fixtures[index].email }), 20_000);
     }
-    return { home: () => chat("Home"), cloud: chat, close };
+    return {
+      home: () => chat("Home"), cloud: chat, organization, sharedWorkspace, stream, reconnect, close,
+      async editFile(fixture) {
+        writeFixture = { ...fixture.workspace, marker: randomBytes(12).toString("hex") };
+        await fixtureAction("file-edit");
+      },
+      terminal: () => fixtureAction("terminal"),
+      async commit() { writeFixture.commit = await fixtureAction("commit"); },
+      push: () => fixtureAction("push"),
+      openPr: () => fixtureAction("pr-open"),
+      closePr: () => fixtureAction("pr-close"),
+    };
   } catch (error) {
     await close().catch(() => {});
     throw error;

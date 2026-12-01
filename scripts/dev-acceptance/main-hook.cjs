@@ -5,6 +5,8 @@ const net = require("node:net");
 const path = require("node:path");
 const { app, BrowserWindow, shell } = require("electron");
 const inspect = require("./renderer-probe.cjs");
+const { observeTurn, probe } = require("./renderer-runtime.cjs");
+const fixtureAction = require("./renderer-fixture.cjs");
 
 const root = process.env.ZEROS_DEV_ACCEPTANCE_DIR;
 const target = process.env.ZEROS_DEV_ACCEPTANCE_TARGET;
@@ -57,12 +59,39 @@ async function command({ action, value }) {
     }
     case "click":
     case "present":
+    case "model-menu":
+    case "pick-model":
     case "select-organization":
     case "open-workspace":
     case "new-chat":
     case "active-chat":
     case "open-chat":
     case "reply": return dom(action, value);
+    case "account":
+    case "create-organization":
+    case "organization":
+    case "invite":
+    case "workspace":
+    case "model-selected":
+    case "arm-turn":
+    case "turn-result":
+    case "disarm-turn":
+      return contents.executeJavaScript(`(${probe})(${JSON.stringify(action)}, ${JSON.stringify(value ?? null)}, ${observeTurn})`);
+    case "file-edit":
+    case "terminal":
+    case "commit":
+    case "push":
+    case "pr-open":
+    case "pr-close":
+      return contents.executeJavaScript(`(${fixtureAction})(${JSON.stringify(action)}, ${JSON.stringify(value)})`);
+    case "fill":
+      if (!await dom("focus-input", value.field)) return false;
+      await contents.insertText(value.text);
+      return value.field !== "invite" || dom("invite-filled", value.text);
+    case "open-invite-dialog":
+      // Open the native dialog with a stand-in. Only the subsequent UI input receives the issued code.
+      app.emit("open-url", { preventDefault() {} }, "zeros-dev://invite?token=acceptance-dialog-placeholder");
+      return true;
     case "send":
       if (await dom("active-chat") !== value.chatId) return false;
       if (!await dom("focus")) return false;
@@ -82,7 +111,7 @@ async function command({ action, value }) {
 }
 
 const server = net.createServer(socket => {
-  socket.setTimeout(6000, () => socket.destroy());
+  socket.setTimeout(150_000, () => socket.destroy());
   socket.on("error", () => socket.destroy());
   let payload = "";
   socket.on("data", chunk => {

@@ -28,6 +28,19 @@ profile and browser process. The run creates a fresh chat and waits for generate
 replies in both directions, then reloads one renderer and checks history and
 delivery again.
 
+The independent full scenario uses `--full-e2e --cloud-workspace <fixture title>`.
+It requests two encrypted Dev users by passing `fixture: "a"` and
+`fixture: "b"` to `workos_dev_sign_in_credential`, each with a fresh public key.
+Full runs also need gateway support to seed an active shared cloud workspace
+in the new organization, supply the cheapest allowed model for Claude, Codex,
+and Cursor, and return read-only P0 counter snapshots. Until those adapters
+are available the command reports those stages as unverified.
+The runner records each provider separately and requires
+both desktops to receive live text updates before turn completion. Git writes
+are limited to `zd-fixture-1` on a branch prefixed `zd-<preview id>-`. The runner
+attempts to close its draft fixture PR before tearing down the preview.
+Use the same-user command to exercise Home independently.
+
 Exit 0 means every requested check passed, 1 means a check failed, and 2 means
 evidence was unavailable. The current gateway exposes sweeping in operator logs,
 so the runner records that receipt as unverified. Use the redacted report's

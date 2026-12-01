@@ -1,6 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { constants, createPublicKey, publicEncrypt } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { acceptDev, Unverified } from "../dev-acceptance/run.mjs";
+import { observeTurn } from "../dev-acceptance/renderer-runtime.cjs";
 
 const revision = { branch: "zeros/ab12cd34", commit: "a".repeat(40) };
 const id = "te123st4";
@@ -8,6 +11,17 @@ const slot = "zd-1", lease = "0123456789ab";
 const preview = { id, branch: revision.branch, commit_sha: revision.commit, mode: "standard",
   provisioning_configured: true, railway_slot: slot, lease_generation: "01234567-89ab-4000-8000-000000000000",
   url: `https://dev-api.zeros.build/p/${slot}/${lease}/` };
+
+it("selects the full scenario offline and requires its own workspace and organization", () => {
+  const cli = fileURLToPath(new URL("../dev-acceptance.mjs", import.meta.url));
+  const run = (...args: string[]) => spawnSync(process.execPath, [cli, "--full-e2e", ...args], { encoding: "utf8" });
+  const offline = run("--cloud-workspace", "fixture title");
+  expect(offline.status).toBe(2);
+  expect(JSON.parse(offline.stdout)).toMatchObject({ scenario: "full", status: "unverified",
+    steps: { whoami: { reason: "live_dev_run_not_requested" } } });
+  expect(run().status).toBe(1);
+  expect(run("--cloud-workspace", "fixture title", "--cloud-organization", "fixture owner").status).toBe(1);
+});
 
 function scenario() {
   const calls: string[] = [];
@@ -37,7 +51,7 @@ function scenario() {
         const key = createPublicKey({ key: Buffer.from(args.public_key!, "base64url"), format: "der", type: "spki" });
         const encrypted_password = publicEncrypt({ key, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" },
           Buffer.from(fixture.password)).toString("base64url");
-        return { preview_id: id, email: fixture.email, encrypted_password };
+        return { preview_id: id, email: args.fixture === "b" ? "zd-test-2@zeros.build" : fixture.email, encrypted_password };
       }
       case "zeros_dev_down":
         expect(args.id).toBe(id);
@@ -60,6 +74,123 @@ it("verifies the exact preview, decrypts its synthetic fixture, and reports reda
   expect(report).toMatchObject({ status: "unverified", steps: { home: { status: "passed" }, cloud: { status: "passed" } },
     receipts: { down: { preview_id: id, status: "deleted", deleted: 1 }, sweep: { status: "unverified" } } });
   expect(JSON.stringify(report)).not.toMatch(/private-|synthetic-fixture|zd-test-|internal\.zeros|89ab/);
+});
+
+function fullScenario() {
+  const s = scenario();
+  const phases: string[] = [];
+  const fixture = { workspaceId: "00000000-0000-4000-8000-000000000001", repository: "DevFixtures/zd-fixture-1",
+    branch: `zd-${id}-acceptance`, baseBranch: "main",
+    models: { claude: "claude-haiku", codex: "gpt-mini", cursor: "composer-mini" } };
+  const desktop = {
+    home: s.home, close: s.stop,
+    organization: vi.fn(async () => ({ id: "private-org-id", name: "private-org-name" })),
+    sharedWorkspace: vi.fn(async () => "private-workspace"),
+    stream: vi.fn(async (_workspace, provider, model) => {
+      phases.push(`stream:${provider}:${model}`);
+      return { chatId: "private-chat", marker: "private-prompt-marker" };
+    }),
+    reconnect: vi.fn(async () => { phases.push("reconnect"); }),
+    ...Object.fromEntries(["editFile", "terminal", "commit", "push", "openPr", "closePr"]
+      .map(name => [name, vi.fn(async () => { phases.push(name); })])),
+  };
+  const counts = { alpha: { pushes: 3, writes: 7 }, production: { pushes: 1, writes: 2 } };
+  const gateway = {
+    call: s.call, close: async () => {},
+    fullFixtures: vi.fn(async (_id, issue) => [await issue({ fixture: "a" }), await issue({ fixture: "b" })]),
+    seedSharedWorkspace: vi.fn(async () => fixture),
+    p0Counters: vi.fn(async () => structuredClone(counts)),
+  };
+  const options = { ...s.options, full: true, cloudWorkspace: "private-workspace-title",
+    connect: async () => gateway,
+    launch: vi.fn(async (_target, credentials) => {
+      expect(credentials.map((user: { email: string }) => user.email)).toEqual(["zd-test-1@zeros.build", "zd-test-2@zeros.build"]);
+      return desktop;
+    }) };
+  return { s, phases, desktop, options, gateway, fixture, counts };
+}
+
+it("runs two actors independently of Home and closes the fixture PR before shutdown", async () => {
+  const s = fullScenario();
+  const report = await acceptDev(s.options);
+  expect(s.desktop.home).not.toHaveBeenCalled();
+  expect(s.gateway.seedSharedWorkspace).toHaveBeenCalledWith(expect.objectContaining({ id, organizationId: "private-org-id" }));
+  expect(s.phases).toEqual(["stream:claude:claude-haiku", "stream:codex:gpt-mini", "reconnect", "stream:cursor:composer-mini",
+    "editFile", "terminal", "commit", "push", "openPr", "closePr"]);
+  expect(report).toMatchObject({ scenario: "full", status: "unverified",
+    steps: { claude: { status: "passed" }, pr_close: { status: "passed" }, p0_counters: { status: "passed" } },
+    receipts: { p0: { alpha: { pushes: 0, writes: 0 }, production: { pushes: 0, writes: 0 } } } });
+  expect(JSON.stringify(report)).not.toMatch(/private-|zd-test-|synthetic-fixture|zd-fixture-1/);
+});
+
+it("marks unavailable gateway features and model evidence while retaining teardown", async () => {
+  const s = fullScenario();
+  const report = await acceptDev({ ...s.options, connect: async () => ({ call: s.s.call, close: async () => {} }) });
+  expect(report.steps.fixture).toMatchObject({ status: "unverified", reason: "two_synthetic_credentials_unavailable" });
+  expect(s.options.launch).not.toHaveBeenCalled();
+  expect(s.s.calls).toEqual(["whoami"]);
+  expect(report.receipts.down.status).toBe("unverified");
+  const t = fullScenario();
+  t.gateway.seedSharedWorkspace.mockResolvedValue({ ...t.fixture, models: { ...t.fixture.models, cursor: "" } });
+  t.gateway.p0Counters.mockRejectedValue(new Error("private-counter-error"));
+  const partial = await acceptDev(t.options);
+  expect(partial.steps.cursor.status).toBe("unverified");
+  expect(partial.steps.claude.status).toBe("passed");
+  expect(partial.steps.p0_counters.status).toBe("unverified");
+  expect(JSON.stringify(partial)).not.toContain("private-counter-error");
+});
+
+it("rejects repeated synthetic identities and tears down their lease", async () => {
+  const s = fullScenario();
+  s.gateway.fullFixtures.mockImplementation(async (_id, issue) => [await issue({ fixture: "a" }), await issue({ fixture: "a" })]);
+  const report = await acceptDev(s.options);
+  expect(report.steps.fixture).toMatchObject({ status: "failed", reason: "two_synthetic_credentials_unavailable" });
+  expect(s.options.launch).not.toHaveBeenCalled();
+  expect(report.steps.down.status).toBe("passed");
+});
+
+it("refuses a branch outside the preview scope and detects P0 changes", async () => {
+  const s = fullScenario();
+  s.gateway.seedSharedWorkspace.mockResolvedValue({ ...s.fixture, branch: "main" });
+  s.gateway.p0Counters.mockResolvedValueOnce(s.counts).mockResolvedValueOnce({ ...s.counts, production: { pushes: 2, writes: 2 } });
+  const report = await acceptDev(s.options);
+  expect(s.desktop.sharedWorkspace).not.toHaveBeenCalled();
+  expect(s.phases).toEqual([]);
+  expect(report.steps.shared_workspace.status).toBe("unverified");
+  expect(report.steps.p0_counters.status).toBe("failed");
+  expect(report.steps.down.status).toBe("passed");
+});
+
+it("tries exact PR cleanup when creation might have succeeded before interruption", async () => {
+  const s = fullScenario();
+  const abort = new AbortController();
+  s.desktop.openPr!.mockImplementationOnce(async () => { abort.abort(); throw new Error("private-pr-error"); });
+  const report = await acceptDev({ ...s.options, signal: abort.signal });
+  expect(report.steps.pr_open.status).toBe("failed");
+  expect(s.desktop.closePr).toHaveBeenCalledOnce();
+  expect(s.s.stop).toHaveBeenCalledOnce();
+  expect(report.steps.down.status).toBe("passed");
+});
+
+it("requires live deltas on an exact running turn before its completion", () => {
+  const update = (event: unknown, chatId = "chat", executionId = "execution") =>
+    ({ chatId, agentId: "claude", executionId, notification: { update: event } });
+  const running = update({ sessionUpdate: "turn_state", state: "running", turnId: "turn" });
+  const finished = update({ sessionUpdate: "turn_state", state: "completed", turnId: "turn" });
+  const delta = { sessionUpdate: "agent_message_chunk", messageId: "message", content: { type: "text", text: "part" } };
+  const peers = [observeTurn({ chatId: "chat", provider: "claude" }), observeTurn({ chatId: "chat", provider: "claude" })];
+  for (const peer of peers) {
+    peer.update(running);
+    peer.update(update(delta));
+    peer.update(update(delta, "other-chat"));
+    peer.update(update(delta, "chat", "other-execution"));
+    peer.update(update({ ...delta, textMode: "replace" }));
+  }
+  peers[0]!.update(update(delta));
+  expect(peers.map(peer => peer.result())).toEqual([null, null]);
+  for (const peer of peers) peer.update(finished);
+  peers[1]!.update(update(delta));
+  expect(peers.map(peer => peer.result())).toEqual(["streamed", "missing_delta_or_completion"]);
 });
 
 it("rejects a mismatched health lease before sign-in and still tears down", async () => {
