@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, open, readFile, readdir, readlink, realpath, renam
 import { dirname, join } from "node:path";
 import { SYNC_LIMITS, isSyncPath, type SyncEntry, type SyncReadBatchReply, type SyncReadBatchRequest, type SyncReadRequest, type SyncSnapshotReply,
   type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
-import { admitEntries, safeParent, type SyncProblem } from "./paths";
+import { admitEntries, inspectSyncParent, safeParent, type SyncProblem } from "./paths";
 import { SyncChangedError, SyncRootError } from "./engine-errors";
 import { GitMirror, type GitSource, type GitState } from "./git";
 import type { ArchivedSyncCleanupResult, WorkspaceSyncStorage } from "../../shared/workspace-sync";
@@ -127,8 +127,9 @@ export class SyncEngine {
     try {
       for (const [path, previous] of Object.entries(this.state.files)) {
         if (!isCurrent()) break;
-        const parent = await safeParent(this.root, path, false);
-        if (!parent) { result.kept++; continue; }
+        const parent = await inspectSyncParent(this.root, path);
+        if (parent.kind === "missing") { delete this.state.files[path]; continue; }
+        if (parent.kind === "unsafe") { result.kept++; continue; }
         const absolute = join(this.root, ...path.split("/"));
         const local = await lstat(absolute).catch(missingEntry);
         if (!local) { delete this.state.files[path]; continue; }
@@ -141,7 +142,9 @@ export class SyncEngine {
           result.kept++;
           continue;
         }
-        if (await safeParent(this.root, path, false) !== parent) {
+        const currentParent = await inspectSyncParent(this.root, path);
+        if (currentParent.kind === "missing") { delete this.state.files[path]; continue; }
+        if (currentParent.kind === "unsafe") {
           result.kept++;
           continue;
         }
@@ -189,7 +192,7 @@ export class SyncEngine {
   private async removeOwnedDirectory(path: string, isCurrent: () => boolean): Promise<boolean> {
     if (!await this.ownedDirectory(path) || !isCurrent()) return false;
     return rmdir(join(this.root, path)).then(() => true, error => {
-      if (["ENOENT", "ENOTEMPTY", "ENOTDIR", "EEXIST"].includes(error.code)) return false;
+      if (["ENOENT", "ENOTEMPTY", "ENOTDIR", "EEXIST", "EACCES", "EPERM", "EBUSY", "EROFS"].includes(error.code)) return false;
       throw error;
     });
   }

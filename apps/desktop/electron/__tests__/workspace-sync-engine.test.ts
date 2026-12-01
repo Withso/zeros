@@ -1,10 +1,15 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SYNC_LIMITS, type SyncEntry, type SyncReadRequest, type SyncSnapshotReply, type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
 import { SyncChangedError, SyncEngine, SyncRootError, type SyncSource } from "../workspace-sync/engine";
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, rmdir: vi.fn(fs.rmdir) };
+});
 
 const cleanups: string[] = [];
 afterEach(async () => { for (const path of cleanups.splice(0)) await rm(path, { recursive: true, force: true }); });
@@ -141,16 +146,46 @@ describe("sync engine", () => {
     expect(await readdir(s.root)).toContain(entry);
   });
 
-  it("counts tracked files with unsafe or missing parents as kept", async () => {
+  it("counts tracked files with symlinked or non-directory parents as kept", async () => {
     const s = await sandbox(), engine = await open(s.root);
-    await engine.pull(cloud({ "missing/file.txt": "cloud", "unsafe/secret.txt": "cloud", "remove.txt": "cloud" }).source);
-    await rm(join(s.root, "missing"), { recursive: true });
+    await engine.pull(cloud({ "replaced/file.txt": "cloud", "unsafe/secret.txt": "cloud", "remove.txt": "cloud" }).source);
+    await rm(join(s.root, "replaced"), { recursive: true });
+    await writeFile(join(s.root, "replaced"), "local");
     await rm(join(s.root, "unsafe"), { recursive: true });
     await symlink(s.outside, join(s.root, "unsafe"));
     const reopened = await open(s.root, { archivedCleanup: true });
     expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 2 });
     expect(await readFile(join(s.outside, "secret.txt"), "utf8")).toBe("keep\n");
-    await expect(lstat(join(s.root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(s.root, "replaced"), "utf8")).toBe("local");
+  });
+
+  it("forgets a tracked file whose parent is missing and cleans up empty metadata", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "docs/nested/file.txt": "cloud", "remove.txt": "cloud" }).source);
+    await rm(join(s.root, "docs"), { recursive: true });
+    const archived = await open(s.root, { archivedCleanup: true });
+    expect(await archived.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    expect(archived.position.files).toBe(0);
+    expect(await readdir(s.root)).toEqual([]);
+  });
+
+  it.each([
+    ["EACCES", "docs"],
+    ["EBUSY", ".zeros-sync"],
+  ])("reports completed file removals when directory removal fails with %s", async (code, directory) => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "docs/file.txt": "cloud" }).source);
+    const archived = await open(s.root, { archivedCleanup: true });
+    const blocked = join(s.root, directory);
+    const removeDirectory = vi.mocked(rmdir).getMockImplementation()!;
+    await vi.mocked(rmdir).withImplementation(async (path, options) => {
+      if (path === blocked) throw Object.assign(new Error("cannot remove directory"), { code });
+      await removeDirectory(path, options);
+    }, async () => {
+      expect(await archived.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    });
+    expect((await lstat(blocked)).isDirectory()).toBe(true);
+    expect((await open(s.root)).position.files).toBe(0);
   });
 
   it("preserves replaced directories and older metadata without recorded ownership", async () => {
