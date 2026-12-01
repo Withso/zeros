@@ -312,15 +312,21 @@ export class PostgresSecurityEventBroker {
   private readonly listener: PostgresNotificationSubscription;
   private readonly subscribers = new Set<Wake>();
   private readonly authoritySubscribers = new Set<Wake>();
+  /** Woken only by account, identity and session changes (migration 0279) and by losing the listener. */
+  private readonly authenticationSubscribers = new Set<Wake>();
   private stopped = false;
   private wakeRevision = 0;
 
   constructor(pool: pg.Pool) {
     this.listener = postgresNotificationSubscription(pool, {
-      channels: ["zeros_security_event", "zeros_cloud_v2_catalog"],
+      channels: ["zeros_security_event", "zeros_cloud_v2_catalog", "zeros_authentication_change"],
       reconnect: false,
-      onNotification: notice => this.wakeSubscribers(notice.channel !== "zeros_cloud_v2_catalog"),
-      onDisconnect: () => this.wakeSubscribers(),
+      onNotification: notice => {
+        // A security event can also revoke authority; a catalog notice says nothing about authentication.
+        if (notice.channel !== "zeros_cloud_v2_catalog") this.wakeAuthentication();
+        if (notice.channel !== "zeros_authentication_change") this.wakeSubscribers(notice.channel !== "zeros_cloud_v2_catalog");
+      },
+      onDisconnect: () => { this.wakeAuthentication(); this.wakeSubscribers(); },
     });
   }
 
@@ -328,8 +334,9 @@ export class PostgresSecurityEventBroker {
     if (!this.stopped) await this.listener.start();
   }
 
-  subscribe(wake: Wake, scope: "all" | "authority" = "all"): () => void {
-    const subscribers = scope === "authority" ? this.authoritySubscribers : this.subscribers;
+  subscribe(wake: Wake, scope: "all" | "authority" | "authentication" = "all"): () => void {
+    const subscribers = scope === "authority" ? this.authoritySubscribers
+      : scope === "authentication" ? this.authenticationSubscribers : this.subscribers;
     subscribers.add(wake);
     return () => subscribers.delete(wake);
   }
@@ -340,6 +347,12 @@ export class PostgresSecurityEventBroker {
 
   revision(): number {
     return this.wakeRevision;
+  }
+
+  private wakeAuthentication(): void {
+    for (const wake of this.authenticationSubscribers) {
+      try { wake(); } catch { console.error("[security-events] authentication subscriber wake failed"); }
+    }
   }
 
   private wakeSubscribers(authority = true): void {
@@ -357,6 +370,7 @@ export class PostgresSecurityEventBroker {
     if (this.stopped) return;
     this.stopped = true;
     await this.listener.stop();
+    this.wakeAuthentication();
     this.wakeSubscribers();
   }
 }

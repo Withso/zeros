@@ -13,6 +13,7 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createAuthMiddleware } from "./auth.js";
+import { AuthenticatedUserCache } from "./auth-cache.js";
 import { createCloudV2ProxyRoutes, CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./cloud/proxy.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./cloud/routes.js";
 import { createMcpServices } from "./mcp/composition.js";
@@ -390,8 +391,10 @@ export function createApp(
     await defaultBodyLimit(c, next);
   });
 
-  // Everything under /v1 requires a verified WorkOS access token.
-  app.use("/v1/*", createAuthMiddleware(config, pool));
+  // Everything under /v1 requires a verified WorkOS access token. With the process's security listener, a
+  // verified token's account is reused for a few seconds and dropped on any account, identity or session change.
+  app.use("/v1/*", createAuthMiddleware(config, pool,
+    dependencies.securityEventBroker ? new AuthenticatedUserCache(dependencies.securityEventBroker) : undefined));
 
   // Key the blanket mutation limit by verified user identity, after auth.
   // Sensitive routes retain tighter limits.

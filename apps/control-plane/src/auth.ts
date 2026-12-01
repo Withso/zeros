@@ -14,6 +14,7 @@ import {
   type JWTVerifyOptions,
 } from "jose";
 import type { MiddlewareHandler } from "hono";
+import { AuthenticatedUserCache } from "./auth-cache.js";
 import type pg from "pg";
 import type { Config } from "./config.js";
 import { withSystemTx, type Tx } from "./db.js";
@@ -103,6 +104,8 @@ declare module "hono" {
 export function createAuthMiddleware(
   config: Config,
   pool: pg.Pool,
+  /** Reuses a verified token's account for a few seconds; without it every request reads the database. */
+  cache?: AuthenticatedUserCache,
 ): MiddlewareHandler {
   const jwks = createRemoteJWKSet(new URL(config.auth.jwksUrl));
   const workosContract: AuthTokenContractConfig = {
@@ -202,16 +205,12 @@ export function createAuthMiddleware(
       );
     }
 
-    const user = await resolveAuthenticatedUser(
-      pool,
-      { ...identity },
-      {
-        allowDeletionPending: isDeletionRecoveryRequest(
-          c.req.method,
-          c.req.path,
-        ),
-      },
-    );
+    const allowDeletionPending = isDeletionRecoveryRequest(c.req.method, c.req.path);
+    const read = () => resolveAuthenticatedUser(pool, { ...identity }, { allowDeletionPending });
+    // Deletion recovery reads every time: it checks erasure fences the cache does not watch.
+    const user = cache && !allowDeletionPending
+      ? await cache.resolve(AuthenticatedUserCache.key(identity), identity, read)
+      : await read();
     c.set("user", user);
     const connections = devConnectionRuntime(pool);
     if (connections) {

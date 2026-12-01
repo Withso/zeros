@@ -77,6 +77,23 @@ describe("security event listener lifecycle", () => {
     await broker.stop();
   });
 
+  it("wakes the authentication cache on account, identity and session changes, security events and gaps, not the catalog", async () => {
+    const { client, broker } = fixture(), feed = vi.fn(), authority = vi.fn(), authentication = vi.fn();
+    broker.subscribe(feed);
+    broker.subscribe(authority, "authority");
+    broker.subscribe(authentication, "authentication");
+    await broker.start();
+    client.emit("notification", { channel: "zeros_authentication_change" });
+    expect([feed, authority, authentication].map(spy => spy.mock.calls.length)).toEqual([0, 0, 1]);
+    client.emit("notification", { channel: "zeros_cloud_v2_catalog" });
+    expect(authentication).toHaveBeenCalledTimes(1);
+    client.emit("notification", { channel: "zeros_security_event" });
+    expect(authentication).toHaveBeenCalledTimes(2);
+    client.emit("error", new Error("synthetic gap"));
+    expect(authentication).toHaveBeenCalledTimes(3);
+    await broker.stop();
+  });
+
   it("does not lose a notification arriving between replay and waiter subscription", async () => {
     vi.useFakeTimers();
     const { client, broker } = fixture();
