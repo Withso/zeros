@@ -7,6 +7,7 @@ import { PROMPT_SURFACE_RADIUS } from "../composer-shell";
 import { EventRowRenderer } from "../renderers/event-row-renderer";
 import type { RendererContext } from "../renderers/types";
 import { TurnFailureCard } from "../turn-failure-card";
+import { turnFailureForCard } from "../turn-failure";
 
 vi.mock("../renderers/highlighted-code", () => ({
   HighlightedCode: ({ code }: { code: string }) => code,
@@ -55,6 +56,16 @@ const surfaceOf = (html: string) =>
   classList(html.match(/<div[^>]*\sdata-agent-notice\b[^>]*>/)?.[0]);
 
 describe("chat notices", () => {
+  it("cleans ANSI, JSON bodies and stack frames in notices and failure cards", () => {
+    const message = "\u001b[31mAPI Error: 500 {\"error\":{\"message\":\"Try again shortly.\",\"debug\":\"trace-id\"}}\u001b[0m\n    at request (/tmp/sdk.mjs:1:2)";
+    const row = notice({ message, severity: "error", recoverable: false });
+    const failure = turnFailureForCard({ events: [row], turnId: "turn", status: "failed" });
+    expect(failure?.message).toBe("Try again shortly.");
+    expect(renderToStaticMarkup(createElement(EventRowRenderer, { message: row, ctx })))
+      .toContain(">Try again shortly.</div>");
+    expect(renderToStaticMarkup(createElement(TurnFailureCard, { failure: failure! })))
+      .toContain(">Try again shortly.</div>");
+  });
   describe.each(["Claude", "Codex", "Cursor"])("%s banner policy", (provider) => {
     it.each(["/local/personal", "/local/organization", "cloud://organization/workspace"])(
       "keeps nonblocking notices out of banners in %s",

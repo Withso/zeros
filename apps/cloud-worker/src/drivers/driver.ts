@@ -1,5 +1,6 @@
 import type { ContentBlock, PromptResponse, SessionNotification, QuestionRequest, QuestionResponse, RequestPermissionRequest, RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
+import { redactLogSecrets } from "@zeros/protocol/scrub";
 import type { DriverTimingStage } from "../agent-timings";
 import type { DriverMcpServers } from "../mcp/gateway";
 import type { ApplicationEnvironment } from "../credentials/application-environment";
@@ -20,6 +21,7 @@ interface DriverSession {
   /** Team sharing: this turn's person as Git author and committer, over the worker's shared Git environment. */
   gitEnvironment?: Readonly<Record<string, string>>;
   onTiming?: (stage: DriverTimingStage) => void;
+  onLog?: (message: string) => void;
   mcpServers?: DriverMcpServers;
   modeId?: string;
   onQuestion?: (request: QuestionRequest, signal?: AbortSignal) => Promise<QuestionResponse>;
@@ -43,6 +45,11 @@ function redactCredentials(message: string, input?: DriverOpen): string {
 export function redactDriverMessage(message: string, input?: DriverOpen): string {
   const redacted = redactCredentials(message, input);
   return input?.application?.diagnostic(redacted) ?? redacted;
+}
+
+export function logProviderDiagnostic(provider: string, input: DriverOpen, message: string): void {
+  const line = `[${provider}] ${redactLogSecrets(redactDriverMessage(message, input))}`;
+  (input.onLog ?? console.warn)(line);
 }
 
 /** Canonical identities survive short app values; raw tool data has no such exemption. */

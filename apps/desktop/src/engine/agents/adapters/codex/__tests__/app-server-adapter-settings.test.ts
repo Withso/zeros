@@ -43,7 +43,11 @@ beforeEach(() => {
   native.listeners.clear(); native.runTurn.mockReset(); native.interrupt.mockClear();
   native.request.mockReset().mockImplementation(async (method: string) => {
     if (method === "config/read") return { config: {} };
-    if (method === "skills/list" || method === "model/list") return { data: [] };
+    if (method === "model/list") return { data: [
+      { id: "gpt-6.1-sol", serviceTiers: [{ id: "fast" }] },
+      { id: "gpt-6.1-terra", additionalSpeedTiers: ["fast"] },
+    ] };
+    if (method === "skills/list") return { data: [] };
     return {};
   });
 });
@@ -79,6 +83,18 @@ async function setup() {
 }
 
 describe("Codex active-turn settings", () => {
+  it("omits Fast from active-turn settings when the runtime provides no tier metadata", async () => {
+    native.request.mockImplementation(async (method: string) => {
+      if (method === "model/list") return { data: [{ id: "gpt-6.1-sol" }] };
+      if (method === "config/read") return { config: {} };
+      return {};
+    });
+    const f = await setup(), turn = await f.start();
+    await f.update(env("ultracode", true));
+    expect(settings()).toEqual([{ threadId: "thread-settings", turnId: "turn-1", effort: "ultra" }]);
+    await turn.finish();
+  });
+
   it("updates effort and Fast on the exact active turn and retains them for the next turn", async () => {
     const f = await setup(), turn = await f.start();
     await f.update(env("ultracode", true));

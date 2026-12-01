@@ -246,7 +246,7 @@ import { providerLoginCommand } from "./pty/provider-login";
 import { applyUserProviderConfig } from "./settings/provider-env";
 import { resolveClaudeBinary } from "./agents/claude-binary";
 import { AgentFailureError, type AgentGatewayOptions } from "./agents/types";
-import { redactLogSecrets } from "@zeros/protocol/scrub";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import {
   detectFramework,
   findProjectRoot,
@@ -5247,7 +5247,7 @@ export class ZerosEngine {
                   noticeId: `turn-failure-${activePrompt.turnId}-${msg.id}`,
                   severity: "error",
                   recoverable: false,
-                  message: redactLogSecrets(
+                  message: sanitizeProviderDisplayText(
                     failure?.message ?? (err instanceof Error ? err.message : String(err)),
                   ).slice(0, 8000) || "The agent stopped before confirming completion.",
                   ...(startupCode ? { code: startupCode } : {}),
@@ -5295,8 +5295,11 @@ export class ZerosEngine {
             // recoverable failures (session-expired, transport-closed)
             // into the hard-error toast. Matches the AGENT_ERROR
             // envelope behaviour for non-prompt handlers below.
-            const failure =
-              err instanceof AgentFailureError ? err.failure : undefined;
+            const failure = err instanceof AgentFailureError ? {
+              ...err.failure,
+              message: sanitizeProviderDisplayText(err.failure.message) || "The turn failed.",
+            } : undefined;
+            const error = sanitizeProviderDisplayText(err instanceof Error ? err.message : String(err)) || "The turn failed.";
             client.send(
               createMessage({
                 type: "AGENT_PROMPT_FAILED",
@@ -5305,7 +5308,7 @@ export class ZerosEngine {
                 agentId: msg.agentId,
                 executionId: msg.sessionId,
                 sessionId: msg.sessionId,
-                error: err instanceof Error ? err.message : String(err),
+                error,
                 failure,
               }),
             );

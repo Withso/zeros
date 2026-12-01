@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
 const runtime = vi.hoisted(() => ({
   listeners: new Map<string, Set<(params: unknown) => void>>(),
   runTurn: vi.fn(async () => ({
@@ -24,6 +23,10 @@ const runtime = vi.hoisted(() => ({
   interruptTurn: vi.fn(async () => {}),
   requestTyped: vi.fn(async (method: string) => {
     if (method === "config/read") return { config: {} };
+    if (method === "model/list") return { data: [
+      { id: "gpt-5.6-terra", serviceTiers: [{ id: "fast" }] },
+      { id: "gpt-5.6-sol", serviceTiers: [] },
+    ] };
     return method === "skills/list" ? { data: [] } : {};
   }),
 }));
@@ -126,17 +129,20 @@ describe("Codex native review command", () => {
     await instance.dispose();
   });
 
-  it("applies the current model, effort, and service tier before native review", async () => {
+  it.each([
+    ["gpt-5.6-terra", { serviceTier: "fast" }],
+    ["gpt-5.6-sol", {}],
+  ] as const)("applies the current model, effort, and eligible tier before native review with %s", async (model, tier) => {
     const instance = adapter();
     const created = await instance.newSession({ cwd: "/tmp/proj" });
     await instance.setModel({
       sessionId: created.session.sessionId,
-      model: "gpt-5.6-terra",
+      model,
     });
     await instance.updateConfig({
       sessionId: created.session.sessionId,
       env: {
-        OPENAI_MODEL: "gpt-5.6-terra",
+        OPENAI_MODEL: model,
         ZEROS_THINKING_EFFORT: "high",
         ZEROS_FAST_MODE: "1",
       },
@@ -152,9 +158,9 @@ describe("Codex native review command", () => {
       "thread/settings/update",
       {
         threadId: "thread-exact",
-        model: "gpt-5.6-terra",
+        model,
         effort: "high",
-        serviceTier: "fast",
+        ...tier,
       },
     );
     expect(

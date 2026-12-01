@@ -71,6 +71,35 @@ export function redactLogSecrets(input: string): string {
   return s;
 }
 
+const ESC = String.fromCharCode(27);
+const BEL = String.fromCharCode(7);
+const TERMINAL_ESCAPE = new RegExp(`${ESC}(?:\\[[0-?]*[ -/]*[@-~]|\\][^${ESC}${BEL}]*(?:${BEL}|${ESC}\\\\))`, "g");
+
+/** Flatten provider error envelopes and remove transport formatting from visible prose. */
+export function sanitizeProviderDisplayText(input: string): string {
+  const plain = input.replace(TERMINAL_ESCAPE, "").split(/\r?\n/)
+    .filter((line) => !/^\s+at\s+(?:.+[(]|(?:[\w.+-]+:|[/\\]))/.test(line))
+    .join("\n").trim();
+  const jsonStart = plain.indexOf("{");
+  const jsonEnd = plain.lastIndexOf("}");
+  if (jsonStart >= 0 && jsonEnd > jsonStart) {
+    try {
+      const decoded = JSON.parse(plain.slice(jsonStart, jsonEnd + 1)) as {
+        message?: unknown;
+        error?: string | { message?: unknown };
+      };
+      const message = (typeof decoded.error === "string" ? decoded.error : decoded.error?.message) ?? decoded.message;
+      if (typeof message === "string" && message.trim()) {
+        return sanitizeProviderDisplayText(message);
+      }
+      if ("error" in decoded || /^API Error\b/i.test(plain)) return "The provider reported an error.";
+    } catch {
+      // User-readable notices can include prose with braces.
+    }
+  }
+  return redactLogSecrets(plain);
+}
+
 export interface ScrubbedError {
   name: string;
   message: string;

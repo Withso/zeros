@@ -160,22 +160,28 @@ describe("fallback transcript persistence", () => {
       "Withdrawn failure",
     );
   });
-  it("exports fallback narration using curated model names and keeps it in the working feed", () => {
+  it.each(["local", "session"] as const)("exports Claude model changes but hides one-response fallbacks (%s)", scope => {
     const messages = applyUpdate([], {
       sessionId: "s",
       update: {
         sessionUpdate: "model_fallback",
         noticeId: "n",
         provider: "claude",
-        scope: "local",
+        scope,
         reason: "refusal",
         fromModel: "claude-sonnet-5",
         toModel: "claude-opus-5",
       },
     });
-    expect(partitionTurn(messages).finalOutput).toHaveLength(0);
-    expect(formatTranscript(messages, "full").text).toContain(
-      "Model fallback used Opus 5",
-    );
+    const { finalOutput, working } = partitionTurn(messages);
+    expect(finalOutput).toHaveLength(0);
+    const output = formatTranscript(messages, "full").text;
+    if (scope === "session") {
+      expect(working).toHaveLength(1);
+      expect(output).toContain("Opus 5");
+    } else {
+      expect(working).toHaveLength(0);
+      expect(output).not.toContain("Opus 5");
+    }
   });
 });

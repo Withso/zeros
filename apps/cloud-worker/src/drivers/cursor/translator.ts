@@ -1,3 +1,4 @@
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 // Ported from apps/desktop/src/engine/agents/adapters/cursor-sdk/translator.ts
 // Source commit: 8f82a98221dba09560a715b7c2f45d0ae54a98c5. Preserve native transcript semantics; Local imports are test-only.
 import { boundedStructuredOutput } from "../shared/tool-content";
@@ -130,6 +131,7 @@ export interface CursorSdkTranslatorOptions {
 export class CursorSdkTranslator {
   private readonly sessionId: string;
   private readonly emit: Emit;
+  private readonly onLog: (message: string) => void;
   private readonly onUnknown?: (event: unknown) => void;
 
   private readonly turnPrefix = randomUUID();
@@ -163,7 +165,6 @@ export class CursorSdkTranslator {
   private readonly loadSubagentTranscriptByPath?: (
     path: string,
   ) => ParsedSubagentTranscript | null;
-  private readonly onLog?: (message: string) => void;
 
   private hasSeenTerminal = false;
   private hasSeenError = false;
@@ -190,10 +191,10 @@ export class CursorSdkTranslator {
     this.sessionId = opts.sessionId;
     this.emit = opts.emit;
     this.onUnknown = opts.onUnknown;
+    this.onLog = distinctProviderLog(opts.onLog);
     this.readSubagentTranscript = opts.readSubagentTranscript;
     this.loadSubagentTranscript = opts.loadSubagentTranscript;
     this.loadSubagentTranscriptByPath = opts.loadSubagentTranscriptByPath;
-    this.onLog = opts.onLog;
     this.compactionTrigger = opts.compactionTrigger ?? "auto";
   }
 
@@ -449,6 +450,7 @@ export class CursorSdkTranslator {
     if (entry.hasTranscript) return;
     entry.native ??= new CursorSdkTranslator({
       sessionId: this.sessionId,
+      onLog: this.onLog,
       emit: (event) => {
         const value = event.update;
         this.emit({ ...event, update:
@@ -804,7 +806,7 @@ export class CursorSdkTranslator {
             : await transcriptDeadline(this.resolveSubagentFor(entry), deadline, unavailable);
           if (ownsUpdates() && canRead() && identity === JSON.stringify([entry.agentId, entry.transcriptPath])) {
             if (sub?.finalText && !sub.captureIssue) entry.native.recoverFinalAnswer(sub.finalText);
-            if (sub?.captureIssue) this.emitSubagentCaptureIssue(entry.toolCallId, sub.captureIssue);
+            if (sub?.captureIssue) this.logSubagentCaptureIssue(sub.captureIssue);
           }
         }
         if (ownsUpdates()) await entry.native.flushSubagents({ readFinal: false, ownsUpdates });
@@ -836,7 +838,7 @@ export class CursorSdkTranslator {
         );
       }
       if (sub?.captureIssue) {
-        this.emitSubagentCaptureIssue(entry.toolCallId, sub.captureIssue);
+        this.logSubagentCaptureIssue(sub.captureIssue);
       }
       // No result in the final snapshot is not evidence of success. Include
       // the same marker for a missing/unreadable final file after live polls.
@@ -866,13 +868,10 @@ export class CursorSdkTranslator {
     }
   }
 
-  private emitSubagentCaptureIssue(toolCallId: string, issue: "unavailable" | "truncated"): void {
-    this.emit({ sessionId: this.sessionId, update: {
-      sessionUpdate: "agent_message_chunk", messageId: randomUUID(),
-      parentToolId: toolCallId, phase: "commentary",
-      content: { type: "text", text: issue === "truncated"
-        ? "Subagent details were truncated." : "Some subagent details could not be loaded." },
-    } });
+  private logSubagentCaptureIssue(issue: "unavailable" | "truncated"): void {
+    this.onLog(issue === "truncated"
+      ? "Subagent details were truncated."
+      : "Some subagent details could not be loaded.");
   }
 
   private syncSubagentTool(

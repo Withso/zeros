@@ -10,19 +10,48 @@
 import { describe, it, expect, beforeEach } from "vitest";
 
 import { classifyCodexErrorInfo, CodexAppServerTranslator } from "../app-server-translator";
+import { CodexEventMapper } from "../../../../../../../cloud-worker/src/drivers/codex/event-mapper";
 import type { SessionNotification } from "../../../types";
+
+describe.each([CodexAppServerTranslator, CodexEventMapper])("%p provider notices", (Translator) => {
+  it("logs real warning payloads once across turns without emitting updates", () => {
+    const logs: string[] = [];
+    const updates: unknown[] = [];
+    const options = { sessionId: "quiet", emit: (event: unknown) => updates.push(event), onLog: (line: string) => logs.push(line) };
+    const translator = new Translator(options);
+    const notices = [
+      ["warning", { threadId: "thread", message: "Configured service tier `ultrafast` is not advertised as supported for model `gpt-6.1-sol`." }],
+      ["configWarning", { summary: "Invalid option", details: "Using defaults." }],
+      ["deprecationNotice", { summary: "Old option", details: "Use its replacement." }],
+      ["guardianWarning", { threadId: "thread", message: "Guardian diagnostic" }],
+    ] as const;
+    for (let turn = 0; turn < 2; turn++) {
+      translator.startTurn();
+      for (const [method, params] of notices) translator.handle(method, params);
+    }
+    expect(updates).toEqual([]);
+    expect(logs).toHaveLength(4);
+    expect(logs[0]).toContain("ultrafast");
+    expect(logs[1]).toContain("Using defaults.");
+  });
+});
 
 function collect(): {
   emitted: SessionNotification[];
   unknown: Array<{ method: string; params: unknown }>;
+  logs: string[];
+  onLog: (line: string) => void;
   emit: (n: SessionNotification) => void;
   onUnknown: (method: string, params: unknown) => void;
 } {
   const emitted: SessionNotification[] = [];
+  const logs: string[] = [];
   const unknown: Array<{ method: string; params: unknown }> = [];
   return {
     emitted,
     unknown,
+    logs,
+    onLog: line => logs.push(line),
     emit: (n) => emitted.push(n),
     onUnknown: (method, params) => unknown.push({ method, params }),
   };
@@ -37,6 +66,7 @@ function build(): {
     sessionId: "test-session",
     emit: out.emit,
     onUnknown: out.onUnknown,
+    onLog: out.onLog,
   });
   return { t, out };
 }
@@ -1116,7 +1146,7 @@ describe("CodexAppServerTranslator", () => {
       expect(update).toMatchObject({ content: [{ type: "content", content: { type: "text", text: "Calculator window" } }, { type: "content", content: { type: "image", mimeType: "image/png", data: "cGl4ZWw=" } }], rawOutput: { _meta: item.result._meta } });
     });
 
-    it("unknown item type still emits a generic tool_call so the UI shows it", () => {
+    it("logs an unknown item type without a tool row", () => {
       env.t.handle("item/started", {
         item: { type: "futureToolKind", id: "x-1" },
         threadId: "t1",
@@ -1126,8 +1156,8 @@ describe("CodexAppServerTranslator", () => {
       const call = env.out.emitted.find(
         (n) => n.update.sessionUpdate === "tool_call",
       );
-      expect(call).toBeTruthy();
-      expect((call!.update as { kind: string }).kind).toBe("other");
+      expect(call).toBeUndefined();
+      expect(env.out.logs).toEqual([expect.stringContaining("futureToolKind")]);
     });
 
     it("request_user_input emits a question tool row even without item/started", () => {
@@ -1554,30 +1584,24 @@ describe("CodexAppServerTranslator", () => {
       ).toBe(false);
     });
 
-    it("keeps actionable warnings as warning-tier notice rows", () => {
+    it("keeps provider warnings out of the transcript", () => {
       env.t.handle("warning", {
         message: "The selected model is deprecated",
       });
       const notice = env.out.emitted.find(
         (n) => n.update.sessionUpdate === "error_notice",
       );
-      expect(notice).toBeTruthy();
-      const upd = notice!.update as { severity: string; message: string };
-      expect(upd.severity).toBe("warning");
-      expect(upd.message).toMatch(/deprecated/);
+      expect(notice).toBeUndefined();
     });
 
-    it("deprecationNotice surfaces a warning-tier notice row", () => {
+    it("keeps deprecation notices out of the transcript", () => {
       env.t.handle("deprecationNotice", {
         message: "feature codex_hooks renamed to hooks",
       });
       const notice = env.out.emitted.find(
         (n) => n.update.sessionUpdate === "error_notice",
       );
-      expect(notice).toBeTruthy();
-      const upd = notice!.update as { severity: string; message: string };
-      expect(upd.severity).toBe("warning");
-      expect(upd.message).toMatch(/Deprecation/);
+      expect(notice).toBeUndefined();
     });
   });
 
@@ -1842,7 +1866,7 @@ describe("CodexAppServerTranslator", () => {
       });
     });
 
-    it("renders hook lifecycle without leaking paths or bigint fields", () => {
+    it("keeps successful hooks quiet and explains a blocked hook without raw details", () => {
       const run = {
         id: "hook-1",
         eventName: "afterTool",
@@ -1854,10 +1878,11 @@ describe("CodexAppServerTranslator", () => {
       env.t.handle("hook/completed", {
         run: { ...run, status: "completed", statusMessage: "Checked" },
       });
-      const serialized = JSON.stringify(env.out.emitted);
-      expect(serialized).toContain("Hook · afterTool");
-      expect(serialized).toContain("Checked");
-      expect(serialized).not.toContain("/private/hooks/secret.sh");
+      expect(env.out.emitted).toEqual([]);
+      env.t.handle("hook/completed", { run: { ...run, status: "blocked", statusMessage: "Raw provider details" } });
+      expect(env.out.emitted.map(({ update }) => update)).toEqual([
+        expect.objectContaining({ sessionUpdate: "error_notice", message: "A Stop hook blocked this action." }),
+      ]);
     });
 
     it("maps reroute, verification, and opt-in safety buffering", () => {
@@ -1874,7 +1899,7 @@ describe("CodexAppServerTranslator", () => {
         reasons: ["verification"],
         showBufferingUi: false,
       });
-      expect(env.out.emitted).toHaveLength(2);
+      expect(env.out.emitted).toHaveLength(1);
       env.t.handle("model/safetyBuffering/updated", {
         model: "gpt-safe",
         reasons: ["verification"],
@@ -1882,9 +1907,9 @@ describe("CodexAppServerTranslator", () => {
       });
       expect(env.out.emitted.map((item) => item.update.sessionUpdate)).toEqual([
         "model_fallback",
-        "tool_call",
         "error_notice",
       ]);
+      expect(env.out.emitted.at(-1)?.update).toMatchObject({ message: "Verifying response…" });
     });
 
     it("sanitizes Guardian actions and removes the opaque retry id after retry", () => {
@@ -1954,7 +1979,7 @@ describe("CodexAppServerTranslator", () => {
       expect(env.out.emitted).toEqual([]);
     });
 
-    it("reduces configuration import events to bounded product summaries", () => {
+    it("logs bounded configuration import summaries", () => {
       env.t.handle("externalAgentConfig/import/completed", {
         importId: "import-1",
         itemTypeResults: [
@@ -1965,9 +1990,9 @@ describe("CodexAppServerTranslator", () => {
           },
         ],
       });
-      const serialized = JSON.stringify(env.out.emitted);
-      expect(serialized).toContain('"successes":1');
-      expect(serialized).toContain('"failures":1');
+      expect(env.out.emitted).toEqual([]);
+      const serialized = env.out.logs.join("\n");
+      expect(serialized).toBe("Codex external agent configuration import completed.");
       expect(serialized).not.toContain("/private/source");
       expect(serialized).not.toContain("Secret title");
       expect(serialized).not.toContain("sensitive failure");

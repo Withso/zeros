@@ -1,0 +1,86 @@
+import type { AgentMessage } from "./agent-messages";
+
+const codexAdvisories = ["warning", "guardianWarning", "configWarning", "deprecationNotice"] as const;
+export type CodexAdvisory = (typeof codexAdvisories)[number];
+
+export function codexAdvisoryText(method: CodexAdvisory, params: unknown): string | undefined {
+  const value = params as { message?: unknown; reason?: unknown; summary?: unknown; details?: unknown } | null;
+  if (!value) return;
+  const meaningful = (field: unknown): field is string => typeof field === "string" && field.trim() !== "";
+  const primary = [value.message, value.reason, value.summary].find(meaningful);
+  const fields = [primary, value.details].filter(meaningful);
+  return fields?.length ? `Codex ${method}: ${fields.join(" ").slice(0, 8000)}` : undefined;
+}
+
+export function codexHookDisposition(completed: boolean, status: unknown): "log" | "render" {
+  return completed && (status === "failed" || status === "blocked") ? "render" : "log";
+}
+
+export function claudeFeedbackDisposition(kind: unknown, event: Record<string, unknown>): "log" | "render" | "ignore" {
+  switch (kind) {
+    case "informational": {
+      const { level, prevent_continuation: preventContinuation } = event;
+      if (preventContinuation === true) return "render";
+      return typeof level === "string" || typeof event.content === "string" ? "log" : "ignore";
+    }
+    case "notification": return "log";
+    case "hook_response": return event.outcome === "error" ? "log" : "ignore";
+    case "auth_status": return event.error ? "render" : "log";
+    case "plugin_install":
+      if (event.status === "failed") return "render";
+      return event.status === "started" || event.status === "completed" ? "log" : "ignore";
+    case "rate_limit_event": {
+      const info = event.rate_limit_info as Record<string, unknown> | undefined;
+      if (info?.isUsingOverage === true || info?.overageInUse === true) return "log";
+      if (info?.status === "rejected") return "render";
+      return info?.status === "allowed_warning" || info?.status === "allowed" ? "log" : "ignore";
+    }
+    case "files_persisted": return Array.isArray(event.failed) && event.failed.length > 0 ? "log" : "ignore";
+    case "mirror_error": return event.error ? "log" : "ignore";
+    case "elicitation_complete": return event.elicitation_id ? "log" : "ignore";
+    case "model_refusal_no_fallback":
+    case "permission_denied":
+    case "tool_progress": return "render";
+    default: return "ignore";
+  }
+}
+
+export function distinctProviderLog(write?: (message: string) => void): (message: string) => void {
+  const seen = new Set<string>();
+  return (message) => {
+    if (!write || seen.has(message)) return;
+    seen.add(message);
+    write(message);
+  };
+}
+
+export function isQuietClaudeModelFallback(update: { scope?: "session" | "local" }): boolean {
+  return update.scope !== "session";
+}
+
+const codexAdvisoryId = new RegExp(`^notice-.+-(?:${codexAdvisories.join("|")})-\\d+$`);
+const quietClaudeFeedback = /^(?:Hook [^\n]+ failed\.|Installing Claude plugins…$|Claude plugin installation finished\.$|Claude authentication (?:is in progress|finished)\.$|Claude is (?:using extra usage|nearing its usage limit)\.$|Claude usage is available again\.$|Claude could not (?:persist some session files|synchronize its session details)\.$|.+ completed its external request\.$)/;
+const cursorCaptureIssue = /^(?:Subagent details were truncated\.|Some subagent details could not be loaded\.)$/;
+
+export function isLogOnlyTranscriptNotice(message: AgentMessage): boolean {
+  if (message.kind === "error_notice") {
+    return codexAdvisoryId.test(message.id) || message.code === "mcp_startup_status" ||
+      (message.id.startsWith("notice-claude-feedback-") && quietClaudeFeedback.test(message.message));
+  }
+  if (message.kind === "tool" && message.toolKind === "other") {
+    const input = message.rawInput as { eventName?: unknown; importId?: unknown; type?: unknown } | null;
+    return message.toolCallId.startsWith("model-verification-") ||
+      (message.title === "Import agent configuration" && typeof input?.importId === "string") ||
+      (message.title === "hookPrompt" && input?.type === "hookPrompt") ||
+      (message.title.startsWith("Hook · ") && typeof input?.eventName === "string" && message.status !== "failed");
+  }
+  if (message.kind === "text" && message.role === "agent") {
+    const fallback = message.modelFallback;
+    if (fallback?.provider === "claude") return isQuietClaudeModelFallback(fallback);
+    if (fallback?.provider === "codex") return fallback.reason === "unknown" && fallback.scope === "local";
+    return message.phase === "commentary" &&
+      (((message.messageId ?? message.id).startsWith("claude-feedback-") && quietClaudeFeedback.test(message.text)) ||
+        (Boolean(message.parentToolId) && cursorCaptureIssue.test(message.text)));
+  }
+  return false;
+}

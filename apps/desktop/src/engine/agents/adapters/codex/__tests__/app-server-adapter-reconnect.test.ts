@@ -15,7 +15,6 @@
 // The real runtime needs a codex binary + auth, so `bootCodexAppServerRuntime`
 // is mocked with a controllable fake handle whose runTurn + onExit the
 // tests drive directly.
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AgentAdapterContext, ContentBlock } from "../../../types";
@@ -451,7 +450,26 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
     expect(sent?.effort).toBeUndefined();
   });
 
+  it.each([{}, { serviceTiers: [] }, { additionalSpeedTiers: [] },
+    { serviceTiers: [], additionalSpeedTiers: ["fast"] }])("omits unadvertised Fast at turn start (%j)", async (tiers) => {
+    rt.modelList = { data: [{ id: "gpt-5.6-sol", ...tiers }] };
+    const { adapter } = makeAdapter();
+    const { session } = await adapter.newSession({
+      cwd: "/tmp/proj", env: { OPENAI_MODEL: "gpt-5.6-sol", ZEROS_FAST_MODE: "1" },
+    });
+    let sent: unknown;
+    rt.runTurnImpl = async (params, options) => {
+      sent = params;
+      options.onTurnStarted?.("turn-1");
+      return { turnId: "turn-1", status: "completed", raw: {} };
+    };
+    await adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("work") });
+    expect(sent).toMatchObject({ model: "gpt-5.6-sol" });
+    expect(sent).not.toHaveProperty("serviceTierForTurn", "fast");
+  });
+
   it("uses the per-turn service tier so disabling Astra Fast cannot inherit a stale fast thread", async () => {
+    rt.modelList = { data: [{ id: "gpt-6-astra", serviceTiers: [{ id: "fast" }] }] };
     const { adapter } = makeAdapter();
     const { session } = await adapter.newSession({
       cwd: "/tmp/proj",

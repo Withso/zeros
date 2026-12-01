@@ -7,7 +7,9 @@ import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionH
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
-import { CLOUD_MACHINE_INSTRUCTIONS, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { isQuietClaudeModelFallback } from "@zeros/protocol/provider-notice-policy";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { driverTiming } from "../../agent-timings";
 import { persistCompileCache } from "../../compile-cache";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
@@ -104,7 +106,8 @@ export class ClaudeDriver implements Driver {
     this.effort = input.effort; this.fast = input.fast === true;
     if (input.modeId !== undefined && input.modeId !== "plan" && input.modeId !== "bypass") throw new Error("Invalid Claude mode.");
     this.modeId = input.modeId ?? "bypass";
-    this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true, emit: event => this.emit(event) });
+    this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true,
+      onLog: message => logProviderDiagnostic("claude", input, message), emit: event => this.emit(event) });
     return { nativeSessionId: this.nativeSessionId, ...(!this.resumed ? { provisional: true } : {}), ...(fresh ? { resumedFresh: true as const } : {}) };
   }
 
@@ -446,7 +449,7 @@ export class ClaudeDriver implements Driver {
             const error = this.mapper!.terminalFailure;
             if (error) {
               const failure = normalizeProviderError("claude", error);
-              this.continuation("claude-background-failed", failure.message, false, failure.category); continuationFailure = true;
+              this.continuation("claude-background-failed", sanitizeProviderDisplayText(failure.message) || "Claude could not finish its background work.", false, failure.category); continuationFailure = true;
             } else if (continuationFailure && this.mapper!.stopReason === "end_turn") {
               this.continuation("claude-background-recovered", "Claude continued successfully.", true); continuationFailure = false;
             }
@@ -466,8 +469,7 @@ export class ClaudeDriver implements Driver {
         const unfinished = !!this.active;
         this.detach(process); process.query.close();
         if (!unfinished && !continuationFailure && (lostBackground || failure || pending)) {
-          this.continuation("claude-background-transport-closed", failure
-            ? `Claude disconnected during background work: ${failure.message}` : "Claude disconnected before its background work finished.");
+          this.continuation("claude-background-transport-closed", "Claude disconnected before its background work finished.");
         }
         this.settle(failure ?? this.error(pending?.message ?? "Claude stream ended before the turn completed."));
       }
@@ -559,6 +561,7 @@ export class ClaudeDriver implements Driver {
   }
   private ready(): void { if (!this.input || this.disposed) throw new Error("Claude driver is not ready."); }
   private emit(event: SessionNotification): void {
+    if (event.update.sessionUpdate === "model_fallback" && isQuietClaudeModelFallback(event.update)) return;
     if (event.update.sessionUpdate === "background_tasks_update") this.running = !!event.update.activity && event.update.activity.state !== "idle";
     const clean = redactDriverValue(event, this.input);
     for (const listener of this.listeners) listener(clean);

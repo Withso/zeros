@@ -1,3 +1,5 @@
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
+
 // Ported from apps/desktop/src/engine/agents/adapters/claude/translator.ts
 // Source commit: e670bd24f8627951889ec8bcc28f53130d1f1f08. Keep event mapping identical; parity tests import Local only in tests.
 import { ClaudeQueryUsage } from "./usage-accounting";
@@ -348,6 +350,7 @@ export interface ClaudeTranslatorOptions {
   sessionId: string;
   /** Called once for each SessionNotification produced. */
   emit: Emit;
+  onLog?: (message: string) => void;
   /** Optional hook for diagnostics of unknown Claude event shapes. */
   onUnknown?: (event: unknown) => void;
   /** Render incremental SDK text/thinking and reconcile completed snapshots
@@ -394,6 +397,7 @@ interface ClaudeStreamEvent {
 export class ClaudeStreamTranslator {
   private readonly sessionId: string;
   private readonly emit: Emit;
+  private readonly onLog: (message: string) => void;
   private readonly onUnknown?: (event: unknown) => void;
 
   /** Zeros-side tool call ids keyed by Claude's tool_use_id so
@@ -532,6 +536,7 @@ export class ClaudeStreamTranslator {
   private readonly detachedToolKeys = new Set<string>();
   private readonly lifecycleFrames = new Set<string>();
   private readonly feedback = new ClaudeEventFeedback({
+    onLog: (message) => this.onLog(message),
     emitNotice: (noticeId, message, code) => {
       this.emit({ sessionId: this.sessionId, update: {
         sessionUpdate: "error_notice", noticeId, message, code,
@@ -695,6 +700,7 @@ export class ClaudeStreamTranslator {
     this.sessionId = opts.sessionId;
     this.emit = opts.emit;
     this.onUnknown = opts.onUnknown;
+    this.onLog = distinctProviderLog(opts.onLog);
     this.streamPartials = opts.streamPartials ?? false;
     this.onToolInput = opts.onToolInput;
   }
@@ -2562,6 +2568,9 @@ export class ClaudeStreamTranslator {
     if (this.fallbackNotices.get(noticeId) === signature) return;
     setBoundedMap(this.fallbackNotices, noticeId, signature, 4_000);
     if (!info.nativeParent && (info.scope !== "local" || info.reason === "overloaded")) this.fallbackNoticedThisTurn = true;
+    if (info.scope !== "session" || info.reason === "overloaded") {
+      this.onLog(`Claude switched models (${info.reason}): ${info.fromModel ?? "default"} → ${info.toModel}`);
+    }
     const parentToolId = info.nativeParent ? this.toolCallIds.get(info.nativeParent) : undefined;
     if (info.nativeParent && !parentToolId) this.transcript.trackParent(info.nativeParent, `model-fallback-${noticeId}`);
     this.emit({
@@ -2941,14 +2950,7 @@ export class ClaudeStreamTranslator {
       },
     });
     this.transcript.attachParent(block.id, toolCallId);
-    if (block.name === "OfferChromeSetup" && !previous?.announced) this.emit({
-      sessionId: this.sessionId, update: {
-        sessionUpdate: "error_notice", noticeId: `claude-chrome-setup-${toolCallId}`,
-        severity: "warning", code: "claude-chrome-setup", recoverable: true,
-        message: "Set up Claude in Chrome in Settings to let Claude use your browser.",
-        ...(parentToolId ? { parentToolId } : {}),
-      },
-    });
+    if (block.name === "OfferChromeSetup" && !previous?.announced) this.onLog("Claude offered Chrome setup in a cloud workspace.");
     this.feedback.flushTools();
   }
 

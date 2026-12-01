@@ -1,3 +1,5 @@
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
+
 import { ClaudeQueryUsage } from "./usage-accounting";
 import { isClaudeBackgroundAcknowledgement, type ClaudeResultOwnership } from "./result-ownership";
 import { boundedStructuredOutput, canonicalResourceLinks, canonicalToolContent, mergeToolContent, type CanonicalToolContent } from "../shared/tool-content";
@@ -369,6 +371,7 @@ export interface ClaudeTranslatorOptions {
   sessionId: string;
   /** Called once for each SessionNotification produced. */
   emit: Emit;
+  onLog?: (message: string) => void;
   /** Optional hook for diagnostics of unknown Claude event shapes. */
   onUnknown?: (event: unknown) => void;
   /** Render incremental SDK text/thinking and reconcile completed snapshots
@@ -415,6 +418,7 @@ interface ClaudeStreamEvent {
 export class ClaudeStreamTranslator {
   private readonly sessionId: string;
   private readonly emit: Emit;
+  private readonly onLog: (message: string) => void;
   private readonly onUnknown?: (event: unknown) => void;
 
   /** Zeros-side tool call ids keyed by Claude's tool_use_id so
@@ -558,6 +562,7 @@ export class ClaudeStreamTranslator {
   private readonly detachedToolKeys = new Set<string>();
   private readonly lifecycleFrames = new Set<string>();
   private readonly feedback = new ClaudeEventFeedback({
+    onLog: (message) => this.onLog(message),
     emitNotice: (noticeId, message, code) => {
       this.emit({ sessionId: this.sessionId, update: {
         sessionUpdate: "error_notice", noticeId, message, code,
@@ -736,6 +741,7 @@ export class ClaudeStreamTranslator {
     this.sessionId = opts.sessionId;
     this.emit = opts.emit;
     this.onUnknown = opts.onUnknown;
+    this.onLog = distinctProviderLog(opts.onLog);
     this.streamPartials = opts.streamPartials ?? false;
     this.onToolInput = opts.onToolInput;
   }
@@ -2622,6 +2628,9 @@ export class ClaudeStreamTranslator {
     if (this.fallbackNotices.get(noticeId) === signature) return;
     setBoundedMap(this.fallbackNotices, noticeId, signature, 4_000);
     if (!info.nativeParent && (info.scope !== "local" || info.reason === "overloaded")) this.fallbackNoticedThisTurn = true;
+    if (info.scope !== "session" || info.reason === "overloaded") {
+      this.onLog(`Claude switched models (${info.reason}): ${info.fromModel ?? "default"} → ${info.toModel}`);
+    }
     const parentToolId = info.nativeParent ? this.toolCallIds.get(info.nativeParent) : undefined;
     if (info.nativeParent && !parentToolId) this.transcript.trackParent(info.nativeParent, `model-fallback-${noticeId}`);
     this.emit({

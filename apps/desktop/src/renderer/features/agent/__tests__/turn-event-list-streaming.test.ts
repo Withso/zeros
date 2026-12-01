@@ -102,18 +102,21 @@ describe("TurnEventList streaming projection", () => {
     expect(html).toContain("Progress text");
   });
 
-  it.each([true, false])("shows a repeated usage status once and adds nothing after the output (streaming=%s)", isStreaming => {
-    const usage: AgentMessage = { id: "claude-feedback-usage-1", kind: "text", role: "agent", phase: "commentary", text: "Claude is nearing its usage limit.", createdAt: 1 };
+  it.each([true, false])("shows a saved usage stop once and hides routine notices (streaming=%s)", isStreaming => {
+    const stop = "Claude has reached its usage limit. Wait for the limit to reset before retrying.";
+    const usage: AgentMessage = { id: "claude-feedback-usage-1", kind: "text", role: "agent", phase: "commentary", text: stop, createdAt: 1 };
     const answer: AgentMessage = { id: "answer", kind: "text", role: "agent", phase: "final_answer", text: "Confirmed report", createdAt: 4 };
     const html = renderToStaticMarkup(createElement(TurnEventList, {
-      events: [usage, events[1], answer, { ...usage, id: "claude-feedback-usage-2", createdAt: 5 }],
+      events: [usage, events[1], answer, { ...usage, id: "claude-feedback-usage-2", createdAt: 5 },
+        { ...usage, id: "claude-feedback-usage-3", createdAt: 6, text: "Claude is nearing its usage limit." }],
       isActive: true, isStreaming, showActivity: false, ctx,
     }));
     // A single call is not a group, live or settled: the status stays a row.
-    expect(html.match(/Claude is nearing its usage limit\./g)).toHaveLength(1);
-    expect(html.indexOf("Claude is nearing")).toBeLessThan(html.indexOf("Completed check"));
+    expect(html.match(/Claude has reached its usage limit\./g)).toHaveLength(1);
+    expect(html.indexOf(stop)).toBeLessThan(html.indexOf("Completed check"));
+    expect(html).not.toContain("Claude is nearing");
     const afterAnswer = html.slice(html.indexOf("Confirmed report"));
-    expect(afterAnswer).not.toContain("Claude is nearing");
+    expect(afterAnswer).not.toContain(stop);
     expect(afterAnswer).not.toContain("zeros-working-feed");
     expect(afterAnswer).not.toMatch(/\d+ messages?/);
   });

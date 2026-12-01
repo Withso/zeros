@@ -1,6 +1,8 @@
 // Ported from apps/desktop/src/engine/agents/adapters/claude/event-feedback.ts
 // Source commit: e670bd24f8627951889ec8bcc28f53130d1f1f08. Keep event mapping identical; parity tests import Local only in tests.
 import { createHash, randomUUID } from "node:crypto";
+import { claudeFeedbackDisposition } from "@zeros/protocol/provider-notice-policy";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
 const MAX_TEXT = 8_000;
 const MAX_ROWS = 256;
@@ -23,6 +25,7 @@ interface Feedback {
   activeOnly?: boolean;
 }
 interface Options {
+  onLog?: (message: string) => void;
   emitNotice: (id: string, text: string, code: string) => void;
   emit: (
     id: string,
@@ -99,7 +102,9 @@ export class ClaudeEventFeedback {
       )
     )
       return false;
-    if (this.stopped) return true;
+    const disposition = claudeFeedbackDisposition(kind, event);
+    if (disposition === "log") this.options.onLog?.(feedbackDiagnostic(kind, event));
+    if (disposition !== "render" || this.stopped) return true;
     const uuid = identity(event.uuid);
     if (uuid && this.seen.has(uuid)) return true;
     if (uuid) {
@@ -141,20 +146,13 @@ export class ClaudeEventFeedback {
       }
     };
     switch (kind) {
-      case "informational":
-        if (identity(event.tool_use_id))
-          toolNotice(
-            event.content,
-            `information:${identity(event.tool_use_id)}`,
-          );
-        else notice(event.content);
+      case "informational": {
+        const reason = sanitizeProviderDisplayText(text(event.content));
+        const message = reason ? `A hook stopped Claude: ${reason}${/[.!?]$/.test(reason) ? "" : "."}` : "A hook stopped Claude.";
+        if (identity(event.tool_use_id)) toolNotice(message, `information:${identity(event.tool_use_id)}`);
+        else notice(message);
         break;
-      case "notification":
-        notice(
-          event.text,
-          `notification:${identity(event.key) ?? uuid ?? randomUUID()}`,
-        );
-        break;
+      }
       case "model_refusal_no_fallback": {
         const requestId = identity(event.request_id);
         notice(
@@ -163,22 +161,6 @@ export class ClaudeEventFeedback {
         );
         break;
       }
-      case "hook_response":
-        if (event.outcome === "error") {
-          const name = text(event.hook_name, 160) || "Claude";
-          const detail = text(event.output) || text(event.stderr);
-          notice(
-            `Hook ${name} failed.${detail ? ` ${detail}` : ""}`,
-            `hook:${identity(event.hook_id) ?? uuid ?? randomUUID()}`,
-          );
-        }
-        break;
-      case "hook_started":
-      case "hook_progress":
-      case "tool_use_summary":
-        // Ordinary activity already has a loader/tool row. These are not
-        // authoritative outcomes, and hook stdout can contain private data.
-        break;
       case "permission_denied":
         toolNotice(
           text(event.message) || event.decision_reason,
@@ -200,73 +182,29 @@ export class ClaudeEventFeedback {
         break;
       }
       case "auth_status":
-        if (event.error)
-          notice(
-            "Claude authentication failed. Check Settings → Providers → Claude.",
-            "authentication",
-          );
-        else if (event.isAuthenticating === true)
-          notice("Claude authentication is in progress.", "authentication");
-        else if (
-          event.isAuthenticating === false &&
-          this.rows.has("authentication")
-        )
-          notice("Claude authentication finished.", "authentication");
+        notice("Claude authentication failed. Check Settings → Providers → Claude.", "authentication");
         break;
-      case "plugin_install":
-        if (event.status === "started")
-          notice("Installing Claude plugins…", "plugin-install");
-        else if (event.status === "completed")
-          notice("Claude plugin installation finished.", "plugin-install");
-        else if (event.status === "failed") {
-          const name = text(event.name, 160) || "a plugin";
-          const detail = text(event.error);
-          notice(
-            `Claude could not install ${name}.${detail ? ` ${detail}` : ""}`,
-            `plugin-failed:${identity(event.name) ?? uuid ?? randomUUID()}`,
-          );
-        }
+      case "plugin_install": {
+        const name = sanitizeProviderDisplayText(text(event.name, 160));
+        notice(
+          name ? `Couldn't install the ${name} plugin.` : "Couldn't install a Claude plugin.",
+          `plugin-failed:${identity(event.name) ?? uuid ?? randomUUID()}`,
+        );
         break;
+      }
       case "rate_limit_event": {
         const info = record(event.rate_limit_info);
         if (!info) break;
         const key = `rate-limit:${identity(info.rateLimitType) ?? "account"}`;
-        const code = `claude-${key}`;
-        if (info.isUsingOverage === true || info.overageInUse === true) {
-          notice("Claude is using extra usage.", key, code);
-        } else if (info.status === "allowed_warning") {
-          notice("Claude is nearing its usage limit.", key, code);
-        } else if (info.status === "rejected") {
-          notice(
-            info.overageStatus === "allowed" ||
-              info.overageStatus === "allowed_warning"
-              ? "Claude has reached its included usage limit. Extra usage is available."
-              : "Claude has reached its usage limit. Wait for the limit to reset before retrying.",
-            key,
-            code,
-          );
-        } else if (info.status === "allowed" && this.rows.has(key)) {
-          notice("Claude usage is available again.", key, code);
-        }
+        notice(
+          info.overageStatus === "allowed" || info.overageStatus === "allowed_warning"
+            ? "Claude has reached its included usage limit. Extra usage is available."
+            : "Claude has reached its usage limit. Wait for the limit to reset before retrying.",
+          key,
+          `claude-${key}`,
+        );
         break;
       }
-      case "files_persisted":
-        if (Array.isArray(event.failed) && event.failed.length > 0)
-          notice("Claude could not persist some session files.");
-        break;
-      case "mirror_error":
-        if (text(event.error))
-          notice("Claude could not synchronize its session details.");
-        break;
-      case "elicitation_complete":
-        if (identity(event.elicitation_id)) {
-          const name = text(event.mcp_server_name, 160) || "The MCP server";
-          notice(
-            `${name} completed its external request.`,
-            `elicitation:${digest(name)}:${identity(event.elicitation_id)}`,
-          );
-        }
-        break;
     }
     return true;
   }
@@ -322,6 +260,28 @@ const FEEDBACK_EVENTS = new Set([
   "system/elicitation_complete",
   "tool_use_summary",
 ]);
+function feedbackDiagnostic(kind: unknown, event: Event): string {
+  let detail: string;
+  switch (kind) {
+    case "rate_limit_event": {
+      const info = record(event.rate_limit_info);
+      detail = [text(info?.rateLimitType, 160), text(info?.status, 160),
+        info?.isUsingOverage === true || info?.overageInUse === true ? "using extra usage" : ""].filter(Boolean).join(" ");
+      break;
+    }
+    case "hook_response":
+      detail = [text(event.hook_name, 160), text(event.stderr) || text(event.output)].filter(Boolean).join(": ");
+      break;
+    case "auth_status":
+      detail = event.isAuthenticating === true ? "in progress" : "finished";
+      break;
+    default:
+      detail = [event.level, event.content, event.text, event.status, event.name, event.error, event.mcp_server_name]
+        .map(value => text(value)).filter(Boolean).join(" ");
+  }
+  return `Claude ${String(kind)}${detail ? `: ${detail.slice(0, MAX_TEXT)}` : ""}`;
+}
+
 function text(value: unknown, limit = MAX_TEXT): string {
   if (typeof value !== "string") return "";
   const clipped = value.slice(0, limit).trim();

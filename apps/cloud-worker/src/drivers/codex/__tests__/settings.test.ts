@@ -22,8 +22,15 @@ const notify = (method: string, params: unknown) => native.options!.onNotificati
 const settings = () => native.request.mock.calls.filter(([method]) => method === "turn/settings/update").map(([, params]) => params);
 const turnParams = () => native.request.mock.calls.filter(([method]) => method === "turn/start").at(-1)?.[1];
 beforeEach(() => {
-  native.request.mockReset().mockImplementation(async (method: string) => method.startsWith("thread/")
-    ? { thread: { id: "thread-settings" }, model: "gpt-6.1-sol" } : {});
+  native.request.mockReset().mockImplementation(async (method: string) => {
+    if (method === "model/list") {
+      return { data: [
+        { id: "gpt-6.1-sol", serviceTiers: [{ id: "fast" }] },
+        { id: "gpt-6.1-terra", additionalSpeedTiers: ["fast"] },
+      ] };
+    }
+    return method.startsWith("thread/") ? { thread: { id: "thread-settings" }, model: "gpt-6.1-sol" } : {};
+  });
   native.dispose.mockClear();
 });
 afterEach(async () => { await Promise.all(drivers.splice(0).map(driver => driver.dispose())); vi.restoreAllMocks(); });
@@ -47,6 +54,19 @@ async function setup() {
 }
 
 describe("cloud Codex active-turn settings", () => {
+  it.each([{}, { serviceTiers: [], additionalSpeedTiers: ["fast"] }])("omits an unadvertised Fast tier at turn/start and turn/settings/update (%j)", async tiers => {
+    native.request.mockImplementation(async (method: string) => method === "model/list"
+      ? { data: [{ id: "gpt-6.1-sol", ...tiers }] }
+      : method.startsWith("thread/") ? { thread: { id: "thread-settings" }, model: "gpt-6.1-sol" } : {});
+    const { driver, start } = await setup();
+    const turn = await start();
+    await driver.updateConfig({ effort: "high", fast: true });
+    expect(settings()).toEqual([{ threadId: "thread-settings", turnId: "turn-1", effort: "high" }]);
+    await turn.finish();
+    const next = await start("turn-2");
+    expect(turnParams()).not.toHaveProperty("serviceTierForTurn");
+    await next.finish();
+  });
   it("updates the exact active turn, resets Fast with null, and retains both knobs for later turns", async () => {
     const { driver, start } = await setup(), turn = await start();
     await driver.updateConfig({ effort: "ultracode", fast: true });

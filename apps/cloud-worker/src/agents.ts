@@ -10,6 +10,8 @@ import { agentTiming, type TimingObserver, type TimingSpan } from "./agent-timin
 import { recordUser, userMessage, type InboxEntry, type SessionStore, type SteerReceipt } from "./sessions/session-store";
 import { WorkspaceError, type WorkerConfig, type WorkspaceScope } from "./workspace/scope";
 import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOptions } from "./credentials/model-availability";
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { preparePromptFiles } from "./prompt-files";
 import type { DriverMcpServers } from "./mcp/gateway";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
@@ -93,6 +95,7 @@ export class Agents {
   readonly turns: TurnService;
   private readonly routes = new Map<string, Runtime>();
   private readonly chats = new Map<string, Runtime>();
+  private readonly providerLogs = new WeakMap<Runtime, (message: string) => void>();
   private config: WorkerConfig;
   private reviewConfig: WorkerConfig["codeReview"];
   private reviewConfiguration = 0;
@@ -876,7 +879,7 @@ export class Agents {
           const update = notification.update;
           const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud }, "prompt", update.turnFailure?.kind ?? update.failureKind);
           const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.kind;
-          notification.update = { ...update, message: failure.message, code, failureKind: failure.kind,
+          notification.update = { ...update, message: sanitizeProviderDisplayText(failure.message) || "The turn failed.", code, failureKind: failure.kind,
             ...(failure.cloud ? { cloud: failure.cloud } : {}),
             ...(active && !update.parentToolId && !update.turnFailure ? { turnFailure: { turnId: active.userMessageId, kind: failure.kind } } : {}) };
         }
@@ -973,7 +976,10 @@ export class Agents {
         assertToolsCurrent();
         this.assertCurrent(route);
         const interactions = route.interactions;
+        const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
+        this.providerLogs.set(route, onLog);
         const native = await driver.open({ sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast,
+          onLog,
           ...(this.application ? { application: context?.lease.environment ? this.personalApplication(context.lease.environment, context.env) : this.application } : {}),
           ...(context ? { zerosEnvironment: this.actingVariables(route.chatId, context), gitEnvironment: this.commitIdentity?.(context.lease.contextId, context.lease.gitIdentity) ?? gitIdentityEnvironment(context.lease.gitIdentity) }
             : this.zeros ? { zerosEnvironment: this.zeros.variables(route.chatId) } : {}),
@@ -1341,6 +1347,7 @@ export class Agents {
           }
         } catch (error) {
           failure = providerFailure(route.agentId, error, "prompt");
+          failure = { ...failure, message: sanitizeProviderDisplayText(failure.message) || "The turn failed." };
           if (stage) this.log?.(failureLine("turn", classOf(error) ?? new ClosedFailure(stage, errorCode(error))));
         }
         finally { route.nativeRunning = false; }

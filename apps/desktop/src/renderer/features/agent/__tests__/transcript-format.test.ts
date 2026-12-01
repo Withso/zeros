@@ -37,18 +37,18 @@ describe("provider status in copied transcripts", () => {
     expect(recovered).not.toContain("Failed to authenticate");
   });
 
-  it("copies usage status where it arrived, once per steered provider turn", () => {
+  it("copies a usage stop where it arrived, once per steered provider turn", () => {
     const prompt = text("user", "Inspect the workspace");
-    const usage = text("agent", "Claude is nearing its usage limit.", { messageId: "claude-feedback-first", phase: "commentary" });
+    const usage = text("agent", "Claude has reached its usage limit. Wait for the limit to reset before retrying.", { messageId: "claude-feedback-first", phase: "commentary" });
     const steer = text("user", "Check the renderer too", { steeredTurnId: prompt.id });
     const answer = text("agent", "Report after steering", { phase: "final_answer" });
     const output = formatTranscript([prompt, usage, steer, answer, { ...usage, id: "second-usage", messageId: "claude-feedback-second" }], "full").text;
-    expect(output.match(/Claude is nearing its usage limit\./g)).toHaveLength(1);
-    expect(output).toContain("### Warning\n\nClaude is nearing its usage limit.");
-    expect(output.indexOf("Claude is nearing")).toBeLessThan(output.indexOf("Check the renderer too"));
+    expect(output.match(/Claude has reached its usage limit\./g)).toHaveLength(1);
+    expect(output).toContain("### Warning\n\nClaude has reached its usage limit.");
+    expect(output.indexOf("Claude has reached")).toBeLessThan(output.indexOf("Check the renderer too"));
   });
 
-  it("copies usage status before the work it preceded and omits errors superseded by real work", () => {
+  it("omits routine usage feedback and failures superseded by real work", () => {
     const prompt = text("user", "Inspect the workspace");
     const failure: AgentMessage = { id: "retry-error", kind: "error_notice", createdAt: 2, severity: "error", recoverable: false,
       message: "No conversation found with session ID missing", turnFailure: { turnId: prompt.id, kind: "session-expired" } };
@@ -57,8 +57,8 @@ describe("provider status in copied transcripts", () => {
     const output = formatTranscript([prompt, failure, { ...failure, id: "retry-error-again" }, usage, tool({ title: "Read router" }), answer,
       { ...usage, id: "second-usage", messageId: "claude-feedback-second" }], "full").text;
     expect(output).not.toContain("No conversation found");
-    expect(output.match(/Claude is nearing its usage limit\./g)).toHaveLength(1);
-    expect(output.indexOf("Claude is nearing")).toBeLessThan(output.indexOf("Read router"));
+    expect(output).not.toContain("Claude is nearing its usage limit.");
+    expect(output).toContain("Read router");
     expect(output.trimEnd().endsWith("Confirmed report")).toBe(true);
   });
 });

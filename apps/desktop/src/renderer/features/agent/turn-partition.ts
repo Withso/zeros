@@ -1,3 +1,4 @@
+import { isLogOnlyTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { toolPresentationReady, withoutRedundantAgentTasks } from "./renderers/tool-readiness";
 import { isHarnessSwitchMessage } from "./harness-switch";
 import { isTurnFailureNotice } from "./turn-failure";
@@ -35,6 +36,9 @@ export interface PartitionOptions {
 /** Replaced legacy fragments retain their durable ids with empty text so a
  * database upsert can retire them. They contribute neither rows nor counts. */
 export function isVisibleTranscriptEvent(event: AgentMessage): boolean {
+  if (isLogOnlyTranscriptNotice(event)) return false;
+  // The turn footer still reads this persisted recovery receipt.
+  if (event.kind === "error_notice" && event.code === "claude-background-recovered") return false;
   if (event.kind === "tool") return toolPresentationReady(event);
   return (
     event.kind !== "text" ||
@@ -140,6 +144,7 @@ function partitionVisible(
   // waiting line intact until work actually starts; do not create an empty
   // status-only chip at the idle tail. Full activity export keeps the record.
   if (options?.live === false) {
+    events = events.filter(event => event.kind !== "error_notice" || event.code !== "model_safety_buffering");
     while (events.length > 0) {
       const last = events.at(-1)!;
       if (last.kind !== "text" || !last.wakeupNotice) break;

@@ -1,6 +1,6 @@
 import type { AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zeros/protocol/cloud-v2-relay";
-import { redactLogSecrets } from "@zeros/protocol/scrub";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
@@ -108,7 +108,7 @@ export function turnFailureForCard(input: {
   ].includes(kind);
   return {
     ...(cloud ? { cloud } : {}),
-    message: cloud && !ownAccount && !(!notice && !input.fallback && input.recoveryFailure) ? cloudFailureMessage(cloud) : redactLogSecrets(message).slice(0, 8000),
+    message: cloud && !ownAccount && !(!notice && !input.fallback && input.recoveryFailure) ? cloudFailureMessage(cloud) : sanitizeProviderDisplayText(message).slice(0, 8000),
     kind,
     newChatAllowed,
     ...(ownAccount ? { ownAccount: true as const } : {}),

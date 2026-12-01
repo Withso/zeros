@@ -35,6 +35,9 @@ input.on("line", async (line) => {
       reply(frame.id, { userAgent: "offline-fixture" });
       return;
     case "initialized": return;
+    case "model/list":
+      reply(frame.id, { data: [{ id: "fixture-model", serviceTiers: [{ id: "fast" }] }] });
+      return;
     case "thread/start":
     case "thread/resume":
       threadId = params.threadId ?? threadId;

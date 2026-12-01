@@ -507,9 +507,7 @@ describe("Claude fallback model persistence", () => {
       await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Next" }] });
       expect(mock.captured.at(-1)?.model).toBe("claude-opus-5");
       expect(emitted.filter((n) => n.update.sessionUpdate === "current_model_update")).toHaveLength(0);
-      // The response still says what ran, as a one-response fallback.
-      expect(emitted.find((n) => n.update.sessionUpdate === "model_fallback")?.update)
-        .toMatchObject({ toModel: "claude-sonnet-4-5-20250929", scope: "local" });
+      expect(emitted.find((n) => n.update.sessionUpdate === "model_fallback")).toBeUndefined();
     } finally { await adapter.dispose(); }
   });
 
@@ -536,7 +534,7 @@ describe("Claude fallback model persistence", () => {
         mock.push({ type: "result", subtype: "success", result: "Done", uuid: "second-result" });
         await second;
         expect(mock.captured).toHaveLength(1);
-        expect(emitted.find((n) => n.update.sessionUpdate === "model_fallback")?.update).toMatchObject({ scope: "local" });
+        expect(emitted.find((n) => n.update.sessionUpdate === "model_fallback")).toBeUndefined();
         expect(emitted.filter((n) => n.update.sessionUpdate === "current_model_update")).toHaveLength(0);
         expect(reassertions).toEqual(selection === "manual selection" ? [selected, selected] : [selected]);
       } finally { await adapter.dispose(); }
