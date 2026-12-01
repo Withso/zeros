@@ -131,6 +131,9 @@ export function resolveSpawnEnv(
   }
 
   // General preferences are instruction text under an engine-owned name; the gateway resolves the target branch from the workspace separately.
+  if (isPlainObject(effective.models) && typeof effective.models.review === "string" && effective.models.review.trim()) {
+    out.ZEROS_REVIEW_MODEL = effective.models.review.trim();
+  }
   const promptsTable = effective.prompts;
   if (
     isPlainObject(promptsTable) &&

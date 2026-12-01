@@ -28,6 +28,8 @@ import {
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
 import { useResolvedSettings } from "../../features/settings/use-settings";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { ptyKill } from "../../platform/pty";
 import { workspaceStartRun, workspaceStopRun } from "../../platform/git";
 import { toast } from "../../shared/ui/primitives/elements";
 import { useTerminalStore } from "./terminal-store";
@@ -90,10 +92,10 @@ export function useRunControl(
       chatCwd && activeWs
         ? filterRunActionsForPlatform(
             readRunActions(resolved),
-            currentRunPlatform(),
+            isCloudWorkspace(folderKey) ? "linux" : currentRunPlatform(),
           )
         : [],
-    [chatCwd, activeWs, resolved],
+    [chatCwd, activeWs, resolved, folderKey],
   );
   const actionsReady = !!chatCwd && !!activeWs && resolved != null;
   const defaultAction = useMemo(
@@ -129,14 +131,22 @@ export function useRunControl(
         title: action.name,
       });
       recordWorkspaceActivity(folderKey);
-      void (async () => {
+      const start = async (confirmation?: string) => {
         try {
           const res = await workspaceStartRun({
             workspaceId,
             repoRoot,
             actionId: action.id,
+            confirmation,
             sessionId,
           });
+          if (res.confirmation) {
+            toast.info("Stop the other workspace’s run?", {
+              description: "This repository runs one workspace at a time.",
+              action: { label: "Stop and start", onClick: () => void start(res.confirmation) },
+            });
+            return;
+          }
           if (!res.hasCommand) {
             toast.error(`No command configured for "${action.name}".`);
             return;
@@ -169,7 +179,8 @@ export function useRunControl(
             `Couldn't start ${action.name}: ${err instanceof Error ? err.message : String(err)}`,
           );
         }
-      })();
+      };
+      void start();
     },
     [
       actions,
@@ -186,7 +197,7 @@ export function useRunControl(
     (actionId: string) => {
       if (!folderKey) return;
       const sessionId = runSessionId(folderKey, actionId);
-      void workspaceStopRun({ workspaceId, sessionId }).catch((err) => {
+      void (isCloudWorkspace(folderKey) ? ptyKill({ sessionId }) : workspaceStopRun({ workspaceId, sessionId })).catch((err) => {
         toast.error(
           `Couldn't stop the run: ${err instanceof Error ? err.message : String(err)}`,
         );

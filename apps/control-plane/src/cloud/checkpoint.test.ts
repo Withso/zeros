@@ -1816,11 +1816,8 @@ it("keeps every control-plane source file text: no NUL byte anywhere under src",
   expect(offenders).toEqual([]);
 });
 
-// Real Git on several machines' worth of checkouts: some of these take seconds.
-// C4B: without submodules, the capture, the probe and the restore are byte for byte main's (first pinned at fb6bac9e,
-// after the errexit fix #1262; recomputed unchanged on main at cf8dc9c4), so every existing fingerprint and checkpoint
-// stays as it was.
-it("keeps the one-repository capture, probe and restore byte for byte as main's", () => {
+// Capture and probe retain the checkpoint format and its fingerprint. Restore also records a detached head for branch preparation.
+it("pins the single-repository capture, probe and restore commands", () => {
   const digest = (value: string) => createHash("sha256").update(value).digest("hex"), key = Buffer.alloc(32, 7);
   expect({
     archive: digest(checkpointArchiveSteps({ checkoutPath: "/home/user/acme/app", home: "/home/user", baseBranch: "main", key }).join("\n")),
@@ -1830,7 +1827,7 @@ it("keeps the one-repository capture, probe and restore byte for byte as main's"
   }).toEqual({
     archive: "053903c2aaf430b5845c9e74fe6da3a4d85995634a99facd3504a3be28678efe",
     probe: "d13797b8ef26c61aa72a8b30c2bf83c8189448e7e3c8a97d2a5a5afef435f7ef",
-    restore: "0141e28d299a60bd65f1727044dd1701cac9d84368e31ccb393df2f020d3c008",
+    restore: "c8230ec89cc5af0d45c54c506bc1c2ead7969ce14e8baf8c5865a89b4acc999b",
   });
 });
 
@@ -2430,4 +2427,53 @@ process.exit(result.status ?? 1);
       expect(() => backupProbeCommand([p.folder(p.oldHome)], p.oldHome, [{ ...gone, gitDir: "../elsewhere" }])).toThrow();
     });
   });
+});
+
+it("reattaches the archived unpublished commit after restoring a checkpoint into a fresh clone", async () => {
+  const w = workspaces(), key = randomBytes(32), archive = join(w.root, "checkpoint.zck");
+  const { WorkspaceScope } = await import("../../../cloud-worker/src/workspace/scope.js");
+  const { WorkspaceService } = await import("../../../cloud-worker/src/workspace/service.js");
+  const { prepareCheckout } = await import("../../../cloud-worker/src/workspace/checkout.js");
+  const { config } = await import("../../../cloud-worker/src/__tests__/worker-fixtures.js");
+  const base = w.git(w.oldRepo, "rev-parse", "HEAD"), branch = "workspace/fixture";
+  w.git(w.oldRepo, "switch", "-q", "-c", branch);
+  w.write(join(w.oldRepo, "unpublished.txt"), "only in the workspace tip\n");
+  w.git(w.oldRepo, "add", "unpublished.txt");
+  w.git(w.oldRepo, "commit", "-q", "-m", "unpublished change");
+  const tip = w.git(w.oldRepo, "rev-parse", "HEAD");
+  expect(tip).not.toBe(base);
+  expect(w.git(w.oldRepo, "branch", "-r", "--contains", tip)).toBe("");
+  const workspace = { ...config.workspace, branch, baseBranch: "main", baseCommit: base, checkoutPath: w.oldRepo,
+    behavior: { delete_branch_on_archive: true } };
+  const scope = new WorkspaceScope(workspace);
+  const service = await WorkspaceService.open(scope, join(w.root, "state"), {
+    createdBranch: true, watch: false, lookupPr: async () => ({ prNumber: null, prState: null, prUrl: null }),
+  });
+  try {
+    await service.configure(workspace);
+    expect(await service.archiveStatus()).toMatchObject({ head: tip, clean: true, published: false, deletesBranch: true });
+    await service.archiveBranch(tip);
+    expect(w.git(w.oldRepo, "rev-parse", `refs/zeros/archived/${branch}`)).toBe(tip);
+    expect(w.git(w.oldRepo, "branch", "--show-current")).toBe("");
+    expect(w.git(w.oldRepo, "branch", "--list", branch)).toBe("");
+  } finally { await service.dispose(); }
+  const saved = checkpoint({ home: w.oldHome, repo: w.oldRepo, key, out: archive }, w.env);
+  expect(saved.parsed, saved.stdout).toMatchObject({ ok: true });
+  w.git(w.root, "clone", "-q", w.origin, w.newRepo);
+  expect(w.git(w.newRepo, "rev-parse", "HEAD")).toBe(base);
+  const restored = restore({ home: w.newHome, repo: w.newRepo, key, sha256: sha(archive), from: archive }, w.env);
+  expect(restored.parsed, restored.stdout).toEqual({ ok: true });
+  const afterRestore = w.git(w.newRepo, "rev-parse", "HEAD");
+  expect(afterRestore).toBe(tip);
+  expect(w.git(w.newRepo, "branch", "--show-current")).toBe("");
+  expect(w.git(w.newRepo, "for-each-ref", "refs/zeros/archived")).toBe("");
+  expect(readFileSync(join(w.newRepo, "unpublished.txt"), "utf8")).toContain("only in the workspace tip");
+  const result = await prepareCheckout({ ...workspace, checkoutPath: w.newRepo }, w.env);
+  const afterPrepare = w.git(w.newRepo, "rev-parse", "HEAD");
+  await result.refresh?.dispose();
+  expect(afterPrepare).toBe(tip);
+  expect(result.createdBranch).toBe(false);
+  expect(w.git(w.newRepo, "branch", "--show-current")).toBe(branch);
+  expect(w.git(w.newRepo, "for-each-ref", "refs/zeros/restored-head")).toBe("");
+  expect(readFileSync(join(w.newRepo, "unpublished.txt"), "utf8")).toBe("only in the workspace tip\n");
 });

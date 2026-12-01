@@ -51,7 +51,7 @@ import {
   pickFreeWorkspaceNumberName,
 } from "./naming";
 import { reserveWorkspaceNumber } from "../db/workspace-numbers";
-import { cachedGithubLogin } from "./github";
+import { cachedGithubLogin, canDeletePublishedBranch } from "./github";
 import { emptyPushDestination } from "./first-push";
 import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
@@ -106,6 +106,8 @@ import {
 import { resolveFilesToCopy, resolvePatternSource } from "./files-to-copy";
 import { contextGraphArchivePaths } from "../files/context-graph";
 import { resolveArchiveScript, resolveRepoScript } from "../settings/repo-scripts";
+import { opSettingsResolve } from "../settings/ops";
+import { validateWorkspacesPath } from "../settings/workspaces-path";
 import { resolveRepoGit } from "../settings/repo-git";
 import {
   initializeWorkspaceSettings,
@@ -141,6 +143,7 @@ import {
 import { listTurnsForWorkspace } from "../db/turns";
 import type {
   ArchiveOptions,
+  WorkspaceCleanupMode,
   ArchiveResult,
   CreatedWorkspace,
   CreateWorkspaceOptions,
@@ -920,6 +923,12 @@ function managedRepositoryDirectory(
     : preferred;
 }
 
+function workspaceContainer(repoRoot: string, repoSlug: string): string {
+  const settings = opSettingsResolve(repoRoot).effective.workspaces as { path?: unknown } | undefined;
+  return validateWorkspacesPath(settings?.path, repoRoot) ??
+    path.join(worktreesRoot(), managedRepositoryDirectory(repoRoot, repoSlug));
+}
+
 /** Deterministic target path shared by prepare/create/from-branch. The branch
  * is the name users already see in the UI; strip Zeros' internal namespace so
  * `zeros/lupine-1a2b` becomes the readable folder `lupine-1a2b`. */
@@ -929,14 +938,12 @@ export function managedWorkspacePath(
   branch: string,
 ): string {
   const displayBranch = branchDisplayName(branch);
-  const repoDirectory = managedRepositoryDirectory(repoRoot, repoSlug);
+  const root = workspaceContainer(repoRoot, repoSlug);
   const workspaceDirectory = workspaceDirectorySegment(
     displayBranch,
     "workspace",
   );
-  const managedRoot = worktreesRoot();
-  const target = path.join(managedRoot, repoDirectory, workspaceDirectory);
-  const root = path.resolve(managedRoot);
+  const target = path.join(root, workspaceDirectory);
   const resolved = path.resolve(target);
   if (resolved === root || !resolved.startsWith(root + path.sep)) {
     throw new GitError({
@@ -1094,10 +1101,7 @@ async function collectUsedWorkspaceNames(
   }
   // Directory entries under this repo's workspace container.
   try {
-    const container = path.join(
-      worktreesRoot(),
-      managedRepositoryDirectory(repoRoot, repoSlug),
-    );
+    const container = workspaceContainer(repoRoot, repoSlug);
     for (const entry of await readdir(container)) {
       used.add(entry.toLowerCase());
     }
@@ -1326,13 +1330,14 @@ async function createOwnedBranch(args: {
   );
 }
 
-export function createOwnedWorkspaceBranch(args: {
+export async function createOwnedWorkspaceBranch(args: {
   repoRoot: string;
   workspaceId: string;
   branch: string;
   startPoint: string;
 }): Promise<void> {
-  return createOwnedBranch({ ...args, operation: "create" });
+  await createOwnedBranch({ ...args, operation: "create" });
+  setWorkspaceMeta(args.workspaceId, "owned_branch", args.branch);
 }
 
 function createOwnedRestoreBranch(args: {
@@ -2695,12 +2700,52 @@ export async function resolveRepoForGitOp(
   }
 }
 
+async function deletePublishedBranch(ws: Workspace, approvedHead: string): Promise<void> {
+  const record = getWorkspaceMeta(ws.id, "published_branch");
+  if (!record) return;
+  const published = JSON.parse(record);
+  if (published.branch !== ws.branch || published.remote !== resolveRepoGit(ws.repoRoot, ws).remote) return;
+  const url = (await runGit(ws.repoRoot, ["remote", "get-url", "--push", "--all", published.remote])).stdout.trim();
+  if (!url || url.includes("\n")) return;
+  const { createHash } = await import("node:crypto");
+  if (createHash("sha256").update(url).digest("hex") !== published.target || !await canDeletePublishedBranch(url, ws.branch)) return;
+  const ref = `refs/heads/${ws.branch}`;
+  await runGit(ws.repoRoot, ["push", "--no-follow-tags", `--force-with-lease=${ref}:${approvedHead}`, "--", url, `:${ref}`], { timeoutMs: 15_000 });
+  setWorkspaceMeta(ws.id, "published_branch", "");
+}
+
+async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise<string | null> {
+  const git = opSettingsResolve(ws.path, ws.repoRoot, ws).effective.git as Record<string, unknown>;
+  const merged = opts.mergedPullRequest;
+  if (!merged && git.delete_branch_on_archive !== true) return null;
+  if (merged && (git.archive_on_merge !== true || ws.prNumber !== merged.number || ws.prState !== "merged")) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Automatic archive is no longer applicable." });
+  }
+  await assertManagedWorktreeOwnership(ws);
+  const head = await revParseCommitOrNull(ws.path, "HEAD");
+  if (merged && (!head || head !== merged.head || (merged.branch !== undefined && merged.branch !== ws.branch) ||
+    (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout)) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace has unpublished or uncommitted changes." });
+  }
+  if (merged && opts.archiveInUse?.(ws.id, ws.path) !== false) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace processes are still active.",
+      context: { archiveInUse: true } });
+  }
+  if (opts.keepBranch || !head || ws.branch === ws.baseBranch || git.delete_branch_on_archive !== true || getWorkspaceMeta(ws.id, "owned_branch") !== ws.branch) return null;
+  const unpublished = !merged && (await runGit(ws.path, ["rev-list", "-1", head, "--not", "--remotes"])).stdout.trim();
+  if (unpublished && opts.confirmedUnpushedHead !== head) {
+    throw new GitError({ code: "VALIDATION_FAILED", message: "This branch has unpushed commits.",
+      context: { unpushedHead: head } });
+  }
+  return head;
+}
+
 /** Archive a workspace. We capture the WHOLE working tree (committed +
  *  uncommitted + untracked-not-ignored), plus explicitly configured
  *  files-to-copy such as ignored `.env` files, into a durable per-workspace ref
  *  `refs/zeros/archive/<id>` via the per-turn snapshot plumbing, persist that
  *  snapshot's commit OID + the branch-tip anchor (`archived_head`) on the row,
- *  then remove the worktree folder. The branch ref is kept, and
+ *  then remove the worktree folder. By default the branch ref is kept, and
  *  `restoreWorkspace` recreates the worktree and overlays the snapshot.
  *
  *  This replaces the old `git stash` path: the snapshot ref lives in the repo's
@@ -2712,7 +2757,7 @@ export async function resolveRepoForGitOp(
  *  so callers don't need to re-supply it. */
 export function archiveWorkspace(
   opts: ArchiveOptions,
-  beforeMutation?: () => Promise<void>,
+  cleanup?: (mode: WorkspaceCleanupMode) => Promise<void>,
   beforeCheckoutEviction?: (
     workspaceId: string,
     worktreePath: string,
@@ -2722,13 +2767,19 @@ export function archiveWorkspace(
   return withWorkspaceLifecycleFlight(opts.workspaceId, "archive", async () => {
     const lifecycleStartedAt = Date.now();
     const reaperStartedAt = Date.now();
-    await beforeMutation?.();
+    const ws = getWorkspace(opts.workspaceId);
+    if (ws.archivedAt == null && !getWorkspaceLifecycle(ws.id) && existsSync(ws.path)) {
+      await archiveBranchPolicy(ws, opts);
+    }
+    // New starts are fenced by the lifecycle flight. Automatic archive must never stop existing work.
+    if (!opts.mergedPullRequest && !getWorkspaceLifecycle(ws.id)?.payload.mergedPullRequest) await cleanup?.("stop-processes");
     const reaperMs = Date.now() - reaperStartedAt;
     return archiveWorkspaceInner(
       opts,
       { lifecycleStartedAt, reaperMs },
       beforeCheckoutEviction,
       repoTaskBoundaryFactory,
+      cleanup,
     );
   });
 }
@@ -2965,6 +3016,7 @@ async function archiveWorkspaceInner(
     worktreePath: string,
   ) => Promise<{ resume(): void; retire(): void }>,
   repoTaskBoundaryFactory?: RepoTaskBoundaryFactory,
+  cleanup?: (mode: WorkspaceCleanupMode) => Promise<void>,
 ): Promise<ArchiveResult> {
   const archiveStartedAt = timing?.lifecycleStartedAt ?? Date.now();
   const reaperMs = timing?.reaperMs ?? 0;
@@ -3039,6 +3091,7 @@ async function archiveWorkspaceInner(
   if (existsSync(ws.path)) {
     await assertManagedWorktreeOwnership(ws);
   }
+  const deleteBranchHead = !journal ? await archiveBranchPolicy(ws, opts) : null;
   // Capture the branch tip up-front as the restore recovery anchor. The branch
   // ref lives in the shared common gitdir, so this SHA stays valid after the
   // worktree folder is removed below — and lets `restoreWorkspace` recreate the
@@ -3209,7 +3262,8 @@ async function archiveWorkspaceInner(
       archiveSnapshot,
       archivedHead,
       adaptations: [],
-      payload: { archiveIncludePaths },
+      payload: { archiveIncludePaths, ...(deleteBranchHead ? { deleteBranchHead } : {}),
+        ...(opts.mergedPullRequest ? { mergedPullRequest: opts.mergedPullRequest } : {}) },
       includeBranch: false,
       startedAt: Date.now(),
     };
@@ -3376,6 +3430,22 @@ async function archiveWorkspaceInner(
         // The sealed snapshot is the restore source; the visible copy cannot block Local archive.
         console.warn("[archive] context copy skipped reason=copy_failed");
       }
+      const merged = journal.payload.mergedPullRequest as ArchiveOptions["mergedPullRequest"];
+      if (merged) {
+        try {
+          const policy = { ...opts, mergedPullRequest: merged };
+          await archiveBranchPolicy(getWorkspace(ws.id), policy);
+          if (cleanup) {
+            await cleanup("idle-only");
+            await archiveBranchPolicy(getWorkspace(ws.id), policy);
+          }
+        }
+        catch (error) {
+          // A hook, another tool, or a restarted engine changed the live checkout.
+          clearWorkspaceLifecycle(ws.id);
+          throw error;
+        }
+      }
       stagedWorktree = await removeManagedWorktreeForLifecycle(
         ws,
         beforeCheckoutEviction,
@@ -3385,6 +3455,21 @@ async function archiveWorkspaceInner(
     }
     updateWorkspaceLifecyclePhase(ws.id, "worktree-removed");
     removalMs += Date.now() - removalStartedAt;
+  }
+  const approvedHead = journal.payload.deleteBranchHead;
+  if (typeof approvedHead === "string" && journal.archivedHead === approvedHead && journal.archiveSnapshot) {
+    // A new commit, checkout or changed branch during the hook must survive the archive.
+    try {
+      const removed = await withWorktreeRegistryLock(ws.repoRoot, async () => {
+        const registered = await listWorktreeRegistrations(ws.repoRoot, { strict: true });
+        if ([...registered.values()].includes(ws.branch)) return false;
+        await runGit(ws.repoRoot, ["update-ref", "--no-deref", "-d", `refs/heads/${ws.branch}`, approvedHead]);
+        return true;
+      });
+      if (removed) await deletePublishedBranch(ws, approvedHead);
+    } catch {
+      console.warn(`[archive] could not complete branch cleanup for workspace ${ws.id}`);
+    }
   }
   const archivedAt = Date.now();
   finishWorkspaceLifecycle(opts.workspaceId, {

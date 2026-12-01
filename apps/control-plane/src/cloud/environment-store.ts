@@ -44,7 +44,7 @@ function invalid(issues: readonly { message: string }[]): HttpError {
   return new HttpError(422, code, messages[code] ?? "Invalid cloud environment input.");
 }
 
-async function member(tx: Tx, scope: Scope, lock = false): Promise<void> {
+export async function requireCloudRepositoryMember(tx: Tx, scope: Pick<Scope, "organizationId" | "userId">, lock = false): Promise<void> {
   const result = await tx.query<{ held: boolean }>(
     `SELECT ${memberOnHoldSql("m.org_id", "m.user_id")} AS held FROM organization_members m
      JOIN organizations o ON o.id=m.org_id JOIN users u ON u.id=m.user_id
@@ -169,7 +169,7 @@ export class CloudEnvironments {
   }
 
   private async admission(scope: Scope, repository: string) {
-    await withSystemTx(this.pool, tx => member(tx, scope));
+    await withSystemTx(this.pool, tx => requireCloudRepositoryMember(tx, scope));
     const proof = await this.authorize(scope.organizationId, scope.userId, repository);
     if (proof.repositoryId !== scope.repositoryId) throw notFound();
     return proof;
@@ -177,12 +177,12 @@ export class CloudEnvironments {
   async get(organizationId: string, userId: string, repositoryId: string, repository: string): Promise<CloudEnvironmentMetadata> {
     const scope = target(organizationId, userId, repositoryId), proof = await this.admission(scope, repository);
     const result = await withSystemTx(this.pool, async tx => {
-      await member(tx, scope);
+      await requireCloudRepositoryMember(tx, scope);
       const head = await environmentHead(tx, scope), material = environmentMaterial(scope, head, this.keys);
       return cloudEnvironmentMetadata(repositoryId, Number(head?.revision ?? 0), head?.version_id ?? null, head?.updated_at.toISOString() ?? null, material);
     });
     await proof.assertReadable();
-    await withSystemTx(this.pool, tx => member(tx, scope));
+    await withSystemTx(this.pool, tx => requireCloudRepositoryMember(tx, scope));
     return result;
   }
 
@@ -191,7 +191,7 @@ export class CloudEnvironments {
     if (!parsed.success) throw invalid(parsed.error.issues);
     const scope = target(organizationId, userId, repositoryId), proof = await this.admission(scope, repository), input = parsed.data;
     return withSystemTx(this.pool, async tx => {
-      await member(tx, scope, true); await proof.assertCurrent(tx); await lockScope(tx, scope);
+      await requireCloudRepositoryMember(tx, scope, true); await proof.assertCurrent(tx); await lockScope(tx, scope);
       const current = await environmentHead(tx, scope), previous = environmentMaterial(scope, current, this.keys);
       if (Number(current?.revision ?? 0) !== input.expectedRevision || input.expectedRevision >= Number.MAX_SAFE_INTEGER) throw conflict();
       if (!current) {

@@ -33,6 +33,8 @@ it("attaches the detail to GIT_COMMAND_FAILED from a real push", async () => {
   for (const clone of [one, two]) execFileSync("git", ["clone", "-q", remote, clone], { stdio: "ignore" });
   git(one, "commit", "-q", "--allow-empty", "-m", "one"); git(one, "push", "-q", "origin", "HEAD:main");
   git(two, "commit", "-q", "--allow-empty", "-m", "two");
-  const error = await commandRunner(two)("git", ["push", "origin", "HEAD:main"]).catch((value: unknown) => value);
-  expect(error).toMatchObject({ code: "GIT_COMMAND_FAILED", detail: "remote_rejected" });
+  for (const flags of [[], ["--porcelain"]]) {
+    const error = await commandRunner(two)("git", ["push", ...flags, "origin", "HEAD:main"]).catch((value: unknown) => value);
+    expect(error).toMatchObject({ code: "GIT_COMMAND_FAILED", detail: "remote_rejected" });
+  }
 });

@@ -18,10 +18,10 @@ export function resolveArchiveScript(repoRoot: string) {
 }
 
 /** When there is no explicit run-action array, retain legacy scripts.run as the default; settings failures must not block the caller. */
-export function resolveRunActions(repoRoot: string): RunAction[] {
+export function resolveRunActions(repoRoot: string, options?: { setupPassed?: boolean }): RunAction[] {
   if (!repoRoot) return [];
   try {
-    return parseRunActions(opSettingsResolve(repoRoot).effective.scripts);
+    return parseRunActions(opSettingsResolve(repoRoot).effective.scripts, options);
   } catch {
     return [];
   }
@@ -43,4 +43,10 @@ export function resolveRepoScript(
     /* settings are optional */
   }
   return "";
+}
+
+
+export function exclusiveWorkspaceRuns(root: string): boolean {
+  const scripts = opSettingsResolve(root).effective.scripts as { run_mode?: string } | undefined;
+  return scripts?.run_mode === "nonconcurrent";
 }

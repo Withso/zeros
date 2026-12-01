@@ -357,15 +357,16 @@ describe("WorkspaceService settings ops", () => {
     expect(hits).toHaveLength(1);
   });
 
-  it("keeps the retired path and its comment in an existing TOML file", async () => {
-    const raw = 'settings_version = 2\n\n[workspaces]\n# Prior workspace folder\npath = "/tmp/old-worktrees"\n';
+  it("keeps the personal path and its comment in an existing TOML file", async () => {
+    const folder = fs.realpathSync(os.tmpdir());
+    const raw = `settings_version = 2\n\n[workspaces]\n# Prior workspace folder\npath = "${folder}"\n`;
     const { path: settingsPath } = (await svc.handle("settings.writeRaw", {
       layer: "repo-local",
       repoRoot: dir,
       text: raw,
     })) as { path: string };
     const resolved = await svc.handle("settings.resolve", { repoRoot: dir });
-    expect(resolved).not.toHaveProperty("effective.workspaces");
+    expect(resolved).toHaveProperty("effective.workspaces.path", folder);
     expect(fs.readFileSync(settingsPath, "utf8")).toBe(raw);
 
     await svc.handle("settings.write", {
@@ -374,7 +375,7 @@ describe("WorkspaceService settings ops", () => {
       patch: { scripts: { setup: "pnpm install" } },
     });
     const updated = fs.readFileSync(settingsPath, "utf8");
-    expect(updated).toContain('# Prior workspace folder\npath = "/tmp/old-worktrees"');
+    expect(updated).toContain(`# Prior workspace folder\npath = "${folder}"`);
     expect(updated).toContain('setup = "pnpm install"');
   });
 

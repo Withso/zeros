@@ -1,3 +1,5 @@
+import { parse as parseToml } from "smol-toml";
+import { CheckedFiles } from "./checked-files";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -10,14 +12,21 @@ import { unsupported, WorkspaceError, type WorkerConfig, type WorkspaceScope } f
 import { CheckoutWatch } from "./watch";
 import { listWorkspaceSkills } from "./skills";
 import { GithubCheckoutReporter, type ReportGithubCheckout } from "./github-checkout";
-import { reconcileGithubRemote } from "./github-remote";
+import { githubRemoteRepository, reconcileGithubRemote } from "./github-remote";
 import type { WorkerCodeReview } from "./code-review";
 import { recordStartupTiming, type StartupTimingObserver } from "../startup-timings";
 import { ResourceSampler } from "../resources/sampler";
 
+export function canArchiveMergedCheckouts(checkouts: Awaited<ReturnType<WorkspaceService["archiveStatus"]>>[],
+  merged: { head?: unknown; branch?: unknown }) {
+  const primary = checkouts[0];
+  return !!primary?.autoArchive && !!primary.head && primary.head === merged.head && primary.branch === merged.branch &&
+    checkouts.every(row => row.clean && row.published);
+}
+
 export interface PrSummary { prNumber: number | null; prState: "draft" | "ready" | "merged" | "closed" | null; prUrl: string | null }
 const EMPTY_PR: PrSummary = { prNumber: null, prState: null, prUrl: null };
-interface State { workspaceId: string; root: string; baseBranch: string; configuredBase: string; createdAt: number }
+interface State { workspaceId: string; root: string; baseBranch: string; configuredBase: string; createdAt: number; ownedBranch?: string; publishedBranch?: { branch: string; repository: string; id: string } }
 export interface WorkspaceServiceOptions {
   /** Order 3: the watcher saw content change, or lost events. */
   onContentChange?(): void;
@@ -25,6 +34,7 @@ export interface WorkspaceServiceOptions {
   onWatchLossy?(): void;
   /** Watch `.context` too (a Mac is syncing). */
   watchContext?(): boolean;
+  createdBranch?: boolean;
   run?: CommandRunner;
   publish?: (frame: BridgeMessage) => void;
   lookupPr?: (branch: string) => Promise<PrSummary>;
@@ -64,10 +74,17 @@ export class WorkspaceService {
   private configurationEpoch = 0;
   private githubRepository?: string;
   private devFixtureUrl?: string;
+  private behavior?: WorkerConfig["workspace"]["behavior"];
 
   private constructor(readonly scope: WorkspaceScope, private readonly directory: string, private readonly options: WorkspaceServiceOptions) {
     this.run = options.run ?? commandRunner(scope.root);
     this.git = new GitService(scope, { run: this.run, historyDiff: options.historyDiff, baseBranch: () => this.state.baseBranch,
+      published: async (branch, repository) => {
+        const id = this.scope.workspace.github?.repositoryId;
+        if (id && this.state.ownedBranch === branch && repository.toLowerCase() === this.githubRepository?.toLowerCase())
+          await this.update(state => ({ ...state, publishedBranch: { branch, repository, id } }));
+      },
+      archiveOnMerge: () => this.behavior?.archive_on_merge === true,
       githubRepository: () => this.githubRepository ?? this.scope.workspace.repository,
       devFixtureUrl: () => this.devFixtureUrl,
       setBaseBranch: branch => this.update(state => ({ ...state, baseBranch: branch })), changed: () => this.invalidate(true) });
@@ -100,6 +117,7 @@ export class WorkspaceService {
         service.state = { workspaceId: scope.workspace.id, root: scope.root, baseBranch: scope.workspace.baseBranch, configuredBase: scope.workspace.baseBranch, createdAt: Date.now() };
         await service.update(state => state);
       }
+      if (options.createdBranch) await service.update(state => ({ ...state, ownedBranch: scope.workspace.branch, publishedBranch: undefined }));
       recordStartupTiming("worker_workspace_state", stateStarted, options.onStartupTiming);
       await service.configure(scope.workspace, options.onStartupTiming);
       const pollStarted = performance.now();
@@ -116,6 +134,7 @@ export class WorkspaceService {
   }
 
   async configure(workspace: WorkerConfig["workspace"], timing?: StartupTimingObserver): Promise<void> {
+    this.behavior = workspace.behavior;
     const epoch = ++this.configurationEpoch;
     const metadataStarted = performance.now();
     await this.update(state => state.configuredBase === workspace.baseBranch ? state : { ...state, configuredBase: workspace.baseBranch, baseBranch: workspace.baseBranch });
@@ -127,6 +146,66 @@ export class WorkspaceService {
       this.githubRepository = workspace.github?.repository;
       this.devFixtureUrl = workspace.devFixture?.url;
     }
+  }
+
+  async runScripts() {
+    const files = new CheckedFiles(this.scope);
+    const read = async (name: string) => {
+      const handle = await files.file(`.zeros/${name}`).catch((err: NodeJS.ErrnoException) => {
+        if (err.code !== "ENOENT") throw err;
+      });
+      if (!handle) return {};
+      try {
+        const buffer = Buffer.alloc(256 * 1024 + 1);
+        const { bytesRead } = await handle.read(buffer);
+        if (bytesRead === buffer.length) throw new WorkspaceError("VALIDATION_FAILED", "Repository settings are too large.");
+        return parseToml(buffer.toString("utf8", 0, bytesRead));
+      } finally { await handle.close(); }
+    };
+    const current = await read("settings.local.toml");
+    const legacy = current.settings_version === 2 ? {} : await read("settings.toml");
+    const scripts = (doc: Record<string, unknown>) => typeof doc.scripts === "object" && doc.scripts && !Array.isArray(doc.scripts) ? doc.scripts : {};
+    const { run, run_actions } = { ...scripts(legacy), ...scripts(current) } as Record<string, unknown>;
+    return { run, run_actions };
+  }
+
+  async archiveStatus(run = this.run) {
+    const read = async (args: string[]) => (await run("git", args, { readOnly: true })).stdout.trim();
+    const status = (await read(["status", "--porcelain=v2", "--branch", "--untracked-files=all", "--ignore-submodules=none"])).split("\n");
+    const oid = status.find(line => line.startsWith("# branch.oid "))?.slice("# branch.oid ".length);
+    const branch = status.find(line => line.startsWith("# branch.head "))?.slice("# branch.head ".length) ?? "";
+    const head = oid === "(initial)" ? "" : oid;
+    if (head === undefined) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Could not read the checkout head.");
+    const clean = status.every(line => line.startsWith("# "));
+    const published = !!head && !(await read(["rev-list", "-1", head, "--not", "--remotes=origin"]));
+    return { branch, head, clean, published, autoArchive: this.behavior?.archive_on_merge === true,
+      deletesBranch: !!head && this.behavior?.delete_branch_on_archive === true && branch === this.scope.workspace.branch &&
+        branch === this.state.ownedBranch && branch !== this.state.baseBranch };
+  }
+
+  /** The relay calls this only on an authorized archive stop, after PTYs and agents quiesce. */
+  async archiveBranch(confirmedHead?: string, run = this.run) {
+    if (!this.behavior?.delete_branch_on_archive) return;
+    const { branch, head, published, deletesBranch } = await this.archiveStatus(run);
+    if (!deletesBranch || (!published && head !== confirmedHead)) return;
+    const ref = `refs/heads/${branch}`;
+    await run("git", ["update-ref", `refs/zeros/archived/${branch}`, head]);
+    await run("git", ["switch", "--detach", head]);
+    const registrations = await run("git", ["worktree", "list", "--porcelain", "-z"], { readOnly: true });
+    if (registrations.stdout.split("\0").includes(`branch ${ref}`)) return;
+    await run("git", ["update-ref", "--no-deref", "-d", ref, head]);
+    const proof = this.state.publishedBranch;
+    if (!proof || proof.branch !== branch || proof.id !== this.scope.workspace.github?.repositoryId) return;
+    const url = (await run("git", ["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).stdout.trim();
+    if (githubRemoteRepository(url)?.toLowerCase() !== proof.repository.toLowerCase()) return;
+    const info = JSON.parse((await run("gh", ["api", `repos/${proof.repository}`], { readOnly: true })).stdout);
+    if (String(info.id) !== proof.id || info.fork !== false || info.default_branch === branch) return;
+    for (const filter of [`head=${proof.repository.split("/")[0]}:${branch}`, `base=${branch}`]) {
+      const pulls = JSON.parse((await run("gh", ["api", "--method", "GET", `repos/${proof.repository}/pulls`, "-f", "state=open",
+        "-f", filter, "-f", "per_page=1"], { readOnly: true })).stdout);
+      if (!Array.isArray(pulls) || pulls.length) return;
+    }
+    await run("git", ["push", `--force-with-lease=${ref}:${head}`, "--", url, `:${ref}`], { timeout: 15_000 });
   }
 
   async handle(op: string, params: Record<string, unknown>): Promise<unknown> {
@@ -145,6 +224,7 @@ export class WorkspaceService {
           throw new WorkspaceError("GIT_STATE_CHANGED", "The branch changed after publication. Refresh before creating the pull request.");
         return published;
       }
+      case "settings.resolve": return { effective: { scripts: await this.runScripts() }, sources: {}, warnings: [] };
       case "skills.list": return listWorkspaceSkills(this.scope, params.agentId);
       case "workspace.list": {
         if (params.archived === true || (params.status !== undefined && params.status !== "in-progress") || (params.repoSlug !== undefined && params.repoSlug !== this.scope.workspace.repository)) return { workspaces: [] };

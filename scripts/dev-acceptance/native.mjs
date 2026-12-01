@@ -125,7 +125,7 @@ export async function launchDesktops(target, fixture, signal) {
     await openShared(apps[1], team, fixture, title, "member");
     return context;
   }
-  async function measureP0(workspace, budget, readWrites) {
+  async function measureP0(workspace, budget) {
     const chatId = await createChat(apps[0]);
     await poll(() => apps[1]("open-chat", chatId), 45_000);
     const { organizationId, workspaceId } = workspace;
@@ -140,11 +140,10 @@ export async function launchDesktops(target, fixture, signal) {
     const titles = ["a", "b"].map(copy => `Dev p0 ${copy} ${marker}`);
     // Put the new chat's initial history write outside the metadata sample.
     await delay(p0HistoryGatherMs, undefined, { signal: runSignal });
-    const writeScope = { organizationId, workspaceId, chatId: initial.nativeChatId };
-    if (typeof writeScope.chatId !== "string" || !writeScope.chatId) throw new Unverified();
-    const before = await readWrites(writeScope);
+    const writeScope = { ...scope, controlPlaneUrl: target.controlPlaneUrl };
     try {
       await poll(async () => (await Promise.all(apps.map(app => app("p0-arm", scope)))).every(Boolean), 20_000);
+      const observationId = await apps[0]("p0-write-start", writeScope);
       const start = performance.now();
       const edits = await Promise.all([
         apps[0]("p0-edit", { ...scope, title: titles[0], effort: initial.effort === "max" ? "high" : "max" }),
@@ -160,9 +159,9 @@ export async function launchDesktops(target, fixture, signal) {
       const convergenceMs = converged ? Math.ceil(performance.now() - start) : null;
       const reread = converged && (await Promise.all(apps.map(app => app("p0-reread", scope)))).every(value => value === true);
       await delay(p0HistoryGatherMs + budget.settlingMs, undefined, { signal: runSignal });
-      const after = await readWrites(writeScope);
+      const writes = observationId ? await apps[0]("p0-write-read", { ...writeScope, observationId }) : null;
       const [a, b] = await states();
-      return { convergenceMs, before, after, timedOut: !converged,
+      return { convergenceMs, writes, timedOut: !converged,
         pushes: { a: a?.pushes, b: b?.pushes },
         stable: converged && Number.isSafeInteger(a?.pushes) && Number.isSafeInteger(b?.pushes) &&
           converged.every(state => Number.isSafeInteger(state.pushes))
