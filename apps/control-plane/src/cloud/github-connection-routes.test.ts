@@ -142,8 +142,21 @@ describe("Dev cloud repository chooser", () => {
       { id: 1, full_name: "other-owner/zd-fixture-1", default_branch: "main", private: true },
     ] }));
     expect((await app.request(readRepositories, { headers })).status).toBe(503);
-    for (const development of [undefined, { owner: "local", runId: "personal" }, { ...preview, slot: "zd-1" }])
+    for (const development of [undefined, { owner: "local", runId: "personal" }])
       expect(createDevGithubChooser({ ...(development && { development }), previewRouterProof: proof }, store, fetcher)).toBeUndefined();
+  });
+
+  it("keeps numbered preview slots on the existing Cloud GitHub path", async () => {
+    const chooser = createDevGithubChooser(
+      { development: { ...preview, slot: "zd-1" }, previewRouterProof: proof },
+      { fingerprint: vi.fn(async () => generation) },
+    );
+    expect(chooser).toBeUndefined();
+    const { post, service } = fixture(chooser);
+    const response = await post({ organizationId, expected: generation, action: "oauth" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ generation, url: "https://github.com/login/oauth/authorize?state=synthetic" });
+    expect(service.begin).toHaveBeenCalledOnce();
   });
 });
 

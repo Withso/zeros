@@ -33,6 +33,7 @@ export function createDevGithubChooser(
 ) {
   const identity = config.development;
   const proof = config.previewRouterProof;
+  // The gateway assigns the broker only to on-demand previews. Numbered slots keep their existing GitHub path.
   if (!identity || !("kind" in identity) || identity.kind !== "preview" ||
       !/^zd-[a-z0-9]{8}$/.test(identity.slot) || !/^[a-f0-9]{12}$/.test(identity.lease) ||
       !proof || !generation.safeParse(proof).success) return;
