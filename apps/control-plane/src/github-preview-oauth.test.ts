@@ -102,9 +102,13 @@ describe("sealed Dev GitHub receivers", () => {
   });
 
   it("accepts a full start window when the router clock leads the receiver by two seconds", async () => {
-    const response = await post(makeApp(), "start", seal("start", { ...startFields(), expiresAt: Date.now() + 32_000 }));
-    expect(response.status).toBe(401);
-    expect(response.headers.get("X-Zeros-Github-Callback")).toBe("sealed-v1");
+    const receiverTime = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(receiverTime);
+    try {
+      const response = await post(makeApp(), "start", seal("start", { ...startFields(), expiresAt: receiverTime + 32_000 }));
+      expect(response.status).toBe(401);
+      expect(response.headers.get("X-Zeros-Github-Callback")).toBe("sealed-v1");
+    } finally { clock.mockRestore(); }
   });
 
   it.skipIf(!process.env.TEST_DATABASE_URL)("verifies a desktop JWT, exchanges with PKCE and consumes a racing callback once", async () => {
