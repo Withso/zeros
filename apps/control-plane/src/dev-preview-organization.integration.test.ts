@@ -12,24 +12,42 @@ import { grantTestPro } from "./test-pro.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
-async function disposableDatabaseUrl(value: string): Promise<string> {
+async function disposableDatabase(value: string) {
   const refused = new Error("Use a disposable loopback TEST_DATABASE_URL named postgres, test, test_* or *_test");
   const target = URL.parse(value);
   if (!target || !["postgres:", "postgresql:"].includes(target.protocol) || target.search || target.hash ||
       !/^\/(?:postgres|test|test_[a-z0-9_]+|[a-z0-9_]+_test)$/i.test(target.pathname)) throw refused;
-  if (target.hostname === "localhost") {
-    const resolved = await lookup("localhost", { all: true });
-    if (!resolved.length || resolved.some(({ address }) => address !== "127.0.0.1" && address !== "::1")) throw refused;
-    target.hostname = resolved.some(({ address }) => address === "127.0.0.1") ? "127.0.0.1" : "[::1]";
+  const hosts = target.hostname === "localhost"
+    ? [...new Set((await lookup("localhost", { all: true })).map(({ address }) => address === "::1" ? "[::1]" : address))]
+    : [target.hostname];
+  if (!hosts.length || hosts.some((host) => host !== "127.0.0.1" && host !== "[::1]")) throw refused;
+  for (const host of hosts) {
+    target.hostname = host;
+    const connection = {
+      host: host === "[::1]" ? "::1" : host,
+      port: Number(target.port || 5432),
+      database: target.pathname.slice(1),
+      user: decodeURIComponent(target.username),
+      password: decodeURIComponent(target.password),
+      connectionTimeoutMillis: 3_000,
+    };
+    const ownerDb = new pg.Pool({ ...connection, max: 1 });
+    try {
+      (await ownerDb.connect()).release();
+      return { ownerDb, connection, connectionString: target.href };
+    } catch (error) {
+      await ownerDb.end();
+      if ((error as NodeJS.ErrnoException).code !== "ECONNREFUSED" || host === hosts.at(-1)) throw error;
+    }
   }
-  if (target.hostname !== "127.0.0.1" && target.hostname !== "[::1]") throw refused;
-  return target.href;
+  throw refused;
 }
 
 it.skipIf(!databaseUrl)("requires Pro before fixture A creates its already cloud-enabled organization", async () => {
-  const connectionString = await disposableDatabaseUrl(databaseUrl!);
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const jwk = { ...(await exportJWK(publicKey)), kid: "local-dev-fixture", alg: "RS256" };
+  const { ownerDb, connection, connectionString } = await disposableDatabase(databaseUrl!);
+  const runtime = new pg.Pool({ ...connection, options: "-c role=zeros_app", max: 3 });
   const unexpectedProviderRequests: string[] = [];
   const jwks = createServer((request, response) => {
     if (request.method !== "GET" || request.url !== "/jwks") {
@@ -40,11 +58,9 @@ it.skipIf(!databaseUrl)("requires Pro before fixture A creates its already cloud
     response.setHeader("content-type", "application/json");
     response.end(JSON.stringify({ keys: [jwk] }));
   });
-  jwks.listen(0, "127.0.0.1");
-  await once(jwks, "listening");
-  const ownerDb = new pg.Pool({ connectionString, max: 1 });
-  const runtime = new pg.Pool({ connectionString, options: "-c role=zeros_app", max: 3 });
   try {
+    jwks.listen(0, "127.0.0.1");
+    await once(jwks, "listening");
     await resetMigratedTestDatabase(ownerDb);
     const address = jwks.address();
     if (!address || typeof address === "string") throw Error("Missing loopback JWKS address");
