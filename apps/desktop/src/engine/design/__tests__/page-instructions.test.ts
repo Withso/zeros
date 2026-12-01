@@ -9,6 +9,8 @@ import {
   DESIGN_RULES,
   GENERATED_DESIGN_RULES,
   ROOT_DESIGN_RULES,
+  PREVIOUS_COMPOSER_ROOT_DESIGN_RULES,
+  PREVIOUS_COMPOSER_DESIGN_RULES,
   LEGACY_DESIGN_RULES,
   PREVIOUS_NATIVE_DESIGN_RULES,
   PREVIOUS_PAGED_DESIGN_RULES,
@@ -37,9 +39,9 @@ describe("page authoring guidance", () => {
   });
 
   it("keeps shipped generated rules recognizable with their additions intact", () => {
-    // ROOT_DESIGN_RULES shipped before Pages; its exact bytes select the
+    // The root rules shipped before Pages; their exact bytes select the
     // generated-rules upgrade/removal path rather than custom-source ownership.
-    expect(createHash("sha256").update(ROOT_DESIGN_RULES).digest("hex")).toBe(
+    expect(createHash("sha256").update(PREVIOUS_COMPOSER_ROOT_DESIGN_RULES).digest("hex")).toBe(
       "8b135186b610443e0de8aa7e1efc672fc0260c5e2ff34efc424620211970d150",
     );
     // The paged rules shipped with a directory-wide 256-frame sentence.
@@ -69,6 +71,8 @@ describe("page authoring guidance", () => {
     expect(GENERATED_DESIGN_RULES).toContain(PREVIOUS_GLOBAL_CLASSES_DESIGN_RULES);
     for (const previous of [
       ROOT_DESIGN_RULES,
+      PREVIOUS_COMPOSER_ROOT_DESIGN_RULES,
+      PREVIOUS_COMPOSER_DESIGN_RULES,
       LEGACY_DESIGN_RULES,
       PREVIOUS_NATIVE_DESIGN_RULES,
       PREVIOUS_PAGED_DESIGN_RULES,

@@ -4248,6 +4248,7 @@ function AgentChatBody({
         const designAttachments = submittedDesignFrame
           ? await prepareDesignFrameAttachments(capabilitiesBridge!, submittedDesignFrame) : [];
         const encoded = await encodeComposerAttachments(designAttachments);
+        reportSkippedAttachments(encoded.skipped, toast.warning);
         if (encoded.skipped.length) throw new Error("The selected frame context could not be prepared.");
         const segments = designAttachments.flatMap(attachment => toMessageSegments([{
           type: "attachment", attachmentId: attachment.id, name: attachment.name,
