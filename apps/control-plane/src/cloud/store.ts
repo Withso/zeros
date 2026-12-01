@@ -48,6 +48,7 @@ export type CloudV2WorkspaceState =
 
 export type CloudV2InstalledRepository = { repository: string; defaultBranch: string | null };
 type CreateWorkspace = {
+  devFixture?: true;
   id: string; organizationId: string; creatorUserId: string; name: string; repository: string; branch: string;
   baseBranch: string; computerBuildId: string | null;
   sourceRepositoryId?: string;
@@ -712,6 +713,13 @@ export class CloudV2Store {
       throw new Error("A pending create needs a Computer build and no verified source");
     let sourceRepositoryId = input.sourceRepositoryId, scope: readonly CloudSourceTarget[] | undefined;
     const { personal } = await this.admitCreator(tx, input.organizationId, input.creatorUserId, input.workspaceTokenCreate);
+    if (input.devFixture) {
+      await tx.query("/* lock_purpose='cloud-v2-fixture-create' */ SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        [`cloud-v2-fixture:${input.repository}:${input.branch}`]);
+      const existing = await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE org_id=$1 AND repository=$2 AND branch=$3 LIMIT 1",
+        [input.organizationId, input.repository, input.branch]);
+      if (existing.rowCount) throw new HttpError(409, "idempotency_conflict", "This Dev fixture run already has a workspace.");
+    }
     // A Personal organization runs cloud on the creator path only: shared
     // execution is refused there, so the deployment's default never applies.
     const executionRuntime = personal ? undefined : input.executionRuntime;

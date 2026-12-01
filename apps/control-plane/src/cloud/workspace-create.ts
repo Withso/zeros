@@ -144,7 +144,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         [{ repository: receipt.repository, repositoryId: String(receipt.repositoryId) }]);
       return record({ id: randomUUID(), organizationId: input.organizationId, creatorUserId: userId,
         name: input.name ?? "zd-fixture-1", repository: receipt.repository, sourceRepositoryId: String(receipt.repositoryId),
-        branch: receipt.branch, baseBranch: receipt.baseBranch, computerBuildId: null,
+        branch: receipt.branch, baseBranch: receipt.baseBranch, computerBuildId: null, devFixture: true,
         ...(executionRuntime ? { executionRuntime } : {}) });
     }
     let computer = await deps.store.activeComputer(input.organizationId);
