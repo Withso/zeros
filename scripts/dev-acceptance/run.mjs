@@ -1,0 +1,128 @@
+import { constants, generateKeyPairSync, privateDecrypt } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { parsePreviewTarget } from "../dev-preview-profile.mjs";
+
+const previewId = /^[a-z0-9]{8}$/;
+const sha = /^[0-9a-f]{40}$/;
+const pending = new Set(["queued", "provisioning"]);
+const requiredTools = ["zeros_dev_up", "zeros_dev_status", "zeros_dev_down", "workos_dev_sign_in_credential"];
+const probeNames = ["whoami", "up", "ready", "fixture", "desktop", "home", "cloud", "desktop_stop", "down", "sweep"];
+
+export class Unverified extends Error {}
+
+function verifyRevision(preview, revision, id) {
+  if (preview.id !== id || preview.branch !== revision.branch || !sha.test(revision.commit) ||
+      preview.commit_sha !== revision.commit || preview.mode !== "standard") throw new Error("preview_revision_mismatch");
+}
+
+export function targetFor(preview) {
+  const lease = preview.lease_generation?.replaceAll("-", "").slice(0, 12);
+  const target = parsePreviewTarget(`${preview.railway_slot}/${lease}`);
+  if (preview.url !== `${target.controlPlaneUrl}/`) throw new Error("preview_route_mismatch");
+  return target;
+}
+
+export async function fixtureFor(call, id) {
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const result = await call("workos_dev_sign_in_credential", {
+    environment: "dev", preview_id: id, public_key: publicKey.export({ type: "spki", format: "der" }).toString("base64url"),
+  });
+  if (result.preview_id !== id || !/^zd-test-[1-9][0-9]{0,29}@zeros\.build$/.test(result.email) ||
+      !/^[A-Za-z0-9_-]{342}$/.test(result.encrypted_password)) throw new Error("fixture_mismatch");
+  const password = privateDecrypt({ key: privateKey, padding: constants.RSA_PKCS1_OAEP_PADDING, oaepHash: "sha256" },
+    Buffer.from(result.encrypted_password, "base64url"));
+  try { return { email: result.email, password: password.toString("utf8") }; }
+  finally { password.fill(0); }
+}
+
+export async function acceptDev({ revision, connect, launch, health, cloudWorkspace, signal, wait = delay, timeout = 900_000 }) {
+  const steps = Object.fromEntries(probeNames.map(name => [name, { status: "unverified", reason: "prerequisite_not_completed", ms: 0 }]));
+  if (!cloudWorkspace) steps.cloud.reason = "not_requested";
+  steps.sweep.reason = "gateway_exposes_sweep_only_in_operator_logs";
+  let gateway, id, desktop, down;
+  const report = { schema: "zeros.dev-acceptance/v1", environment: "dev", commit: revision.commit, steps };
+  async function step(name, reason, run) {
+    const start = performance.now();
+    try {
+      const value = await run();
+      steps[name] = { status: "passed", ms: Math.round(performance.now() - start) };
+      return value;
+    } catch (error) {
+      const status = error instanceof Unverified ? "unverified" : "failed";
+      steps[name] = { status, reason, ms: Math.round(performance.now() - start) };
+      throw error;
+    }
+  }
+  const env = { environment: "dev" };
+  const call = (name, args, requestSignal = signal) => gateway.call(name, args, requestSignal);
+  try {
+    await step("whoami", "dev_access_or_grants_unavailable", async () => {
+      gateway = await connect();
+      const caller = await call("whoami", {});
+      if (typeof caller.principal !== "string" || !caller.principal || !Array.isArray(caller.environments) ||
+          !caller.environments.includes("dev") || !Array.isArray(caller.grants?.dev) ||
+          !requiredTools.every(tool => caller.grants.dev.includes(tool))) throw new Unverified();
+    });
+    await step("up", "preview_admission_or_identity_failed", async () => {
+      signal?.throwIfAborted();
+      // A timeout can leave admission queued; do not retry an ambiguous create.
+      const preview = await gateway.call("zeros_dev_up", { ...env, ...revision, mode: "standard" });
+      if (!previewId.test(preview.id)) throw new Error("preview_id_missing");
+      id = preview.id;
+      verifyRevision(preview, revision, id);
+      if (preview.provisioning_configured !== true) throw new Unverified();
+    });
+    const target = await step("ready", "preview_readiness_failed", async () => {
+      const deadline = Date.now() + timeout;
+      for (;;) {
+        signal?.throwIfAborted();
+        const preview = await call("zeros_dev_status", { ...env, id });
+        verifyRevision(preview, revision, id);
+        if (preview.status === "ready") {
+          const target = targetFor(preview);
+          const state = await health(target);
+          const observed = state?.development;
+          if (state?.ok !== true || observed?.kind !== "preview" || observed.id !== id ||
+              observed.commit !== revision.commit || observed.lease !== target.lease || observed.slot !== target.slot) {
+            throw new Error("preview_health_identity_mismatch");
+          }
+          return target;
+        }
+        if (!pending.has(preview.status) || Date.now() >= deadline) throw new Error("preview_not_ready");
+        await wait(3000, undefined, { signal });
+      }
+    });
+    const fixture = await step("fixture", "synthetic_credential_unavailable", () => fixtureFor(call, id));
+    desktop = await step("desktop", "two_native_sign_ins_unverified", () => launch(target, fixture));
+    await step("home", "home_chat_sync_or_reconnect_failed", () => desktop.home()).catch(() => {});
+    if (cloudWorkspace)
+      await step("cloud", "cloud_chat_sync_or_reconnect_failed", () => desktop.cloud(cloudWorkspace)).catch(() => {});
+  } catch {
+    // Reports contain only fixed reason codes, never provider or Playwright errors.
+  } finally {
+    if (desktop) await step("desktop_stop", "native_shutdown_failed", () => desktop.close()).catch(() => {});
+    if (id) {
+      await step("down", "deletion_unconfirmed", async () => {
+        const deadline = Date.now() + Math.min(timeout, 240_000);
+        do {
+          const result = await gateway.call("zeros_dev_down", { ...env, id });
+          verifyRevision(result, revision, id);
+          if (!Array.isArray(result.receipt)) throw new Error("deletion_receipt_missing");
+          down = { status: result.status === "deleted" ? "deleted" : "pending", resources: result.receipt.length,
+            deleted: result.receipt.filter(resource => resource.state === "deleted").length };
+          if (down.status === "deleted" && down.deleted === down.resources) return;
+          if (Date.now() >= deadline) break;
+          await wait(3000);
+        } while (true);
+        throw new Error("deletion_unconfirmed");
+      }).catch(() => {});
+    }
+    await gateway?.close().catch(() => {});
+  }
+  report.receipts = { down: { ...(id ? { preview_id: id } : {}), ...(down ?? { status: "unverified" }) },
+    sweep: { status: "unverified", reason: steps.sweep.reason } };
+  const required = probeNames.filter(name => name !== "cloud" || cloudWorkspace);
+  report.status = required.some(name => steps[name].status === "failed") ? "failed"
+    : required.every(name => steps[name].status === "passed") ? "passed" : "unverified";
+  return report;
+}

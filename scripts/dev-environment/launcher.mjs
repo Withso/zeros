@@ -241,7 +241,7 @@ async function start(workspace, profile) {
  * preview's validated public values reach them; the shared Alpha profile and
  * its lock are not involved. The checkout lock covers the build and every copy
  * that runs from it. */
-async function launchPreviewDesktops() {
+async function launchPreviewDesktops(acceptance) {
   const target = parsePreviewTarget(process.argv[3]);
   const slugs = previewInstanceSlugs(target, process.argv[4] === "--instances" ? Number(process.argv[5]) : 1);
   const release = acquireCheckoutLauncherLock(root, { launcher: "electron:dev --env" });
@@ -257,7 +257,9 @@ async function launchPreviewDesktops() {
     const copies = slugs.map(slug => withDevPortRetry(attempt => run(process.execPath,
       [path.join(root, "scripts/dev-instance.mjs"), "--run-only", "--preview", target.value], {
         cwd: root, inherit: true, timeout: 12 * 3600_000, signal: controller.signal,
-        env: { ...env, ZEROS_INSTANCE: slug, ZEROS_ISOLATE: "1", ...(attempt ? { ZEROS_DEV_PORT_ATTEMPT: String(attempt) } : {}) },
+        env: { ...env, ZEROS_INSTANCE: slug, ZEROS_ISOLATE: "1",
+          ...(acceptance ? { ZEROS_DEV_ACCEPTANCE_DIR: acceptance } : {}),
+          ...(attempt ? { ZEROS_DEV_PORT_ATTEMPT: String(attempt) } : {}) },
       }), { signal: controller.signal }).catch(error => { controller.abort(error); throw error; }));
     const failed = (await Promise.allSettled(copies)).find(result => result.status === "rejected");
     if (failed) throw failed.reason;
@@ -290,7 +292,7 @@ async function main() {
     }
     return;
   }
-  if (action === "preview") return launchPreviewDesktops();
+  if (action === "preview") return launchPreviewDesktops(process.env.ZEROS_DEV_ACCEPTANCE_DIR);
   if (!["start", "doctor", "stop", "seed", "archive"].includes(action)) throw new Error("Use start, doctor, stop, seed, archive, alpha or preview");
   const workspace = ensureWorkspace({ repositoryRoot: root });
   if (action === "stop") return stop(workspace);
