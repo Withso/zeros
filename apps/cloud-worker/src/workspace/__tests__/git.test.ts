@@ -54,7 +54,9 @@ it("returns no commits for a deleted base in a populated repository", async () =
   await git("branch", "deleted-base");
   await git("branch", "-D", "deleted-base");
   await git("commit", "--allow-empty", "-m", "Unrelated history");
-  expect(await new GitService(scope).handle("git.log", { base: "deleted-base" })).toEqual({ commits: [] });
+  const service = new GitService(scope);
+  expect(await service.handle("git.log", { base: "deleted-base" })).toEqual({ commits: [] });
+  expect(await service.handle("git.log", { base: "deleted-base", ref: "workspace/fixture" })).toEqual({ commits: [] });
 });
 
 it("uses a remote-only base and keeps honoring explicit log refs", async () => {
@@ -66,6 +68,24 @@ it("uses a remote-only base and keeps honoring explicit log refs", async () => {
   expect(await service.handle("git.log", { base: "main" }))
     .toEqual({ commits: [expect.objectContaining({ message: "Workspace change\n" })] });
   expect(await service.handle("git.log", { base: "main", ref: "origin/main" })).toEqual({ commits: [] });
+});
+
+it.each(["local", "remote-only"])("uses the %s base tip for an explicit non-HEAD log range", async source => {
+  const { scope, git } = await repositoryFixture();
+  await git("commit", "--allow-empty", "-m", "Workspace change");
+  await git("switch", "main");
+  await git("commit", "--allow-empty", "-m", "Base advance");
+  await git("update-ref", "refs/remotes/origin/main", "main");
+  await git("switch", "-c", "other");
+  await git("commit", "--allow-empty", "-m", "Other change");
+  await git("switch", "workspace/fixture");
+  if (source === "remote-only") await git("branch", "-D", "main");
+
+  const service = new GitService(scope);
+  expect(await service.handle("git.log", { base: "main", ref: "HEAD" }))
+    .toEqual({ commits: [expect.objectContaining({ message: "Workspace change\n" })] });
+  expect(await service.handle("git.log", { base: "main", ref: "other" }))
+    .toEqual({ commits: [expect.objectContaining({ message: "Other change\n" })] });
 });
 
 it("preserves an empty All comparison when the base is already HEAD without tracking refs", async () => {

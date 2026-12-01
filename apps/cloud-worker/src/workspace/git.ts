@@ -173,20 +173,23 @@ export class GitService {
     return !refs.trim();
   }
 
+  private async resolveBaseRef(base: string): Promise<string | null> {
+    const candidates = new Set([base, `origin/${base}`, "origin/HEAD", "main", "master", "origin/main", "origin/master"]);
+    for (const ref of candidates) {
+      const { code } = await this.run("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { readOnly: true, allowExitCodes: [1] });
+      if (code === 0) return ref;
+    }
+    return null;
+  }
+
   /** Matches Local's deepest local/remote merge-base and creation-reflog
    * fallback, so a stale main or an already-merged branch doesn't lie. */
   private async forkPoint(base = this.baseBranch, explicitBaseOnly = false) {
     safeRef(base);
-    const primary = [base, `origin/${base}`];
-    const candidates = [...new Set([...primary, "origin/HEAD", "main", "master", "origin/main", "origin/master"])];
-    let resolved: string | null = null;
-    for (const ref of candidates) {
-      const { code } = await this.run("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { readOnly: true, allowExitCodes: [1] });
-      if (code === 0) { resolved = ref; break; }
-    }
+    const resolved = await this.resolveBaseRef(base);
     const head = await this.head();
     // A fallback trunk can anchor All changes, but cannot replace an explicit history base.
-    if (!resolved || !head || (explicitBaseOnly && !primary.includes(resolved))) return { resolved, head, floor: null };
+    if (!resolved || !head || (explicitBaseOnly && resolved !== base && resolved !== `origin/${base}`)) return { resolved, head, floor: null };
     let floor: string | null = null;
     for (const ref of new Set([resolved, base, `origin/${base}`])) {
       const candidate = await this.probe(["merge-base", ref, "HEAD"]);
@@ -344,11 +347,18 @@ export class GitService {
         const args = ["log", "-z", "--format=%H%x00%h%x00%B%x00%an%x00%ae%x00%at%x00%P", `--max-count=${boundedInteger(params.limit, 50, 1000, 1)}`, `--skip=${boundedInteger(params.skip, 0, 100_000)}`];
         if (params.since !== undefined) args.push(`--since=@${boundedInteger(params.since, 0, Number.MAX_SAFE_INTEGER) / 1000}`);
         let revision = ref;
-        if (base) {
+        if (base && ref === "HEAD") {
           const { floor, resolved, head } = await this.forkPoint(base, true);
           if (!head || (!floor && (resolved || !await this.noOriginTrackingRefs()))) return { commits: [] };
           if (floor) revision = `${floor}..${ref}`;
-        } else if (!(await this.head())) return { commits: [] };
+        } else {
+          if (!(await this.head())) return { commits: [] };
+          if (base) {
+            const resolved = await this.resolveBaseRef(base);
+            if (resolved === base || resolved === `origin/${base}`) revision = `${resolved}..${ref}`;
+            else if (resolved || !await this.noOriginTrackingRefs()) return { commits: [] };
+          }
+        }
         const fields = (await this.git([...args, revision, "--"], { readOnly: true })).split("\0"), commits = [];
         for (let i = 0; i + 6 < fields.length; i += 7) commits.push({ sha: fields[i], abbreviatedSha: fields[i + 1], message: fields[i + 2], authorName: fields[i + 3], authorEmail: fields[i + 4], authorDate: Number(fields[i + 5]) * 1000, parents: fields[i + 6].split(" ").filter(Boolean) });
         return { commits };
