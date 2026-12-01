@@ -44,6 +44,9 @@ describe("continuing a selected branch or pull request", () => {
     await git(["init", "-q", "-b", "main"]);
     await git(["init", "-q", "--bare", "-b", "main", origin], workdir);
     await git(["remote", "add", "origin", origin]);
+    // Pull rebases, which needs a committer identity on bare CI runners.
+    await git(["config", "user.name", "test"]);
+    await git(["config", "user.email", "test@test"]);
     await commitFile(repoRoot, "README.md");
     await git(["push", "-q", "-u", "origin", "main"]);
     await git(["remote", "set-head", "origin", "main"]);
