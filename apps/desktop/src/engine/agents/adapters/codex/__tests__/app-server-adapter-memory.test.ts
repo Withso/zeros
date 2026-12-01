@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AgentAdapterContext } from "../../../types";
 
 // The native MCP read walks $CODEX_HOME/plugins/cache on the real filesystem.
@@ -329,6 +332,37 @@ describe("Codex native memory capability", () => {
         onAgentExit: vi.fn(),
       },
     });
+
+  it("publishes a Codex file prompt and native skill with the same slash name", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "zeros-codex-slash-"));
+    const prompts = join(cwd, ".codex", "prompts");
+    const onSessionUpdate = vi.fn();
+    const instance = adapter(onSessionUpdate);
+    const request = native.requestTyped.getMockImplementation()!;
+    native.requestTyped.mockImplementation(async (method, params) =>
+      method === "skills/list"
+        ? { data: [{ skills: [{ name: "review-guide", description: "Native skill" }] }] }
+        : request(method, params),
+    );
+    try {
+      await mkdir(prompts, { recursive: true });
+      await writeFile(join(prompts, "review-guide.md"), "Workspace file prompt\n");
+      await instance.newSession({ cwd });
+      await vi.waitFor(() => expect(onSessionUpdate).toHaveBeenCalledWith("codex", expect.objectContaining({
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: expect.arrayContaining([
+            { name: "review-guide", description: "Workspace file prompt", kind: "command" },
+            { name: "review-guide", description: "Native skill", kind: "skill" },
+          ]),
+        },
+      })));
+    } finally {
+      await instance.dispose();
+      native.requestTyped.mockImplementation(request);
+      await rm(cwd, { recursive: true, force: true });
+    }
+  });
 
   it("reads global settings, writes native config with CAS, and syncs live threads", async () => {
     const instance = adapter();

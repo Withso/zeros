@@ -74,6 +74,7 @@ import { workspacePathScore } from "@zeros/protocol/workspace-paths";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
 import {filterCloudNativeCommands} from "../cloud-native-ui";
+import { mergeCodexCommands } from "@zeros/protocol/builtin-commands";
 import { filterPrs, type PrPickerItem } from "../pr-picker";
 import {
   composerCommandsFor,
@@ -432,11 +433,11 @@ export function useComposerEditor(
   })), [skillSources]);
 
   const slashCommands = useMemo(
-    // The agent's own entries win a name clash; project skills fill in at once.
+    // Runtime entries take precedence over project skills of the same kind in Codex.
     () =>
       filterCloudNativeCommands(composerCommandsFor(
         agentId,
-        mergeCommands(projectSkills, availableCommands),
+        (agentId === "codex" ? mergeCodexCommands : mergeCommands)(projectSkills, availableCommands),
       ),agentId==="codex"?cwd:null),
     [agentId, availableCommands, projectSkills,cwd],
   );

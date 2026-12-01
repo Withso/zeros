@@ -146,7 +146,7 @@ import {
   removeSessionDir,
   writeSessionMeta,
 } from "../../session-paths";
-import { mergeCommands } from "@zeros/protocol/builtin-commands";
+import { mergeCodexCommands } from "@zeros/protocol/builtin-commands";
 import { buildQuestionStamp } from "@zeros/protocol/agent-messages";
 import type {
   AgentConfigurationProvenance,
@@ -3014,9 +3014,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
         discoverCommands({ agentId: this.agentId, cwd: session.cwd }),
         this.discoverSkills(session),
       ]);
-      // Custom prompts win over skills on a name clash (prompts are the
-      // explicit /command convention).
-      const commands = mergeCommands(skillCmds, fileCmds);
+      const commands = mergeCodexCommands(fileCmds, skillCmds);
       this.ctx.emit.onSessionUpdate(this.agentId, {
         sessionId: session.zerosSessionId,
         update: {

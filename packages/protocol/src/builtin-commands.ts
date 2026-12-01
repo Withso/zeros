@@ -89,15 +89,29 @@ export function getBuiltinCommands(
 export function mergeCommands(
   ...lists: ReadonlyArray<readonly AvailableCommand[]>
 ): AvailableCommand[] {
-  const byName = new Map<string, AvailableCommand>();
+  return mergeCommandLists(lists, (cmd) => cmd.name);
+}
+
+/** Codex file prompts and skills may share a slash name. Later entries of the same kind still win. */
+export function mergeCodexCommands(
+  ...lists: ReadonlyArray<readonly AvailableCommand[]>
+): AvailableCommand[] {
+  return mergeCommandLists(lists, (cmd) => `${cmd.kind ?? "command"}:${cmd.name}`);
+}
+
+function mergeCommandLists(
+  lists: ReadonlyArray<readonly AvailableCommand[]>,
+  key: (command: AvailableCommand) => string,
+): AvailableCommand[] {
+  const byKey = new Map<string, AvailableCommand>();
   for (const list of lists) {
     for (const cmd of list) {
       if (!cmd || !cmd.name) continue;
-      byName.set(cmd.name, cmd);
+      byKey.set(key(cmd), cmd);
     }
   }
-  return Array.from(byName.values()).sort((a, b) =>
-    a.name.localeCompare(b.name),
+  return Array.from(byKey.values()).sort((a, b) =>
+    a.name.localeCompare(b.name) || Number(a.kind === "skill") - Number(b.kind === "skill"),
   );
 }
 
@@ -110,10 +124,16 @@ export function composerCommandsFor(
   // Retired native commands are absent from the curated floor. Provider and
   // project discovery can still supply a user-owned skill with the same name.
   const curated = new Map(builtins.map((c) => [c.name, c]));
-  const merged = mergeCommands(builtins, discovered);
+  // The curated floor fills discovery gaps. A Codex command and skill can
+  // coexist only when both were discovered, so the command is a file prompt.
+  const discoveredNames = agentId === "codex" ? new Set(discovered.map((c) => c?.name)) : null;
+  const merged = discoveredNames
+    ? mergeCodexCommands(builtins.filter((c) => !discoveredNames.has(c.name)), discovered)
+    : mergeCommands(builtins, discovered);
   return merged.map((c) => {
     const floor = curated.get(c.name);
-    return floor && slashCommandKind(agentId, c.name) === "inline"
+    const isCodexSkill = agentId === "codex" && c.kind === "skill";
+    return floor && !isCodexSkill && slashCommandKind(agentId, c.name) === "inline"
       ? { ...c, description: floor.description }
       : c;
   });
