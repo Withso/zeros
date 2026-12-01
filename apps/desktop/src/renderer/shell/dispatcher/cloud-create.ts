@@ -57,7 +57,10 @@ export function cloudSourceBaseBranch(base: DispatcherBase | null): { baseBranch
   if (base.source === "local")
     return { baseBranch: null, targetBranch: null, reason: "Choose a branch from Remote to create it in Cloud. Push local-only work to GitHub first." };
   const name = base.branch.replace(/^refs\/heads\//, "").replace(/^refs\/remotes\/[^/]+\//, "");
-  const target = base.kind === "pr" && base.targetBranch && isCloudV2BaseBranch(base.targetBranch) ? base.targetBranch : null;
+  const target = base.kind === "pr" && base.targetBranch ? base.targetBranch : null;
+  // Targeting the default instead would quietly change where the pull request's work goes.
+  if (target !== null && !isCloudV2BaseBranch(target))
+    return { baseBranch: null, targetBranch: null, reason: "This pull request's base branch can't be used in Cloud. Choose another source." };
   return isCloudV2BaseBranch(name)
     ? { baseBranch: name, targetBranch: target, reason: null }
     : { baseBranch: null, targetBranch: null, reason: "This source can't be used in Cloud. Choose a GitHub branch." };

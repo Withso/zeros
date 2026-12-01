@@ -2,7 +2,7 @@ import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
-import { WorkspaceService } from "../service";
+import { WorkspaceService, workspaceStateExists } from "../service";
 import { repositoryFixture } from "./repository-fixture";
 import { DEFERRED_GIT_OPS } from "../git";
 import { commandRunner } from "../commands";
@@ -22,6 +22,14 @@ it("keeps optional startup diagnostics out of workspace readiness and later conf
   await service.configure({ ...scope.workspace, baseBranch: "release" });
   expect(onStartupTiming).toHaveBeenCalledTimes(5);
   expect(await service.handle("workspace.get", {})).toMatchObject({ baseBranch: "release" });
+});
+
+it("knows a disk its workspace has run on from one a snapshot or rebuild left", async () => {
+  const { scope, state } = await repositoryFixture();
+  expect(await workspaceStateExists(state, scope.workspace.id)).toBe(false);
+  services.push(await WorkspaceService.open(scope, state, { watch: false, lookupPr: noPr }));
+  expect(await workspaceStateExists(state, scope.workspace.id)).toBe(true);
+  expect(await workspaceStateExists(state, "00000000-0000-4000-8000-000000000009")).toBe(false);
 });
 
 it("returns one native workspace row with live HEAD and cached branch PR metadata", async () => {

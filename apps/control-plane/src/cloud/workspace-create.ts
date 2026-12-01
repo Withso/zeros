@@ -115,6 +115,9 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     }
     // The picked source, unless it is the base itself: that starts a fresh branch as before.
     const continued = (baseBranch: string) => input.sourceBranch !== undefined && input.sourceBranch !== baseBranch ? input.sourceBranch : undefined;
+    // A plain branch pick targets the Computer's build branch, which need not be GitHub's default: GitHub's own default
+    // is never continued (Push would go straight to it), so such a pick is checked against GitHub before it is recorded.
+    const plainPick = (buildBranch: string | null) => input.baseBranch === undefined && buildBranch !== null && continued(buildBranch) !== undefined;
     const runtimeCanary = canary === undefined ? undefined : deps.runtimeCanary!.verify(canary,
       { creatorUserId: userId, organizationId: input.organizationId, createKey: key });
     let computer = await deps.store.activeComputer(input.organizationId);
@@ -204,7 +207,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     // N-1 source resolvers insert the default environment pin unconditionally;
     // finish source binding here before writing an explicit workspace pin.
     const pendingEntry = !deps.actingUserDefault && runtimeCanary === undefined && !Object.keys(options.env ?? {}).length && deps.asyncCreate?.() ? computer.repositories.find(named) : undefined;
-    if (pendingEntry) {
+    if (pendingEntry && !plainPick(pendingEntry.defaultBranch)) {
       const baseBranch = input.baseBranch ?? pendingEntry.defaultBranch;
       if (!baseBranch) throw new HttpError(409, "repository_branch_required", "Select a branch or rebuild the Cloud Computer to record its default branch");
       const id = randomUUID(), name = input.name ?? requestedRepository.split("/")[1]!, source = continued(baseBranch);
@@ -246,13 +249,17 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     }
     const { entry: repository, target } = selected;
     if (runtimeCanary && runtimeCanary.repositoryId !== target.repositoryId) throw refuseRuntimeCanary();
-    const baseBranch = input.baseBranch ?? repository.defaultBranch;
+    let baseBranch = input.baseBranch ?? repository.defaultBranch;
     if (!baseBranch) throw new HttpError(409, "repository_branch_required", "Select a branch or rebuild the Cloud Computer to record its default branch");
     // A continued source starts from its own head; the base is only its target.
-    const source = continued(baseBranch), startBranch = source ?? baseBranch;
+    let source = continued(baseBranch);
+    const startBranch = source ?? baseBranch;
     // A renamed repository can select another entry than the early lookup read.
-    const head = early && selected.entry === computer.repositories[namedIndex] ? await early
-      : await deps.remoteHead(input.organizationId, userId, target, startBranch);
+    const [head, githubDefault] = await Promise.all([early && selected.entry === computer.repositories[namedIndex] ? early
+      : deps.remoteHead(input.organizationId, userId, target, startBranch),
+    plainPick(baseBranch) ? deps.githubDefaultBranch?.(input.organizationId, userId, target) ?? null : undefined]);
+    // GitHub's default, or no way to read it: a new branch from the pick, as before continuation.
+    if (githubDefault !== undefined && (githubDefault === null || githubDefault === source)) { baseBranch = startBranch; source = undefined; }
     if (head === null)
       throw new HttpError(404, "repository_branch_not_found", `Branch ${startBranch} does not exist in ${target.repository}.`);
     const id = randomUUID();

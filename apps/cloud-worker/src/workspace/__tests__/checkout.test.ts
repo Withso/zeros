@@ -111,6 +111,67 @@ it("starts a continued branch from its recorded head and refuses one that is gon
   expect(await git(checkout, "branch", "--list", "feature/gone")).toBe("");
 });
 
+async function continuedFixture() {
+  const f = await fixture();
+  const commit = (cwd: string, message: string) => f.git(cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", message);
+  await f.git(f.source, "switch", "-c", "feature/topic"); await commit(f.source, "topic at the build");
+  const built = await f.git(f.source, "rev-parse", "HEAD");
+  // The Cloud Computer's build left a local branch with the continued name in its snapshot.
+  await f.git(f.checkout, "fetch", "origin"); await f.git(f.checkout, "switch", "-c", "feature/topic", "origin/feature/topic");
+  await commit(f.source, "pushed after the build");
+  const pushed = await f.git(f.source, "rev-parse", "HEAD");
+  await f.git(f.source, "switch", "main");
+  return { ...f, commit, built, pushed, continued: { ...f.workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true as const } };
+}
+
+it("moves a continued branch inherited from the build to the source head on the workspace's first boot", async () => {
+  const { checkout, git, continued, pushed } = await continuedFixture();
+  await git(checkout, "branch", "--unset-upstream", "feature/topic");
+  const result = await prepareCheckout(continued, {}, undefined, { owned: false });
+  cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(pushed);
+  expect(await git(checkout, "rev-parse", "--abbrev-ref", "feature/topic@{upstream}")).toBe("origin/feature/topic");
+});
+
+it("never moves a resumed or dirty continued branch, and repairs only a missing upstream", async () => {
+  const { checkout, git, continued, built, commit } = await continuedFixture();
+  await commit(checkout, "the workspace's own work");
+  const own = await git(checkout, "rev-parse", "HEAD");
+  await git(checkout, "branch", "--unset-upstream", "feature/topic");
+  // Resumed (a restore or a rebuild that kept the worker's state): its upstream comes back, its commit stays.
+  const resumed = await prepareCheckout(continued, {}, undefined, { owned: true });
+  cleanups.push(() => resumed.refresh?.dispose() ?? Promise.resolve());
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(own);
+  expect(await git(checkout, "rev-parse", "--abbrev-ref", "feature/topic@{upstream}")).toBe("origin/feature/topic");
+  // An upstream the person changed is theirs.
+  await git(checkout, "branch", "--set-upstream-to=origin/main", "feature/topic");
+  const changed = await prepareCheckout(continued, {}, undefined, { owned: true });
+  cleanups.push(() => changed.refresh?.dispose() ?? Promise.resolve());
+  expect(await git(checkout, "rev-parse", "--abbrev-ref", "feature/topic@{upstream}")).toBe("origin/main");
+  // Unowned but holding unpublished work, or dirty: left alone.
+  const unpublished = await prepareCheckout(continued, {}, undefined, { owned: false });
+  cleanups.push(() => unpublished.refresh?.dispose() ?? Promise.resolve());
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(own);
+  await git(checkout, "reset", "--hard", built);
+  await writeFile(join(checkout, "file.txt"), "uncommitted\n");
+  const dirty = await prepareCheckout(continued, {}, undefined, { owned: false });
+  cleanups.push(() => dirty.refresh?.dispose() ?? Promise.resolve());
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(built);
+  expect(await readFile(join(checkout, "file.txt"), "utf8")).toBe("uncommitted\n");
+});
+
+it("ignores a pinned commit that is not the continued branch's, as an older control plane could record", async () => {
+  const { checkout, git, continued, pushed } = await continuedFixture();
+  await git(checkout, "switch", "main"); await git(checkout, "branch", "-D", "feature/topic");
+  const target = await git(checkout, "rev-parse", "origin/main");
+  const result = await prepareCheckout({ ...continued, baseCommit: target });
+  cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
+  expect(await git(checkout, "branch", "--show-current")).toBe("feature/topic");
+  expect(await git(checkout, "rev-parse", "HEAD")).not.toBe(target);
+  await result.refresh!.start();
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(pushed);
+});
+
 it("opens an empty remote on the workspace branch without creating any commit", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-unborn-")); directories.push(root);
   const source = join(root, "source"), checkout = join(root, "checkout");

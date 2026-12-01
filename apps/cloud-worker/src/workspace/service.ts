@@ -39,6 +39,13 @@ export interface WorkspaceServiceOptions {
   resources?: Pick<ResourceSampler, "sample">;
 }
 
+/** Whether this workspace's worker has run on this disk before: its saved state names it. A Cloud Computer snapshot
+ * or a rebuild from GitHub holds none, so a branch found there is not yet the workspace's own work. */
+export async function workspaceStateExists(directory: string, workspaceId: string): Promise<boolean> {
+  try { return (JSON.parse(await readFile(join(directory, "workspace.json"), "utf8")) as Partial<State>).workspaceId === workspaceId; }
+  catch { return false; }
+}
+
 /** Native wire contract from engine/workspace/service.ts and git/types.ts,
  * snapshot be2801b9. One primary row; the renderer owns cloud key translation. */
 export class WorkspaceService {

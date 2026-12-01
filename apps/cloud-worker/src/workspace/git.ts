@@ -65,7 +65,8 @@ export class GitService {
     return pending;
   }
   flush(): Promise<void> { return this.mutations; }
-  async branch(): Promise<string> { return (await this.probe(["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? "HEAD"; }
+  // Not --short: a branch that shares its name with a tag would read as heads/<name>.
+  async branch(): Promise<string> { return (await this.probe(["symbolic-ref", "--quiet", "HEAD"]))?.replace(/^refs\/heads\//, "") ?? "HEAD"; }
   async head(): Promise<string | null> { return this.probe(["rev-parse", "--verify", "HEAD"]); }
   private async git(args: string[], options: CommandOptions = {}): Promise<string> { return (await this.run("git", args, options)).stdout; }
   private async probe(args: string[]): Promise<string | null> { try { return (await this.git(args, { readOnly: true })).trim() || null; } catch { return null; } }
@@ -600,7 +601,8 @@ export class GitService {
         if (destination.empty)
           throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
         const branch = await this.requireBranch();
-        await this.continuedPush(branch, () => this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 }));
+        // Fully qualified, so a tag of the same name never makes the refspec ambiguous.
+        await this.continuedPush(branch, () => this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, `refs/heads/${branch}:refs/heads/${branch}`], { timeout: 120_000 }));
         if (!destination.multiple) await this.rememberPush(remote, branch, destination.url);
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);
         return { remoteRef: `${remote}/${branch}`, ahead, behind };
@@ -613,7 +615,7 @@ export class GitService {
       case "git.pull": {
         const remote = await this.remote(params.remote), branch = await this.requireBranch();
         if (params.strategy !== undefined && params.strategy !== "merge" && params.strategy !== "rebase") throw new WorkspaceError("VALIDATION_FAILED", "Invalid pull strategy.");
-        return this.integration(["pull", params.strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, branch]);
+        return this.integration(["pull", params.strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, `refs/heads/${branch}`]);
       }
       case "git.rebase": return this.integration(["rebase", ...(params.autoStash === true ? ["--autostash"] : []), safeRef(params.ontoBranch)]);
       case "git.merge": return this.integration(["merge", "--no-edit", ...(params.noFF === true ? ["--no-ff"] : []), safeRef(params.branch)]);

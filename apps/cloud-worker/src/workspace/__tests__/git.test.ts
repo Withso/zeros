@@ -267,7 +267,7 @@ it.each(["verified", "unavailable"])("checks untracked destinations before an or
     expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
   } else {
     await expect(push).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
-    expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], expect.any(Object));
+    expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", `refs/heads/${branch}:refs/heads/${branch}`], expect.any(Object));
   }
   expect(run.mock.calls.filter(([, args]) => args[0] === "ls-remote"))
     .toEqual([["git", ["ls-remote", "--", mirror, "HEAD", "refs/heads/*"], { readOnly: true, timeout: 10_000 }]]);
@@ -344,7 +344,7 @@ it.each(["a distinct push URL", "no tracking ref"])("waits for a branch probe wi
 
   probeTimesOut = false;
   await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
-  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
+  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", `refs/heads/${branch}:refs/heads/${branch}`], { timeout: 120_000 });
 });
 
 it("pushes to a large tracked repository even when listing its remote refs would time out", async () => {
@@ -361,7 +361,7 @@ it("pushes to a large tracked repository even when listing its remote refs would
   const service = new GitService(scope, { run });
   await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
   expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
-  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
+  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", `refs/heads/${branch}:refs/heads/${branch}`], { timeout: 120_000 });
 });
 
 it("reuses evidence for a distinct rewritten push target only while its tracking ref and destination match", async () => {
@@ -689,4 +689,24 @@ it("explains a continued branch's push that another clone got to first, and push
   });
   await expect(continued.handle("git.pull", { strategy: "rebase" })).resolves.toMatchObject({ applied: true });
   await expect(continued.handle("git.push", {})).resolves.toMatchObject({ remoteRef: "origin/feature/topic", ahead: 0, behind: 0 });
+});
+
+it("pushes and pulls a branch that shares its name with a tag", async () => {
+  const { directory, git, scope } = await repositoryFixture();
+  const bare = join(directory, "remote.git"), other = join(directory, "other");
+  await git("init", "--bare", "--initial-branch=main", bare);
+  await git("remote", "add", "origin", bare);
+  await git("switch", "-c", "release/1");
+  await git("push", "-u", "origin", "main", "refs/heads/release/1:refs/heads/release/1");
+  await git("tag", "release/1"); await git("push", "origin", "refs/tags/release/1");
+  const service = new GitService(new WorkspaceScope({ ...scope.workspace, branch: "release/1", baseBranch: "main", sourceExisting: true }));
+  await git("commit", "--allow-empty", "-m", "mine");
+  await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: "origin/release/1", ahead: 0, behind: 0 });
+  const run = commandRunner(directory), elsewhere = (...args: string[]) => commandRunner(other)("git", args);
+  await run("git", ["clone", "--branch", "release/1", bare, other]);
+  await elsewhere("-c", "user.name=Other", "-c", "user.email=other@example.invalid", "commit", "--allow-empty", "-m", "theirs");
+  await elsewhere("push", "origin", "refs/heads/release/1:refs/heads/release/1");
+  const theirs = (await elsewhere("rev-parse", "HEAD")).stdout.trim();
+  await expect(service.handle("git.pull", { strategy: "merge" })).resolves.toMatchObject({ applied: true });
+  expect(await git("rev-parse", "HEAD")).toBe(theirs);
 });

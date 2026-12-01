@@ -492,6 +492,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       } } } : {}),
     authorizeRepository, authorizeRepositories, authorizeSourceTargets, authorizeBuildRepository, authorizeSource, continueSource,
     remoteHead: (org, user, target, branch) => github.remoteHead(org, user, target.repository, branch, target.repositoryId, true),
+    githubDefaultBranch: (org, user, target) => github.defaultBranch(org, user, target),
     github: { service: github.service, documents: github.documents },
     githubConnections: github.connections,
     environments,

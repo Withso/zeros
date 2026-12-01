@@ -16,6 +16,12 @@ describe("cloud creation source", () => {
     expect(base).toMatchObject({ kind: "pr", prNumber: 42, targetBranch: "release" });
     expect(cloudSourceBaseBranch(base)).toEqual({ baseBranch: "fix/login", targetBranch: "release", reason: null });
   });
+  it("refuses a pull request whose base can't be a cloud target rather than targeting the default", () => {
+    const base = computerPrBase({ number: 43, title: "Fix", url: "https://github.com/example/project/pull/43", headBranch: "fix/login", baseBranch: "réléase" });
+    const result = cloudSourceBaseBranch(base);
+    expect(result).toMatchObject({ baseBranch: null, targetBranch: null });
+    expect(result.reason).toContain("base branch");
+  });
   it("leaves the default to the server when nothing is picked", () => {
     expect(cloudSourceBaseBranch(null)).toEqual({ baseBranch: null, targetBranch: null, reason: null });
   });
