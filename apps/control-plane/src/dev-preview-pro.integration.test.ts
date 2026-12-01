@@ -55,7 +55,10 @@ it.skipIf(!testUrl)("binds the guarded Pro mutation and replay to the locked fix
     throw new Error("Dev Pro fixtures require a migrated disposable loopback TEST_DATABASE_URL");
   url.hostname = endpoint.address === "::1" ? "[::1]" : endpoint.address;
   url.port = String(endpoint.port);
-  if (!url.username) url.username = new pg.Client().user;
+  const defaults = new pg.Client();
+  if (!url.username && defaults.user) url.username = encodeURIComponent(defaults.user);
+  // Resolve local fixture credentials before starting the empty-environment child.
+  if (!url.password && defaults.password) url.password = encodeURIComponent(defaults.password);
   const setup = new pg.Pool({ connectionString: url.toString(), max: 2 });
   try {
     const database = (await setup.query(`SELECT current_database() AS name,
