@@ -143,13 +143,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   // Retention's document fields and Keep routes exist only where retention runs (CLOUD_V2_RETENTION_ENABLED).
   setCloudV2RetentionDocuments(v2.retention === true);
   const owner = cloudV2ResourceOwner(config.development);
-  const previewScope = typeof owner === "object" ? cloudV2PreviewResourceScope(owner) : undefined;
+  const preview = typeof owner === "object" ? owner : undefined;
+  const previewScope = preview ? cloudV2PreviewResourceScope(preview) : undefined;
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const store = new CloudV2Store(pool, keys);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
-  const activeCreateRuntime = activeRuntimeQualification(config.deploymentChannel, v2.runtime);
+  const activeCreateRuntime = activeRuntimeQualification(config.deploymentChannel, v2.runtime, preview);
   const runtimeCanary = config.deploymentChannel === "alpha" && v2.runtimeCanary ? new RuntimeCanaryAuthority(v2.runtimeCanary) : undefined;
   const defaultRuntimeForWorkspace = workspaceRuntimeResolver(pool, runtime, runtimeCanary?.policy);
   const runtimeForWorkspace = async (workspace: CloudV2Workspace & { executionTransitionId?: string; recoveryAttemptId?: string; executionMode?: CloudV2WorkerSession["executionMode"] }) => {
