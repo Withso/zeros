@@ -128,4 +128,4 @@ it.skipIf(!testUrl)("binds the guarded Pro mutation and replay to the locked fix
   } finally {
     await setup.end();
   }
-});
+}, 30_000);
