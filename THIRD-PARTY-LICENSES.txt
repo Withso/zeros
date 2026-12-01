@@ -2113,7 +2113,7 @@ crelt@1.0.6
   Source: https://github.com/marijnh/crelt
   License documents: 23852ebf6aef
 
-cross-spawn@7.0.6
+cross-spawn@7.1.2
   License: MIT
   Surfaces: control plane, root pnpm workspace
   Author: André Cruz <andre@moxy.studio>
@@ -19174,8 +19174,8 @@ THE SOFTWARE.
 ================================================================================
 DOCUMENT aaa78451b6fe
 SHA-256: aaa78451b6fecd1b9c4594c796c133c0e90cad100372ff8bc6de615e9ef9adf1
-Applies to: cross-spawn@7.0.6
-Source labels: cross-spawn@7.0.6 — LICENSE
+Applies to: cross-spawn@7.1.2
+Source labels: cross-spawn@7.1.2 — LICENSE
 ================================================================================
 
 The MIT License (MIT)
