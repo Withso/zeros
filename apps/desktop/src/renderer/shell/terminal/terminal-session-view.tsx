@@ -9,8 +9,9 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
 import { useWorkbenchStatusSource } from "../workbench/tab-status";
-import { Terminal as XTerm } from "@xterm/xterm";
+import { Terminal as XTerm, type IEvent } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import type { PtyWriteMessage } from "@zeros/protocol/messages";
 import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import "@xterm/xterm/css/xterm.css";
 // DOM renderer by design: xterm v6 has no canvas addon, and `@xterm/addon-webgl`
@@ -281,15 +282,21 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       term.textarea?.setAttribute("aria-label", "Sign-in terminal");
     xtermRef.current = term;
     fitRef.current = fit;
-    const writeToPty = (data: string) => {
-      void ptyWrite({ sessionId, data }).catch(() => {
+    const writeToPty = (data: string, inputSource: PtyWriteMessage["inputSource"]) => {
+      void ptyWrite({ sessionId, data, inputSource }).catch(() => {
         /* drop — pty likely exited */
       });
     };
     const keyboard = registerTerminalKeyboard(term, (reply) => {
-      if (!exitedRef.current) writeToPty(reply);
+      if (!exitedRef.current) writeToPty(reply, "auto");
     });
     keyboardRef.current = keyboard;
+    // xterm 6 fires this signal immediately before onData for keyboard, paste,
+    // and IME input. The public onData event also carries parser replies.
+    let fromUser = false;
+    const userInputSignal = (term as unknown as {
+      _core?: { coreService?: { onUserInput?: IEvent<void> } };
+    })._core?.coreService?.onUserInput?.(() => { fromUser = true; });
     if (persistLocalOutput) {
       localOutputRef.current = startLocalTerminalOutput(term, cwd, sessionId, () =>
         useTerminalStore.getState().sessions.some((session) =>
@@ -417,6 +424,13 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     // that writes every keystroke twice. While the shell is dead, the first
     // keystroke restarts it.
     term.onData((data) => {
+      const inputSource = userInputSignal ? (fromUser ? "user" : "auto") : undefined;
+      fromUser = false;
+      // A reply can arrive before a pending paste or composition commits.
+      if (inputSource === "auto") {
+        if (!exitedRef.current) writeToPty(data, inputSource);
+        return;
+      }
       const source = userInput;
       userInput = undefined;
       if (exitedRef.current) {
@@ -436,7 +450,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         recordWorkspaceActivity(cwd);
         if (isCloudWorkspace(cwd)) cloudCommandsRan.add(sessionId);
       }
-      writeToPty(data);
+      writeToPty(data, inputSource);
     });
     // Mirror xterm grid resizes to the PTY. Also bound once; the
     // dim-equality check + createdRef latch keep a resize fired during
@@ -542,6 +556,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       onTerminalReady?.(null);
       links.dispose();
       input?.dispose();
+      userInputSignal?.dispose();
       host.removeEventListener("paste", noteBrowserInput, true);
       host.removeEventListener("input", noteBrowserInput, true);
       host.removeEventListener("compositionend", noteBrowserInput);
@@ -750,7 +765,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
               exitedRef.current
             )
               return;
-            void ptyWrite({ sessionId, data: ` ${line}\r` }).catch(() => {
+            void ptyWrite({ sessionId, data: ` ${line}\r`, inputSource: "auto" }).catch(() => {
               /* pty already exited — drop */
             });
           }, 200);
@@ -829,7 +844,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
     if (input && xtermRef.current === term && !exitedRef.current) {
       localOutputRef.current?.noteInput();
       if (input.includes("\r") || input.includes("\n")) recordWorkspaceActivity(cwd);
-      void ptyWrite({ sessionId, data: input }).catch(() => {});
+      void ptyWrite({ sessionId, data: input, inputSource: "user" }).catch(() => {});
     }
     try {
       if (visibleRef.current && xtermRef.current === term && mayFocus()) term.focus();

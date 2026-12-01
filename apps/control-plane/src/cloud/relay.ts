@@ -36,6 +36,7 @@ const MAX_QUEUED_FRAMES = 64;
 const MAX_QUEUED_OUTPUT_FRAMES = 1024;
 const MAX_QUEUED_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_COALESCED_WRITE_BYTES = 64 * 1024;
+const PERSON_ACTIVITY_MARK_INTERVAL_MS = 60_000;
 const INVALID_FRAME = Symbol("invalid_frame");
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 type ActivityReply = Omit<Extract<CloudV2ControlFrame, { t: "activity-reply" }>, "t" | "id">;
@@ -45,7 +46,8 @@ const REROUTE_AFTER_GATEWAY_FAILURES = 3;
 
 export type CloudV2RelayDeps = {
   execution?: CloudExecutionContexts;
-  store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision">;
+  store: Pick<CloudV2Store, "consumeConnectTicket" | "get" | "accessEpoch" | "appAccessSnapshot" | "loginRevision"> &
+    Partial<Pick<CloudV2Store, "markMachinePersonActivity">>;
   securityEvents?: Pick<PostgresSecurityEventBroker, "start" | "subscribe">;
   /** proof, when present, comes from this room's current allowed database read. */
   config(workspace: CloudV2Workspace, mode?: "admission" | "continuation", proof?: CloudSourceProof): Promise<ConfigFrame>;
@@ -92,6 +94,8 @@ type Room = {
   worker: WebSocket | null; ready: boolean; loginRevision: string | null; configAt: number;
   workerBinding?: CloudV2WorkerBinding;
   runtimeUpdateHints?: boolean;
+  lastPersonActivityMarkAt?: number;
+  personActivityMarkFailed?: boolean;
   configFlight?: ConfigFlight; dialing?: Promise<void>; idleTimer?: NodeJS.Timeout;
   authorityFlight?: Promise<Authority>; authorityCheckAt: number;
   /** App frames and the relay's own re-checks skip the read until this time, at this security revision. */
@@ -108,10 +112,11 @@ type Room = {
 function reject(socket: Duplex): void {
   socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => socket.destroy());
 }
-function terminalWrite(frame: unknown): { sessionId: string; data: string } | null {
+type TerminalWrite = { sessionId: string; data: string; inputSource?: unknown; source?: unknown; id?: unknown; timestamp?: unknown };
+function terminalWrite(frame: unknown): TerminalWrite | null {
   const write = frame as { type?: unknown; sessionId?: unknown; data?: unknown } | null;
   return write?.type === "PTY_WRITE" && typeof write.sessionId === "string" && typeof write.data === "string"
-    ? write as { sessionId: string; data: string } : null;
+    ? write as TerminalWrite : null;
 }
 function parse(data: RawData): unknown {
   return JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : Buffer.concat(data as Buffer[]).toString("utf8"));
@@ -127,6 +132,7 @@ function acceptsWork(workspace: CloudV2Workspace): boolean {
 }
 
 export class CloudV2Relay {
+  private readonly relayClosedApps = new WeakSet<WebSocket>();
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: CLOUD_V2_MAX_FRAME_BYTES, perMessageDeflate: false,
     handleProtocols: protocols => protocols.has(CLOUD_V2_BRIDGE_PROTOCOL)
       ? protocols.has(CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) ? CLOUD_V2_EXPLICIT_WAKE_PROTOCOL : CLOUD_V2_BRIDGE_PROTOCOL : false });
@@ -529,7 +535,7 @@ export class CloudV2Relay {
     if (!room.revoked && this.wanted(room)) {
       if (lastFailure && room.clients.size) void this.deps.liveRecovery?.exhausted(lastFailure.route, lastFailure.error).catch(() => {});
       const reason = room.workspace.errorCode === LIVE_CONNECTION_UNAVAILABLE ? LIVE_CONNECTION_UNAVAILABLE : "workspace_starting";
-      for (const { ws: client } of room.clients.values()) client.close(1013, reason);
+      for (const { ws: client } of room.clients.values()) this.closeApp(client, 1013, reason);
       for (const finish of room.stops.values()) finish(false);
     }
   }
@@ -656,7 +662,7 @@ export class CloudV2Relay {
         }
         if (read) {
           // A slow check must not extend the window or take a mutation lock for a read.
-          if (!this.currentRead(room, clientId, worker)) { client.ws.close(1013, "workspace_verification_unavailable"); return; }
+          if (!this.currentRead(room, clientId, worker)) { this.closeApp(client.ws, 1013, "workspace_verification_unavailable"); return; }
         } else {
           const forwarded = this.clock();
           try { await this.deps.execution.clients.forward(room.workspace.id, client.contextId!, frame); }
@@ -670,26 +676,43 @@ export class CloudV2Relay {
         else this.refuseExecutionClient(room, clientId, error);
         return;
       }
-      if (room.revoked || room.worker !== worker || room.clients.get(clientId) !== client) return;
-      send(worker, { t: "frame", clientId, frame }); return;
+    } else {
+      const request = frame as { id?: unknown; type?: unknown; agentId?: unknown } | null;
+      const legacySend = request?.type === "AGENT_PROMPT" || request?.type === "AGENT_STEER";
+      if (legacySend && this.deps.retireLocalSender) {
+        try {
+          requireWorkspaceCreator(room.workspace);
+          await this.deps.retireLocalSender(room.workspace.id, room.workspace.creatorUserId, epoch, client.sessionId);
+        } catch { this.closeApp(client.ws, 1013, "workspace_verification_unavailable"); return; }
+        if (room.revoked || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
+        if (await this.authorized(room) !== "allowed" || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
+      }
+      if (legacySend && typeof request.id === "string" && request.id.length <= 256) {
+        const pending = room.delivered.get(clientId) ?? new Map<string, DeliveredPrompt>();
+        if (pending.size >= MAX_QUEUED_FRAMES && !pending.has(request.id)) { this.closeApp(client.ws, 1013, "too_many_prompts"); return; }
+        this.markPersonActivity(room);
+        pending.set(request.id, { worker, ...(typeof request.agentId === "string" ? { agentId: request.agentId } : {}) });
+        room.delivered.set(clientId, pending);
+      }
     }
-    const request = frame as { id?: unknown; type?: unknown; agentId?: unknown } | null;
-    const legacySend = request?.type === "AGENT_PROMPT" || request?.type === "AGENT_STEER";
-    if (legacySend && this.deps.retireLocalSender) {
-      try {
-        requireWorkspaceCreator(room.workspace);
-        await this.deps.retireLocalSender(room.workspace.id, room.workspace.creatorUserId, epoch, client.sessionId);
-      } catch { client.ws.close(1013, "workspace_verification_unavailable"); return; }
-      if (room.revoked || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
-      if (await this.authorized(room) !== "allowed" || room.worker !== worker || room.accessEpoch !== epoch || room.clients.get(clientId) !== client) return;
-    }
-    if (legacySend && typeof request.id === "string" && request.id.length <= 256) {
-      const pending = room.delivered.get(clientId) ?? new Map<string, DeliveredPrompt>();
-      if (pending.size >= MAX_QUEUED_FRAMES && !pending.has(request.id)) { room.clients.get(clientId)?.ws.close(1013, "too_many_prompts"); return; }
-      pending.set(request.id, { worker, ...(typeof request.agentId === "string" ? { agentId: request.agentId } : {}) });
-      room.delivered.set(clientId, pending);
+    if (room.revoked || room.worker !== worker || room.clients.get(clientId) !== client) return;
+    const write = terminalWrite(frame);
+    if (write?.source === "browser" && typeof write.id === "string" && Number.isFinite(write.timestamp) &&
+        write.sessionId && write.data && (write.inputSource === "user" || write.inputSource === undefined)) {
+      this.markPersonActivity(room);
     }
     send(worker, { t: "frame", clientId, frame });
+  }
+
+  private markPersonActivity(room: Room): void {
+    const now = this.clock();
+    if (room.lastPersonActivityMarkAt !== undefined && now - room.lastPersonActivityMarkAt < PERSON_ACTIVITY_MARK_INTERVAL_MS) return;
+    room.lastPersonActivityMarkAt = now;
+    void this.deps.store.markMachinePersonActivity?.(room.workspace.id, room.accessEpoch).catch(() => {
+      if (room.personActivityMarkFailed) return;
+      room.personActivityMarkFailed = true;
+      this.deps.logger?.warn("[cloud-v2] could not mark machine person activity", { workspaceId: room.workspace.id.slice(0, 8) });
+    });
   }
 
   /** A no-timeout legacy prompt RPC cannot survive losing its reply channel.
@@ -814,7 +837,7 @@ export class CloudV2Relay {
     if (grant?.execution) room.acting = true;
     const clientId = randomUUID(), openedAt = Date.now(); this.watch(ws);
     let inboundFrames = 0, inboundBytes = 0;
-    let typing: { sessionId: string; frame: { data: string }; bytes: number } | undefined;
+    let typing: { frame: TerminalWrite; bytes: number } | undefined;
     room.admitting.set(clientId, ws);
     let inbound = this.authorized(room, sessionId, true).then(async allowed => {
       if (allowed !== "allowed" || ws.readyState !== WebSocket.OPEN) {
@@ -849,6 +872,8 @@ export class CloudV2Relay {
         if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
         this.armClientExpiry(room, clientId);
       }
+      await this.deps.store.markMachinePersonActivity?.(workspace.id, epoch);
+      if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
       // The window predates this session's expiry; the next app frame re-reads.
       delete room.authorizedUntil;
       if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
@@ -856,10 +881,10 @@ export class CloudV2Relay {
         if (wake && ws.protocol !== CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) { room.wakeAllowed = true; this.wake(room); }
         this.ensureConnected(room);
       }
-    }).catch(() => ws.close(1013)).finally(() => { room.admitting.delete(clientId); this.idle(room); });
-    ws.on("error", () => {});
+    }).catch(() => this.closeApp(ws, 1013)).finally(() => { room.admitting.delete(clientId); this.idle(room); });
+    ws.on("error", () => this.relayClosedApps.add(ws));
     ws.on("message", (data, binary) => {
-      if (binary) { ws.close(4003, "invalid_frame"); return; }
+      if (binary) { this.closeApp(ws, 4003, "invalid_frame"); return; }
       if (ws.readyState !== WebSocket.OPEN) return;
       const bytes = Array.isArray(data) ? data.reduce((sum, chunk) => sum + chunk.byteLength, 0) : data.byteLength;
       let frame: unknown = INVALID_FRAME;
@@ -868,12 +893,13 @@ export class CloudV2Relay {
       // Each admitted write is a database transaction. Keystrokes typed while
       // one is in flight join the queued write for that terminal, so a burst
       // costs one admission instead of filling the frame bound.
-      if (write && typing?.sessionId === write.sessionId && typing.bytes + bytes <= MAX_COALESCED_WRITE_BYTES && inboundBytes + bytes <= MAX_QUEUED_OUTPUT_BYTES) {
+      if (write && typing?.frame.sessionId === write.sessionId && typing.frame.inputSource === write.inputSource &&
+          typing.bytes + bytes <= MAX_COALESCED_WRITE_BYTES && inboundBytes + bytes <= MAX_QUEUED_OUTPUT_BYTES) {
         typing.frame.data += write.data; typing.bytes += bytes; inboundBytes += bytes; return;
       }
-      if (inboundFrames >= MAX_QUEUED_FRAMES || inboundBytes + bytes > MAX_QUEUED_OUTPUT_BYTES) { ws.close(1013, "relay_backpressure"); return; }
+      if (inboundFrames >= MAX_QUEUED_FRAMES || inboundBytes + bytes > MAX_QUEUED_OUTPUT_BYTES) { this.closeApp(ws, 1013, "relay_backpressure"); return; }
       inboundFrames++; inboundBytes += bytes;
-      const queued = write ? { sessionId: write.sessionId, frame: write, bytes } : undefined;
+      const queued = write ? { frame: write, bytes } : undefined;
       typing = queued;
       const arrived = this.clock();
       inbound = inbound.then(async () => {
@@ -887,7 +913,7 @@ export class CloudV2Relay {
         this.metrics.max(room.workspace.id, "clients", room.clients.size);
         this.metrics.duration(room.workspace.id, "queueWait", started - arrived);
         this.metrics.duration(room.workspace.id, "frame", this.clock() - started);
-      }).catch(() => ws.close(1011, "relay_unavailable")).finally(() => { inboundFrames--; inboundBytes -= queued?.bytes ?? bytes; });
+      }).catch(() => this.closeApp(ws, 1011, "relay_unavailable")).finally(() => { inboundFrames--; inboundBytes -= queued?.bytes ?? bytes; });
     });
     ws.on("close", (code, reason) => {
       // Why app bridges end (load and probe runs lose them mid-turn): closed reasons only, never free text.
@@ -896,8 +922,16 @@ export class CloudV2Relay {
         reason: /^[a-z_]{1,48}$/.test(text) ? text : text ? "other" : "", heartbeat: this.unanswered.has(ws),
         attached: room.clients.has(clientId), workerReady: room.ready, openMs: Date.now() - openedAt });
       this.metrics.count(room.workspace.id, "closes");
+      // Only person apps use this relay. Passive sync and recovery connect directly to the worker.
+      if (code !== 1006 && !this.relayClosedApps.has(ws) && room.clients.has(clientId) && !room.revoked)
+        void this.deps.store.markMachinePersonActivity?.(room.workspace.id, room.accessEpoch).catch(() => {});
       this.detachApp(room, clientId);
     });
+  }
+
+  private closeApp(ws: WebSocket, code: number, reason?: string): void {
+    this.relayClosedApps.add(ws);
+    ws.close(code, reason);
   }
   private async openClient(room: Room, worker: WebSocket, clientId: string): Promise<boolean> {
     const client = room.clients.get(clientId);
@@ -952,7 +986,7 @@ export class CloudV2Relay {
   private async rolloverClient(room: Room, clientId: string, frame: unknown): Promise<void> {
     const client = room.clients.get(clientId), parsed = CloudConnectionRenewSchema.safeParse(frame);
     if (!client?.rollover || !client.contextId || !client.grant?.execution || !this.deps.execution) return;
-    if (!parsed.success) { client.ws.close(4003, "invalid_frame"); return; }
+    if (!parsed.success) { this.closeApp(client.ws, 4003, "invalid_frame"); return; }
     const reply = (value: object) => {
       if (room.clients.get(clientId) === client && !room.revoked)
         send(client.ws, { type: "CLOUD_CONNECTION_RENEWED", requestId: parsed.data.id, ...value });
@@ -994,7 +1028,7 @@ export class CloudV2Relay {
     }
   }
   private async fromApp(room: Room, clientId: string, ws: WebSocket, frame: unknown): Promise<void> {
-    if (frame === INVALID_FRAME) { ws.close(4003, "invalid_frame"); return; }
+    if (frame === INVALID_FRAME) { this.closeApp(ws, 4003, "invalid_frame"); return; }
     if ((frame as { type?: unknown } | null)?.type === "CLOUD_CONNECTION_RENEW") {
       await this.rolloverClient(room, clientId, frame); return;
     }
@@ -1021,7 +1055,7 @@ export class CloudV2Relay {
     if (answer) { send(ws, answer); return; }
     if (room.ready && room.worker) { await this.forward(room, room.worker, clientId, frame); return; }
     const queue = room.queued.get(clientId) ?? [];
-    if (queue.length >= MAX_QUEUED_FRAMES) { ws.close(1013, "workspace_starting"); return; }
+    if (queue.length >= MAX_QUEUED_FRAMES) { this.closeApp(ws, 1013, "workspace_starting"); return; }
     queue.push(frame); room.queued.set(clientId, queue);
     if (ws.protocol !== CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) {
       room.wakeAllowed = true;

@@ -1,5 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { PUSH_SIGNALS_REPORT_MS } from "@zeros/protocol/cloud-v2-relay";
+import type { CloudRuntimeUpdateReply, CloudRuntimeUpdateRequest } from "@zeros/protocol/cloud-v2-relay";
+import { randomUUID } from "node:crypto";
 import { CloudWorker } from "../../worker";
 import { CLIENT_A, CLIENT_B, FakeRelay, browserFrame, config } from "../../__tests__/worker-fixtures";
 import { repositoryFixture } from "../../workspace/__tests__/repository-fixture";
@@ -12,6 +14,7 @@ const fixture = vi.hoisted(() => ({
   processListUnavailable: false,
   onKill: () => {},
   output: (_data: string) => {},
+  writes: [] as string[],
 }));
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -45,7 +48,7 @@ vi.mock("node-pty", () => ({
     fixture.environment = options.env;
     return {
       pid: 100,
-      write: () => {}, resize: () => {}, kill: () => fixture.onKill(), pause: () => {}, resume: () => {},
+      write: (data: string) => fixture.writes.push(data), resize: () => {}, kill: () => fixture.onKill(), pause: () => {}, resume: () => {},
       onData: (output: (data: string) => void) => { fixture.output = output; return { dispose: () => {} }; },
       onExit: () => ({ dispose: () => {} }),
     };
@@ -62,22 +65,25 @@ afterEach(async () => {
   fixture.detached.clear();
   fixture.processListUnavailable = false;
   fixture.onKill = () => {};
+  fixture.writes.length = 0;
 });
 
 const foregroundShell = "100 (bash) S 1 100 100 34817 100";
 
-async function bootTerminal(sessionId = "terminal", pushSignals = false) {
+async function bootTerminal(sessionId = "terminal", pushSignals = false, runtimeUpdate?: (input: CloudRuntimeUpdateRequest) => Promise<CloudRuntimeUpdateReply>) {
   const { scope, state, root } = await repositoryFixture();
   fixture.root = root;
   fixture.processes.set("100", foregroundShell);
-  const relay = new FakeRelay(), log = vi.fn();
-  const worker = new CloudWorker({ directory: state, transport: relay, log, prepareCheckout: async () => {} });
+  const relay = Object.assign(new FakeRelay(), { runtimeUpdate }), log = vi.fn();
+  const worker = new CloudWorker({ directory: state, transport: relay, log, prepareCheckout: async () => {},
+    ...(runtimeUpdate ? { runtimePermit: { arm: vi.fn(), revoke: vi.fn() } } : {}) });
   workers.push(worker);
   vi.useFakeTimers({ toFake: ["Date"] });
   const start = Date.now(), intervals = vi.spyOn(globalThis, "setInterval");
   const timeouts = vi.spyOn(globalThis, "setTimeout");
   worker.start();
-  await relay.receive({ ...config, workspace: scope.workspace, ...(pushSignals ? { pushSignals: 1 as const } : {}) });
+  await relay.receive({ ...config, workspace: scope.workspace, ...(pushSignals ? { pushSignals: 1 as const } : {}),
+    ...(runtimeUpdate ? { runtimeUpdate: 1 as const } : {}) });
   const heartbeat = intervals.mock.calls.find(([, delay]) => delay === (pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000))![0] as () => void;
   await relay.receive({ t: "open", clientId: CLIENT_A });
   await relay.request(CLIENT_A, browserFrame("PTY_CREATE", { sessionId }));
@@ -90,7 +96,7 @@ async function bootTerminal(sessionId = "terminal", pushSignals = false) {
     await expect.poll(() => reports().length).toBeGreaterThan(before);
     return reports().at(-1);
   };
-  return { at, log, relay, reports, start, timeouts };
+  return { at, log, relay, reports, start, timeouts, worker, scope, state };
 }
 
 it.each([false, true])("expires the person-activity window even with a quiet job (run: %s)", async run => {
@@ -115,6 +121,32 @@ it("renews the terminal budget on person activity without letting output extend 
   expect(await f.at(299 * 60_000 + 1_000)).toBe(true);
 });
 
+it("delivers automatic, user, and legacy terminal writes in order", async () => {
+  const { relay } = await bootTerminal();
+  const auto = "\x1b[1;1R";
+  const user = "\x1b[200~入力\x1b[201~";
+  const legacy = "x";
+  await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: auto, inputSource: "auto" }));
+  await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: user, inputSource: "user" }));
+  await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: legacy }));
+  expect(fixture.writes).toEqual([auto, user, legacy]);
+});
+
+it.each([
+  { source: "auto", fields: { inputSource: "auto" }, data: "\x1b[1;1R", renews: false },
+  { source: "user", fields: { inputSource: "user" }, data: "\x1b[200~入力\x1b[201~", renews: true },
+  { source: "legacy", fields: {}, data: "x", renews: true },
+])("applies the two-hour terminal deadline after a $source write", async ({ fields, data, renews }) => {
+  const f = await bootTerminal();
+  fixture.processes.set("101", "101 (quiet job) S 100 101 100 34817 101");
+  const deadline = 120 * 60_000;
+  const writeAt = deadline - 60_000;
+  expect(await f.at(writeAt)).toBe(false);
+  await f.relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data, ...fields }));
+  expect(fixture.writes).toEqual([data]);
+  expect(await f.at(deadline)).toBe(!renews);
+});
+
 it("uses the last known process sample for one failed interval and then falls back to recent activity", async () => {
   const f = await bootTerminal();
   fixture.processes.set("101", "101 (quiet job) S 100 101 100 34817 101");
@@ -132,8 +164,57 @@ it.each(["nohup", "setsid"])("keeps a surviving %s job active after closing its 
   fixture.onKill = () => fixture.processes.delete("100");
   await f.relay.request(CLIENT_A, browserFrame("PTY_KILL", { sessionId: "terminal" }));
   expect(await f.at(25 * 60_000)).toBe(false);
-  fixture.processes.delete("101");
-  expect(await f.at(26 * 60_000)).toBe(true);
+  expect(await f.at(119 * 60_000)).toBe(false);
+  expect(await f.at(120 * 60_000)).toBe(true);
+});
+
+it("restores a detached job and its deadline on the same VM after an in-place update", async () => {
+  const id = randomUUID(), sha256 = "b".repeat(64);
+  const update = vi.fn(async ({ op }: CloudRuntimeUpdateRequest): Promise<CloudRuntimeUpdateReply> => {
+    if (op === "status") return { status: "target", sha256 };
+    if (op === "prepare") return { status: "prepared", id, sha256 };
+    if (op === "commit") return { status: "committed", id };
+    if (op === "activate") return { status: "activating", id };
+    return { status: "cancelled", id };
+  });
+  const f = await bootTerminal("terminal", false, update);
+  const ready = f.relay.bridge("ENGINE_READY")[0].frame;
+  if (ready.type !== "ENGINE_READY" || !ready.instanceId) throw new Error("Missing runtime instance");
+  fixture.processes.set("101", "101 (quiet job) S 1 101 101 0 -1");
+  fixture.detached.add("101");
+  fixture.onKill = () => fixture.processes.delete("100");
+  await f.relay.request(CLIENT_A, browserFrame("PTY_KILL", { sessionId: "terminal" }));
+  await f.relay.receive({ t: "close", clientId: CLIENT_A });
+  expect(await f.at(5 * 60_000)).toBe(false);
+  f.relay.handlers.runtimeUpdate?.();
+  await vi.waitFor(() => expect(Object.values(f.worker.runtimeCensus).every(value => value === false)).toBe(true));
+  vi.setSystemTime(f.start + 6 * 60_000);
+  f.relay.handlers.runtimeUpdate?.();
+  await vi.waitFor(() => expect(update).toHaveBeenCalledWith({ op: "activate", id }, expect.any(AbortSignal)));
+  await f.worker.dispose();
+
+  const relay = new FakeRelay(), next = new CloudWorker({ directory: f.state, transport: relay,
+    runtimeResume: { instanceId: ready.instanceId, handoffId: id } });
+  workers.push(next);
+  vi.setSystemTime(f.start + 119 * 60_000);
+  next.start();
+  await relay.receive({ ...config, workspace: f.scope.workspace });
+  await expect.poll(() => relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: false });
+  vi.setSystemTime(f.start + 120 * 60_000);
+  const tick = f.timeouts.mock.calls.filter(([, delay]) => delay === 15_000).at(-1)?.[0] as (() => void) | undefined;
+  expect(tick).toBeTypeOf("function");
+  tick!();
+  await expect.poll(() => relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: true });
+});
+
+it("renews the terminal budget on an interactive client disconnect", async () => {
+  const f = await bootTerminal();
+  fixture.processes.set("101", "101 (quiet job) S 100 101 100 34817 101");
+  expect(await f.at(2 * 60_000)).toBe(false);
+  vi.setSystemTime(f.start + 60 * 60_000);
+  await f.relay.receive({ t: "close", clientId: CLIENT_A });
+  expect(await f.at(179 * 60_000)).toBe(false);
+  expect(await f.at(180 * 60_000)).toBe(true);
 });
 
 it("rechecks terminal activity between five-minute push-signals heartbeats", async () => {

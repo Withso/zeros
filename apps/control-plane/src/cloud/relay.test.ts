@@ -245,6 +245,126 @@ describe("cloud v2 relay", () => {
     expect(deps.retireLocalSender).toHaveBeenCalledExactlyOnceWith(workspaceId, workspaceId, "0", ticketSession);
   });
 
+  it("records attach, legacy steer and disconnect on the control plane", async () => {
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const client = await app();
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0"));
+    client.send(JSON.stringify({ type: "AGENT_STEER", id: "legacy-steer", sessionId: "native-execution" }));
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(2));
+    client.close();
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(3));
+    expect(mark).toHaveBeenLastCalledWith(workspaceId, "0");
+  });
+
+  it("records user and legacy PTY writes at the relay and forwards all three byte sequences", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.frame?.type === "PTY_WRITE") frames.push(item.frame);
+    }));
+    const client = await app();
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0"));
+    for (const [fields, count] of [
+      [{ id: "auto", data: "\x1b[1;1R", inputSource: "auto" }, 1],
+      [{ id: "user", data: "入力", inputSource: "user" }, 2],
+      [{ id: "legacy", data: "x" }, 3],
+    ] as const) {
+      now += 60_000;
+      const frame = { source: "browser", timestamp: 1, type: "PTY_WRITE", sessionId: "terminal", ...fields };
+      client.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+      expect(mark).toHaveBeenCalledTimes(count);
+    }
+  });
+
+  it("forwards typing and legacy prompts while sharing one activity mark per room per minute", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const writing = Promise.withResolvers<void>();
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.t === "frame") frames.push(item.frame);
+    }));
+    const client = await app();
+    const second = await app();
+    const forward = async (socket: WebSocket, frame: object) => {
+      socket.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+    };
+    const write = (i: number) => ({
+      type: "PTY_WRITE", sessionId: "terminal", id: `key-${i}`, data: String(i), inputSource: "user", source: "browser", timestamp: now,
+    });
+    try {
+      await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(2)); // Both attaches.
+      mark.mockClear();
+      mark.mockImplementation(() => writing.promise);
+      await forward(client, write(0));
+      now += 59_999;
+      for (let i = 1; i < 5; i++) await forward(i % 2 ? second : client, write(i));
+      await forward(second, { type: "AGENT_PROMPT", id: "within-window", sessionId: "native-execution" });
+      expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0");
+
+      now += 1;
+      await forward(second, { type: "AGENT_STEER", id: "next-window", sessionId: "native-execution" });
+      await forward(client, write(5));
+      expect(mark).toHaveBeenCalledTimes(2);
+    } finally { writing.resolve(); }
+  });
+
+  it("keeps forwarding after activity writes fail and warns once per room", async () => {
+    let now = Date.now();
+    deps.now = () => now;
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const warn = vi.fn();
+    deps.logger = { warn };
+    const frames: unknown[] = [];
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const item = JSON.parse(String(raw));
+      if (item.t === "frame") frames.push(item.frame);
+    }));
+    const client = await app();
+    await vi.waitFor(() => expect(mark).toHaveBeenCalledOnce());
+    mark.mockRejectedValue(new Error("fixture database unavailable"));
+    for (const frame of [
+      { type: "PTY_WRITE", id: "typing", sessionId: "terminal", data: "x", source: "browser", timestamp: now },
+      { type: "AGENT_STEER", id: "steer", sessionId: "native-execution" },
+    ]) {
+      client.send(JSON.stringify(frame));
+      await vi.waitFor(() => expect(frames.at(-1)).toEqual(frame));
+      expect(client.readyState).toBe(WebSocket.OPEN);
+      now += 60_000;
+    }
+    expect(mark).toHaveBeenCalledTimes(3);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not record a relay-initiated disconnect", async () => {
+    const mark = vi.fn(async () => {});
+    deps.store.markMachinePersonActivity = mark;
+    const attached = Promise.withResolvers<void>(), detached = Promise.withResolvers<void>();
+    workerServer.on("connection", carrier => carrier.on("message", raw => {
+      const type = JSON.parse(String(raw)).t;
+      if (type === "open") attached.resolve();
+      if (type === "close") detached.resolve();
+    }));
+    const client = await app();
+    await attached.promise;
+    const closed = new Promise<number>(resolve => client.once("close", resolve));
+    client.send("not-json");
+    expect(await closed).toBe(4003);
+    await detached.promise;
+    expect(mark).toHaveBeenCalledTimes(1);
+  });
+
   it("does not forward legacy work when sender retirement fails", async () => {
     deps.retireLocalSender = vi.fn(async () => { throw new Error("fixture database unavailable"); });
     const frames: any[] = [];

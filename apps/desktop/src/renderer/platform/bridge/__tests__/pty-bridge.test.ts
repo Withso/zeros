@@ -132,10 +132,12 @@ describe("pty-bridge", () => {
       send: (m: { type: string }) => sent.push(m),
     } as unknown as RuntimeClient;
     bridgePtyWrite(bridge, { sessionId: "s", data: "ls\n" });
+    bridgePtyWrite(bridge, { sessionId: "s", data: "\x1b[1;1R", inputSource: "auto" });
     bridgePtyResize(bridge, { sessionId: "s", cols: 120, rows: 40 });
     bridgePtyKill(bridge, { sessionId: "s" });
     expect(sent).toEqual([
       { type: "PTY_WRITE", sessionId: "s", data: "ls\n" },
+      { type: "PTY_WRITE", sessionId: "s", data: "\x1b[1;1R", inputSource: "auto" },
       { type: "PTY_RESIZE", sessionId: "s", cols: 120, rows: 40 },
       { type: "PTY_KILL", sessionId: "s" },
     ]);

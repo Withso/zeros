@@ -83,6 +83,14 @@ describe("parseBridgeMessage — trust-boundary validation", () => {
     expect(() => parseBridgeMessage({ type: "HEARTBEAT" })).toThrow();
   });
 
+  it("preserves the optional terminal write input source and original bytes", () => {
+    const legacy = { ...base, source: "browser", type: "PTY_WRITE", sessionId: "s", data: "\x1b[1;1R" };
+    for (const frame of [legacy, { ...legacy, inputSource: "user" }, { ...legacy, inputSource: "auto" }]) {
+      expect(safeParseClientBridgeMessage(frame)).toEqual(frame);
+    }
+    expect(safeParseClientBridgeMessage({ ...legacy, inputSource: "unknown" })).toBeNull();
+  });
+
   it("rejects type-confused payloads on remote write-reaching types", () => {
     const b = { ...base, source: "browser" as const };
     expect(() =>
