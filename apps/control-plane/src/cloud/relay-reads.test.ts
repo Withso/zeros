@@ -57,6 +57,7 @@ describe("activated relay read admission", () => {
   let now: number, contextEnd: number, tokenEnd: number, allowed: boolean;
   let notify: () => void, frames: any[], replies: any[];
   let clients: { current: ReturnType<typeof vi.fn>; forward: ReturnType<typeof vi.fn> };
+  const markPersonActivity = vi.fn(async () => {});
   let ticket: string;
   const workspaceId = randomUUID(), contextId = randomUUID(), bootId = randomUUID();
   const workspace = { id: workspaceId, organizationId: workspaceId, creatorUserId: workspaceId, name: "fixture", repository: "o/r",
@@ -65,6 +66,7 @@ describe("activated relay read admission", () => {
 
   beforeEach(async () => {
     now = Date.now(); contextEnd = now + 30_000; tokenEnd = now + 60_000; allowed = true; frames = []; replies = []; notify = () => {};
+    markPersonActivity.mockClear();
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const assertCurrent = () => {
       if (!allowed) throw new HttpError(403, "member_access_revoked", "Access was revoked");
@@ -85,6 +87,7 @@ describe("activated relay read admission", () => {
           execution: { signatureVersion: 2, signature: "fixture", stopGeneration: "0", tokenEnd } } : null,
         get: async () => workspace, accessEpoch: async () => "0", loginRevision: async () => "0",
         appAccessSnapshot: async () => ({ accessEpoch: "0", activeSessionIds: ["session"] }),
+        markMachinePersonActivity: markPersonActivity,
       },
       execution: { clients: { ...clients, open: async () => ({ contextId, userId: workspaceId, expiresAt: contextEnd }),
         validateGrant: async () => ({ until: now + 30_000 }), close: async () => {} }, workspace: async () => ({ workspace }) } as unknown as CloudExecutionContexts,
@@ -359,5 +362,41 @@ describe("activated relay read admission", () => {
     await expect.poll(written).toBe(typed);
     expect(clients.forward).toHaveBeenCalledTimes(2);
     expect(app.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("coalesces only terminal writes with the same input source and keeps the PTY byte order", async () => {
+    await read("warm");
+    let resume!: () => void;
+    clients.forward.mockImplementationOnce(() => new Promise<void>(resolve => { resume = resolve; }));
+    const write = (id: string, data: string, inputSource?: "user" | "auto") =>
+      app.send(JSON.stringify({ type: "PTY_WRITE", id, source: "browser", timestamp: now, sessionId: "terminal", data, inputSource }));
+    write("held", "a", "user");
+    await expect.poll(() => typeof resume).toBe("function");
+    const room = (relay as unknown as { rooms: Map<string, { clients: Map<string, { ws: WebSocket }> }> }).rooms.get(workspaceId)!;
+    let received = 0;
+    [...room.clients.values()][0]!.ws.on("message", () => { received++; });
+    write("cursor", "\x1b[1;1R", "auto");
+    write("attributes", "\x1b[?1;2c", "auto");
+    write("typed", "bc", "user");
+    write("legacy", "d");
+    await expect.poll(() => received).toBe(4);
+    resume();
+    const writes = () => frames.flatMap(item => item.t === "frame" && item.frame.type === "PTY_WRITE"
+      ? [[item.frame.inputSource, item.frame.data]] : []);
+    await expect.poll(writes).toEqual([
+      ["user", "a"], ["auto", "\x1b[1;1R\x1b[?1;2c"], ["user", "bc"], [undefined, "d"],
+    ]);
+    expect(markPersonActivity).toHaveBeenCalledTimes(2); // Attach and one mark across the typing batches.
+  });
+
+  it("does not refresh person activity for a refused execution client", async () => {
+    clients.forward.mockRejectedValueOnce(new Error("execution unavailable"));
+    const closed = new Promise<number>(resolve => app.once("close", resolve));
+    app.send(JSON.stringify({ type: "PTY_WRITE", id: "refused", source: "browser", timestamp: now,
+      sessionId: "terminal", data: "x", inputSource: "user" }));
+    expect(await closed).toBe(1013);
+    await expect.poll(() => frames.some(frame => frame.t === "close")).toBe(true);
+    expect(forwarded("refused")).toBe(false);
+    expect(markPersonActivity).toHaveBeenCalledOnce();
   });
 });

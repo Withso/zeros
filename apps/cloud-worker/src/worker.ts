@@ -83,7 +83,7 @@ interface WorkerOptions {
   /** Context renewal cadence override (tests); 10 s otherwise. */
   contextRenewMs?: number;
   workspaceId?: string;
-  runtimeResume?: { instanceId: string; ready?(): void };
+  runtimeResume?: { instanceId: string; handoffId?: string; ready?(): void };
   runtimePermit?: RuntimePermit;
   runtimeClock?: () => number;
   transport: Transport;
@@ -496,6 +496,7 @@ export class CloudWorker {
     if (message.t === "close") {
       this.pendingClients.delete(message.clientId);
       const client = this.clients.get(message.clientId); if (client) this.terminals?.detach(client);
+      if (client && !client.passive && !client.rejected) this.terminals?.personActivity();
       if (client?.passive) this.options.onSync?.(`sync served client=${client.id.slice(0, 8)} reads=${client.served ?? 0}`);
       if (client?.contextId) this.contexts?.release(client.contextId);
       clearInterval(this.resourceWatchers.get(message.clientId)); this.resourceWatchers.delete(message.clientId);
@@ -762,9 +763,10 @@ export class CloudWorker {
     if (config.runtimeUpdate === 1 && this.options.transport.runtimeUpdate && this.options.runtimePermit && !this.runtimeUpdater) {
       this.runtimeUpdater = new RuntimeUpdate({ gate: this.runtimeGate, permit: this.options.runtimePermit, instanceId: this.instanceId,
         revision: () => this.configurationRevision?.toString(), request: this.options.transport.runtimeUpdate.bind(this.options.transport),
-        flush: async () => {
+        flush: async handoffId => {
           await this.flushServices();
           if (!await this.history!.flush()) throw new Error("History mirror is unavailable.");
+          await this.terminals?.saveDetachedActivity(join(this.options.directory, "terminal-activity.json"), handoffId);
         } });
       this.runtimeUpdater.setPushSignals(this.pushSignals);
       this.runtimeUpdater.start();
@@ -940,6 +942,8 @@ export class CloudWorker {
         ...(config.actingUser === 1 && this.contexts ? { people: this.terminalPeople(this.contexts, application) } : {}),
         ...(this.options.log ? { log: this.options.log } : {}),
         records: join(this.options.directory, "terminals"), broadcast: frame => this.broadcast(frame), activity: () => { this.runtimeGate.activity("terminal"); void this.reportIdle(); } });
+      if (this.options.runtimeResume?.handoffId)
+        await terminals.restoreDetachedActivity(join(this.options.directory, "terminal-activity.json"), this.options.runtimeResume.handoffId);
       const chats = new ChatService(store, rootScope, (chatId) => agents!.closeChat(chatId), agents.turns, {
         historyReplacement: () => this.historyReplacementEnabled,
         mutate: agents.mutateChat.bind(agents),
