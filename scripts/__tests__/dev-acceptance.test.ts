@@ -141,6 +141,7 @@ it.each(["tool error", "transport rejection", "legacy status"])("keeps sweep unv
     s.sweepResponse.mockRejectedValue(failure === "tool error" ? new Unverified() : new Error("private transport failure"));
   }
   const report = await acceptDev(s.options);
+  expect(s.sweepResponse).toHaveBeenCalledOnce();
   expect(report).toMatchObject({ status: "unverified", steps: { down: { status: "passed" }, sweep: { status: "unverified" } },
     receipts: { sweep: { providers: { railway: { status: "unverified" } } } } });
 });
