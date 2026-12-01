@@ -801,6 +801,20 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }
   }
 
+  /** A deleted chat's transcript reads, worker and mirror alike, are forgotten with their quiet retries: nothing
+   * kept for a temporary outage can show it again. Searches, which can hold any chat, are invalidated. */
+  private forgetChatHistory(target: CloudWorkspaceTarget, chatIds: ReadonlySet<string>): void {
+    const prefix = `${cloudWorkspaceKey(target)}\0`;
+    const forget = (key: string) => {
+      if (!key.startsWith(prefix)) return false;
+      const [, , op, params] = key.split("\0");
+      if (op === "messages.search") { this.history.invalidate(key); return false; }
+      return !!op?.startsWith("messages.") && chatIds.has(String(record(safeJson(params)).chatId));
+    };
+    for (const key of this.history.keys()) if (forget(key)) this.history.forget(key);
+    for (const [key, retry] of this.historyRetries) if (forget(key)) { clearTimeout(retry.timer); this.historyRetries.delete(key); }
+  }
+
   /** Drops cached history reads of a workspace. A worker notice names what changed (`kinds`, and `chatIds` for
    * transcripts): only reads that depend on it go, so another chat's transcript, older pages of other chats and a
    * notice about agents or code review leave them alone. Without a scope, every read goes. */
@@ -985,11 +999,11 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private setChatSnapshot(entry: PeerEntry, next: WireRecord): void {
     const ids = (snapshot: WireRecord) => new Set(((snapshot.chats as WireRecord[] | undefined) ?? []).map(row => String(row.id)));
     const before = ids(entry.snapshot), after = ids(next);
+    const known = new Set(((entry.snapshot.chatDeletions as unknown[] | undefined) ?? []).map(String));
     const gone = [...before].filter(id => !after.has(id));
-    for (const id of (next.chatDeletions as unknown[] | undefined) ?? [])
-      if (!((entry.snapshot.chatDeletions as unknown[] | undefined) ?? []).includes(id)) gone.push(String(id));
+    for (const id of (next.chatDeletions as unknown[] | undefined) ?? []) if (!known.has(String(id))) gone.push(String(id));
     entry.snapshot = next;
-    if (gone.length) this.invalidateHistory(entry.scope, { kinds: ["messages"], chatIds: [...new Set(gone)] });
+    if (gone.length) this.forgetChatHistory(entry.scope, new Set(gone));
   }
 
   /** A worker change notification can carry the changed rows exactly as

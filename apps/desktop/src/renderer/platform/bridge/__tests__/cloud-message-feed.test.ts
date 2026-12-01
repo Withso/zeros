@@ -226,3 +226,23 @@ it("drops a deleted chat's cached transcript when a numbered catch-up, not its o
   await w.window("c").catch(() => {});
   expect(w.ops).not.toEqual([]);
 });
+
+it("forgets a deleted chat's kept transcript and its quiet retry, so no outage can show it again", async () => {
+  const w = await realWorker();
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D" });
+  await w.store.importMessages("c", [text("c1", "user", "Hi")]);
+  await w.store.importMessages("d", [text("d1", "user", "Hi")]);
+  await w.client.chatSnapshot("retained");
+  await w.window("c"); await w.window("d");
+  const internals = w.client as unknown as { history: { keys(): string[]; peekSnapshot(key: string): { data?: unknown } };
+    historyRetries: Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number }> };
+  const keyOf = (chat: string) => internals.history.keys().find(key => key.includes("messages.window") && key.includes(encodeURIComponent(chat) === chat ? `:${chat}"` : chat))!;
+  const [c, d] = [keyOf("c"), keyOf("d")];
+  // A temporary outage left a quiet retry serving C's kept transcript.
+  internals.historyRetries.set(c, { timer: setTimeout(() => {}, 60_000), failures: 1 });
+  await w.store.delete("c");
+  w.notify({ kinds: ["chats", "workspaces"], chatDeletions: ["c"], chats: [], chatFeed: w.store.chatFeed() });
+  await vi.waitFor(() => expect(internals.history.peekSnapshot(c).data).toBeUndefined());
+  expect(internals.historyRetries.has(c)).toBe(false);
+  expect(internals.history.peekSnapshot(d).data).toBeDefined();
+});
