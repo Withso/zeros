@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposerDesignFrame } from "../composer-design-frame";
+import { resetDesignRuntimeStoreForTests, useDesignRuntimeStore } from "../../design-workspace/state/design-runtime-store";
 import { presentDesignCanvas, visibleDesignCanvas } from "../../design-workspace/state/visible-design-canvas";
 import { resetDesignWorkspaceUiForTests, useDesignWorkspaceUiStore } from "../../design-workspace/state/design-workspace-ui";
 
@@ -44,6 +45,7 @@ describe("composer selection at send", () => {
   beforeEach(() => {
     visibleDesignCanvas.setState({ canvas: null });
     resetDesignWorkspaceUiForTests();
+    resetDesignRuntimeStoreForTests();
     mocks.useWorkspaces.mockReturnValue({ workspaces: [workspace] });
     mocks.peekWorkspaces.mockReturnValue([workspace]);
     useDesignWorkspaceUiStore.getState().bindDirectory("workspace", "design_directory");
@@ -123,12 +125,47 @@ describe("composer selection at send", () => {
     hide();
   });
 
+  it("skips missing targets in a mixed canvas selection", () => {
+    present();
+    useDesignWorkspaceUiStore.getState().setSelectedTargets("workspace", [
+      { frame: "note.html" }, { frame: "tablet.html" }, { frame: "phone.html" },
+    ]);
+    const context = readContext(options);
+    expect(context.capture()).toMatchObject([{ frame: "tablet.html" }, { frame: "phone.html" }]);
+    expect(context.hint).toBe("tablet +1 · Start here");
+  });
+
+  it("uses the current layer's authored name while retaining its oid in the reference", () => {
+    present();
+    const runtime = useDesignRuntimeStore.getState();
+    const node = { oid: "banner-orbit", tag: "h1", name: "Heading", layerName: "Heading", text: null, visible: true, children: [] };
+    const sourceVersion = frames[0]!.sourceVersion;
+    runtime.publishSnapshot(workspace.id, workspace.path, "phone.html", {
+      sourceVersion, revision: 1, tree: [node], warnings: [],
+      frame: { ...node, sourceVersion, selector: "h1", breadcrumb: [], styles: {}, rect: { x: 0, y: 0, width: 40, height: 20 } },
+      viewport: { width: 100, height: 80, scrollX: 0, scrollY: 0 },
+    }, sourceVersion);
+    useDesignWorkspaceUiStore.getState().setSelectedTargets("workspace", [{ frame: "phone.html", nodeId: node.oid }]);
+    const context = readContext(options);
+    expect(context.hint).toBe("phone / Heading · Start here");
+    expect(context.capture()).toMatchObject({ frame: "phone.html", nodeId: "banner-orbit" });
+  });
+
+  it("uses only the editor's empty state for Send and pending first-turn actions", () => {
+    const source = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
+    const canSend = source.slice(source.indexOf("const canSend ="), source.indexOf("// Attach-time staging"));
+    expect(canSend).toContain("!composerEmpty");
+    const autoSend = source.slice(source.indexOf("const queuedContentSeenRef"), source.indexOf("// Append only targets"));
+    expect(autoSend).toContain("if (!composerEmpty)");
+    expect(autoSend).toContain("composerEmpty,");
+    expect(autoSend).not.toContain("composerHasContent");
+  });
+
   it("uses the same submitted context for queue and steer, without a manual pin", () => {
     const source = readFileSync(new URL("../agent-chat.tsx", import.meta.url), "utf8");
     expect(source).not.toContain('label="Attach selected frame"');
     expect(source).not.toContain('Meta+Shift+F');
     const send = source.slice(source.indexOf("const runSend ="), source.indexOf("const submittedDraftUnchanged"));
-    expect(send.indexOf("designFrameContext.capture()")).toBeLessThan(send.indexOf("await session.hydrateChat()"));
     expect(send).toContain("prepareDesignFrameAttachments(capabilitiesBridge, submittedDesignFrame)");
     expect(send).toContain("extras?.followUpBehavior ?? getFollowUpBehavior()");
   });

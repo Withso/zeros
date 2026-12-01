@@ -140,7 +140,7 @@ import {
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { ComposerAttachmentMenu } from "./composer-attachment-menu";
 import { ComposerDesignFrameHint, useComposerDesignFrame } from "./composer-design-frame";
-import { isAutomaticDesignFrameAttachment, prepareDesignFrameAttachments } from "./design-frame-attachment";
+import { isAutomaticDesignFrameAttachment, prepareDesignFrameAttachments, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
 import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
 import { permissionModesAvailable, turnCheckpointsAvailable } from "./chat-feature-availability";
@@ -1963,8 +1963,7 @@ function AgentChatBody({
     dragHandlers,
   } = composer;
   const clearComposer = clearComposerEditor;
-  const composerHasContent = !composerEmpty || Boolean(designFrameContext.hint);
-  const queuedEditHasContent = composerHasContent || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional);
+  const queuedEditHasContent = !composerEmpty || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional);
   composerFocusRef.current = focusComposer;
   // The composer stays editable in every session state, because sending from a
   // failed chat is the retry. Only saved history is read-only.
@@ -3486,7 +3485,7 @@ function AgentChatBody({
   const canSend =
     (session.transcriptState === "resident" || cloudComputerV2 && isCloudWorkspace(chatThread?.folder)) &&
     !composerStreaming &&
-    composerHasContent;
+    !composerEmpty;
 
   // Attach-time staging has normally completed already. Await the final
   // persistence check for every kind before publishing a reference to an agent.
@@ -3586,14 +3585,12 @@ function AgentChatBody({
       bubbleSegments?: MessageContentSegment[];
     },
     recordActivity = true,
+    submittedDesignFrame: DesignFrameAttachmentSelection | null = null,
   ) => {
     // A transcript click returns before its read lands, so a fast Enter after a
     // cold click would send without the chip and then stage it into the next
     // message. Send is the commit, so it waits for explicitly staged reads; the
     // single-flight guard makes that await safe.
-    const capturedDesignFrame = override === undefined && !isCloudWorkspace(chatThread?.folder ?? session.cwd)
-      ? designFrameContext.capture() : null;
-    const submittedDesignFrame = hasDesignFrameAttachmentSelection(capturedDesignFrame) ? capturedDesignFrame : null;
     const cloudSubmission = cloudComputerV2 && !!chatId && isCloudWorkspace(chatThread?.folder);
     const sendGeneration = chatId ? agentSessions.getSendGeneration(chatId) : undefined;
     const hydrateNeeded = !cloudSubmission && session.transcriptState !== "resident";
@@ -3664,7 +3661,7 @@ function AgentChatBody({
       (extras?.extraAttachments?.length ?? 0) +
       (extras?.stagedAttachments?.length ?? 0);
     const commandHasAttachments =
-      localAttachments.length > 0 || importCount > 0 || extraAttachCount > 0 || submittedDesignFrame !== null;
+      localAttachments.length > 0 || importCount > 0 || extraAttachCount > 0;
     const bareCommand = displayText.match(/^\/([A-Za-z0-9_-]+)$/);
     const inlineCommand = bareInlineSlashCommand(
       session.agentId ?? chatThread?.agentId,
@@ -3682,8 +3679,7 @@ function AgentChatBody({
       displayText.length === 0 &&
       localAttachments.length === 0 &&
       importCount === 0 &&
-      extraAttachCount === 0 &&
-      !submittedDesignFrame
+      extraAttachCount === 0
     ) {
       return;
     }
@@ -3969,6 +3965,7 @@ function AgentChatBody({
     try {
       // True once the message is handed to the session; every refusal returns
       // early, after saying why.
+      const selection = override === undefined && !isCloudWorkspace(folder) ? designFrameContext.capture() : null;
       const sideChatContext = await sideChatHandoffFor(chatId, folder);
       const sent = (await runSend(
         override,
@@ -3976,6 +3973,7 @@ function AgentChatBody({
           ? { ...extras, handoffContext: sideChatContext + (extras?.handoffContext ?? ""), onDurable: () => markSideChatSeedSent(chatId) }
           : extras,
         recordActivity,
+        hasDesignFrameAttachmentSelection(selection) ? selection : null,
       )) === true;
       if (sent && sideChatContext && chatId) markSideChatSeedSent(chatId);
       return sent;
@@ -4007,8 +4005,7 @@ function AgentChatBody({
       const composer = serializeComposerState();
       const activity = agentSessions.getCloseActivity(chatId);
       const pending = useWorkspaceStore.getState().pendingAutoSend[chatId];
-      const hasDraft = Boolean(designFrameContext.hint) ||
-        (!!composer && (!!composer.displayText.trim() || composer.attachments.length > 0));
+      const hasDraft = !!composer && (!!composer.displayText.trim() || composer.attachments.length > 0);
       const action = stagedPickOnSend({
         harnessChanged: isHarnessChange(chatThread?.agentId, pick.agentId),
         hasDraft,
@@ -4150,7 +4147,7 @@ function AgentChatBody({
       const displayText = (s?.displayText ?? "").trim();
       const localAttachments = s?.attachments ?? [];
       const prepareAdditional = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id)?.prepareAdditional : undefined;
-      if (displayText.length === 0 && localAttachments.length === 0 && !prepareAdditional && !submittedDesignFrame) return false;
+      if (displayText.length === 0 && localAttachments.length === 0 && !prepareAdditional) return false;
       const wireText = expandMentionsInText(
         displayText,
         browserPickerSelection,
@@ -4464,7 +4461,7 @@ function AgentChatBody({
       queuedContentSeenRef.current = false;
       return;
     }
-    if (composerHasContent) {
+    if (!composerEmpty) {
       queuedContentSeenRef.current = true;
       return;
     }
@@ -4472,7 +4469,7 @@ function AgentChatBody({
       dispatch({ type: "CONSUME_AUTO_SEND", chatId });
       queuedContentSeenRef.current = false;
     }
-  }, [chatId, composerHasContent, dispatch, pendingAutoSend, readOnly]);
+  }, [chatId, composerEmpty, dispatch, pendingAutoSend, readOnly]);
 
   // A dispatcher-seeded or typed first message waits for checkout. Once the exact
   // lifecycle publishes, send through the Cloud outbox or the ready Local session.
@@ -4485,7 +4482,7 @@ function AgentChatBody({
         provisioning: workspaceProvisioning,
         cloudWorkspaceExists,
         hasPermissionGate: !!session.pendingPermission,
-        composerEmpty: !composerHasContent,
+        composerEmpty,
         // Don't retire the intent into a send that handleSend would drop
         // because another one is mid-preparation; this effect re-runs when
         // that clears.
@@ -4545,7 +4542,7 @@ function AgentChatBody({
     session.status,
     session.pendingPermission,
     chatId,
-    composerHasContent,
+    composerEmpty,
     sendPreparing,
   ]);
 

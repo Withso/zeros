@@ -1,4 +1,3 @@
-import { presentDesignCanvas } from "./state/visible-design-canvas";
 // ============================================
 // COMPONENT: DesignWorkspaceColumn
 // PURPOSE: Live HTML/CSS canvas with a secondary directory toolbar, floating
@@ -8,6 +7,7 @@ import { presentDesignCanvas } from "./state/visible-design-canvas";
 
 // --- IMPORTS ---
 
+import { presentDesignCanvas } from "./state/visible-design-canvas";
 import { takeDesignSyncAgentRequest } from "../../state/design-sync-intent";
 import { useChats } from "../../state/workspace-store";
 import { useAnyChatAgentActivity } from "../agent/sessions-store";

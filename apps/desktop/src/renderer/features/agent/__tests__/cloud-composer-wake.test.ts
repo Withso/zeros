@@ -149,7 +149,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     agentSessions: { getSendGeneration: () => cancellation }, cloudWorkspaceDocument: () => doc, parseCloudWorkspaceKey, isCloudWorkspace,
     cloudQueuedPrompt, redactLogSecrets: (s: string) => s, setCloudSendError: cloudError,
     notifyAgentSendFailure: failureNotice, crypto: provider.crypto, sideChatHandoffFor: async () => "", markSideChatSeedSent: vi.fn(),
-    designFrameContext: { capture: () => null, pin: vi.fn(), consume: vi.fn() }, hasPendingTextAttachmentDelivery: () => false, transcriptAttachesRef: { current: new Set() },
+    designFrameContext: { capture: () => null }, hasPendingTextAttachmentDelivery: () => false, transcriptAttachesRef: { current: new Set() },
     composerAttachmentsReading: () => false, waitForComposerAttachmentReads: vi.fn(async () => {}), waitForPendingTextAttachmentDeliveries: vi.fn(async () => {}),
     useSessionsStore: { getState: () => store }, useWorkspaceStore: { getState: () => workspace }, transcriptParkedChatRef: { current: null },
     serializeComposerState: () => current, sendPastPermission: () => "send", planReview: null, parkedPlanReview: null, setDismissedPlanReview: vi.fn(),
@@ -169,6 +169,29 @@ function harness(cloud = true, status = "stopped", resident = true) {
 }
 
 describe("cloud composer readiness queue", () => {
+  it("never prepares frame context or sends when the editor is empty", async () => {
+    const h = harness(false, "ready");
+    h.type(" ");
+    h.composer.capabilitiesBridge = {};
+    h.composer.designFrameContext.capture = () => ({ workspaceId: "local", directoryId: "design", frame: "welcome.html", intent: "design" });
+    h.composer.prepareDesignFrameAttachments = vi.fn(async () => []);
+    expect(await h.send()).toBe(false);
+    expect(h.composer.prepareDesignFrameAttachments).not.toHaveBeenCalled();
+    expect(h.composer.session.sendPrompt).not.toHaveBeenCalled();
+    expect(h.toasts.error).not.toHaveBeenCalled();
+  });
+
+  it("captures local context before a side chat waits for transcript hydration", async () => {
+    const h = harness(false, "ready");
+    const loaded = deferred();
+    const capture = vi.fn(() => null);
+    h.composer.designFrameContext.capture = capture;
+    h.composer.sideChatHandoffFor = () => loaded.promise;
+    const sending = h.send();
+    expect(capture).toHaveBeenCalledOnce();
+    loaded.resolve();
+    await sending;
+  });
   it("submits an outbox-capable Send without waiting for a disconnected bridge or agent admission", async () => {
     const h = harness(true, "ready"), saved = deferred();
     h.connection("disconnected"); h.provider.bridge = null;
@@ -200,14 +223,12 @@ describe("cloud composer readiness queue", () => {
     delivered.mockResolvedValueOnce(undefined);
     await h.send();
     expect(h.composer.serializeComposerState().attachments).toEqual(h.draft.attachments);
-    expect(h.composer.designFrameContext.consume).not.toHaveBeenCalled();
     expect(h.composer.setDismissedPlanReview).not.toHaveBeenCalled();
     expect(h.dispatch).not.toHaveBeenCalledWith({ type: "CLEAR_CHAT_DRAFT", chatId: "chat" });
 
     delivered.mockRejectedValueOnce(new Error("Cannot save"));
     await h.send();
     expect(h.composer.serializeComposerState().attachments).toEqual(h.draft.attachments);
-    expect(h.composer.designFrameContext.consume).not.toHaveBeenCalled();
 
     delivered.mockImplementationOnce(async (_chat: string, _input: unknown, options: { committed?(): void }) => options.committed?.());
     await h.send();
@@ -475,7 +496,6 @@ describe("cloud composer readiness queue", () => {
     expect(prepareAdditional).not.toHaveBeenCalled();
     h.composer.session.editQueued.mockClear();
     h.composer.session.getQueuedDraft = () => undefined;
-    h.composer.designFrameContext.hasContext = true;
     expect(await h.composer.actions.saveQueuedEdit()).toBe(false);
     expect(h.composer.session.editQueued).not.toHaveBeenCalled();
   });
@@ -488,7 +508,6 @@ describe("cloud composer readiness queue", () => {
     h.composer.session.hydrateChat = vi.fn(async () => {});
     h.composer.serializeComposerState = () => ({ isEmpty: true, displayText: "", attachments: [], json: { type: "doc", content: [] }, segments: [] });
     h.composer.designFrameContext.capture = () => references;
-    h.composer.designFrameContext.pin.mockImplementation((value: unknown) => { h.composer.composerLiveRef.current = { designFrame: value }; });
     await h.send();
     const parked = h.dispatch.mock.calls.find(([action]) => action.type === "SET_CHAT_DRAFT")?.[0];
     expect(parked?.draft.designFrame).toBeUndefined();
@@ -505,7 +524,6 @@ describe("cloud composer readiness queue", () => {
       h.composer.session.hydrateChat = vi.fn(async () => {});
       h.composer.serializeComposerState = () => ({ isEmpty: true, displayText: "", attachments: [], json: { type: "doc", content: [] }, segments: [] });
       h.composer.designFrameContext.capture = () => references;
-      h.composer.designFrameContext.pin.mockImplementation((value: unknown) => { h.composer.composerLiveRef.current = { designFrame: value }; });
       await h.send();
       expect(h.dispatch).not.toHaveBeenCalled();
       expect(h.toasts.info).not.toHaveBeenCalled();
@@ -518,7 +536,6 @@ describe("cloud composer readiness queue", () => {
     h.composer.workspaceProvisioning = true;
     h.composer.useWorkspaceStore.getState().pendingAutoSend = {};
     h.composer.designFrameContext.capture = () => ({ ...saved, selectionEvent: 7, ownerRevision: 3 });
-    h.composer.designFrameContext.pin.mockImplementation(() => { h.composer.composerLiveRef.current = { designFrame: saved }; });
     await h.send();
     const parked = h.dispatch.mock.calls.find(([action]) => action.type === "SET_CHAT_DRAFT")?.[0];
     expect(parked.draft.text).toBe(h.draft.displayText);

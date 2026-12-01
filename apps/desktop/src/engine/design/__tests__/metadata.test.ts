@@ -128,8 +128,8 @@ describe("portable Design metadata", () => {
     expect(existsSync(path.join(root, ".zeros"))).toBe(false);
     const rules = read(`${directory}/rules.md`);
     expect(rules).toMatch(/Do not gitignore/);
-    expect(rules).toMatch(/Code agents/);
-    expect(rules).toMatch(/Zeros Settings or Design mode/);
+    expect(rules).toContain("Follow the user's request.");
+    expect(rules).toContain("Zeros Settings or Design lifecycle tools");
     expect(rules.trim().split("\n").length).toBeLessThanOrEqual(8);
     const before = read(`${directory}/design.toml`);
     ensureDesignMetadataLayout(root, directory);

@@ -4,6 +4,8 @@ import { peekWorkspacesFor, useProjectForFolder, useWorkspacesFor } from "../../
 import { findWorkspaceForFolder } from "../../state/workspace-resolution";
 import { designWorkspaceView, useDesignWorkspaceUiStore } from "../design-workspace/state/design-workspace-ui";
 import { visibleDesignCanvas } from "../design-workspace/state/visible-design-canvas";
+import { designRuntimeFrameState, useDesignRuntimeStore } from "../design-workspace/state/design-runtime-store";
+import { designLayerPathNodes } from "../design-workspace/design-layer-tree";
 import type { DesignFrameAttachmentTarget } from "./design-frame-attachment";
 
 function currentSelection(cwd: string, repoSlug: string) {
@@ -17,16 +19,25 @@ function currentSelection(cwd: string, repoSlug: string) {
   if (!view.selectedTargets.length || canvas.directoryId !== view.directoryId || canvas.pageId !== view.activePageId)
     return null;
   const targets: DesignFrameAttachmentTarget[] = [];
-  const labels: string[] = [];
+  let label: string | undefined;
   for (const target of view.selectedTargets) {
     const frame = canvas.frames.find(candidate => candidate.file === target.frame);
-    if (!frame) return null;
+    if (!frame) continue;
     targets.push({ ...target, workspaceId: workspace.id, directoryId: canvas.directoryId, pageId: canvas.pageId,
       frameId: frame.frameId, revision: frame.sourceVersion, intent: "design", placement: "local",
-      organizationId: workspace.organizationId ?? null });
-    labels.push(target.nodeId ? `${frame.title} / ${target.nodeId}` : frame.title);
+      organizationId: workspace.organizationId ?? null, ownerRevision: view.ownerRevision ?? 0,
+      selectionEvent: view.selectionEvent });
+    if (label !== undefined) continue;
+    label = frame.title;
+    if (target.nodeId) {
+      const runtime = designRuntimeFrameState(workspace.id, frame.file);
+      const tree = runtime?.sourceVersion === frame.sourceVersion ? runtime?.snapshot?.tree : undefined;
+      const layer = tree && designLayerPathNodes(tree, target.nodeId).at(-1);
+      label += ` / ${layer?.layerName || layer?.name || target.nodeId}`;
+    }
   }
-  const name = labels.length === 1 ? labels[0] : `${labels[0]} +${labels.length - 1}`;
+  if (!targets.length) return null;
+  const name = targets.length === 1 ? label : `${label} +${targets.length - 1}`;
   return { selection: targets.length === 1 ? targets[0] : targets, hint: [name, canvas.pageTitle].filter(Boolean).join(" · ") };
 }
 
@@ -47,7 +58,13 @@ export function useComposerDesignFrame({ cwd, active }: { cwd?: string; active: 
       if (current?.selectedTargets !== before?.selectedTargets || current?.directoryId !== before?.directoryId ||
           current?.activePageId !== before?.activePageId) notify();
     });
-    return () => { canvas(); selection(); };
+    const runtime = useDesignRuntimeStore.subscribe((next, previous) => {
+      const id = visibleDesignCanvas.getState().canvas?.workspace.id;
+      if (!id || next.byWorkspace[id]?.frames === previous.byWorkspace[id]?.frames) return;
+      if (designWorkspaceView(id).selectedTargets.some(target => target.nodeId &&
+        next.byWorkspace[id]?.frames[target.frame]?.snapshot?.tree !== previous.byWorkspace[id]?.frames[target.frame]?.snapshot?.tree)) notify();
+    });
+    return () => { canvas(); selection(); runtime(); };
   }, [slug]);
   const hint = useSyncExternalStore(subscribe, () => read()?.hint ?? null, () => read()?.hint ?? null);
   const capture = useCallback(() => read()?.selection ?? null, [read]);

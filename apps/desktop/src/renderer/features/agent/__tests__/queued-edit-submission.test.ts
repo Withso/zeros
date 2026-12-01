@@ -94,6 +94,15 @@ function fixture() {
 }
 
 describe("saving a queued edit before Send now", () => {
+  it("keeps an empty queued edit unsendable even with a selected frame", async () => {
+    const f = fixture();
+    f.draft.displayText = " ";
+    f.draft.attachments.length = 0;
+    f.designFrameContext.capture.mockReturnValue({ frame: "phone.html" });
+    expect(await f.saveQueuedEdit()).toBe(false);
+    expect(f.session.editQueued).not.toHaveBeenCalled();
+    expect(f.prepareDesignFrameAttachments).not.toHaveBeenCalled();
+  });
   it("waits for a dropped attachment to enter the edited document before sending", async () => {
     const f = fixture();
     let finish!: () => void;
