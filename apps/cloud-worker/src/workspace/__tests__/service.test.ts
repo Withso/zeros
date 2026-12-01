@@ -156,7 +156,7 @@ it("publishes the captured commit to the verified destination and confirms it be
     run: async (program, args, options) => {
       if (args[0] === "push") { pushes.push(args); return { code: 0, stdout: "" }; }
       if (args[0] === "ls-remote") {
-        expect(args).toEqual(["ls-remote", "--", expect.stringMatching(/^https:\/\/github\.com\/(fixture|another)\/repo\.git$/), "HEAD"]);
+        expect(args).toEqual(["ls-remote", "--", expect.stringMatching(/^https:\/\/github\.com\/(fixture|another)\/repo\.git$/), "HEAD", "refs/heads/*"]);
         return { code: 0, stdout: `${headSha}\tHEAD\n` };
       }
       return run(program, args, options);
@@ -184,7 +184,7 @@ it("uses a configuration-confirmed transfer for publishing while retaining the c
   const service = await WorkspaceService.open(scope, state, { watch: false, reportGithubCheckout: async () => {}, run: async (program, args, options) => {
     if (args[0] === "push") { pushes.push(args); return { code: 0, stdout: "" }; }
     if (args[0] === "ls-remote") {
-      expect(args).toEqual(["ls-remote", "--", destination, "HEAD"]);
+      expect(args).toEqual(["ls-remote", "--", destination, "HEAD", "refs/heads/*"]);
       return { code: 0, stdout: `${headSha}\tHEAD\n` };
     }
     return run(program, args, options);
