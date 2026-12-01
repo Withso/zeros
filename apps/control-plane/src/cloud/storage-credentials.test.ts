@@ -18,7 +18,10 @@ afterEach(() => vi.useRealTimers());
 
 it("isolates the gateway requests and signs both kinds of object with their own expiring session", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
-  const request = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => session(JSON.parse(String(init?.body)).purpose));
+  const request = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+    const purpose = JSON.parse(String(init?.body)).purpose;
+    return session(purpose, purpose === "runtime" ? 120_000 : 600_000);
+  });
   const runtime = { ...location, credentialProvider: previewStorageCredentials(identity, proof, "runtime", request) };
   const checkpoints = { ...location, credentialProvider: previewStorageCredentials(identity, proof, "checkpoints", request) };
   const checkpointClient = cloudStorageClient(checkpoints);
@@ -47,9 +50,29 @@ it("isolates the gateway requests and signs both kinds of object with their own 
       const url = new URL(raw!);
       expect(url.pathname).toBe(`/${location.bucket}/${key}`);
       expect(url.searchParams.get("X-Amz-Security-Token")).toBe(`token-${purpose}`);
-      expect(url.searchParams.get("X-Amz-Expires")).toBe("115");
+      expect(url.searchParams.get("X-Amz-Expires")).toBe(purpose === "runtime" ? "115" : "595");
     }
   } finally { checkpointClient.destroy(); }
+});
+
+it("refreshes a checkpoint session before signing an upload that would outlive it", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const get = previewStorageCredentials(identity, proof, "checkpoints", vi.fn<typeof fetch>()
+    .mockImplementationOnce(async () => session("download"))
+    .mockImplementationOnce(async () => session("short"))
+    .mockImplementationOnce(async () => session("upload", 600_000)));
+  const checkpoints = { ...location, credentialProvider: get };
+  const client = cloudStorageClient(checkpoints);
+  const storage = cloudV2CheckpointStorage(client, checkpoints, scope);
+  const workspace = "90df1864-7930-4dfb-b2ba-a086cd91c529";
+  const object = `cloud-v2/checkpoints/${workspace}/abcdef34-6757-4955-980f-f447edd79581.zck`;
+  try {
+    await storage.downloadUrl(workspace, object);
+    await expect(storage.uploadUrl(workspace, object)).rejects.toThrow("Preview storage credentials expire too soon");
+    const url = new URL(await storage.uploadUrl(workspace, object));
+    expect(url.searchParams.get("X-Amz-Security-Token")).toBe("token-upload");
+    expect(url.searchParams.get("X-Amz-Expires")).toBe("595");
+  } finally { client.destroy(); }
 });
 
 it("coalesces refresh, retries safely after errors, and rejects incomplete or expired sessions", async () => {

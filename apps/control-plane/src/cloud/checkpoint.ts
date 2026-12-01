@@ -1566,7 +1566,9 @@ export function cloudV2CheckpointStorage(client: S3Client, store: Pick<CloudStor
   const storageKey = (object: string) => root + object.slice(CHECKPOINT_ROOT.length);
   const keyFor = (workspaceId: string, object: string) => storageKey(objectOf(workspaceId, object));
   return {
-    uploadUrl: (workspaceId, object) => presignCloudStorage(client, new PutObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }), URL_TTL_SECONDS, store),
+    // The VM prepares the archive before its first PUT. Allow time for the whole command and dispatch.
+    uploadUrl: (workspaceId, object) => presignCloudStorage(client, new PutObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }),
+      URL_TTL_SECONDS, store, CLOUD_V2_CHECKPOINT_SECONDS + 30),
     downloadUrl: (workspaceId, object) => presignCloudStorage(client, new GetObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }), URL_TTL_SECONDS, store),
     async size(workspaceId, object) {
       try { return (await client.send(new HeadObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }))).ContentLength ?? null; }
