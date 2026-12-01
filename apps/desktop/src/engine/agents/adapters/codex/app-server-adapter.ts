@@ -3214,10 +3214,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       );
       this.latestRateLimitSnapshot = merged;
       session.latestRateLimits = merged;
-      this.ctx.emit.onProviderQuotaUpdated?.(
-        this.agentId,
-        normalizeCodexQuota(merged),
-      );
+      this.emitSessionQuota(session, merged);
     });
 
     runtime.onNotification("account/login/completed", (_params) => {

@@ -860,15 +860,24 @@ describe("Codex native memory capability", () => {
     });
     try {
       await instance.newSession({ cwd: "/tmp/proj", env: { CODEX_HOME: configDir } });
-      native.state.notificationHandlers.get("account/rateLimits/updated")?.({
+      const notify = native.state.notificationHandlers.get("account/rateLimits/updated")!;
+      const settingsUsageOwner = { method: "account", accountId: "fixture-profile", identity: '["user@example.test",null]' };
+      notify({
         rateLimits: { primary: { usedPercent: 84, windowDurationMins: 300, resetsAt: null } },
       });
       expect(publish.mock.lastCall?.[1]).not.toHaveProperty("settingsUsageOwner");
       releaseAccount();
       await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith("codex", expect.objectContaining({
         primary: expect.objectContaining({ usedPercent: 84 }),
-        settingsUsageOwner: { method: "account", accountId: "fixture-profile", identity: '["user@example.test",null]' },
+        settingsUsageOwner,
       })));
+      notify({
+        rateLimits: { primary: { usedPercent: 91, windowDurationMins: 300, resetsAt: null } },
+      });
+      expect(publish).toHaveBeenLastCalledWith("codex", expect.objectContaining({
+        primary: expect.objectContaining({ usedPercent: 91 }),
+        settingsUsageOwner,
+      }));
     } finally {
       releaseAccount();
       native.requestTyped.mockImplementation(request);
