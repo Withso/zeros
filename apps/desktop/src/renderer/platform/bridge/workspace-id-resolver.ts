@@ -69,6 +69,19 @@ export async function resolveBridgeWorkspaceIdForCwd(
   return workspaceIdForCwd(cwd, fresh);
 }
 
+export async function resolveExactBridgeWorkspaceIdForCwd(
+  bridge: RuntimeClient,
+  cwd: string,
+): Promise<string | null> {
+  const lookup = lookupFor(bridge);
+  const exactId = (rows: Workspace[]) =>
+    rows.find(({ path }) => folderIsWithinRoot(cwd, path) && folderIsWithinRoot(path, cwd))?.id ?? null;
+  const cached = exactId(lookup.rows);
+  if (cached) return cached;
+  const fresh = await refillBridgeWorkspaces(bridge);
+  return lookup === lookupFor(bridge) ? exactId(fresh) : null;
+}
+
 /** The env vault fallback needs the main checkout's root, not the linked worktree root. */
 export async function resolveBridgeRepoRootForCwd(
   bridge: RuntimeClient,

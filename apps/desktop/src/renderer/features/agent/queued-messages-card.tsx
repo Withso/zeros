@@ -48,6 +48,7 @@ import { formatElapsed } from "@/renderer/shared/ui/loading/live-duration";
 import { Button, Tooltip, TooltipProvider } from "@/renderer/shared/ui/primitives";
 import { useVisibleClock } from "../../state/use-visible-clock";
 import type { AgentTextMessage } from "./use-agent-session";
+import { isPrAutoAction } from "./auto-action";
 
 export interface QueuedMessagesCardProps {
   /** Still-pending queued sends, FIFO (oldest first — send order). */
@@ -153,6 +154,9 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
               {messages.map((m) => {
                 const isEditing = m.id === editingId;
                 const isSelected = m.id === selectedId || isEditing;
+                const forwarded = isPrAutoAction(m.autoAction) ? m.segments?.map(segment =>
+                  segment.type === "text" ? segment.text : segment.type === "mention" ? segment.label : ` ${segment.name} `
+                ).join("").replace(/\s+/g, " ").trim() : undefined;
                 return (
                   <div
                     key={m.id}
@@ -167,9 +171,10 @@ export const QueuedMessagesCard = memo(function QueuedMessagesCard({
                           : "hover:bg-bg2-hover",
                     )}
                   >
-                    <Tooltip label={m.text}>
-                      <span className="text-fg1 min-w-0 flex-1 select-text truncate text-sm">
-                        {m.text}
+                    <Tooltip label={forwarded ? `${m.text} · ${forwarded}` : m.text}>
+                      <span className="min-w-0 flex-1 select-text">
+                        <span className="text-fg1 block truncate text-sm">{m.text}</span>
+                        {forwarded && <span className="text-fg2 block truncate text-xs">{forwarded}</span>}
                       </span>
                     </Tooltip>
                     {m.attachments && m.attachments.length > 0 && (

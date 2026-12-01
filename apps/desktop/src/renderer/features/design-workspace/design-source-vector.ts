@@ -226,8 +226,11 @@ export class DesignSourceVectorCache {
     this.forget(target => removed.has(target.workspaceId));
   }
   clear(): void { this.forget(() => true); }
-  clearWarmImages(): void {
-    for (const entry of this.entries) if (!entry.leases) this.dropImage(entry);
+  clearWarmImages(fits?: () => boolean): void {
+    for (const entry of this.entries) if (!entry.leases && entry.image) {
+      this.dropImage(entry);
+      if (fits?.()) break;
+    }
   }
   /** Read-only provenance for native qualification. Never acquire a lease or
    * renew idle retention while observing an already displayed source. */

@@ -234,6 +234,92 @@ export async function runPrActionsSmoke({ page, check }) {
   check("Clearing the live composer during admission sends only the PR action", true);
 
   const raceDraft = "Draft held during send preparation";
+  const removeFrame = page.getByRole("button", { name: "Remove frame context frame.html" });
+  const waitForFrameCapture = () => expect.poll(() => page.evaluate(() => window.prActionsFixture.requests
+    .filter(request => request.op === "design.context.capture").length)).toBe(1);
+  const includesDesignFile = (prompt, filename) => prompt.some(block => block.text?.includes(filename));
+  for (const [label, query, mounted, frameOnly] of [
+    ["Personal Local draft", "&composer=1", true, false],
+    ["organization Local frame-only draft", "&composer=1&organization=1", true, true],
+    ["parked organization Local draft", "&organization=1", false, false],
+  ]) {
+    await page.goto(`${base}?draftRace=frame${query}`);
+    if (mounted) {
+      await expect(composer()).toContainText(raceDraft);
+      await expect(removeFrame).toBeVisible();
+      if (frameOnly) await composer().fill("");
+    }
+    expect(await page.evaluate(() => window.prActionsFixture.hasParkedDraft())).toBe(true);
+    await createButton().click();
+    await waitForFrameCapture();
+    expect(await requests("AGENT_PROMPT")).toHaveLength(0);
+    if (mounted) {
+      await expect(composer()).toHaveText(frameOnly ? "" : raceDraft);
+      await expect(removeFrame).toBeVisible();
+    }
+    await page.evaluate(() => window.prActionsFixture.releaseDraftPreparation());
+    await expect.poll(() => requests("AGENT_PROMPT")).toHaveLength(1);
+    const [designPr] = await requests("AGENT_PROMPT");
+    expect(designPr.bubble?.autoAction).toBe("create-pr");
+    if (frameOnly) expect(designPr.prompt[0].text).not.toContain(raceDraft);
+    else expect(designPr.prompt[0].text).toContain(raceDraft);
+    expect(includesDesignFile(designPr.prompt, "design-frame.html.md")).toBe(true);
+    expect(includesDesignFile(designPr.prompt, "design-frame.html.png")).toBe(true);
+    await expect.poll(() => page.evaluate(() => window.prActionsFixture.hasParkedDraft())).toBe(false);
+    if (mounted) {
+      await expect(composer()).toHaveText("");
+      await expect(removeFrame).toHaveCount(0);
+    }
+    check(`Create PR sends Design source and screenshot and consumes the ${label}`, true);
+  }
+
+  await page.goto(`${base}?composer=1&draftRace=frame&organization=1`);
+  await expect(composer()).toHaveText(raceDraft);
+  await expect(removeFrame).toBeVisible();
+  await page.getByRole("button", { name: "More PR options" }).click();
+  await page.getByRole("menuitem", { name: "Create draft PR", exact: true }).click();
+  await page.evaluate(() => window.prActionsFixture.releaseDraftPreparation());
+  await expect.poll(() => requests("AGENT_PROMPT")).toHaveLength(1);
+  const [draftDesignPr] = await requests("AGENT_PROMPT");
+  expect(draftDesignPr.bubble?.autoAction).toBe("create-draft-pr");
+  expect(draftDesignPr.prompt[0].text).toContain(raceDraft);
+  expect(includesDesignFile(draftDesignPr.prompt, "design-frame.html.md")).toBe(true);
+  expect(includesDesignFile(draftDesignPr.prompt, "design-frame.html.png")).toBe(true);
+  await expect(composer()).toHaveText("");
+  await expect(removeFrame).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.prActionsFixture.hasParkedDraft())).toBe(false);
+  check("Create draft PR sends Design source and screenshot and consumes the Local draft", true);
+
+  await page.goto(`${base}?composer=1&draftRace=frame`);
+  await expect(removeFrame).toBeVisible();
+  await createButton().click();
+  await waitForFrameCapture();
+  await removeFrame.click();
+  await page.evaluate(() => window.prActionsFixture.releaseDraftPreparation());
+  await expect.poll(() => requests("AGENT_PROMPT")).toHaveLength(1);
+  const [supersededFramePr] = await requests("AGENT_PROMPT");
+  expect(supersededFramePr.prompt[0].text).not.toContain(raceDraft);
+  expect(includesDesignFile(supersededFramePr.prompt, "design-frame.html")).toBe(false);
+  await expect(composer()).toHaveText(raceDraft);
+  check("Removing a Design frame during capture sends only the PR action and preserves the changed draft", true);
+
+  await page.goto(`${base}?composer=1&draftRace=frame`);
+  await expect(removeFrame).toBeVisible();
+  await composer().fill("");
+  const includeFrameImage = page.getByRole("button", { name: "Include frame image", exact: true });
+  await expect(includeFrameImage).toHaveAttribute("aria-pressed", "true");
+  await createButton().click();
+  await waitForFrameCapture();
+  await includeFrameImage.click();
+  await expect(includeFrameImage).toHaveAttribute("aria-pressed", "false");
+  await page.evaluate(() => window.prActionsFixture.releaseDraftPreparation());
+  await expect.poll(() => requests("AGENT_PROMPT")).toHaveLength(1);
+  const [changedFramePr] = await requests("AGENT_PROMPT");
+  expect(includesDesignFile(changedFramePr.prompt, "design-frame.html")).toBe(false);
+  await expect(removeFrame).toBeVisible();
+  await expect(includeFrameImage).toHaveAttribute("aria-pressed", "false");
+  check("Changing screenshot inclusion during capture preserves the frame-only draft", true);
+
   const draftForwards = {};
   for (const draftRace of ["frame", "image"]) {
     await page.goto(`${base}?composer=1&draftRace=${draftRace}`);

@@ -200,6 +200,7 @@ function prepareSessions() {
     });
 }
 const actions = {
+  getCloseActivity: () => ({ running: false, queuedCount: 0 }),
   getSession: (id: string) => useSessionsStore.getState().sessions[id],
   getSendGeneration: () => 0,
   listAgents: async () => agents,

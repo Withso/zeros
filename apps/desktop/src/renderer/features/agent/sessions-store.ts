@@ -1250,8 +1250,18 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         const slot = state.sessions[chatId];
         if (!slot || (slot.executionId ?? slot.sessionId) !==
           (notification.executionId ?? notification.sessionId)) return state;
-        const context = slot.codexContext;
-        if (context && context.generation !== accountPresentationGeneration()) return state;
+        let context = slot.codexContext;
+        const generation = accountPresentationGeneration();
+        if (context && context.generation !== generation) {
+          // A Local runtime can outlive account presentation. Wait for its
+          // exact chat row to reappear before publishing into the new scope.
+          if (isCloudWorkspace(slot.cwd)) return state;
+          const chat = useWorkspaceStore.getState().chats.find(row => row.id === chatId);
+          const key = chat && !isCloudWorkspace(chat.folder) &&
+            codexContextKey(chat, { ...slot, agentId: null });
+          if (!key || key.chat !== context.key.chat) return state;
+          context = { key, generation };
+        }
         // Codex sends a zero size when its runtime has no confirmed window.
         const useContextReading = !context || upd.size !== 0;
         const nextUsage: AgentUsage = {
@@ -1287,12 +1297,12 @@ export const useSessionsStore = create<SessionsStoreState>((set, get) => ({
         if (
           nextUsage.size === slot.usage.size && nextUsage.used === slot.usage.used &&
           nextUsage.costUsd === slot.usage.costUsd &&
-          nextUsage.categories === slot.usage.categories
+          nextUsage.categories === slot.usage.categories && context === slot.codexContext
         ) return state;
         return {
           sessions: {
             ...state.sessions,
-            [chatId]: { ...slot, usage: nextUsage },
+            [chatId]: { ...slot, codexContext: context, usage: nextUsage },
           },
         };
       });

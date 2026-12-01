@@ -19,6 +19,10 @@ describe("team sharing slice B shapes", () => {
     expect(CloudV2BeginActiveReplySchema.safeParse(active).success).toBe(true);
     expect(CloudV2BeginActiveReplySchema.safeParse({ ...active, mode: "steer", parentContextId: B }).success).toBe(true);
     expect(CloudV2BeginActiveReplySchema.safeParse({ ...active, mode: "steer" }).success).toBe(false);
+    expect(CloudV2BeginActiveReplySchema.safeParse({ ...active, mode: "follow-up", parentContextId: B }).success).toBe(true);
+    expect(CloudV2BeginActiveReplySchema.safeParse({ ...active, mode: "follow-up", parentContextId: A }).success).toBe(false);
+    expect(CloudV2BeginActiveReplySchema.safeParse({ ...active, mode: "follow-up", parentContextId: B,
+      lease: { contextId: B, userId: A, generation: "3", expiresAt: 42, agents: { claude: { apiKey: "k".repeat(20) } }, gitIdentity: null } }).success).toBe(false);
     expect(CloudV2BeginActiveReplySchema.safeParse({ ...active, parentContextId: B }).success).toBe(false);
     expect(CloudV2BeginActiveReplySchema.safeParse({ ...active, dispatch: false }).success).toBe(false);
   });

@@ -25,7 +25,8 @@ import {
 } from "@zeros/protocol/agent-extensions";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import type { AdvertisedModel, ModelSettingsSummary } from "@zeros/protocol/agent-events";
-import { redactLogSecrets } from "@zeros/protocol/scrub";
+import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
 import { isDevRuntime } from "../../../runtime";
 
@@ -1257,6 +1258,7 @@ export class CursorSdkAdapter implements AgentAdapter {
   } satisfies import("../../types").AgentCapabilityPorts;
   private readonly ctx: AgentAdapterContext;
   private readonly sessions = new Map<string, Session>();
+  private readonly providerLogs = new Map<string, (message: string) => void>();
 
   private readSessionTools(sessionId: string): SessionToolsSnapshot {
     const session = this.sessions.get(sessionId);
@@ -2633,6 +2635,7 @@ export class CursorSdkAdapter implements AgentAdapter {
       });
       const translator = new CursorSdkTranslator({
         sessionId: opts.sessionId,
+        onLog: this.providerLog(session.agent.agentId),
         emit: (n) => this.ctx.emit.onSessionUpdate(AGENT_ID, n),
         onUnknown: () => {
           /* tolerate unknown message types */
@@ -2642,8 +2645,6 @@ export class CursorSdkAdapter implements AgentAdapter {
         // The translator selects one child feed, avoiding duplicate native /
         // file histories. Readers stay scoped to the native parent and HOME.
         readSubagentTranscript: (child, final) => transcripts.read(child, final),
-        onLog: (m) =>
-          this.ctx.emit.onAgentStderr(AGENT_ID, `${m} (cwd=${session.cwd})`),
         onMcpToolSucceeded: (server) => {
           if (this.sessions.get(opts.sessionId) !== session) return;
           const used = (session.usedMcpServers ??= new Map());
@@ -2951,13 +2952,13 @@ export class CursorSdkAdapter implements AgentAdapter {
       const recovered = hasWaitError
         ? terminalDetail
         : streamError ?? translator.terminalFailure ?? (runStatus === "expired"
-          ? { code: "session_expired", message: "Cursor run expired before completion." }
+          ? { code: "session_expired", message: "Cursor stopped without reporting an error." }
           : await this.readRunError(session, run.id));
       if (session.cancelRequested || this.sessions.get(opts.sessionId) !== session) {
         return { stopReason: "cancelled", response: { stopReason: "cancelled" } };
       }
       const native = normalizeProviderError("cursor", recovered ?? {
-        message: `Cursor run ended in "${runStatus ?? "error"}" without an error message.`,
+        message: "Cursor stopped without reporting an error.",
       });
       const refusal = recovered ?? { message: native.message };
       if (sawModelOutput) {
@@ -2979,7 +2980,7 @@ export class CursorSdkAdapter implements AgentAdapter {
         }
       }
 
-      this.ctx.emit.onAgentStderr(AGENT_ID, `[cursor-sdk] turn failed: ${native.message}`);
+      this.ctx.emit.onAgentStderr(AGENT_ID, redactLogSecrets(`[cursor-sdk] turn failed: ${native.message}`));
       const failure = this.classify(recovered ?? { message: native.message }, "prompt");
       // Network-shaped (recoverable) stream death: the renderer is about to
       // reconnect — rebuild via Agent.resume (full server-side thread) and
@@ -3005,6 +3006,10 @@ export class CursorSdkAdapter implements AgentAdapter {
             message: "Connection lost — reconnecting…",
           },
         });
+      }
+      if ((runErrored || translator.sawError) && failure.failure.kind === "protocol-error") {
+        const message = sanitizeProviderDisplayText(failure.failure.message) || "Cursor stopped without reporting an error.";
+        throw new AgentFailureError({ ...failure.failure, message });
       }
       throw failure;
     }
@@ -3091,6 +3096,7 @@ export class CursorSdkAdapter implements AgentAdapter {
     let run: SdkRun | undefined;
     const ownsSession = () => this.sessions.get(opts.sessionId) === session && !session.disposing && session.agent === agent;
     const translator = new CursorSdkTranslator({ sessionId: opts.sessionId, compactionTrigger: "manual",
+      onLog: this.providerLog(session.agent.agentId),
       emit: event => { if (ownsSession()) this.ctx.emit.onSessionUpdate(AGENT_ID, event); } });
     let releasePrompts!: () => void;
     const compaction = {
@@ -3300,6 +3306,15 @@ export class CursorSdkAdapter implements AgentAdapter {
     session.modelStateApiKey = apiKey;
   }
 
+  private providerLog(nativeSessionId: string): (message: string) => void {
+    let onLog = this.providerLogs.get(nativeSessionId);
+    if (!onLog) {
+      onLog = distinctProviderLog(message => this.ctx.emit.onAgentStderr(AGENT_ID, redactLogSecrets(message)));
+      this.providerLogs.set(nativeSessionId, onLog);
+    }
+    return onLog;
+  }
+
   async disposeSession(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
@@ -3345,6 +3360,7 @@ export class CursorSdkAdapter implements AgentAdapter {
   }
 
   async dispose(): Promise<void> {
+    this.providerLogs.clear();
     await Promise.allSettled(
       [...this.sessions.keys()].map((sessionId) =>
         this.disposeSession(sessionId),

@@ -67,6 +67,7 @@ export async function runDesignCopySmoke({ page: parent, check }) {
     await page.route(origin, route => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Copy smoke origin</title>" }), { times: 1 });
     await page.goto(origin);
     await runDesignCopyChecks({ page, check });
+    await runDesignGroupClipboardChecks(page, check);
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 }
@@ -74,6 +75,21 @@ export async function runDesignCopySmoke({ page: parent, check }) {
 async function runDesignCopyChecks({ page, check }) {
   await page.setViewportSize({ width: 1600, height: 1000 });
   let frame = await load(page);
+  await page.evaluate(() => {
+    const message = document.createElement("p");
+    message.textContent = "Earlier conversation message";
+    message.style.cssText = "position:fixed;top:0;left:0;z-index:99999";
+    document.body.append(message);
+  });
+  await page.getByText("Earlier conversation message", { exact: true }).click();
+  expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+  // The layer remains selected for a return to the canvas.
+  expect(await selection(page)).toBe("home-hero");
+  await page.keyboard.press("Delete");
+  await settled(page);
+  await expect(frame.locator('[data-oid="home-hero"]')).toHaveCount(1);
+  expect(await selection(page)).toBe("home-hero");
+  check("Delete after clicking conversation text leaves the selected layer intact", true);
   const original = await frame.locator('[data-oid="home-hero"]').evaluate(node => node.outerHTML);
   const originalDocument = await page.locator(displayed).elementHandle();
   await hold(page);
@@ -488,4 +504,73 @@ async function runDesignCopyChecks({ page, check }) {
   await viewport.focus();
   await page.keyboard.press("Control+z");
   await settled(page);
+}
+
+async function runDesignGroupClipboardChecks(page, check) {
+  let frame = await load(page);
+  const copyAndPasteGroup = async (nativeKeyboard) => {
+    await hold(page);
+    await page.locator("[data-design-canvas-viewport]").focus();
+    await page.keyboard.press("ControlOrMeta+g");
+    // Copy and paste before the group write can publish its new selection.
+    if (nativeKeyboard) {
+      await page.keyboard.press("ControlOrMeta+c");
+      await page.keyboard.press("ControlOrMeta+v");
+      return;
+    }
+    const accepted = await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      const dispatch = type => !document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
+      return [dispatch("copy"), dispatch("paste")];
+    });
+    expect(accepted).toEqual([true, true]);
+  };
+  await copyAndPasteGroup(true);
+  await release(page);
+  const groups = frame.locator("[data-zeros-selection-wrapper]");
+  await expect(groups, "the new group and its pasted sibling").toHaveCount(2);
+  expect(await groups.evaluateAll(nodes => nodes[0].parentElement === nodes[1].parentElement &&
+    nodes.every(node => node.querySelector('[data-oid$="home-heading"]')))).toBe(true);
+  check("Copy and Paste queued immediately after Group duplicate the wrapper and its children", true);
+
+  frame = await load(page);
+  await copyAndPasteGroup(false);
+  await page.waitForFunction(() => window.__zerosHarnessDesignSurface.measurement.requests.some(request =>
+    request.op === "design.transaction.apply" && request.released === null));
+  await page.locator('[data-design-frame-row="home.html"]').click();
+  await release(page);
+  await settled(page);
+  await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(1);
+  expect(await selection(page)).toBeNull();
+  check("An explicit selection change cancels a paste waiting for Group", true);
+
+  frame = await load(page);
+  // Model a host that rejects synchronous Copy but accepts plain clipboard text.
+  await page.evaluate(() => {
+    const probe = { attempts: 0, writes: [] };
+    window.__designCopyProbe = probe;
+    document.execCommand = () => { probe.attempts++; throw new DOMException("Copy is unavailable", "NotSupportedError"); };
+    Object.defineProperty(navigator.clipboard, "writeText", {
+      value: async text => { probe.writes.push(text); },
+    });
+  });
+  const viewport = page.locator("[data-design-canvas-viewport]");
+  await viewport.focus();
+  await page.keyboard.press("ControlOrMeta+c");
+  expect(await page.evaluate(() => window.__designCopyProbe.attempts)).toBe(0);
+  await hold(page);
+  await page.keyboard.press("ControlOrMeta+g");
+  await page.keyboard.press("ControlOrMeta+c");
+  const writes = await page.evaluate(() => window.__designCopyProbe.writes);
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatch(/^Zeros Design selection: [\da-f-]{36}$/i);
+  expect(writes[1]).not.toBe(writes[0]);
+  await viewport.evaluate((element, token) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", token);
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, writes[1]);
+  await release(page);
+  await expect(frame.locator("[data-zeros-selection-wrapper]")).toHaveCount(2);
+  check("Keyboard Copy uses the system text clipboard when native Copy is unavailable", true);
 }

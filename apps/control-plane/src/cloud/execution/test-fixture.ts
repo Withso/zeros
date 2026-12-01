@@ -58,11 +58,12 @@ export async function executionFixture(pool: pg.Pool, options: { lifecycle?: boo
   await pool.query("UPDATE cloud_v2_workspaces SET state='starting',boat_sandbox_id='bx_fixture1234' WHERE id=$1", [seed.workspace.id]);
   const token = await cp.store.rotateWorkerToken(seed.workspace.id), boot = randomUUID();
   // Like the worker's fetch, a body carries its Content-Length (history routes read the session first without one).
-  const worker = (path: string, body?: unknown, options: { features?: string; token?: string; boot?: string; method?: string } = {}) => {
+  const worker = (path: string, body?: unknown, options: { features?: string; token?: string; boot?: string; method?: string; reuseContextId?: string } = {}) => {
     const payload = body === undefined ? undefined : JSON.stringify(body);
     return app.request(`/v2/cloud/worker/${path}`, {
       method: options.method ?? "POST", headers: { authorization: `Bearer ${options.token ?? token}`, "x-zeros-worker-boot": options.boot ?? boot,
         "x-zeros-worker-features": options.features ?? features,
+        ...(options.reuseContextId ? { "x-zeros-turn-context": options.reuseContextId } : {}),
         ...(payload === undefined ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(payload)) }) },
       ...(payload === undefined ? {} : { body: payload }),
     });

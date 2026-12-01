@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
+import { quietProviderNotice } from "@zeros/protocol/provider-notice-policy";
 import type { CloudV2MessageRow } from "@zeros/protocol/cloud-v2-relay";
 import { CloudV2HistoryFrameSchema } from "@zeros/protocol/cloud-v2-relay";
 import type { TurnInfo } from "@zeros/protocol/turns";
@@ -34,6 +35,21 @@ const runningTurn = (): TurnInfo => ({ chatId: "chat", turnId: "user-one", folde
   startedAt: 100, endedAt: null, status: "running", stopReason: null, preSnapshot: "before", postSnapshot: null, files: [] });
 
 describe("durable per-chat sessions", () => {
+  it("reloads quiet notices without advancing the visible last activity time", async () => {
+    const { directory, store } = await setup();
+    await store.enqueue("chat", prompt("one"));
+    await store.claim("chat");
+    const previous = store.summariesForFolder(workspace)[0].lastMessageAt;
+    const notification = { sessionId: "exec", update: quietProviderNotice("quiet", "Routine provider diagnostic.") };
+    await store.fold("chat", notification);
+    await store.flush();
+    const reopened = await SessionStore.open(directory, workspace);
+    stores.push(reopened);
+    const quiet = reopened.snapshot("chat")?.messages.find(message => message.id === "notice-quiet");
+    expect(quiet).toMatchObject({ display: "quiet", message: "Routine provider diagnostic." });
+    expect(reopened.summariesForFolder(workspace)[0].lastMessageAt).toBe(previous);
+  });
+
   it("keeps the newer chat row when two devices push their own copies (no write-back ping-pong)", async () => {
     const { store } = await setup();
     const changes: unknown[] = [];

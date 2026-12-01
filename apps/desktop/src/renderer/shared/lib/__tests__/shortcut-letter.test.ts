@@ -82,6 +82,22 @@ it("handles printed letters synchronously and leaves unrelated keys alone", () =
   expect(getLayoutMap).not.toHaveBeenCalled();
 });
 
+it("cancels the native Option action as the key is dispatched, before resolving the layout", async () => {
+  let resolveLayout!: (map: Map<string, string>) => void;
+  const layout = new Promise<Map<string, string>>(resolve => { resolveLayout = resolve; });
+  vi.stubGlobal("navigator", { keyboard: { getLayoutMap: () => layout } });
+  vi.stubGlobal("document", { activeElement: {} });
+  const action = vi.fn();
+  const target = new EventTarget();
+  target.addEventListener("keydown", event => handleShortcutLetter(event as KeyboardEvent, "t", action));
+  const dispatched = target.dispatchEvent(keydown("Dead", "KeyK"));
+  expect(action).not.toHaveBeenCalled();
+  resolveLayout(new Map([["KeyK", "t"]]));
+  await layout;
+  expect(action).toHaveBeenCalledOnce();
+  expect(dispatched).toBe(false);
+});
+
 it("drops deferred Option chords after cancellation, focus movement, or another handler's claim", async () => {
   const layout = Promise.resolve(new Map([["KeyK", "t"]]));
   const document = { activeElement: {} };
@@ -94,8 +110,8 @@ it("drops deferred Option chords after cancellation, focus movement, or another 
   handleShortcutLetter(keydown("\uFFFD", "KeyK"), "t", action);
   document.activeElement = {};
   const claimed = keydown("\uFFFD", "KeyK");
-  handleShortcutLetter(claimed, "t", action);
   claimed.preventDefault();
+  handleShortcutLetter(claimed, "t", action);
   await layout;
   expect(action).not.toHaveBeenCalled();
 });

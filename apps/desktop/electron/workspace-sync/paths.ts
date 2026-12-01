@@ -1,3 +1,4 @@
+import type { Stats } from "node:fs";
 import { lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isSyncLinkTarget, isSyncPath, type SyncEntry } from "@zeros/protocol/workspace-sync";
@@ -37,18 +38,32 @@ export function admitEntries(entries: readonly SyncEntry[]): { admitted: SyncEnt
 /** Every parent of `path` under `root` is a real directory (never a symlink),
  * created one level at a time when missing. Returns the absolute parent, or
  * null when any component is unsafe. Nothing is created outside the root. */
-export async function safeParent(root: string, path: string, create = true): Promise<string | null> {
-  if (!isSyncPath(path)) return null;
+export async function safeParent(root: string, path: string, create = true, onCreated?: (path: string, info: Stats) => void): Promise<string | null> {
+  const parent = await inspectSyncParent(root, path, create, onCreated);
+  return parent.kind === "directory" ? parent.path : null;
+}
+
+type SyncParent = { kind: "directory"; path: string } | { kind: "missing" | "unsafe" };
+
+export async function inspectSyncParent(
+  root: string, path: string, create = false, onCreated?: (path: string, info: Stats) => void,
+): Promise<SyncParent> {
+  if (!isSyncPath(path)) return { kind: "unsafe" };
   const parts = path.split("/").slice(0, -1);
   let current = root;
   for (const part of parts) {
     current = join(current, part);
-    let info = await lstat(current).catch(() => null);
-    if (!info && create) {
-      await mkdir(current).catch(error => { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; });
-      info = await lstat(current).catch(() => null);
+    let info = await lstat(current).catch((error: NodeJS.ErrnoException) => error.code === "ENOENT" ? "missing" as const : "unsafe" as const);
+    if (typeof info === "string" && create) {
+      const created = await mkdir(current).then(() => true, error => {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        return false;
+      });
+      info = await lstat(current).catch(() => "unsafe" as const);
+      if (created && typeof info !== "string" && info.isDirectory()) onCreated?.(current.slice(root.length + 1), info);
     }
-    if (!info || info.isSymbolicLink() || !info.isDirectory()) return null;
+    if (typeof info === "string") return { kind: info };
+    if (info.isSymbolicLink() || !info.isDirectory()) return { kind: "unsafe" };
   }
-  return current;
+  return { kind: "directory", path: current };
 }

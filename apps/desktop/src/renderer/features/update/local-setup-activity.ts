@@ -18,10 +18,7 @@ export async function readLocalSetupRunning(): Promise<boolean | null> {
 export function useLocalSetupRunning(enabled: boolean): boolean | null {
   const [running, setRunning] = useState<boolean | null>(null);
   useEffect(() => {
-    if (!enabled) {
-      setRunning(null);
-      return;
-    }
+    if (!enabled) return;
     let disposed = false;
     let timer = 0;
     // Setup process transitions can occur without publishing a workspace-row change.
@@ -37,5 +34,5 @@ export function useLocalSetupRunning(enabled: boolean): boolean | null {
       window.clearTimeout(timer);
     };
   }, [enabled]);
-  return enabled ? running : null;
+  return running;
 }

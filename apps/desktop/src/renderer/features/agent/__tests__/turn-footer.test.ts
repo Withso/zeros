@@ -624,6 +624,25 @@ describe("turn footer first paint after a reopen", () => {
     expect(renderFooter()).toContain("STOPPED BY USER");
   });
 
+  it.each(["legacy", "durable"] as const)("keeps a parked %s Cloud plan clear of a user stop on first paint", mode => {
+    const folder = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+    const summary = row({ agentId: "claude", folder });
+    const props: Partial<Parameters<typeof TurnFooter>[0]> = {
+      folder, recordedSummary: summary, fallbackStopReason: "cancelled",
+      events: [{ id: "plan", kind: "tool", toolCallId: "plan", title: "ExitPlanMode", toolKind: undefined, status: "pending", createdAt: 1500, updatedAt: 1500,
+        rawInput: { plan: "Write a test" }, rawOutput: { zerosPlanReview: "review-1" } }],
+      ...(mode === "durable" ? { durablePrompt: true, receiptState: "cancelled",
+        presentation: { source: "native", status: "cancelled", stopReason: "cancelled", startedAt: 1_000, endedAt: 2_000 } } : {}),
+    };
+    expect(renderFooter(props)).not.toContain("STOPPED BY USER");
+    expect(renderFooter({ ...props, events: [] })).toContain("STOPPED BY USER");
+    if (props.presentation) expect(renderFooter({ ...props, presentation: { ...props.presentation, source: "stop" } })).toContain("STOPPED BY USER");
+    expect(renderFooter({
+      ...props, presentation: undefined, receiptState: undefined, fallbackStopReason: null,
+      recordedSummary: { ...summary, status: "completed", stopReason: null }, fallbackStatusLabel: "STOPPED BY USER",
+    })).toContain("STOPPED BY USER");
+  });
+
   it("dates a stopped turn from the row, not from its (absent) events", () => {
     // The exact reported turn: stopped a second after sending, so it has no
     // events to date it and nothing but the row to explain it. The recorded

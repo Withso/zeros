@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { withSystemTx, withUserTx } from "../../db.js";
 import { createCloudV2WorkerRoutes, type CloudV2WorkerRouteDeps } from "../worker-routes.js";
 import { localCommandsFixture, localDeviceStream, type LocalCommandsFixture } from "../local-commands/test-fixture.js";
 import { CloudNotifyUser } from "./store.js";
+import { NOTIFY_USER_TURN_KEY_HEADER } from "./contract.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 database("NotifyUser through the real worker and device routers", () => {
@@ -52,6 +53,20 @@ database("NotifyUser through the real worker and device routers", () => {
       expect(await response.text()).toBe("");
       expect(await stream.event("notify")).toEqual({ notificationId: request.notificationId, workspace: { id: f.workspaceId, name: "Fixture", title: null },
         chat: { id: "chat", title: "" }, kind: "review", title: request.title, message: request.message, createdAt: expect.any(String) });
+    } finally { await stream.close(); }
+  });
+
+  it("adds the turn correlation key only on an opted-in device stream", async () => {
+    const stream = await localDeviceStream(f, { ...mac, headers: { ...mac.headers, [NOTIFY_USER_TURN_KEY_HEADER]: "1" } });
+    try {
+      await stream.event("ready");
+      const request = input();
+      expect((await notify(request)).status).toBe(202);
+      expect(await stream.event("notify")).toEqual({
+        notificationId: request.notificationId, workspace: { id: f.workspaceId, name: "Fixture", title: null },
+        chat: { id: "chat", title: "" }, kind: "review", title: request.title, message: request.message,
+        createdAt: expect.any(String), turnKey: createHash("sha256").update(userMessageId).digest("base64url"),
+      });
     } finally { await stream.close(); }
   });
 

@@ -259,7 +259,7 @@ export interface SessionsActions {
    *  exact chat; resident slots only receive a background reconcile, while a
    *  retained cold slot publishes `loading` until its authoritative window is
    *  ready. */
-  hydrateChat(chatId: string): Promise<void>;
+  hydrateChat(chatId: string, options?: { retry?: boolean }): Promise<void>;
   /** Publish the exact bounded chat-view deck after React commits it. Slots
    *  outside this set may release only their heavyweight transcript payload;
    *  live session routing and control state remain resident. */

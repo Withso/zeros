@@ -20,6 +20,7 @@ import { reportWorkspaceReadOnly } from "./team-sharing-registry";
 import { CloudWorkspaceReadOnlyError } from "./cloud-workspace-read-only";
 import { changeCloudV2Workspace, cloudV2Document, createCloudV2WorkspaceReply, getCloudV2Workspace, getCloudV2WorkspaceByNumber, listCloudV2Workspaces, setCloudV2WorkspaceKeep } from "./cloud-v2";
 import { getTeamStoreState } from "../features/team/team-store";
+import { CloudResponseBodyError, isFetchNetworkError, parseRetryAfter, retryableCloudStatus } from "./cloud-request-retry";
 
 async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024): Promise<unknown> {
   const reader = response.body?.getReader();
@@ -29,7 +30,12 @@ async function readCloudJson(response: Response, maxBytes = 4 * 1024 * 1024): Pr
   let text = "";
   try {
     for (;;) {
-      const chunk = await reader.read();
+      const chunk = await reader.read().catch((error: unknown) => {
+        // The reader stays locked here. A TypeError at this boundary comes from the fetch body stream.
+        if (response.ok && error instanceof TypeError)
+          throw new CloudResponseBodyError("Cloud response was interrupted", { cause: error });
+        throw error;
+      });
       if (chunk.done) break;
       size += chunk.value.byteLength;
       if (size > maxBytes) {
@@ -129,14 +135,18 @@ export async function cloudAccountRequest<T>(
   let response: Response;
   try { response = await send(offered); }
   catch (error) {
-    // A preflight refusal is indistinguishable from other fetch TypeErrors.
-    if (!offered || !(error instanceof TypeError) || options?.signal?.aborted) throw error;
+    // A preflight refusal is indistinguishable from other fetch network failures.
+    if (!offered || !isFetchNetworkError(error) || options?.signal?.aborted) throw error;
     response = await send(false);
     rolloverRefused.set(CONTROL_PLANE_URL, Date.now() + ROLLOVER_REFUSED_MS);
   }
   // Only prompt recovery needs the larger budget for bounded attachment pages.
   const body = await readCloudJson(response, options?.promptRecovery && /^\/v1\/cloud-v2\/workspaces\/[^/]+\/prompts\?/.test(path)
-    ? 16 * 1024 * 1024 : 4 * 1024 * 1024);
+    ? 16 * 1024 * 1024 : 4 * 1024 * 1024).catch(error => {
+    // A gateway can return a retryable status with an empty or HTML body.
+    if (!retryableCloudStatus(response.status) || options?.signal?.aborted) throw error;
+    return null;
+  });
   if (epoch !== getOrganizationStoreGeneration() && !(response.ok && options?.mutationReceipt))
     throw new Error("Your account changed while loading cloud workspaces");
   if (!response.ok) {
@@ -150,7 +160,7 @@ export async function cloudAccountRequest<T>(
       .object({ error: z.object({ code: z.string(), message: z.string(), agent: z.enum(["claude", "codex", "cursor"]).optional().catch(undefined),
         loginRequiredFrom: z.enum(["self", "creator"]).optional().catch(undefined) }) })
       .safeParse(body);
-    throw new ControlPlaneError(
+    const failure = new ControlPlaneError(
       response.status,
       error.success ? error.data.error.code : "cloud_unavailable",
       error.success
@@ -159,6 +169,8 @@ export async function cloudAccountRequest<T>(
       error.success ? error.data.error.agent : undefined,
       error.success ? error.data.error.loginRequiredFrom : undefined,
     );
+    Object.assign(failure, { retryAfterMs: parseRetryAfter(response.headers.get("Retry-After")) });
+    throw failure;
   }
   return schema.parse(body);
 }

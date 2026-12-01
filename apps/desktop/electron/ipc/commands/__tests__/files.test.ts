@@ -145,7 +145,9 @@ describe("read_file", () => {
       expect(call({ cwd: root, path: "clip.mp4" })).toMatchObject({ kind: "binary" });
       expect(call({ cwd: root, path: "clip.mp4", includeVideo: true })).toMatchObject({ kind: "video", dataUrl: "data:video/mp4;base64,AAEC" });
       sidecarMock.root = null;
-      expect(call({ cwd: root, path: "clip.mp4", includeVideo: true })).toMatchObject({ kind: "error" });
+      expect(call({ cwd: root, path: "clip.mp4", includeVideo: true })).toMatchObject({
+        kind: "error", code: "WORKSPACE_ROOT_UNAVAILABLE",
+      });
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
   let dir = "";

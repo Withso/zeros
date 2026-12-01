@@ -218,6 +218,7 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { useDesignRuntimeStore } from "./state/design-runtime-store";
 import { designHandedSelectionPresentation, useDesignSelectionHandoff, type DesignSelectionSubject } from "./state/design-selection-handoff";
+import { designUniformRadiusStyles } from "./design-layout-tools";
 import { designLayoutToolsKey, emphasizeDesignLayoutTools } from "./state/design-layout-tools-live";
 import { DesignGesturePreview } from "./state/design-gesture-preview";
 import {
@@ -455,7 +456,8 @@ function DesignZoomMenu({
     return () => cancelAnimationFrame(frame);
   }, [open]);
   const commitDraft = () => {
-    const value = Number.parseFloat(draft.replace(",", "."));
+    const match = /^(\d+(?:[.,]\d*)?|[.,]\d+)\s*%?$/.exec(draft.trim());
+    const value = match ? Number(match[1]!.replace(",", ".")) : NaN;
     if (Number.isFinite(value) && value > 0) zoomActionsRef.current?.zoomTo(value / 100);
     setOpen(false);
   };
@@ -491,7 +493,7 @@ function DesignZoomMenu({
             inputMode="decimal"
             className="text-xs tabular-nums"
             value={draft}
-            onChange={(event) => setDraft(event.target.value.replace(/%/g, ""))}
+            onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               // The menu's typeahead and arrow keys must not take the field's keys.
               if (event.key !== "Escape") event.stopPropagation();
@@ -2598,7 +2600,9 @@ export const DesignInspector = React.memo(function DesignInspector({
               ?.frames[context.frame.file]?.detailsByNode[nodeId]
           : null;
       return withDesignPositionContext(
-        styles,
+        typeof styles["border-radius"] === "string"
+          ? { ...designUniformRadiusStyles(styles["border-radius"]), ...styles }
+          : styles,
         runtimeDetails?.styles.position ??
           (nodeId === context.selectedNodeId
             ? context.elementDetails?.styles.position

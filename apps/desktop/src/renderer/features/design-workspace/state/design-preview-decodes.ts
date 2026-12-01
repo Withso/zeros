@@ -83,8 +83,10 @@ export class DesignPreviewDecodes {
       // The picture pool can have a tighter local cap than the shared budget.
       // A cold cache miss is not capacity pressure: evicting peers cannot
       // produce that missing picture and destroys their return-pan coverage.
-      this.clearWarm();
-      display = this.deps.acquire(target);
+      this.reclaimWarmUntil(() => {
+        display = this.deps.acquire(target);
+        return display !== null;
+      });
     }
     if (!display) return null;
     const lease = display;
@@ -136,19 +138,23 @@ export class DesignPreviewDecodes {
         this.entries.delete(owned.picture.key);
         this.entries.set(owned.picture.key, owned);
         this.nextExpiryAt = Math.min(this.nextExpiryAt, owned.touched + IDLE_MS);
-        if (this.warmBytes > this.maxWarmBytes) {
-          const small = (entry: Entry) => Number(entry.picture.level === "mini" || entry.picture.level === "thumbnail");
-          const victims = [...this.entries.values()].filter(candidate => !candidate.users).sort((a, b) => small(a) - small(b));
-          for (const candidate of victims) {
-            if (this.warmBytes <= this.maxWarmBytes) break;
-            this.remove(candidate);
-          }
-        }
+        if (this.warmBytes > this.maxWarmBytes)
+          this.reclaimWarmUntil(() => this.warmBytes <= this.maxWarmBytes);
       },
     };
   }
 
-  /** Called before refusing a foreground tile/capture for pixel pressure. */
+  /** Yield optional detail first, then least recently displayed overview covers.
+   * Stop as soon as the incoming display fits. */
+  reclaimWarmUntil(fits: () => boolean): void {
+    const small = (entry: Entry) => Number(entry.picture.level === "mini" || entry.picture.level === "thumbnail");
+    const victims = [...this.entries.values()].filter(entry => entry.warm).sort((a, b) => small(a) - small(b));
+    for (const entry of victims) {
+      this.remove(entry);
+      if (fits()) return;
+    }
+  }
+
   clearWarm(): void {
     for (const entry of this.entries.values()) if (!entry.users) this.remove(entry);
   }

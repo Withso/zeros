@@ -10,6 +10,7 @@ export interface NotifyUserArrival {
   chatId: string;
   workspaceName: string;
   kind: NotifyUserKind;
+  turnKey?: string;
   /** Device events carry it; a stale one is dropped. */
   createdAt?: number;
 }
@@ -24,7 +25,7 @@ export class NotifyUserCenter {
     now(): number;
     /** A focused app window; a chat on screen there needs no notification. */
     focused(): boolean;
-    show(target: NotifyUserChat, workspaceName: string, body: string): void;
+    show(target: NotifyUserChat, workspaceName: string, body: string, turnKey?: string): void;
     /** Device arrivals only: the renderer marks the chat unread. */
     attention(arrival: NotifyUserArrival): void;
   }) {}
@@ -46,7 +47,7 @@ export class NotifyUserCenter {
     if (this.isInFocusedView(arrival)) return true;
     const { organizationId, workspaceId, chatId } = arrival;
     const target = { workspaceId, chatId, ...(organizationId ? { organizationId } : {}) };
-    this.deps.show(target, arrival.workspaceName, arrival.kind === "review" ? "Needs your approval" : "Has a question");
+    this.deps.show(target, arrival.workspaceName, arrival.kind === "review" ? "Ready for review" : "Has a question", arrival.turnKey);
     return true;
   }
 }

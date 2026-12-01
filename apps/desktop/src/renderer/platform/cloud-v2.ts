@@ -328,9 +328,9 @@ export async function renameCloudV2Workspace(target: CloudWorkspaceTarget, name:
 
 const ChatEditReplySchema = z.object({ chat: z.object({ id: z.string().min(1).max(256), title: z.string().max(200), archived: z.boolean() }) });
 /** The control plane applies the edit without starting the worker. */
-export async function editCloudV2Chat(target: CloudWorkspaceTarget, chatId: string, change: { title: string } | { archived: boolean }) {
+export async function editCloudV2Chat(target: CloudWorkspaceTarget, chatId: string, change: { title: string } | { archived: boolean }, idempotencyKey = key(), signal?: AbortSignal) {
   const { chat } = await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}/chats/${encodeURIComponent(chatId)}/edit`,
-    ChatEditReplySchema, { body: change, idempotencyKey: key() }, sharingFor(target.workspaceId));
+    ChatEditReplySchema, { body: change, idempotencyKey }, { ...sharingFor(target.workspaceId), signal });
   if (chat.id !== chatId) throw new Error("Chat edit response changed identity");
   return chat;
 }

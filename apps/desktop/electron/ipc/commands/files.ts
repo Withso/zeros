@@ -344,6 +344,7 @@ export const readFile: CommandHandler = (args) => {
       path: rel,
       bytes: 0,
       error: "refusing to read outside the workspace",
+      code: "WORKSPACE_ROOT_UNAVAILABLE",
     } satisfies ReadFileResult;
   }
   // Local read on the owner's machine → remote:false (full access). The

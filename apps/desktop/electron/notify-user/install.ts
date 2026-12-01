@@ -1,16 +1,17 @@
+import { createHash } from "node:crypto";
 import { BrowserWindow, Notification, shell, type IpcMainInvokeEvent } from "electron";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
 import { emitEvent, getMainWindow, openMainWindowForNavigation } from "../ipc/events";
 import { setCommand } from "../ipc/router";
-import { getAppSetting, setAppSetting } from "../ipc/commands/app";
 import { getSessionUserForMain, onMainAuthSessionChanged } from "../ipc/commands/auth-session";
 import { NotifyUserCenter } from "./center";
 import { NOTIFY_USER_ATTENTION_EVENT, NOTIFY_USER_OPEN_EVENT, notifyUserViewKey, type AgentNotificationKind, type NotifyUserChat } from "../../shared/notify-user";
 import { macNotificationPermission } from "./mac-permission";
+import { agentNotificationsEnabled, onAgentNotificationsDisabled, setAgentNotificationsEnabled } from "./preference";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHOWN_LIMIT = 20;
-const SETTING = "agent-notifications";
+const SHOWN_TURNS_LIMIT = 256;
 const agentMessages = {
   approval: "Needs your approval",
   answer: "Has a question",
@@ -22,12 +23,13 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
   // Keep each shown notification referenced, or its click handler can be collected.
   const shown = new Map<string, Notification>();
   const pending = new Map<string, symbol>();
+  const shownTurns = new Set<string>();
   const closeShown = () => {
     pending.clear();
     for (const notification of shown.values()) notification.close();
     shown.clear();
   };
-  let enabled = getAppSetting(SETTING) !== "false";
+  const stopNotificationWatch = onAgentNotificationsDisabled(closeShown);
   let pendingOpen: NotifyUserChat | null = null;
   const open = (target: NotifyUserChat) => {
     pendingOpen = target;
@@ -37,9 +39,11 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     window.show(); window.focus();
     emitEvent(NOTIFY_USER_OPEN_EVENT, null);
   };
-  const show = async (target: NotifyUserChat, workspaceName: string, body: string): Promise<boolean> => {
-    if (!enabled || center.isInFocusedView(target)) return false;
+  const show = async (target: NotifyUserChat, workspaceName: string, body: string, turnKey?: string): Promise<boolean> => {
+    if (!agentNotificationsEnabled() || center.isInFocusedView(target)) return false;
     const key = notifyUserViewKey(target);
+    const turn = turnKey ? JSON.stringify([key, turnKey]) : null;
+    if (turn && shownTurns.has(turn)) return false;
     const attempt = Symbol();
     pending.set(key, attempt);
     const permission = await macNotificationPermission(true).catch(() => "unknown");
@@ -58,12 +62,16 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       shown.delete(oldest);
     }
     notification.show();
+    if (turn) {
+      shownTurns.add(turn);
+      if (shownTurns.size > SHOWN_TURNS_LIMIT) shownTurns.delete(shownTurns.keys().next().value!);
+    }
     return true;
   };
   const center = new NotifyUserCenter({
     now: () => Date.now(),
     focused: () => !!BrowserWindow.getFocusedWindow() && BrowserWindow.getFocusedWindow() === getMainWindow(),
-    show: (target, workspaceName, body) => { void show(target, workspaceName, body).catch(() => {}); },
+    show: (target, workspaceName, body, turnKey) => { void show(target, workspaceName, body, turnKey).catch(() => {}); },
     attention: arrival => emitEvent(NOTIFY_USER_ATTENTION_EVENT, { workspaceId: arrival.workspaceId, chatId: arrival.chatId } satisfies NotifyUserChat),
   });
 
@@ -75,6 +83,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     if (next === account) return;
     account = next;
     closeShown();
+    shownTurns.clear();
     pendingOpen = null;
   });
 
@@ -87,15 +96,13 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     if (typeof value !== "string" || value.length > max || (!allowEmpty && !value.trim())) throw new Error("Invalid notification.");
     return value;
   };
+  const turnKey = (value: unknown) => value === undefined ? undefined
+    : createHash("sha256").update(text(value, 256)).digest("base64url");
   setCommand("notify_user_enabled", (args, event) => {
     requireMainFrame(event);
     if (args.enabled !== undefined && typeof args.enabled !== "boolean") throw new Error("Invalid notification setting.");
-    if (args.enabled !== undefined && args.enabled !== enabled) {
-      setAppSetting(SETTING, args.enabled ? "" : "false");
-      enabled = args.enabled;
-      if (!enabled) closeShown();
-    }
-    return enabled;
+    if (args.enabled !== undefined) setAgentNotificationsEnabled(args.enabled);
+    return agentNotificationsEnabled();
   });
   setCommand("notify_user_permission", (_args, event) => {
     requireMainFrame(event);
@@ -117,7 +124,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
           typeof args.organizationId !== "string" || !UUID.test(args.organizationId)) throw new Error("Invalid notification.");
       target = { chatId, workspaceId: args.workspaceId, organizationId: args.organizationId };
     }
-    return show(target, text(args.workspaceName, 120, true), agentMessages[kind]);
+    return show(target, text(args.workspaceName, 120, true), agentMessages[kind], turnKey(args.turnId));
   });
   /** The bridge path: an attached app saw the worker's `attention` update. */
   setCommand("notify_user_attention", (args, event) => {
@@ -130,7 +137,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
     if (args.kind !== "review" && args.kind !== "blocked") throw new Error("Invalid notification.");
     return center.receive("app", { notificationId: args.notificationId, workspaceId: args.workspaceId, chatId: text(args.chatId, 256),
       ...(organizationId ? { organizationId } : {}),
-      workspaceName: text(args.workspaceName, 120, true), kind: args.kind });
+      workspaceName: text(args.workspaceName, 120, true), kind: args.kind, turnKey: turnKey(args.turnId) });
   });
   /** Worker chat keys on screen in the window; replaced whole on every change. */
   setCommand("notify_user_view", (args, event) => {
@@ -151,8 +158,8 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       console.info(`[notify-user] received id=${event.notificationId.slice(0, 8)} workspace=${event.workspace.id.slice(0, 8)} kind=${event.kind}`);
       const createdAt = Date.parse(event.createdAt);
       center.receive("device", { notificationId: event.notificationId, workspaceId: event.workspace.id, chatId: event.chat.id,
-        workspaceName: event.workspace.name, kind: event.kind, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
+        workspaceName: event.workspace.name, kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
     },
-    dispose: () => { stopSessionWatch(); closeShown(); },
+    dispose: () => { stopSessionWatch(); stopNotificationWatch(); closeShown(); },
   };
 }

@@ -16,6 +16,8 @@ import {
   type AgentToolMessage,
 } from "@zeros/protocol/agent-messages";
 import type { ContentBlock, ToolCallContent } from "@zeros/protocol/agent-events";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
 import { partitionTurn } from "./turn-partition";
 import { groupMessagesIntoTurns, isProviderTurnTail } from "./turn-grouping";
@@ -25,7 +27,7 @@ import { wakeupDisplayText } from "./wakeup-notice";
 import { toolPresentationReady, withoutRedundantAgentTasks } from "./renderers/tool-readiness";
 import { pendingChecksMessage } from "./renderers/tool-pending-checks";
 import { isLegacyAuthenticationNotice, isUsageNotice, usageStatusChanges } from "./transcript-notices";
-import { isTurnFailureNotice, turnFailureForCard } from "./turn-failure";
+import { isTurnFailureNotice, latestTerminalNotice, legacyTerminalProse, turnFailureForCard } from "./turn-failure";
 import { HARNESS_SWITCH_TOOL_KIND } from "./harness-switch";
 import { authenticationTurn, authenticationTurnOutput, authenticationTurnState, latestAuthenticationRecoveryTurn } from "./auth-prompt-recovery";
 
@@ -88,10 +90,12 @@ interface VisibleMessages {
  *  dropping the rows the chat itself never renders. An ORPHANED child (its
  *  parent tool call isn't in this window) stays top-level rather than
  *  vanishing — the same guard agent-chat.tsx applies via `presentToolIds`. */
-function selectVisible(messages: AgentMessage[]): VisibleMessages {
+function selectVisible(messages: AgentMessage[], includeQuiet: boolean): VisibleMessages {
+  if (!includeQuiet) messages = messages.filter(m => !isQuietTranscriptNotice(m));
   messages = withoutRedundantAgentTasks(messages);
-  messages = messages.filter((m) => !(m.kind === "text" && m.retracted)).map((m) => fallbackProse(m) ?? m)
-    .filter((m) => m.kind !== "tool" || toolPresentationReady(m));
+  messages = messages.filter((m) => !(m.kind === "text" && m.retracted)).map((m) =>
+    includeQuiet && isQuietTranscriptNotice(m) ? m : fallbackProse(m) ?? m)
+    .filter((m) => m.kind !== "tool" || (includeQuiet && isQuietTranscriptNotice(m)) || toolPresentationReady(m));
   const toolIds = new Set<string>();
   for (const m of messages) {
     if (m.kind === "tool") toolIds.add(m.toolCallId);
@@ -334,6 +338,7 @@ interface Ctx {
   children: Map<string, AgentMessage[]> | undefined;
   /** The chat's folder, so a tool title can name a repo-relative path. */
   root?: string;
+  includeProviderDetail?: boolean;
 }
 
 /** True when an Input block would only restate the heading — a `Read` whose
@@ -492,6 +497,20 @@ function safeSection(render: () => string, what: string): string {
 
 /** One top-level message → a Markdown section, or "" to skip it. */
 function renderMessage(m: AgentMessage, ctx: Ctx, depth: Depth): string {
+  if (isQuietTranscriptNotice(m)) {
+    const heading = `${h(3, depth)} Provider notice`;
+    if (m.kind === "tool") {
+      // Explicitly quiet native calls (such as Cloud Chrome setup) still export as tools.
+      if (m.display === "quiet" && m.nativeToolCallId) return renderTool(m, ctx, depth);
+      // Older translators projected diagnostic envelopes as tools.
+      const detail = [m.title, payloadText(m.rawInput), payloadText(m.rawOutput)].filter(Boolean).join("\n\n");
+      return `${heading}\n\n${block(redactLogSecrets(detail), "", clipField)}`;
+    }
+    if (m.kind === "error_notice" || m.kind === "text") {
+      const detail = m.kind === "error_notice" ? m.rawMessage ?? m.message : fallbackProse(m)?.text ?? m.text;
+      return `${heading}\n\n${clipField(redactLogSecrets(detail))}`;
+    }
+  }
   switch (m.kind) {
     case "text":
       return renderText(m, depth);
@@ -503,8 +522,14 @@ function renderMessage(m: AgentMessage, ctx: Ctx, depth: Depth): string {
         : clipField(m.text.trimEnd()) || "_(empty)_";
       return `${h(3, depth)} Thinking\n\n${body}`;
     }
-    case "error_notice":
-      return `${h(3, depth)} ${m.severity === "warning" ? "Warning" : "Error"}\n\n${clipField(m.message)}`;
+    case "error_notice": {
+      const clean = m.code === "model_safety_buffering" ? "Verifying response…" :
+        sanitizeProviderDisplayText(m.message) || "The provider reported an error.";
+      const raw = redactLogSecrets(m.rawMessage ?? m.message);
+      const section = `${h(3, depth)} ${m.severity === "warning" ? "Warning" : "Error"}\n\n${clipField(clean)}`;
+      return !ctx.includeProviderDetail || raw === clean ? section :
+        `${section}\n\nProvider detail:\n${block(raw, "", clipField)}`;
+    }
     case "question": {
       const qs = m.questions
         .map((q) => {
@@ -691,16 +716,25 @@ export function formatTranscript(
   messages: AgentMessage[],
   mode: TranscriptMode,
   meta?: TranscriptMeta,
+  { includeProviderDetail = true } = {},
 ): FormattedTranscript {
-  const { top, children } = selectVisible(messages);
+  const includeQuiet = mode === "full" && includeProviderDetail;
+  const { top, children } = selectVisible(messages, includeQuiet);
   const head = header(mode, meta);
-  const turns = groupMessagesIntoTurns(top);
+  const turns = groupMessagesIntoTurns(top, { includeQuiet });
+  const duplicateFor = (turn: typeof turns[number]) => {
+    const terminal = turn.recordedTurnId && latestTerminalNotice(turn.providerEvents, turn.recordedTurnId);
+    return terminal ? legacyTerminalProse(turn.providerEvents, terminal) : undefined;
+  };
 
   if (mode === "handoff") {
     const root = meta?.folder?.trim() || undefined;
     const keptTools = new Set(top.filter(handoffToolCall).slice(-HANDOFF_TOOL_CALLS).map((m) => m.toolCallId));
     const sections = turns
-      .map((turn) => handoffTurn(turn.userPrompt, turn.events, root, keptTools))
+      .map(turn => {
+        const duplicate = duplicateFor(turn);
+        return handoffTurn(turn.userPrompt, duplicate ? turn.events.filter(event => event !== duplicate) : turn.events, root, keptTools);
+      })
       .filter((s) => s.length > 0);
     const { text, truncated, used } = assemble(head, sections);
     return { text: `${text}\n`, count: used, truncated };
@@ -719,7 +753,8 @@ export function formatTranscript(
       // "## Assistant" would attribute app-generated text to the model.
       const events = authenticationTurn(turn.events) || prompt?.authRecovery
         ? authenticationTurnOutput(turn.events) : turn.events;
-      const answer = partitionTurn(events)
+      const duplicate = duplicateFor(turn);
+      const answer = partitionTurn(duplicate ? events.filter(event => event !== duplicate) : events)
         .finalOutput.filter(
           (m): m is AgentTextMessage =>
             m.kind === "text" &&
@@ -736,7 +771,7 @@ export function formatTranscript(
     return { text: `${text}\n`, count: used, truncated };
   }
 
-  const ctx: Ctx = { children, root: meta?.folder?.trim() || undefined };
+  const ctx: Ctx = { children, root: meta?.folder?.trim() || undefined, includeProviderDetail };
   // Match the product's inline usage status. Native retry receipts stay
   // stored, but copying a recovered turn must not resurrect its obsolete error
   // UI or attribute provider usage feedback to the assistant.
@@ -753,17 +788,27 @@ export function formatTranscript(
       id: `authentication-status-${turnId ?? index}`, kind: "text", role: "system",
       createdAt: turn.recordedStartedAt, text: auth === "signed-in" ? "Signed in" : "Sign-in required",
     } : null;
-    const failure = ownsTail && turnId && !auth ? turnFailureForCard({ events: turn.providerEvents, turnId }) : null;
-    const terminal = failure && turnId ? turn.providerEvents.slice().reverse().find(event => isTurnFailureNotice(event, turnId)) : undefined;
-    const events = auth ? authenticationTurnOutput(turn.events) : turn.events;
+    const failure = ownsTail && turnId && (!auth || includeQuiet) ? turnFailureForCard({ events: turn.providerEvents, turnId }) : null;
+    const terminal = turnId ? latestTerminalNotice(turn.providerEvents, turnId) : undefined;
+    const duplicate = terminal && legacyTerminalProse(turn.providerEvents, terminal);
+    const authOutput = auth ? new Set(authenticationTurnOutput(turn.events)) : undefined;
+    const events = authOutput ? turn.events.filter(event => authOutput.has(event) || isQuietTranscriptNotice(event) ||
+      (includeQuiet && event === duplicate)) : turn.events;
     return [
       ...(turn.userPrompt ? [turn.userPrompt] : []),
       ...events.flatMap(event => {
+        if (terminal && event === duplicate) {
+          return includeQuiet ? [{ ...terminal, id: event.id, createdAt: event.createdAt,
+            display: "quiet" as const, message: event.text, rawMessage: event.text }] : [];
+        }
         const row = isUsageNotice(event) ? usage.get(event.id) : event;
+        if (isQuietTranscriptNotice(event)) return [event];
         return !row || (turnId && isTurnFailureNotice(row, turnId)) ? [] : [row];
       }),
-      ...(authStatus ? [authStatus] : []),
-      ...(failure && terminal?.kind === "error_notice" ? [{ ...terminal, message: failure.message }] : []),
+      ...(authStatus && !failure ? [authStatus] : []),
+      ...(failure && terminal?.kind === "error_notice" ?
+        [{ ...terminal, rawMessage: terminal.rawMessage ?? terminal.message,
+          message: [failure.title, failure.message].filter(Boolean).join("\n") }] : []),
     ];
   });
   const sections = projected

@@ -11,24 +11,25 @@ const child = (text: string) => parseSubagentTranscript(JSON.stringify({
 describe("Cursor child capture notices and ownership", () => {
   function setup(read: (identity: { agentId?: string }, final: boolean) => Promise<TranscriptCapture>) {
     let messages: AgentMessage[] = [];
+    const logs: string[] = [];
     const translator = new CursorSdkTranslator({ sessionId: "session",
-      emit: (event) => { messages = applyUpdate(messages, event); }, readSubagentTranscript: read });
+      emit: (event) => { messages = applyUpdate(messages, event); }, readSubagentTranscript: read,
+      ...{ onLog: (line: string) => logs.push(line) } });
     translator.feed({ type: "tool_call", call_id: "task", name: "task", status: "running",
       args: { agentId: "child", description: "Inspect files" } });
-    return { translator, messages: () => messages };
+    return { translator, messages: () => messages, logs };
   }
 
-  it.each(["unavailable", "truncated"] as const)("shows %s once as child commentary and retains success/report", async (captureIssue) => {
-    const { translator, messages } = setup(async () => ({ ...child("Captured details"), captureIssue }));
+  it.each(["unavailable", "truncated"] as const)("logs %s once and retains success/report", async (captureIssue) => {
+    const { translator, messages, logs } = setup(async () => ({ ...child("Captured details"), captureIssue }));
     await translator.pollSubagents();
     await translator.pollSubagents();
     translator.feed({ type: "tool_call", call_id: "task", name: "task", status: "completed",
       result: { case: "success", value: { agentId: "child", finalMessage: "Native report" } } });
     await translator.flushSubagents();
     const notice = captureIssue === "truncated" ? "Subagent details were truncated." : "Some subagent details could not be loaded.";
-    expect(messages().filter((row) => row.kind === "text" && row.text === notice)).toEqual([
-      expect.objectContaining({ kind: "text", phase: "commentary", parentToolId: messages()[0].id.replace(/^tool-/, "") }),
-    ]);
+    expect(messages().filter((row) => row.kind === "text" && row.text === notice)).toEqual([]);
+    expect(logs.filter(line => line === notice)).toEqual([notice]);
     expect(messages()[0]).toMatchObject({ kind: "tool", status: "completed" });
     expect(messages()[0]).toMatchObject({ content: [
       { type: "content", content: { type: "text", text: "Native report" } },
@@ -86,7 +87,7 @@ describe("Cursor child capture notices and ownership", () => {
     try {
       let resolve!: (value: TranscriptCapture) => void;
       const read = vi.fn(() => new Promise<TranscriptCapture>((done) => { resolve = done; }));
-      const { translator, messages } = setup(read);
+      const { translator, messages, logs } = setup(read);
       const poll = translator.pollSubagents();
       expect(translator.pollSubagents()).toBe(poll);
       expect(read).toHaveBeenCalledTimes(1);
@@ -98,9 +99,8 @@ describe("Cursor child capture notices and ownership", () => {
       await poll;
       await translator.flushSubagents();
       expect(messages()).toHaveLength(length);
-      expect(messages().filter((row) => row.kind === "text")).toEqual([
-        expect.objectContaining({ text: "Some subagent details could not be loaded." }),
-      ]);
+      expect(messages().filter((row) => row.kind === "text")).toEqual([]);
+      expect(logs.filter(line => line === "Some subagent details could not be loaded.")).toHaveLength(1);
     } finally { vi.useRealTimers(); }
   });
 });

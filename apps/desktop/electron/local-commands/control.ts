@@ -5,6 +5,7 @@ import {
   type LocalCommandDevice, type LocalCommandMacResult,
 } from "@zeros/protocol/local-commands";
 import { DeviceSyncConnectionsReplySchema, SyncGrantReplySchema } from "@zeros/protocol/workspace-sync";
+import { NOTIFY_USER_TURN_KEY_HEADER } from "@zeros/protocol/notify-user";
 import { ArchiveWorkspaceReplySchema } from "../workspace-sync/archive";
 
 /** A control-plane refusal or an unusable reply. Never carries a body beyond its closed code. */
@@ -92,7 +93,7 @@ export class DeviceControl {
       headers: { authorization: `Bearer ${token}`, accept: "text/event-stream", [LOCAL_COMMAND_DEVICE_HEADERS.deviceId]: device.deviceId,
         [LOCAL_COMMAND_DEVICE_HEADERS.registrationId]: device.registrationId, [LOCAL_COMMAND_DEVICE_HEADERS.instanceId]: device.instanceId,
         // 12.z: forwarded wanted changes arrive as this stream's presence event.
-        "x-zeros-sync-wanted": "1" } });
+        "x-zeros-sync-wanted": "1", [NOTIFY_USER_TURN_KEY_HEADER]: "1" } });
     if (!response.ok || !response.body) {
       let code = "unavailable";
       try { const value = JSON.parse(await bounded(response, ERROR_BYTES)) as { error?: { code?: unknown } }; if (typeof value.error?.code === "string") code = value.error.code.slice(0, 64); } catch { /* closed code only */ }

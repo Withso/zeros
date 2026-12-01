@@ -11,6 +11,7 @@ import { captureDeferredFocus } from "@/renderer/shared/ui/deferred-focus";
 import { useWorkbenchStatusSource } from "../workbench/tab-status";
 import { Terminal as XTerm, type IEvent } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { normalizeExternalHttpUrl } from "@zeros/protocol/external-url";
 import type { PtyWriteMessage } from "@zeros/protocol/messages";
 import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import "@xterm/xterm/css/xterm.css";
@@ -199,6 +200,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   const [readFailure, setReadFailure] = useState<unknown>(null);
   const [readPending, setReadPending] = useState(false);
   const [hasScrollback, setHasScrollback] = useState(false);
+  const [linkDestination, setLinkDestination] = useState<string | null>(null);
   const managed = useWorkbenchStatusSource(
     {
       error: readFailure,
@@ -269,7 +271,13 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // renderer's opaque default here, not the surface behind it.
       theme: resolveTerminalTheme(surfaceToken),
       convertEol: false,
-      linkHandler: { activate: activateTerminalLink },
+      linkHandler: {
+        activate: activateTerminalLink,
+        hover: (_event, url) => {
+          if (visibleRef.current) setLinkDestination(normalizeExternalHttpUrl(url));
+        },
+        leave: () => setLinkDestination(null),
+      },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -688,8 +696,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         const held = createOutputRef.current;
         createOutputRef.current = null;
         if (held?.length && xtermRef.current === term) {
-          localOutput?.noteOutput();
-          for (const data of held) term.write(data);
+          for (const data of held) {
+            localOutput?.noteOutput(data);
+            term.write(data);
+          }
         }
       }
       if (xtermRef.current !== term) return;
@@ -862,7 +872,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // attachment starts, continue buffering output through later hides.
       if (!spawnStartedRef.current) return;
       if (createOutputRef.current) { createOutputRef.current.push(data); return; }
-      localOutputRef.current?.noteOutput();
+      localOutputRef.current?.noteOutput(data);
       xtermRef.current?.write(data);
     });
   }, [sessionId]);
@@ -1073,13 +1083,18 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
   }
 
   return (
-    <div
-      ref={hostRef}
-      // No bg here — the xterm paints `surfaceToken` (--bg1 in both conversation pane and
-      // the workbench panel); this host only shows through before xterm opens,
-      // where the parent surface already matches.
-      className="size-full min-h-0 min-w-0 overflow-hidden"
-    />
+    <div className="relative size-full min-h-0 min-w-0" onMouseLeave={() => setLinkDestination(null)}>
+      <div ref={hostRef} className="size-full overflow-hidden" />
+      {visible && linkDestination && (
+        <div
+          role="status"
+          dir="ltr"
+          className="bg-bg3 border-border2 text-fg2 text-3xxs pointer-events-none absolute inset-x-2 bottom-2 z-1 max-h-24 overflow-hidden rounded-xl border px-2 py-1 shadow-[var(--shadow-dropdown)] wrap-anywhere"
+        >
+          {linkDestination}
+        </div>
+      )}
+    </div>
   );
 });
 

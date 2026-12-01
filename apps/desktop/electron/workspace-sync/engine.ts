@@ -4,7 +4,7 @@ import { chmod, lstat, mkdir, open, readFile, readdir, readlink, realpath, renam
 import { dirname, join } from "node:path";
 import { SYNC_LIMITS, isSyncPath, type SyncEntry, type SyncReadBatchReply, type SyncReadBatchRequest, type SyncReadRequest, type SyncSnapshotReply,
   type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
-import { admitEntries, safeParent, type SyncProblem } from "./paths";
+import { admitEntries, inspectSyncParent, safeParent, type SyncProblem } from "./paths";
 import { SyncChangedError, SyncRootError } from "./engine-errors";
 import { GitMirror, type GitSource, type GitState } from "./git";
 import type { ArchivedSyncCleanupResult, WorkspaceSyncStorage } from "../../shared/workspace-sync";
@@ -34,11 +34,12 @@ export class ByteBudget {
 }
 export { SyncChangedError, SyncRootError } from "./engine-errors";
 
+interface LocalIdentity { device: number; inode: number; birthtimeMs: number }
 interface FileState {
   sha256: string; size: number; mode: number; symlink?: string; localMtimeMs: number; localSize: number;
-  localIdentity?: { device: number; inode: number; birthtimeMs: number };
+  localIdentity?: LocalIdentity;
 }
-interface SyncState { version: 1; workspaceId: string; epoch?: string; seq?: number; files: Record<string, FileState>; git?: GitState }
+interface SyncState { version: 1; workspaceId: string; epoch?: string; seq?: number; files: Record<string, FileState>; directories?: Record<string, LocalIdentity>; git?: GitState }
 export interface SyncIdentity { workspaceId: string; accountId: string; deviceId: string }
 export interface SyncResult {
   state: "in_sync" | "retry" | "stopped";
@@ -80,24 +81,42 @@ export class SyncEngine {
     if (existing) {
       if (existing.workspaceId !== identity.workspaceId || existing.accountId !== identity.accountId) throw new SyncRootError("other_workspace");
     } else if ((await readdir(root)).some(name => !IGNORED_IN_EMPTY.has(name))) throw new SyncRootError("not_empty");
+    const created: Array<[string, LocalIdentity]> = [];
     if (!deps.archivedCleanup) {
-      for (const directory of [meta, join(meta, "overwritten")]) {
-        await mkdir(directory, { mode: 0o700 }).catch(error => { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; });
+      for (const path of [META, `${META}/overwritten`]) {
+        const directory = join(root, path);
+        const made = await mkdir(directory, { mode: 0o700 }).then(() => true, error => {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          return false;
+        });
         const info = await lstat(directory);
         if (info.isSymbolicLink() || !info.isDirectory()) throw new SyncRootError("unsafe_root");
+        if (made) created.push([path, localIdentity(info)]);
       }
       // A crash leaves only temp files behind; none of them is ever trusted.
-      await rm(join(meta, "tmp"), { recursive: true, force: true });
-      await mkdir(join(meta, "tmp"), { mode: 0o700 });
+      const temp = join(meta, "tmp");
+      const tempInfo = await lstat(temp).catch(missingEntry);
+      if (tempInfo?.isDirectory()) {
+        // Preserve the directory identity recorded before a restart.
+        for (const entry of await readdir(temp)) await rm(join(temp, entry), { recursive: true, force: true });
+      } else {
+        await rm(temp, { force: true });
+        await mkdir(temp, { mode: 0o700 });
+        created.push([`${META}/tmp`, localIdentity(await lstat(temp))]);
+      }
       if (!existing) await writeAtomic(meta, "root.json", JSON.stringify({ version: 1, ...identity }));
     }
     const saved = await readFile(join(meta, "state.json"), "utf8").then(text => JSON.parse(text) as SyncState, () => null);
     const state: SyncState = saved?.version === 1 && saved.workspaceId === identity.workspaceId && saved.files && typeof saved.files === "object"
       ? saved : { version: 1, workspaceId: identity.workspaceId, files: {} };
     // The direct path is not paced (one read in flight per Mac instead).
-    return new SyncEngine(root, identity, state, { now: Date.now, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    if (created.length) state.directories = { ...state.directories, ...Object.fromEntries(created) };
+    const engine = new SyncEngine(root, identity, state, { now: Date.now, sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
       paceBytesPerSecond: Infinity, commitEvery: 100, overwrittenBytes: OVERWRITTEN_BYTES, ...deps,
       git: deps.git ?? deps.gitFactory?.(root, meta) ?? new GitMirror(root, meta) });
+    // Reopening an existing root must not publish its snapshot over a running mirror.
+    if (created.some(([path]) => path === META)) await engine.commit();
+    return engine;
   }
 
   get position(): { epoch?: string; seq?: number; files: number } { return { epoch: this.state.epoch, seq: this.state.seq, files: Object.keys(this.state.files).length }; }
@@ -108,27 +127,30 @@ export class SyncEngine {
     try {
       for (const [path, previous] of Object.entries(this.state.files)) {
         if (!isCurrent()) break;
-        const parent = await safeParent(this.root, path, false);
-        if (!parent) continue;
+        const parent = await inspectSyncParent(this.root, path);
+        if (parent.kind === "missing") { delete this.state.files[path]; continue; }
+        if (parent.kind === "unsafe") { result.kept++; continue; }
         const absolute = join(this.root, ...path.split("/"));
-        const local = await lstat(absolute).catch(() => null);
-        if (!local) continue;
+        const local = await lstat(absolute).catch(missingEntry);
+        if (!local) { delete this.state.files[path]; continue; }
         // Older state cannot distinguish a local replacement with identical bytes and timestamps.
         const identity = previous.localIdentity;
         if (!identity || !untouched(previous, local) ||
-          local.dev !== identity.device || local.ino !== identity.inode || local.birthtimeMs !== identity.birthtimeMs ||
+          !matchesIdentity(local, identity) ||
           (local.isFile() && (local.mode & 0o777) !== (previous.mode & 0o777)) ||
           await this.edited(absolute, previous, local)) {
           result.kept++;
           continue;
         }
-        if (await safeParent(this.root, path, false) !== parent) {
+        const currentParent = await inspectSyncParent(this.root, path);
+        if (currentParent.kind === "missing") { delete this.state.files[path]; continue; }
+        if (currentParent.kind === "unsafe") {
           result.kept++;
           continue;
         }
-        const live = await lstat(absolute).catch(() => null);
+        const live = await lstat(absolute).catch(missingEntry);
         if (!isCurrent()) break;
-        if (!live) continue;
+        if (!live) { delete this.state.files[path]; continue; }
         if (live.dev !== local.dev || live.ino !== local.ino || live.ctimeMs !== local.ctimeMs) {
           result.kept++;
           continue;
@@ -141,6 +163,11 @@ export class SyncEngine {
         }
         delete this.state.files[path];
       }
+      const directories = this.state.directories ?? {};
+      for (const path of Object.keys(directories).sort().reverse()) {
+        if (!isCurrent()) break;
+        if (await safeParent(this.root, path, false) && await this.removeOwnedDirectory(path, isCurrent)) delete directories[path];
+      }
     } finally {
       if (isCurrent()) {
         // A later sync after restore must read the full inventory again.
@@ -149,7 +176,56 @@ export class SyncEngine {
         await this.commit();
       }
     }
+    if (isCurrent() && !Object.keys(this.state.files).length) await this.removeEmptyMetadata(isCurrent);
     return result;
+  }
+
+  private async ownedDirectory(path: string): Promise<boolean> {
+    const directories = this.state.directories;
+    if (!directories || !Object.hasOwn(directories, path)) return false;
+    const identity = directories[path];
+    if (!identity) return false;
+    const info = await lstat(join(this.root, path)).catch(missingEntry);
+    return !!info?.isDirectory() && matchesIdentity(info, identity);
+  }
+
+  private async removeOwnedDirectory(path: string, isCurrent: () => boolean): Promise<boolean> {
+    if (!await this.ownedDirectory(path) || !isCurrent()) return false;
+    return rmdir(join(this.root, path)).then(() => true, error => {
+      if (["ENOENT", "ENOTEMPTY", "ENOTDIR", "EEXIST", "EACCES", "EPERM", "EBUSY", "EROFS"].includes(error.code)) return false;
+      throw error;
+    });
+  }
+
+  private async removeEmptyMetadata(isCurrent: () => boolean): Promise<void> {
+    const meta = join(this.root, META);
+    for (const child of ["tmp", "overwritten"]) {
+      if (!isCurrent() || !await this.ownedDirectory(META)) return;
+      await this.removeOwnedDirectory(`${META}/${child}`, isCurrent);
+    }
+    if (!isCurrent() || !await this.ownedDirectory(META)) return;
+    const names = await readdir(meta).catch(missingEntry);
+    if (!names) return;
+    if (names.length !== 2 || !names.includes("root.json") || !names.includes("state.json")) return;
+    const marker = join(meta, "root.json"), state = join(meta, "state.json");
+    if (!(await lstat(marker).catch(missingEntry))?.isFile() || !(await lstat(state).catch(missingEntry))?.isFile()) return;
+    const rootRecord = await readFile(marker, "utf8");
+    // Re-enabling sync needs the marker when a checkout or local entries remain.
+    if ((await readdir(this.root)).some(name => !IGNORED_IN_EMPTY.has(name))) return;
+    if (!await this.ownedDirectory(META) || !isCurrent()) return;
+    await unlink(state);
+    try {
+      await unlink(marker);
+      await this.removeOwnedDirectory(META, isCurrent);
+    } finally {
+      // If a new entry arrived, leave the still-owned mirror recognizable.
+      if (await this.ownedDirectory(META)) {
+        await writeFile(marker, rootRecord, { flag: "wx", mode: 0o600 }).catch(error => {
+          if (error.code !== "EEXIST") throw error;
+        });
+        await this.commit();
+      }
+    }
   }
 
   /** One cycle: the snapshot since our position (all pages of a full one), then
@@ -301,7 +377,10 @@ export class SyncEngine {
   /** Write one cloud entry unless the local file is already exactly it. */
   private async write(source: SyncSource, entry: SyncEntry, pacer: Pacer, content?: Buffer): Promise<SyncProblem["reason"] | undefined> {
     const absolute = join(this.root, ...entry.path.split("/"));
-    const parent = await safeParent(this.root, entry.path);
+    const recordDirectory = (path: string, info: Stats) => {
+      Object.defineProperty(this.state.directories ??= {}, path, { value: localIdentity(info), enumerable: true, writable: true, configurable: true });
+    };
+    const parent = await safeParent(this.root, entry.path, true, recordDirectory);
     if (!parent) return "unsafe_parent";
     const previous = this.state.files[entry.path], local = await lstat(absolute).catch(() => null);
     if (local && !previous) return "local_file";
@@ -323,7 +402,7 @@ export class SyncEngine {
       else await this.download(source, entry, temp, pacer);
       const written = await lstat(temp);
       // The parent was checked before the download; check it again just before the rename.
-      if (await safeParent(this.root, entry.path) !== parent) return "unsafe_parent";
+      if (await safeParent(this.root, entry.path, false) !== parent) return "unsafe_parent";
       const now = await lstat(absolute).catch(() => null);
       if (now?.isDirectory()) return "type_conflict";
       await rename(temp, absolute);
@@ -370,8 +449,10 @@ export class SyncEngine {
     else await unlink(absolute).catch(() => {});
     this.counts.deletes++;
     // Empty directories the mirror no longer needs go too; others stay.
-    for (let directory = dirname(absolute); directory.startsWith(this.root + "/") && directory !== this.root; directory = dirname(directory))
+    for (let directory = dirname(absolute); directory.startsWith(this.root + "/") && directory !== this.root; directory = dirname(directory)) {
       if (!await rmdir(directory).then(() => true, () => false)) break;
+      if (this.state.directories) delete this.state.directories[directory.slice(this.root.length + 1)];
+    }
   }
 
   private async edited(absolute: string, previous: FileState, local: Stats): Promise<boolean> {
@@ -404,7 +485,7 @@ export class SyncEngine {
   private record(entry: SyncEntry, local: Stats): void {
     this.state.files[entry.path] = { sha256: entry.sha256, size: entry.size, mode: entry.mode, ...(entry.symlink !== undefined ? { symlink: entry.symlink } : {}),
       localMtimeMs: Math.round(local.mtimeMs), localSize: local.size,
-      localIdentity: { device: local.dev, inode: local.ino, birthtimeMs: local.birthtimeMs } };
+      localIdentity: localIdentity(local) };
   }
 
   /** One state.json write at a time, in order (writes run concurrently). */
@@ -437,6 +518,13 @@ export interface SyncEngineDeps {
 
 const untouched = (previous: FileState, local: Stats) => local.size === previous.localSize && Math.round(local.mtimeMs) === previous.localMtimeMs
   && (previous.symlink !== undefined ? local.isSymbolicLink() : local.isFile());
+const localIdentity = (info: Stats): LocalIdentity => ({ device: info.dev, inode: info.ino, birthtimeMs: info.birthtimeMs });
+const matchesIdentity = (info: Stats, identity: LocalIdentity) =>
+  info.dev === identity.device && info.ino === identity.inode && info.birthtimeMs === identity.birthtimeMs;
+const missingEntry = (error: NodeJS.ErrnoException): null => {
+  if (error.code === "ENOENT") return null;
+  throw error;
+};
 
 async function writeAtomic(directory: string, name: string, text: string): Promise<void> {
   const temp = join(directory, `.${name}.${randomUUID()}`);

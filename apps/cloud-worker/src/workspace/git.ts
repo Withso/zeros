@@ -162,19 +162,36 @@ export class GitService {
   }
 
   private async headOrEmpty(): Promise<string> {
-    const head = await this.head(); if (head) return head;
+    return await this.head() ?? this.emptyTree();
+  }
+
+  private async emptyTree(): Promise<string> {
     const format = await this.probe(["rev-parse", "--show-object-format"]);
     return createHash(format === "sha256" ? "sha256" : "sha1").update("tree 0\0").digest("hex");
   }
 
+  private async noOriginTrackingRefs(): Promise<boolean> {
+    const refs = await this.git(["for-each-ref", "--count=1", "--format=%(refname)", "refs/remotes/origin"], { readOnly: true });
+    return !refs.trim();
+  }
+
+  private async resolveBaseRef(base: string): Promise<string | null> {
+    const candidates = new Set([base, `origin/${base}`, "origin/HEAD", "main", "master", "origin/main", "origin/master"]);
+    for (const ref of candidates) {
+      const { code } = await this.run("git", ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { readOnly: true, allowExitCodes: [1] });
+      if (code === 0) return ref;
+    }
+    return null;
+  }
+
   /** Matches Local's deepest local/remote merge-base and creation-reflog
    * fallback, so a stale main or an already-merged branch doesn't lie. */
-  private async forkPoint(base = this.baseBranch): Promise<string | null> {
+  private async forkPoint(base = this.baseBranch, explicitBaseOnly = false) {
     safeRef(base);
-    const candidates = [...new Set([base, `origin/${base}`, "origin/HEAD", "main", "master", "origin/main", "origin/master"])];
-    let resolved: string | null = null;
-    for (const ref of candidates) if (await this.probe(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])) { resolved = ref; break; }
-    const head = await this.head(); if (!resolved || !head) return null;
+    const resolved = await this.resolveBaseRef(base);
+    const head = await this.head();
+    // A fallback trunk can anchor All changes, but cannot replace an explicit history base.
+    if (!resolved || !head || (explicitBaseOnly && resolved !== base && resolved !== `origin/${base}`)) return { resolved, head, floor: null };
     let floor: string | null = null;
     for (const ref of new Set([resolved, base, `origin/${base}`])) {
       const candidate = await this.probe(["merge-base", ref, "HEAD"]);
@@ -187,7 +204,14 @@ export class GitService {
         if (oldest && /^[a-f0-9]+\tbranch: Created from/.test(oldest)) floor = oldest.split("\t")[0];
       }
     }
-    return floor && floor !== head ? floor : null;
+    return { resolved, head, floor };
+  }
+
+  private async changesBase(base?: string): Promise<string> {
+    const { resolved, head, floor } = await this.forkPoint(base);
+    if (floor) return floor;
+    if (!head || (!resolved && await this.noOriginTrackingRefs())) return this.emptyTree();
+    return head;
   }
 
   private async comparison(params: Record<string, unknown>): Promise<string[]> {
@@ -196,9 +220,12 @@ export class GitService {
       case "index-vs-head": return ["--cached"];
       case "worktree-vs-index": return [];
       case "worktree-vs-head": return [await this.headOrEmpty()];
-      case "worktree-vs-base": return [await this.forkPoint(params.base === undefined ? undefined : safeRef(params.base)) ?? await this.headOrEmpty()];
-      case "base": return [await this.forkPoint(params.base === undefined ? undefined : safeRef(params.base)) ?? await this.headOrEmpty(), "HEAD"];
-      case "refs": return [`${await this.forkPoint(safeRef(params.base)) ?? safeRef(params.base)}...${safeRef(params.head ?? "HEAD")}`];
+      case "worktree-vs-base": return [await this.changesBase(params.base === undefined ? undefined : safeRef(params.base))];
+      case "base": return [await this.changesBase(params.base === undefined ? undefined : safeRef(params.base)), "HEAD"];
+      case "refs": {
+        const base = safeRef(params.base), { floor, head } = await this.forkPoint(base);
+        return [`${floor && floor !== head ? floor : base}...${safeRef(params.head ?? "HEAD")}`];
+      }
       case "range": return [safeRef(params.base), safeRef(params.head ?? "HEAD")];
       default: throw new WorkspaceError("VALIDATION_FAILED", "Unknown Git comparison.");
     }
@@ -215,12 +242,14 @@ export class GitService {
   }
 
   private async counts(lines = false) {
-    const head = await this.headOrEmpty(), floor = await this.forkPoint() ?? head;
+    const floor = await this.changesBase();
     const [all, raw] = await Promise.all([this.metadata([floor]), this.status({ includeTracking: false })]);
     const conflicts = new Set(raw.conflicted.map(file => file.path));
     const visible = (files: DiffFileSummary[]) => files.filter(file => !conflicts.has(file.path));
     if (!lines) {
-      const [uncommitted, staged, unstaged] = await Promise.all([this.metadata([head]), this.metadata(["--cached"]), this.metadata([])]);
+      const [uncommitted, staged, unstaged] = await Promise.all([
+        this.headOrEmpty().then(head => this.metadata([head])), this.metadata(["--cached"]), this.metadata([]),
+      ]);
       const count = (files: DiffFileSummary[], untracked = false) => new Set([...conflicts, ...visible(files).map(file => file.path), ...(untracked ? raw.untracked : [])]).size;
       return { all: count(all, true), uncommitted: count(uncommitted, true), staged: count(staged), unstaged: count(unstaged, true) };
     }
@@ -239,7 +268,7 @@ export class GitService {
   async agentDiff(input: { stat?: boolean; file?: string }, limits: { maxBytes?: number; gitBytes?: number } = {}): Promise<{ text: string; truncated: boolean }> {
     const maxBytes = limits.maxBytes ?? AGENT_DIFF_MAX_BYTES, gitBytes = limits.gitBytes ?? AGENT_DIFF_GIT_BYTES;
     const paths = input.file === undefined ? [] : [this.scope.relative(input.file)];
-    const floor = await this.forkPoint() ?? await this.headOrEmpty();
+    const floor = await this.changesBase();
     const { untracked } = await this.status({ includeTracking: false, ...(paths.length ? { paths } : {}) });
     const stat = async () => {
       const letters: Record<string, string> = { added: "A", modified: "M", deleted: "D", renamed: "R" };
@@ -319,8 +348,20 @@ export class GitService {
         const ref = safeRef(params.ref ?? "HEAD"), base = params.base === undefined ? undefined : safeRef(params.base);
         const args = ["log", "-z", "--format=%H%x00%h%x00%B%x00%an%x00%ae%x00%at%x00%P", `--max-count=${boundedInteger(params.limit, 50, 1000, 1)}`, `--skip=${boundedInteger(params.skip, 0, 100_000)}`];
         if (params.since !== undefined) args.push(`--since=@${boundedInteger(params.since, 0, Number.MAX_SAFE_INTEGER) / 1000}`);
-        if (!(await this.head())) return { commits: [] };
-        const fields = (await this.git([...args, base ? `${base}..${ref}` : ref, "--"], { readOnly: true })).split("\0"), commits = [];
+        let revision = ref;
+        if (base && ref === "HEAD") {
+          const { floor, resolved, head } = await this.forkPoint(base, true);
+          if (!head || (!floor && (resolved || !await this.noOriginTrackingRefs()))) return { commits: [] };
+          if (floor) revision = `${floor}..${ref}`;
+        } else {
+          if (!(await this.head())) return { commits: [] };
+          if (base) {
+            const resolved = await this.resolveBaseRef(base);
+            if (resolved === base || resolved === `origin/${base}`) revision = `${resolved}..${ref}`;
+            else if (resolved || !await this.noOriginTrackingRefs()) return { commits: [] };
+          }
+        }
+        const fields = (await this.git([...args, revision, "--"], { readOnly: true })).split("\0"), commits = [];
         for (let i = 0; i + 6 < fields.length; i += 7) commits.push({ sha: fields[i], abbreviatedSha: fields[i + 1], message: fields[i + 2], authorName: fields[i + 3], authorEmail: fields[i + 4], authorDate: Number(fields[i + 5]) * 1000, parents: fields[i + 6].split(" ").filter(Boolean) });
         return { commits };
       }

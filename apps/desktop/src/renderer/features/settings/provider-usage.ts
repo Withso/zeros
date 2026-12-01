@@ -3,6 +3,7 @@ import {
   type BrowserSubscriptionProvider,
   type ProviderUsageSnapshot,
 } from "@zeros/protocol/provider-auth";
+import type { AgentProviderQuota } from "@zeros/protocol/agent-events";
 import { nativeInvoke } from "../../platform/runtime";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
 import {
@@ -88,6 +89,20 @@ export async function readProviderUsage(
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function applyCodexQuota(data: ProviderUsageSnapshot, quota: AgentProviderQuota | null | undefined): ProviderUsageSnapshot {
+  const owner = quota?.settingsUsageOwner;
+  if (data.provider !== "codex" || !quota || !owner || quota.providerId !== "codex" ||
+      owner.method !== data.method || owner.accountId !== data.accountId || owner.identity !== data.identity ||
+      quota.fetchedAt < data.fetchedAt) return data;
+  const windows = new Map(data.windows.map(window => [window.id, window]));
+  for (const entry of [quota.primary, quota.secondary]) {
+    const id = entry?.windowDurationMinutes === 300 ? "five-hour"
+      : entry?.windowDurationMinutes === 10_080 ? "weekly" : undefined;
+    if (entry && id) windows.set(id, { id, usedPercent: entry.usedPercent, resetsAt: entry.resetsAt });
+  }
+  return { ...data, windows: [...windows.values()], fetchedAt: quota.fetchedAt };
 }
 
 export function usageResetLabel(

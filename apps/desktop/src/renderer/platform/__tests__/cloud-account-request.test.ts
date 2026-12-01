@@ -11,6 +11,7 @@ vi.mock("../../features/team/control-plane", () => ({
   },
 }));
 import { editCloudV2Chat, listCloudV2Workspaces } from "../cloud-v2";
+import { retryableCloudRequest } from "../cloud-request-retry";
 import { CloudWorkspaceDocumentSchema, changeCloudWorkspaceLifecycle, cloudAccountRequest, createCloudWorkspaceDocument,
   getCloudWorkspaceDocument } from "../cloud-workspaces";
 
@@ -26,6 +27,47 @@ beforeEach(() => { state.generation = 0; state.session.mockReset(); state.source
 afterEach(() => vi.unstubAllGlobals());
 
 describe("cloud request account boundaries", () => {
+  it("retains retry classification when a successful Cloud response disconnects during the body", async () => {
+    state.session.mockResolvedValue(session);
+    const interrupted = new TypeError("terminated");
+    let sentChunk = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sentChunk) controller.error(interrupted);
+        else {
+          sentChunk = true;
+          controller.enqueue(new TextEncoder().encode('{"result":'));
+        }
+      },
+    });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
+    const error = await cloudAccountRequest("/v1/history", z.unknown()).catch((error: unknown) => error);
+    expect(sentChunk).toBe(true);
+    expect(retryableCloudRequest(error)).toBe(true);
+  });
+
+  it("does not classify a fully downloaded malformed body as a network failure", async () => {
+    state.session.mockResolvedValue(session);
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"result":')));
+    const error = await cloudAccountRequest("/v1/history", z.unknown()).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(SyntaxError);
+    expect(retryableCloudRequest(error)).toBe(false);
+  });
+
+  it.each([
+    ["45", 45_000],
+    [new Date(240_000).toUTCString(), 120_000],
+  ])("keeps the retry delay on an HTTP 429 with a non-JSON gateway body (%s)", async (header, delay) => {
+    state.session.mockResolvedValue(session);
+    vi.spyOn(Date, "now").mockReturnValue(120_000);
+    try {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("Too many requests", {
+        status: 429, headers: { "Retry-After": header },
+      })));
+      await expect(cloudAccountRequest("/v1/test", z.unknown())).rejects.toMatchObject({ status: 429, retryAfterMs: delay });
+    } finally { vi.restoreAllMocks(); }
+  });
+
   it("negotiates and decodes titles of 200 code points in the catalog", async () => {
     state.session.mockResolvedValue(session);
     const id = "11111111-1111-4111-8111-111111111111";

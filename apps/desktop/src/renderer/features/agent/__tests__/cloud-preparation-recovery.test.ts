@@ -95,7 +95,7 @@ it("offers a fresh conversation when native session recovery fails before a new 
   } finally { await page.close(); }
 }, 90_000);
 
-it("keeps an existing prompt's authentication notice as the single recovery action", async () => {
+it("preserves an existing prompt with one account recovery card", async () => {
   const page = await browser.newPage();
   try {
     await openChat(page, "auth-required");
@@ -106,9 +106,11 @@ it("keeps an existing prompt's authentication notice as the single recovery acti
         { id: "auth-prompt", kind: "text", role: "user", text: "Please continue", createdAt: Date.now() },
       ] });
     });
-    await browserExpect(page.locator("[data-authentication-notice]")).toBeVisible();
-    await browserExpect(page.getByRole("button", { name: "Reconnect provider account" })).toHaveCount(1);
-    await browserExpect(page.locator("[data-turn-failure-card]")).toHaveCount(0);
+    await browserExpect(page.getByText("Please continue", { exact: true })).toBeVisible();
+    await browserExpect(page.locator("[data-authentication-notice]")).toHaveCount(0);
+    const card = page.locator("[data-turn-failure-card]");
+    await browserExpect(card).toHaveCount(1);
+    await browserExpect(card.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
   } finally { await page.close(); }
 }, 90_000);
 
@@ -116,13 +118,20 @@ it("offers account recovery when cloud startup rejects credentials before any pr
   const page = await browser.newPage();
   try {
     await openChat(page, "auth-required");
-    await page.getByRole("button", { name: "Reconnect provider account" }).click({ timeout: 5_000 });
+    await page.getByRole("button", { name: "Sign in", exact: true }).click({ timeout: 5_000 });
     expect(await page.evaluate(async () => {
       const base = "/apps/desktop/src/renderer/";
       const load = new Function("url", "return import(url)");
       const { useWorkspaceStore } = await load(base + "state/workspace-store.ts");
-      return useWorkspaceStore.getState().activePage;
-    })).toBe("settings");
+      const { activeSettingsOwner } = await load(base + "features/settings/settings-navigation.ts");
+      const { readScopedSettingsSelection } = await load(base + "features/settings/settings-scope.ts");
+      const owner = activeSettingsOwner();
+      return {
+        page: useWorkspaceStore.getState().activePage,
+        section: readScopedSettingsSelection(owner, "section", ""),
+        provider: readScopedSettingsSelection(owner, "provider", ""),
+      };
+    })).toEqual({ page: "settings", section: "user:providers", provider: "codex" });
   } finally { await page.close(); }
 }, 90_000);
 

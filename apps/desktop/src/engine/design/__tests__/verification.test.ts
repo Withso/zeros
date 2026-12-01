@@ -3,7 +3,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDesignFrame, initializeDesignDocument, readDesignFrameRenderIdentity } from "../document";
+import { captureDesignFrameRestorePoint, createDesignFrame, deleteDesignFrame, duplicateDesignFrame, initializeDesignDocument, readDesignFrameRenderIdentity } from "../document";
 import { resetDesignRuntimeAuditsForTests, setDesignRuntimeAudit } from "../runtime-audits";
 import { createDesignContextReference } from "../context";
 import { designDirectoryNameFor, forgetDesignDirectoryName, withDesignDirectoryNameLease } from "../directory-registry";
@@ -263,6 +263,19 @@ describe("native Design verification", () => {
     } finally {
       await host.stop();
     }
+  });
+
+  it("keeps an existing preview URL usable after cutting and pasting the same frame", async () => {
+    const reference = await createDesignContextReference(root, "workspace", frame);
+    const preview = `${url}/${frame}/document?frameId=${reference.frameId}&revision=${reference.revision}`;
+    expect((await fetch(preview)).status).toBe(200);
+    const cut = await captureDesignFrameRestorePoint(root, frame);
+    const { sourceVersion } = await readDesignFrameRenderIdentity(root, frame);
+    await deleteDesignFrame(root, frame);
+    await duplicateDesignFrame(root, frame, { cutFrameId: reference.frameId, cutSource: cut.source, geometry: cut.geometry, sourceVersion });
+    const response = await fetch(preview);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('data-oid="screen"');
   });
 
   it("rejects old asset revisions and a same-name replacement frame", async () => {

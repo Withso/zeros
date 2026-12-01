@@ -82,7 +82,8 @@ export function ClaudeRuntimeUiFixture({ ctx, connected }: { ctx: RendererContex
       rawInput: { taskId: `recovery-child-${index}`, taskType: "local_agent", subagentType: "Explore" },
     })),
     { id: "recovered-report", kind: "text", role: "agent", phase: "final_answer", text: "The conversation continued. The three agents are checking the workspace.", createdAt: 4 },
-    { ...usage, id: "usage-after", messageId: "claude-feedback-usage-after", createdAt: 5 },
+    { id: "usage-reached", kind: "error_notice", severity: "warning", recoverable: true, createdAt: 5,
+      code: "claude-rate-limit:five_hour", message: "Claude has reached its included usage limit. Extra usage is available." },
   ];
   const recoveredFailure = turnFailureForCard({ events: recoveredEvents, turnId: "recovery-prompt", status: "failed" });
   return (

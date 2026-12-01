@@ -507,9 +507,9 @@ describe("Claude fallback model persistence", () => {
       await adapter.prompt({ sessionId: session.sessionId, prompt: [{ type: "text", text: "Next" }] });
       expect(mock.captured.at(-1)?.model).toBe("claude-opus-5");
       expect(emitted.filter((n) => n.update.sessionUpdate === "current_model_update")).toHaveLength(0);
-      // The response still says what ran, as a one-response fallback.
-      expect(emitted.find((n) => n.update.sessionUpdate === "model_fallback")?.update)
-        .toMatchObject({ toModel: "claude-sonnet-4-5-20250929", scope: "local" });
+      const fallback = emitted.find((n) => n.update.sessionUpdate === "model_fallback")?.update;
+      expect(fallback).toMatchObject({ reason: "refusal", scope: "local" });
+      expect(fallback).not.toHaveProperty("display");
     } finally { await adapter.dispose(); }
   });
 
@@ -536,7 +536,9 @@ describe("Claude fallback model persistence", () => {
         mock.push({ type: "result", subtype: "success", result: "Done", uuid: "second-result" });
         await second;
         expect(mock.captured).toHaveLength(1);
-        expect(emitted.find((n) => n.update.sessionUpdate === "model_fallback")?.update).toMatchObject({ scope: "local" });
+        const fallback = emitted.find((n) => n.update.sessionUpdate === "model_fallback")?.update;
+        expect(fallback).toMatchObject({ reason: "refusal", scope: "local" });
+        expect(fallback).not.toHaveProperty("display");
         expect(emitted.filter((n) => n.update.sessionUpdate === "current_model_update")).toHaveLength(0);
         expect(reassertions).toEqual(selection === "manual selection" ? [selected, selected] : [selected]);
       } finally { await adapter.dispose(); }
@@ -1158,7 +1160,7 @@ describe("Claude verification and cloud credential failures", () => {
       live.fail({ code, message });
       await expect(turn).resolves.toMatchObject({ stopReason: "cancelled" });
       await flushMicrotasks();
-      expect(emitted.filter((entry) => entry.update.sessionUpdate === "error_notice")).toHaveLength(0);
+      expect(emitted.map(entry => entry.update).filter(update => update.sessionUpdate === "error_notice" && update.display !== "quiet")).toHaveLength(0);
     } finally { await adapter.dispose(); }
   });
 
@@ -1217,7 +1219,7 @@ describe("Claude verification and cloud credential failures", () => {
         live.finish();
         if (background) {
           await flushMicrotasks();
-          expect(emitted.map((entry) => entry.update).filter((update) => update.sessionUpdate === "error_notice")).toMatchObject([
+          expect(emitted.map((entry) => entry.update).filter((update) => update.sessionUpdate === "error_notice" && update.display !== "quiet")).toMatchObject([
             { code: "claude-background-failed", failureKind: kind, message: expectedMessage },
           ]);
         } else expect(await turn).toMatchObject({ failure: { kind, message: expectedMessage } });
@@ -2870,9 +2872,9 @@ describe("ClaudeSdkAdapter", () => {
     const readings = (emitted: SessionNotification[]) => emitted.flatMap((n) =>
       n.update.sessionUpdate === "usage_update" && n.update.used !== undefined ? [n.update] : [],
     );
-    async function setup(getContextUsage: (options?: ContextUsageOptions) => Promise<ContextUsage>) {
+    async function setup(getContextUsage: (options?: ContextUsageOptions) => Promise<ContextUsage>, setModel?: (model: string) => Promise<void>) {
       const emitted: SessionNotification[] = [];
-      const mock = makePushableQuery({ getContextUsage });
+      const mock = makePushableQuery({ getContextUsage, setModel });
       const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn: mock.queryFn });
       const { session } = await adapter.newSession({ cwd: "/tmp" });
       let turn = 0;
@@ -2965,6 +2967,32 @@ describe("ClaudeSdkAdapter", () => {
           ],
         });
       } finally { await t.adapter.dispose(); }
+    });
+
+    it.each(["rejected", "expired"])("refreshes a turn that ends during a %s model change", async (outcome) => {
+      vi.useFakeTimers();
+      let reject!: (error: Error) => void;
+      const unsettled = new Promise<void>((_, fail) => { reject = fail; });
+      const read = vi.fn(async () => snapshot(25));
+      const t = await setup(read, () => unsettled);
+      try {
+        await t.complete();
+        const turn = t.send();
+        await flushMicrotasks();
+        const change = t.adapter.setModel({ sessionId: t.session.sessionId, model: "haiku" });
+        t.mock.push({ ...resultOk("sdk-context"), uuid: "model-race-result" });
+        await turn;
+        expect(read).toHaveBeenCalledTimes(1);
+        if (outcome === "rejected") reject(new Error("Model settings unavailable"));
+        else await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(2);
+        await change;
+      } finally {
+        reject(new Error("Fixture cleanup"));
+        await t.adapter.dispose();
+        vi.useRealTimers();
+      }
     });
 
     it("refreshes context on a model change before another reply", async () => {

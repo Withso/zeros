@@ -3,6 +3,7 @@ import type { DesignOperation } from "@zeros/design-core";
 import { designIntrinsicPlacementStyles } from "@zeros/protocol/design-relocation";
 import { borderSize, cssSize, designIntrinsicSizing, designLayoutConstraint, designLayoutMode } from "./design-layout-values";
 import { designComponentPartOf, designComponentSlotOf } from "@zeros/protocol/design-runtime";
+import { designRelocatedBorderStyles } from "./design-movement-geometry";
 import { designRuntimeLayerLabel } from "./design-layer-label";
 
 type Point = { x: number; y: number };
@@ -131,7 +132,7 @@ export function designWrapSelectionOperations(
       operationId: crypto.randomUUID(),
       nodeId: parent.oid,
       mode: "append",
-      html: `<div data-oid="${id}" style="${style}"></div>`,
+      html: `<div data-oid="${id}" data-zeros-selection-wrapper style="${style}"></div>`,
     },
     {
       type: "node.move",
@@ -176,13 +177,30 @@ export function designUngroupOperations(
   children: readonly DesignRuntimeNodeDetails[],
 ): DesignOperation[] {
   if (
-    !/^(?:selection-group|selection-frame)-/.test(group.oid) ||
+    (!group.selectionWrapper && !/^(?:selection-group|selection-frame)-/.test(group.oid)) ||
     group.layout?.parentId !== parent.oid ||
     children.some((child) => child.layout?.parentId !== group.oid)
   )
     throw new Error("Select a group to ungroup.");
   const operations: DesignOperation[] = [];
+  const transformed = ["transform", "rotate", "scale", "translate"].some(
+    property => (group.styles[property] || "none") !== "none",
+  );
+  const joinsFlow = group.styles.position === "relative" || group.styles.position === "static";
+  const space = group.parentCoordinateSpace === undefined ? parent.childCoordinateSpace : group.parentCoordinateSpace;
   for (const child of children) {
+    const margin = {
+      x: Number.parseFloat(child.styles.marginLeft ?? "") || 0,
+      y: Number.parseFloat(child.styles.marginTop ?? "") || 0,
+    };
+    let placement: Record<string, string> = {
+      left: `${group.layout!.x + child.layout!.x - margin.x}px`,
+      top: `${group.layout!.y + child.layout!.y - margin.y}px`,
+    };
+    if (transformed) {
+      if (!space || !child.borderCoordinateSpace) throw new Error("The group has unsupported coordinates.");
+      placement = designRelocatedBorderStyles({ border: child.borderCoordinateSpace, parent: space, delta: { x: 0, y: 0 }, margin });
+    }
     operations.push({
       type: "node.move",
       operationId: crypto.randomUUID(),
@@ -198,8 +216,8 @@ export function designUngroupOperations(
       responsiveContext: "base",
       stateContext: "default",
       styles: {
-        left: `${Math.round(group.layout!.x + child.layout!.x - (Number.parseFloat(child.styles.marginLeft ?? "") || 0))}px`,
-        top: `${Math.round(group.layout!.y + child.layout!.y - (Number.parseFloat(child.styles.marginTop ?? "") || 0))}px`,
+        ...placement,
+        ...(joinsFlow ? { position: "relative", left: "auto", top: "auto", order: group.styles.order || "0" } : {}),
         right: "auto",
         bottom: "auto",
       },

@@ -70,7 +70,7 @@ describe("Design bridge read budgets", () => {
     const snapshot = scopedSnapshot();
     const request = vi.fn(async (_message: { op: string }) => ({ type: "WORKSPACE_RESPONSE", result: { frame: snapshot.frames[0], snapshot } }));
     const placementOnly = { request, supportsEngineCapability: (capability: string) => capability === DESIGN_COPY_PLACEMENT_CAPABILITY } as unknown as RuntimeClient;
-    const cut = { sourceVersion: "a".repeat(24), geometry: { x: 0, y: 0, w: 390, h: 844, z: 0 }, cutSource: "<!doctype html>" };
+    const cut = { cutFrameId: "frame_original", cutTitle: "Canvas name", cutKind: "text" as const, sourceVersion: "a".repeat(24), geometry: { x: 0, y: 0, w: 390, h: 844, z: 0 }, cutSource: "<!doctype html>" };
     await expect(bridgeDesignDuplicateFrame(placementOnly, "local", snapshot.frames[0]!.file, undefined, cut)).rejects.toThrow(/cut frame/i);
     await expect(bridgeDesignTransferNode(placementOnly, "local", {
       frame: snapshot.frames[0]!.file, nodeId: "child", duplicateNodeId: "copy", sourceVersion: "a".repeat(24),
@@ -80,8 +80,10 @@ describe("Design bridge read budgets", () => {
       capability === DESIGN_COPY_PLACEMENT_CAPABILITY || capability === DESIGN_CUT_PASTE_CAPABILITY } as unknown as RuntimeClient;
     await expect(bridgeDesignDuplicateFrame(capable, "cloud://org/workspace", snapshot.frames[0]!.file, undefined, cut)).rejects.toThrow();
     expect(request).not.toHaveBeenCalled();
-    await bridgeDesignDuplicateFrame(capable, "local", snapshot.frames[0]!.file, undefined, cut);
-    expect(request.mock.calls[0]?.[0]).toMatchObject({ op: "design.frame.duplicate", params: expect.objectContaining({ cutSource: "<!doctype html>" }) });
+    // A previous cut-capable engine ignores the optional metadata and supplies its own restored identity.
+    const reply = await bridgeDesignDuplicateFrame(capable, "local", snapshot.frames[0]!.file, undefined, cut);
+    expect(reply.frame).toMatchObject({ frameId: "home", title: "Home", kind: "frame" });
+    expect(request.mock.calls[0]?.[0]).toMatchObject({ op: "design.frame.duplicate", params: expect.objectContaining({ cutSource: "<!doctype html>", cutFrameId: "frame_original", cutTitle: "Canvas name", cutKind: "text" }) });
   });
 
   it("fails closed before sending linked-copy intent to cloud or an unsupported Local engine", async () => {

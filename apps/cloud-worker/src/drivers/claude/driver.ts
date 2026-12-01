@@ -7,7 +7,8 @@ import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionH
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { providerBindingForResume } from "@zeros/protocol/identities";
 import { mapClaudeContextUsage } from "@zeros/protocol/context-usage";
-import { CLOUD_MACHINE_INSTRUCTIONS, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { driverTiming } from "../../agent-timings";
 import { persistCompileCache } from "../../compile-cache";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
@@ -104,7 +105,8 @@ export class ClaudeDriver implements Driver {
     this.effort = input.effort; this.fast = input.fast === true;
     if (input.modeId !== undefined && input.modeId !== "plan" && input.modeId !== "bypass") throw new Error("Invalid Claude mode.");
     this.modeId = input.modeId ?? "bypass";
-    this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true, emit: event => this.emit(event) });
+    this.mapper = new ClaudeStreamTranslator({ sessionId: input.sessionId, streamPartials: true,
+      onLog: message => logProviderDiagnostic("claude", input, message), emit: event => this.emit(event) });
     return { nativeSessionId: this.nativeSessionId, ...(!this.resumed ? { provisional: true } : {}), ...(fresh ? { resumedFresh: true as const } : {}) };
   }
 
@@ -446,7 +448,7 @@ export class ClaudeDriver implements Driver {
             const error = this.mapper!.terminalFailure;
             if (error) {
               const failure = normalizeProviderError("claude", error);
-              this.continuation("claude-background-failed", failure.message, false, failure.category); continuationFailure = true;
+              this.continuation("claude-background-failed", sanitizeProviderDisplayText(failure.message) || "Claude could not finish its background work.", false, failure.category); continuationFailure = true;
             } else if (continuationFailure && this.mapper!.stopReason === "end_turn") {
               this.continuation("claude-background-recovered", "Claude continued successfully.", true); continuationFailure = false;
             }
@@ -454,7 +456,11 @@ export class ClaudeDriver implements Driver {
           continue;
         }
         const usage = this.mapper!.turnUsage, effectiveModel = this.active!.model ?? usage?.perModel?.find(entry => entry.model)?.model;
-        this.settle(this.mapper!.terminalError ? this.error(this.mapper!.terminalError) : undefined, {
+        const terminalFailure = this.mapper!.terminalFailure;
+        this.settle(terminalFailure ? Object.assign(
+          retainProviderFailure("claude", terminalFailure, this.redact(terminalFailure.message)),
+          { rawMessage: this.redact(terminalFailure.message) },
+        ) : undefined, {
           stopReason: this.mapper!.stopReason, ...(usage ? { usage } : {}), ...(effectiveModel ? { effectiveModel } : {}),
         });
       }
@@ -466,8 +472,7 @@ export class ClaudeDriver implements Driver {
         const unfinished = !!this.active;
         this.detach(process); process.query.close();
         if (!unfinished && !continuationFailure && (lostBackground || failure || pending)) {
-          this.continuation("claude-background-transport-closed", failure
-            ? `Claude disconnected during background work: ${failure.message}` : "Claude disconnected before its background work finished.");
+          this.continuation("claude-background-transport-closed", "Claude disconnected before its background work finished.");
         }
         this.settle(failure ?? this.error(pending?.message ?? "Claude stream ended before the turn completed."));
       }
@@ -492,14 +497,18 @@ export class ClaudeDriver implements Driver {
     const control = { process };
     this.contextUsageModelControl = control;
     this.contextUsageRevision++;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await process.query.setModel(model);
+      await Promise.race([process.query.setModel(model), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Claude model update timed out.")), 5_000);
+        timer.unref?.();
+      })]);
+    } finally {
+      clearTimeout(timer);
       if (this.contextUsageModelControl === control) {
         this.contextUsageModelControl = undefined;
         if (!this.disposed && this.process === process) this.emitContextUsage(process);
       }
-    } finally {
-      if (this.contextUsageModelControl === control) this.contextUsageModelControl = undefined;
     }
   }
 

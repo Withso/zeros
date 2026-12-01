@@ -67,14 +67,16 @@ export class CloudGithubPrStore {
         base_branch: string;
         worker_boot_id: string | null;
         metadata: Metadata | null;
+        repository_id: string | null;
         execution_mode: string;
         authority_revision: string;
       }>(
         `SELECT w.id,w.org_id,w.creator_user_id,w.repository,w.branch,w.base_branch,w.worker_boot_id,
         w.execution_mode,concat_ws(':',w.access_epoch,w.stop_generation,u.auth_revision,m.authorization_revision,o.authorization_revision) AS authority_revision,
-        row_to_json(g.*) AS metadata FROM cloud_v2_workspaces w
+        coalesce(g.repository_id,s.repository_id)::text AS repository_id,row_to_json(g.*) AS metadata FROM cloud_v2_workspaces w
         JOIN organization_members m ON m.org_id=w.org_id AND m.user_id=$2 JOIN users u ON u.id=m.user_id JOIN organizations o ON o.id=m.org_id
         LEFT JOIN cloud_v2_github_workspaces g ON g.workspace_id=w.id
+        LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=w.id AND s.source_repository=lower(w.repository)
         WHERE w.id=$1 AND ${cloudV2ActorAccess("$2")} AND w.state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS}
         ${lock ? "FOR UPDATE OF w" : ""}`,
         [workspaceId, userId],
@@ -93,7 +95,7 @@ export class CloudGithubPrStore {
       creatorUserId: row.creator_user_id,
       ...(row.execution_mode === "active" ? { actorUserId: userId, authorityRevision: row.authority_revision } : {}),
       repository: g?.canonical_repository ?? row.repository,
-      repositoryId: g?.repository_id == null ? null : String(g.repository_id),
+      repositoryId: row.repository_id,
       repositoryBound: g?.repository_id != null && !!g.canonical_repository,
       branch: observed ? g!.branch : row.branch,
       baseBranch: g?.base_branch ?? row.base_branch,
@@ -371,8 +373,12 @@ export class CloudGithubPrStore {
   ): Promise<CloudGithubWorkspaceDocument[]> {
     if (!workspaces.length) return [];
     const read = (tx: Tx) =>
-      tx.query<Metadata>(
-        "SELECT * FROM cloud_v2_github_workspaces WHERE workspace_id=ANY($1::uuid[])",
+      tx.query<Metadata & { effective_repository_id: string | null }>(
+        `SELECT g.*,coalesce(g.repository_id,s.repository_id)::text AS effective_repository_id
+        FROM cloud_v2_github_workspaces g
+        JOIN cloud_v2_workspaces w ON w.id=g.workspace_id
+        LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=w.id AND s.source_repository=lower(w.repository)
+        WHERE g.workspace_id=ANY($1::uuid[])`,
         [workspaces.map((row) => row.id)],
       );
     const several = workspaces.filter(workspace => workspace.folder).map(workspace => workspace.id);
@@ -405,8 +411,8 @@ export class CloudGithubPrStore {
       const row = metadata.get(workspace.id),
         current =
           generations === undefined || row?.pr_connection_generation === generations.get(workspace.id);
-      const github = row?.repository_id && row.checkout_boot_id ? {
-        repositoryId: String(row.repository_id), branch: row.branch, baseBranch: row.base_branch ?? workspace.baseBranch, headSha: row.head_sha,
+      const github = row?.effective_repository_id && row.checkout_boot_id ? {
+        repositoryId: row.effective_repository_id, branch: row.branch, baseBranch: row.base_branch ?? workspace.baseBranch, headSha: row.head_sha,
         prNumber: current ? row.pr_number : null, prState: current ? row.pr_state : null, prUrl: current ? row.pr_url : null } : undefined;
       const { checkoutFolder: _checkoutFolder, folder: _folder, ...shown } = workspace;
       const repositories = workspace.folder ? (repositoriesOf.get(workspace.id) ?? []).map((other, index) => {

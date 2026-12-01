@@ -11,6 +11,7 @@ import {
 const MAX_RECORDS = 50;
 const MAX_BYTES = 8 * 1024 * 1024;
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const RECENCY_FLUSH_MS = 1_000;
 // Electron's synchronous safeStorage API reports storage unavailability
 // separately from failures to decrypt with the available key.
 const UNREADABLE_CIPHERTEXT = "Error while decrypting the ciphertext provided to safeStorage.decryptString.";
@@ -30,10 +31,13 @@ export class TerminalHistoryStore {
   private readonly records = new Map<string, RecordOnDisk>();
   private readonly temporary: string;
   private needsRewrite = false;
+  private recencyTimer: ReturnType<typeof setTimeout> | undefined;
   private encryptedFile = false;
   private locked = false;
   private retainedWhileLocked: Set<string> | undefined;
   private readonly removedWhileLocked = new Set<string>();
+  private readonly clearedSessions = new Map<string, number>();
+  private clearGeneration = 0;
 
   constructor(
     private readonly file: string,
@@ -126,6 +130,7 @@ export class TerminalHistoryStore {
       rmSync(this.file, { force: true });
       this.encryptedFile = false;
       this.needsRewrite = false;
+      this.cancelRecencyFlush();
       return;
     }
     const records = [...this.records.entries()].sort(([, a], [, b]) => a.accessedAt - b.accessedAt);
@@ -155,6 +160,24 @@ export class TerminalHistoryStore {
     }
     for (const [key] of records.slice(0, start)) this.records.delete(key);
     this.needsRewrite = false;
+    this.cancelRecencyFlush();
+  }
+
+  private cancelRecencyFlush(): void {
+    clearTimeout(this.recencyTimer);
+    this.recencyTimer = undefined;
+  }
+
+  flushRecency(): void {
+    if (!this.recencyTimer) return;
+    this.cancelRecencyFlush();
+    const needsRewrite = this.needsRewrite;
+    try {
+      this.commit();
+    } catch {
+      // A recency-only failure must not turn the next read into a write retry.
+      this.needsRewrite = needsRewrite;
+    }
   }
 
   private removeWhere(remove: (record: RecordOnDisk) => boolean): boolean {
@@ -183,24 +206,41 @@ export class TerminalHistoryStore {
     const newest = [...this.records.values()].reduce((latest, candidate) =>
       candidate.accessedAt >= latest.accessedAt ? candidate : latest);
     if (record !== newest) {
-      // Changing LRU order must survive even if no terminal later writes.
-      const previousAccess = record.accessedAt;
       record.accessedAt = Math.max(this.now(), newest.accessedAt + 1);
-      try {
-        this.commit();
-      } catch {
-        // A recency-only write failure must not withhold readable history.
-        record.accessedAt = previousAccess;
-        this.needsRewrite = false;
+      if (!this.recencyTimer) {
+        this.recencyTimer = setTimeout(() => this.flushRecency(), RECENCY_FLUSH_MS);
+        this.recencyTimer.unref();
       }
     }
     const { text, prefixLength, pid, hasInput } = record;
     return { text, prefixLength, pid, hasInput };
   }
 
+  clearedGeneration(key: TerminalHistoryKey): number | undefined {
+    return this.clearedSessions.get(terminalHistoryKey(key));
+  }
+
+  clear(keys: TerminalHistoryKey[]): number {
+    rmSync(this.temporary, { force: true });
+    rmSync(this.file, { force: true });
+    this.cancelRecencyFlush();
+    this.records.clear();
+    this.locked = false;
+    this.encryptedFile = false;
+    this.needsRewrite = false;
+    this.retainedWhileLocked = undefined;
+    this.removedWhileLocked.clear();
+    const generation = ++this.clearGeneration;
+    for (const key of keys) this.clearedSessions.set(terminalHistoryKey(key), generation);
+    return generation;
+  }
+
   retain(keys: TerminalHistoryKey[]): void {
     this.expire();
     const retained = new Set(keys.map(terminalHistoryKey));
+    for (const key of this.clearedSessions.keys()) {
+      if (!retained.has(key)) this.clearedSessions.delete(key);
+    }
     if (this.locked) {
       for (const key of retained) {
         if (this.retainedWhileLocked && !this.retainedWhileLocked.has(key)) retained.delete(key);
@@ -214,6 +254,7 @@ export class TerminalHistoryStore {
   remove(keys: TerminalHistoryKey[]): void {
     if (this.locked) this.load();
     const removed = new Set(keys.map(terminalHistoryKey));
+    for (const key of removed) this.clearedSessions.delete(key);
     if (this.locked) {
       for (const key of removed) this.removedWhileLocked.add(key);
       return;
@@ -232,10 +273,12 @@ export class TerminalHistoryStore {
     const cutoff = now - RETENTION_MS;
     let changed = this.removeWhere(({ updatedAt }) => updatedAt <= cutoff);
     let accessedAt = Math.max(now, ...Array.from(this.records.values(), (record) => record.accessedAt + 1));
-    for (const { key, output, observedAt } of entries) {
+    for (const { key, output, observedAt, clearGeneration } of entries) {
       const updatedAt = Math.min(observedAt ?? now, now);
       if (updatedAt <= cutoff) continue;
       const identity = terminalHistoryKey(key);
+      // Full-screen mirrors and saves already in flight can still contain cleared output.
+      if (this.clearedSessions.get(identity) !== clearGeneration) continue;
       const existing = this.records.get(identity);
       if (!output.text) {
         changed = this.records.delete(identity) || changed;

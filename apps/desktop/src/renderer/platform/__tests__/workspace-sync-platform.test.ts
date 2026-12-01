@@ -4,7 +4,7 @@ const state = vi.hoisted(() => ({ reply: undefined as unknown, listener: undefin
 vi.mock("../runtime", async original => ({ ...await original<typeof import("../runtime")>(), isElectron: () => true,
   nativeInvoke: async () => state.reply,
   nativeListen: async (_event: string, listener: (payload: unknown) => void) => { state.listener = listener; return () => {}; } }));
-import { resetWorkspaceSyncForTests, startWorkspaceSyncStatus, workspaceSyncStatusFor } from "../workspace-sync";
+import { archivedSyncCleanupMessage, resetWorkspaceSyncForTests, startWorkspaceSyncStatus, workspaceSyncStatusFor } from "../workspace-sync";
 
 const ws = "11111111-1111-4111-8111-111111111111";
 const status = { workspaceId: ws, state: "in_sync" as const, files: 0, problems: 0 };
@@ -65,4 +65,9 @@ describe("this Mac's sync statuses in the renderer", () => {
 it("says plainly that sync stopped because this person no longer has access", async () => {
   const { workspaceSyncLabel } = await import("../workspace-sync");
   expect(workspaceSyncLabel({ workspaceId: "11111111-1111-4111-8111-111111111111", state: "error", reason: "access_revoked", problems: 0 })).toBe("Stopped: you no longer have access");
+});
+
+it("uses the singular when one synced file was removed", () => {
+  expect(archivedSyncCleanupMessage({ removed: 1, kept: 2 })).toBe("Removed 1 synced file. Kept 2 changed or older files.");
+  expect(archivedSyncCleanupMessage({ removed: 0, kept: 1 })).toBe("Removed 0 synced files. Kept 1 changed or older file.");
 });

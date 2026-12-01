@@ -1173,6 +1173,13 @@ export async function runDesignWorkspaceCanvasSmoke({ page, waitFor, check }) {
   await styleZoomButton.click();
   await styleZoomMenu.getByRole("menuitem", { name: "Zoom to 200%", exact: true }).click();
   await waitFor(async () => (await styleZoomButton.innerText()).trim() === "200%", "design-zoom-menu-200");
+  for (const invalid of ["42oops", "4%2", "0", "-2"]) {
+    await styleZoomButton.click();
+    await zoomPercentageField.fill(invalid);
+    await zoomPercentageField.press("Enter");
+    await expect(styleZoomButton).toHaveText("200%");
+    await expect(styleZoomMenu).toHaveCount(0);
+  }
   const zoomLabel = async () => (await styleZoomButton.innerText()).trim();
   // Each menu fit must land where its shortcut lands, from the same start.
   const menuFitMatchesShortcut = async (item, shortcut) => {

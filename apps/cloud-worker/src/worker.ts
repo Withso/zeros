@@ -732,8 +732,8 @@ export class CloudWorker {
     }
     this.history!.connect();
     if (config.promptOutbox === 1 && this.options.transport.promptRequest) {
-      this.promptInbox ??= new PromptInbox(this.store!, this.agents!, async (op, body, signal) => {
-        const reply = await this.options.transport.promptRequest!(op, body, signal);
+      this.promptInbox ??= new PromptInbox(this.store!, this.agents!, async (op, body, signal, reuseContextId) => {
+        const reply = await this.options.transport.promptRequest!(op, body, signal, reuseContextId);
         // The HTTP inbox bypasses app bridge dispatch. Fence it before the
         // inbox can materialize attachments or open a native driver.
         if (op === "pull") {
@@ -1277,7 +1277,7 @@ export class CloudWorker {
   private async reportStopped(report: KillReport): Promise<void> {
     const name = report.name.replace(/[^\x20-\x7e]/g, "?").slice(0, 32) || "a process";
     const size = report.rssBytes >= 2 ** 30 ? `${(report.rssBytes / 2 ** 30).toFixed(1)} GB` : `${Math.round(report.rssBytes / 2 ** 20)} MB`;
-    const message = `Zeros stopped ${name} (PID ${report.pid}, ${size}) because the workspace was almost out of memory.`;
+    const message = `Zeros stopped ${name} (${size}) because the workspace was almost out of memory.`;
     if (report.owner.kind === "chat") this.agents?.processStopped(report.owner.chatId, message);
     else if (report.owner.kind === "terminal") {
       const sessionId = this.terminals?.shellPids().get(report.owner.shellPid);

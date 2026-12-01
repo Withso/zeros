@@ -112,6 +112,16 @@ it.each([{ status: "expired" }, { status: "running" }, { status: "finished", err
   const f = await setup(); await expect(f.driver.prompt(prompt({ result }))).rejects.toThrow();
 });
 
+it("retains the redacted body of a native API failure separately from its message", async () => {
+  const { driver } = await setup();
+  await expect(driver.prompt(prompt({ result: { status: "error", error: {
+    message: 'HTTP 502 {"error":{"message":"The provider is unavailable."},"token":"fixture-cursor"}',
+  } } }))).rejects.toMatchObject({
+    message: "The provider is unavailable.",
+    rawMessage: expect.stringContaining('"token":"[redacted]"'),
+  });
+});
+
 it("fails on host EOF or authentication errors without leaking credentials or retrying", async () => {
   const f = await setup(); await expect(f.driver.prompt(prompt({ eof: true }))).rejects.toThrow(/closed|exited|disconnected/i);
   const failure = await f.driver.prompt(prompt({ authError: true })).catch((error: Error) => error);

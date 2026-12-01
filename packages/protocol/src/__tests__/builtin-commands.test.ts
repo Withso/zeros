@@ -4,6 +4,7 @@ import {
   bareInlineSlashCommand,
   composerCommandsFor,
   getBuiltinCommands,
+  mergeCodexCommands,
   mergeCommands,
   slashCommandKind,
 } from "../builtin-commands";
@@ -73,6 +74,19 @@ describe("mergeCommands", () => {
 });
 
 describe("composerCommandsFor", () => {
+  it("keeps both Codex sources in command-first order and keeps runtime skill precedence", () => {
+    const localSkill = { name: "review-guide", kind: "skill", description: "Catalog skill" } as const;
+    const runtimeSkill = { ...localSkill, description: "Runtime skill" };
+    const prompt = { name: localSkill.name, kind: "command", description: "File prompt" } as const;
+    const entries = composerCommandsFor("codex", mergeCodexCommands([localSkill], [runtimeSkill, prompt]));
+    expect(entries.filter(({ name }) => name === prompt.name)).toEqual([prompt, runtimeSkill]);
+  });
+
+  it("keeps a Codex skill's description when it shadows a curated inline command", () => {
+    const skill = { name: "model", kind: "skill", description: "Model documentation skill" } as const;
+    expect(composerCommandsFor("codex", [skill]).filter(({ name }) => name === skill.name)).toEqual([skill]);
+  });
+
   it("unions curated built-ins with discovered (discovered wins on clash for non-inline)", () => {
     const discovered: AvailableCommand[] = [
       { name: "review", description: "DISCOVERED override" },

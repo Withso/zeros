@@ -24,6 +24,7 @@ import { bumpCancelGeneration, clearPrebindGoalSnapshotsForChat } from "../sessi
 import { chatChangeTargets } from "../../../state/chat-change-targets";
 import { TranscriptRereads } from "../transcript-rereads";
 import { WorkspaceOpError } from "../../../platform/bridge/workspace-bridge";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../../../platform/cloud-request-retry";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const folder = cloudWorkspaceKey(target), id = cloudScopedId(target, "chat");
@@ -59,12 +60,14 @@ function harness(backgroundAllowed = true) {
     "flushBubbleRef", "authPromptsRef", "turnProducedOutputRef", "announcedDirsRef", "promptActivityRef"];
   const context: Record<string, unknown> = {
     console: { warn: vi.fn() }, BLANK, parseCloudScopedId, isCloudWorkspace, cloudComputerV2: true, HYDRATE_WINDOW: 200,
+    cloudRetryAfterMs, retryableCloudRequest,
     reconcileHistoryMessages, messageSnapshotsEqual, retainMessageReferences, isCurrentTranscriptRequest, releaseTranscriptRequest,
     canApplyTranscriptRead, invalidateTranscriptRequest, mergeWindowedTail, canBackgroundSyncCloudWorkspace: () => backgroundAllowed,
     reconcileInFlightRef: { current: new Map() }, transcriptRereadsRef: { current: new TranscriptRereads() }, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: Object.assign(new Set(), { nudge: vi.fn() }) },
     getStore: useSessionsStore.getState, useWorkspaceStore: { getState: () => ({ chats: [{ id, folder }], dispatch: vi.fn() }) },
     bridge: { status: "connecting", request: vi.fn(() => new Promise(() => {})), on: (_type: string, fn: (message: unknown) => void) => { changed = fn; return () => {}; } },
     persistMessageWindow: read, reconcileChatMessages: vi.fn(async () => {}), reconcileChatMessagesRef: { current: vi.fn() },
+    retryHydrateRef: { current: (chatId: string) => (context.hydrateChat as (id: string) => Promise<void>)(chatId) },
     consumeFreshCloudChat, ...caches, ...presentation, useSessionsStore, window: { setTimeout, clearTimeout },
     forgetEmptyLocalChat: vi.fn(), rememberEmptyLocalChat: vi.fn(), forgetLocalChatPrompt: vi.fn(), noteLocalChatPrompt: vi.fn(),
     ...Object.fromEntries(resetMaps.map(name => [name, { current: new Map() }])),
@@ -72,7 +75,7 @@ function harness(backgroundAllowed = true) {
     prebindBackgroundTasksRef: { current: { clearChat: vi.fn() } }, cloudPrompts: { refresh: vi.fn() }, discardLocalQueueRef: { current: vi.fn() },
   };
   vm.runInNewContext(code, context);
-  return { read, resolve: page.resolve, hydrate: context.hydrateChat as (id: string) => Promise<void>,
+  return { read, resolve: page.resolve, hydrate: context.hydrateChat as (id: string, options?: { retry?: boolean }) => Promise<void>,
     reconcile: context.reconcileChatMessages as (id: string) => Promise<void>, subscribe: context.subscribe as () => () => void,
     reset: context.resetConversationContext as (id: string) => void, flights,
     subscribeChanges: context.subscribeChanges as () => () => void, changed: (value: unknown) => changed(value),
@@ -404,6 +407,72 @@ describe("cloud cached transcript hydration", () => {
 });
 
 describe("cloud transcript retries", () => {
+  it.each([Object.assign(new Error("Unavailable"), { status: 503 }), new TypeError("Failed to fetch")])(
+    "surfaces a sustained Cloud history outage after three failed reads and recovers in the background: %s", async error => {
+      vi.useFakeTimers();
+      useSessionsStore.getState().setSession(id, { ...BLANK, cwd: folder, transcriptState: "cold", hasTranscript: true });
+      const h = harness();
+      h.read.mockRejectedValueOnce(error).mockRejectedValueOnce(error).mockRejectedValueOnce(error);
+      await h.hydrate(id);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(slot()?.transcriptReadError).toBeNull();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(slot()?.transcriptReadError).toBe("Chat history isn’t available yet.");
+      expect(h.rereads.waiting(id)).toBe(true);
+      await h.hydrate(id);
+      expect(h.read).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(h.read).toHaveBeenCalledTimes(4);
+      expect(slot()?.transcriptReadError).toBe("Chat history isn’t available yet.");
+      h.resolve({ messages: [user("restored")], source: "control-plane", complete: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(slot()).toMatchObject({ transcriptState: "resident", transcriptReadError: null, messages: [user("restored")] });
+    },
+  );
+
+  it.each([0, 3_500])("lets manual Retry take over client backoff after Retry-After (%i ms)", async retryAfterMs => {
+    vi.useFakeTimers();
+    useSessionsStore.getState().setSession(id, { ...BLANK, cwd: folder, transcriptState: "cold" });
+    const h = harness();
+    const error = Object.assign(new Error("Unavailable"), { status: 503 });
+    h.read.mockRejectedValueOnce(error).mockRejectedValueOnce(error)
+      .mockRejectedValueOnce(Object.assign(new Error("Unavailable"), { status: 503, retryAfterMs }));
+    await h.hydrate(id);
+    await vi.advanceTimersByTimeAsync(3_000);
+    if (retryAfterMs) {
+      await h.hydrate(id, { retry: true });
+      expect(h.read).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(retryAfterMs);
+      expect(h.read).toHaveBeenCalledTimes(3);
+    }
+    const manual = h.hydrate(id, { retry: true });
+    expect(h.read).toHaveBeenCalledTimes(4);
+    const duplicate = h.hydrate(id, { retry: true });
+    expect(duplicate).toBe(manual);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.read).toHaveBeenCalledTimes(4);
+    h.resolve({ messages: [user("restored")], source: "control-plane", complete: true });
+    await manual;
+    expect(slot()?.transcriptReadError).toBeNull();
+  });
+
+  it("keeps a reopened transcript loading quietly after an HTTP 429", async () => {
+    vi.useFakeTimers();
+    useSessionsStore.getState().setSession(id, { ...BLANK, cwd: folder, transcriptState: "cold" });
+    const h = harness();
+    h.read.mockRejectedValueOnce(Object.assign(new Error("Rate limited"), { status: 429, retryAfterMs: 3_000 }));
+    await h.hydrate(id);
+    expect(slot()).toMatchObject({ transcriptState: "loading", transcriptReadError: null });
+    await h.hydrate(id);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(h.read).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.read).toHaveBeenCalledTimes(2);
+    h.resolve({ messages: [user("restored")], source: "control-plane", complete: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(slot()).toMatchObject({ transcriptState: "resident", messages: [user("restored")] });
+  });
+
   it("retries a failed cloud window read, paced, and lets change notices wait for that retry", async () => {
     vi.useFakeTimers();
     try {
@@ -430,4 +499,3 @@ describe("cloud transcript retries", () => {
     } finally { vi.useRealTimers(); }
   });
 });
-

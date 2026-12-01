@@ -1,3 +1,4 @@
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { HARNESS_SWITCH_TOOL_KIND } from "../harness-switch";
 import { placeholderTitle } from "./tool-readiness";
 import { generatedImagePath, isImageGenerationTool } from "./tool-artifacts";
@@ -166,7 +167,7 @@ export function metaForEvent(message: AgentMessage, options: { streaming?: boole
     // so a retry burst reads as a quiet stack of rows instead of prose glued
     // into the agent's answer.
     const m = message as any;
-    const text = modelRejectionDisplayText((m.message as string) ?? "");
+    const text = modelRejectionDisplayText(sanitizeProviderDisplayText((m.message as string) ?? ""));
     // An api_retry burst reads as "Reconnecting agent", not a warning. While
     // live it renders as a shimmer row (see
     // EventRowRenderer); once settled this is its static record. The
@@ -227,9 +228,10 @@ function metaForTool(tool: AgentToolMessage): EventMeta {
   if (claudeMessage || codexMessage) {
     const recipient = pickString(input.recipient, input.to);
     const targets = Array.isArray(input.receiverThreadIds) ? input.receiverThreadIds.length : 0;
-    const name = recipient ?? (targets > 1 ? `${targets} agents` : "agent");
+    const name = recipient ?? (targets > 1 ? `${targets} agents` : "a subagent");
+    const label = claudeMessage && input.type === "broadcast" ? "Broadcast message" : `Message to ${name}`;
     const message = pickString(input.message, input.content, input.prompt);
-    return { Icon: Wrench, label: `Message to ${name}`, target: message?.replace(/\s+/g, " ").slice(0, 120), expandable: true };
+    return { Icon: Wrench, label, target: message?.replace(/\s+/g, " ").slice(0, 120), expandable: true };
   }
 
   if (tool.title === "Chrome setup" || tool.title === "OfferChromeSetup") {

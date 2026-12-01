@@ -71,9 +71,7 @@ export function useDesignFrameResidency<T extends DesignSpatialFrame>(
           return version && current.result.sources.has(frame.file) && input.sourceReady?.get(frame.file) === version &&
             input.sourceUnavailable?.get(frame.file) !== version;
         })) return;
-    if (pending.current !== null) return;
-    pending.current = window.requestAnimationFrame(() => {
-      pending.current = null;
+    const publish = () => {
       // The imperative camera already exposes the destination. Commit newly
       // admitted surfaces before this frame paints, not in a later React task.
       const next = latest.current.read(), current = committed.current.result;
@@ -82,7 +80,17 @@ export function useDesignFrameResidency<T extends DesignSpatialFrame>(
       // reconciling every frame tree here adds avoidable work to a zoom frame.
       if (next.frames !== current.frames || next.live !== current.live || next.sources !== current.sources)
         flushSync(invalidate);
-    });
+    };
+    // Wheel input can already be running inside the paint callback. A second
+    // animation frame would present the new camera with its old culled set.
+    if (reason === "camera" && input.active && input.owner === current.owner &&
+        current.result.frames.length < input.frames.length) {
+      if (pending.current !== null) window.cancelAnimationFrame(pending.current);
+      pending.current = null;
+      publish();
+    } else if (pending.current === null) {
+      pending.current = window.requestAnimationFrame(() => { pending.current = null; publish(); });
+    }
   }, []);
   const refreshAfterSettle = useRef(() => refresh());
   refreshAfterSettle.current = () => refresh();

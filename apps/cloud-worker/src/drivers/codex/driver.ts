@@ -6,7 +6,8 @@ import { codexAnyModeAllowed, codexModeAllowed, codexModePolicy, codexPolicyBloc
   type ContentBlock, type PromptResponse, type SessionNotification, type QuestionResponse, type RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
-import { CLOUD_MACHINE_INSTRUCTIONS, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { CODEX_FAST_CATALOG_UNAVAILABLE, codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
+import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { WorkspaceError } from "../../workspace/scope";
@@ -37,7 +38,7 @@ interface Turn {
   id?: string;
   model?: string;
   effort: ReturnType<typeof codexEffort>;
-  fast: boolean;
+  fastTier: CodexFastTier | null;
   settingsPending?: Promise<void>;
   stopping: boolean;
   ack: Promise<void>;
@@ -68,6 +69,9 @@ export class CodexDriver implements Driver {
   private readonly fileEditPathsByItemId = new Map<string, string[]>();
   private effort?: ReturnType<typeof codexEffort>;
   private fast = false;
+  private fastModels = new Map<string, CodexFastTier>();
+  private fastCatalogAvailable = false;
+  private loggedFastCatalogUnavailable = false;
   private active?: Turn;
   private lastTurnId?: string;
   private state: "new" | "opening" | "ready" | "closed" = "new";
@@ -88,7 +92,7 @@ export class CodexDriver implements Driver {
     this.modeId = input.modeId ?? "full-access";
     this.effort = codexEffort(input.effort);
     this.fast = input.fast === true;
-    this.mapper = new CodexEventMapper({ onAsyncQuestion: request => {
+    this.mapper = new CodexEventMapper({ onLog: message => logProviderDiagnostic("codex", input, message), onAsyncQuestion: request => {
       if (this.state !== "ready" || !input.onQuestion) return;
       void input.onQuestion(cleanInteraction({ ...request, expiresAt: Date.now() + CLOUD_INPUT_TIMEOUT_MS }, input), this.lifetime.signal).catch(() => {});
     }, sessionId: input.sessionId, resumed: !!input.nativeSessionId, emit: (event) => {
@@ -121,6 +125,7 @@ export class CodexDriver implements Driver {
     try {
       await this.rpc.request("initialize", { clientInfo: { name: "zeros_cloud_worker", title: "Zeros", version: "0.0.0" }, capabilities: { experimentalApi: true } });
       this.rpc.notify("initialized", {});
+      const fastModels = this.readFastModels();
       // Managed policy (e.g. requirements.toml in the Cloud Computer) rejects a
       // thread outside its allow-lists, so bound the mode before thread/start.
       this.policyRequirements = await this.readPolicyRequirements();
@@ -144,6 +149,8 @@ export class CodexDriver implements Driver {
         throw new Error("Codex resumed a different native session.");
       this.nativeSessionId = response.thread.id;
       this.model = response.model ?? input.model;
+      this.fastModels = await fastModels;
+      if (this.state !== "opening") throw new Error("Codex session closed during startup.");
       this.mapper.handle("thread/started", { thread: { id: this.nativeSessionId } });
       this.state = "ready";
       if (this.modeId !== requestedMode) for (const emit of this.listeners) emit({ sessionId: input.sessionId,
@@ -164,20 +171,22 @@ export class CodexDriver implements Driver {
     const promise = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const ack = new Promise<void>((yes) => { acknowledge = yes; });
     const done = new Promise<void>((yes) => { finish = yes; });
-    const turn: Turn = { input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort, fast: this.fast, stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
+    const turn: Turn = { input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
+      fastTier: this.selectedFastTier(this.model), stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
     this.active = turn;
     this.dispatchTurn(turn, true);
     return promise;
   }
 
   private dispatchTurn(turn: Turn, allowRetry: boolean): void {
+    if (turn.model === this.model) turn.fastTier = this.selectedFastTier(turn.model);
     this.fileEditPathsByItemId.clear();
     this.mapper!.startTurn({ allowRetryBeforeOutput: allowRetry, retrying: !allowRetry });
     if (allowRetry) driverTiming(this.input, "turn_sent");
     void this.rpc!.request<{ turn: { id: string; status?: string } }>("turn/start", {
       threadId: this.nativeSessionId, input: turn.input, ...(turn.model ? { model: turn.model } : {}),
       ...(turn.effort ? { effort: turn.effort } : {}),
-      serviceTierForTurn: turn.fast ? "fast" : "default",
+      serviceTierForTurn: turn.fastTier ?? "default",
       // Match Local's complete default-mode settings. Omitting turn.effort
       // alone retains the previous thread override after a model change.
       ...(turn.model ? { collaborationMode: { mode: "default", settings: {
@@ -259,16 +268,17 @@ export class CodexDriver implements Driver {
         while (this.state === "ready" && this.active === turn && turn.id && !turn.stopping) {
           // Model switches and their remembered knobs apply at turn/start.
           if (turn.model !== this.model) return;
-          const effort = this.effort, fast = this.fast;
+          const effort = this.effort;
+          const fastTier = this.selectedFastTier(turn.model);
           const effortChanged = effort !== undefined && effort !== turn.effort;
-          const fastChanged = fast !== turn.fast;
+          const fastChanged = fastTier !== turn.fastTier;
           if (!effortChanged && !fastChanged) return;
-          turn.effort = effort; turn.fast = fast;
+          turn.effort = effort; turn.fastTier = fastTier;
           try {
             await this.rpc!.request("turn/settings/update", {
               threadId: this.nativeSessionId, turnId: turn.id,
               ...(effortChanged ? { effort } : {}),
-              ...(fastChanged ? { serviceTier: fast ? "fast" : null } : {}),
+              ...(fastChanged ? { serviceTier: fastTier } : {}),
             }, { fatalTimeout: false });
           } catch {
             // The native runtime validates live-effort support. Its refusal or
@@ -364,16 +374,30 @@ export class CodexDriver implements Driver {
       if (failure && !turn.stopping && this.mapper!.shouldRetryTurn) {
         if (turn.retryTimer) return;
         turn.retryTimer = setTimeout(() => {
-          turn.retryTimer = undefined;
-          turn.id = undefined;
-          turn.ack = new Promise((acknowledge) => { turn.acknowledge = acknowledge; });
-          this.dispatchTurn(turn, false);
+          void this.retryTurn(turn);
         }, 1000);
         return;
       }
       this.mapper!.flushDeferredTerminalNotice();
       this.settle(failure ? this.error(failure) : undefined);
     }
+  }
+
+  private async retryTurn(turn: Turn): Promise<void> {
+    const reverted = turn.id && await this.rpc!.request("thread/revert", {
+      threadId: this.nativeSessionId, beforeTurnId: turn.id,
+    }, { fatalTimeout: false }).then(() => true, () => false);
+    turn.retryTimer = undefined;
+    if (this.active !== turn || turn.stopping) return;
+    if (!reverted || !this.mapper!.shouldRetryTurn) {
+      const failure = this.mapper!.terminalFailure ?? this.mapper!.terminalError;
+      this.mapper!.flushDeferredTerminalNotice();
+      this.settle(failure ? this.error(failure) : undefined);
+      return;
+    }
+    turn.id = undefined;
+    turn.ack = new Promise(acknowledge => { turn.acknowledge = acknowledge; });
+    this.dispatchTurn(turn, false);
   }
 
   private observe(turn: Turn): void {
@@ -442,6 +466,45 @@ export class CodexDriver implements Driver {
   private assertReady(): void {
     if (this.state !== "ready" || !this.rpc || !this.nativeSessionId) throw new Error("Codex driver is not ready.");
   }
+  private selectedFastTier(model: string | undefined): CodexFastTier | null {
+    if (!this.fast) return null;
+    const tier = model ? this.fastModels.get(model) : undefined;
+    if (!tier && !this.fastCatalogAvailable && !this.loggedFastCatalogUnavailable) {
+      this.loggedFastCatalogUnavailable = true;
+      logProviderDiagnostic("codex", this.input!, CODEX_FAST_CATALOG_UNAVAILABLE);
+    }
+    return tier ?? null;
+  }
+
+  private async readFastModels(): Promise<Map<string, CodexFastTier>> {
+    const supported = new Map<string, CodexFastTier>();
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    const deadline = performance.now() + 2500;
+    try {
+      do {
+        const timeoutMs = Math.ceil(deadline - performance.now());
+        if (timeoutMs <= 0 || seen.size >= 32) break;
+        const page = await this.rpc!.request<{
+          data?: Array<{ id?: string; serviceTiers?: unknown; additionalSpeedTiers?: unknown }>;
+          nextCursor?: string | null;
+        }>("model/list", { includeHidden: false, ...(cursor ? { cursor } : {}) }, { timeoutMs, fatalTimeout: false });
+        if (!Array.isArray(page?.data)) break;
+        this.fastCatalogAvailable = true;
+        for (const model of page.data) {
+          if (typeof model?.id !== "string") continue;
+          const tier = codexFastTier(model);
+          if (tier) supported.set(model.id, tier);
+        }
+        cursor = typeof page.nextCursor === "string" && !seen.has(page.nextCursor) ? page.nextCursor : undefined;
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+    } catch {
+      // A later catalog page can fail without invalidating tiers already advertised.
+    }
+    return supported;
+  }
+
   /** Older app-servers lack the method; a failed read means unrestricted. */
   private async readPolicyRequirements(): Promise<CodexPolicyRequirements | null> {
     try {
@@ -460,8 +523,10 @@ export class CodexDriver implements Driver {
   }
   private error(error: unknown): Error {
     const native = normalizeProviderError("codex", error);
-    return retainProviderFailure("codex", error, native.category === "model-unavailable"
-      ? codexModelUnavailableMessage(native.message) : this.redact(native.message));
+    const rawMessage = this.redact(native.message);
+    const failure = retainProviderFailure("codex", error, native.category === "model-unavailable"
+      ? codexModelUnavailableMessage(native.message) : rawMessage);
+    return Object.defineProperty(failure, "rawMessage", { value: rawMessage });
   }
   private pinnedEntry(): string {
     const require = createRequire(import.meta.url);

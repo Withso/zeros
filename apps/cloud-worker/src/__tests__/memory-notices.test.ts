@@ -27,7 +27,7 @@ it("tells the chat whose agent started the process what the watchdog stopped", a
   await worker.flush();
   const notices = relay.bridge("AGENT_SESSION_UPDATE").flatMap(({ frame }) => frame.type === "AGENT_SESSION_UPDATE" && frame.notification.update.sessionUpdate === "error_notice" ? [frame.notification.update] : []);
   expect(notices).toMatchObject([{ severity: "warning", recoverable: true,
-    message: "Zeros stopped node?[2J (PID 4242, 1.5 GB) because the workspace was almost out of memory." }]);
+    message: "Zeros stopped node?[2J (1.5 GB) because the workspace was almost out of memory." }]);
 });
 
 it.skipIf(process.platform !== "linux")("writes the notice into the terminal whose shell started the process", async () => {
@@ -37,5 +37,6 @@ it.skipIf(process.platform !== "linux")("writes the notice into the terminal who
   await report({ pid: 77, name: "pnpm", rssBytes: 300 * 2 ** 20, owner: { kind: "terminal", shellPid: created.pid } });
   await worker.flush();
   const output = relay.bridge("PTY_DATA").map(({ frame }) => (frame as { data: string }).data).join("");
-  expect(output).toContain("Zeros stopped pnpm (PID 77, 300 MB) because the workspace was almost out of memory.");
+  expect(output).toContain("Zeros stopped pnpm (300 MB) because the workspace was almost out of memory.");
+  expect(output).not.toContain("PID");
 });

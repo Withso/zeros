@@ -11,6 +11,7 @@ import { localUnavailable, type CloudLocalCommands } from "./requests.js";
 import { CloudLocalDevices, DEVICE_HEARTBEAT_MS, DEVICE_LIVENESS_HEARTBEAT_MS } from "./devices.js";
 import { CloudLocalCommandSignals, deviceSignal } from "./signals.js";
 import type { CloudNotifyUser, NotificationHint } from "../notify-user/store.js";
+import { NOTIFY_USER_TURN_KEY_HEADER } from "../notify-user/contract.js";
 import { localCommandDiagnostic, type LocalChannelCloseReason } from "./diagnostics.js";
 import { SYNC_HEADER, SYNC_WANTED_HEADER, SyncFlagSchema, SyncWantedFlagSchema } from "../workspace-sync/contract.js";
 
@@ -131,6 +132,7 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
   }
   app.get(`${path}/events`, async c => {
     const user = c.get("user"), identity = binding(c);
+    const includeNotificationTurnKey = c.req.header(NOTIFY_USER_TURN_KEY_HEADER) === "1";
     const initial = await deps.devices.openStream(user, identity);
     try { await deps.signals.start(); }
     catch (error) {
@@ -197,7 +199,7 @@ export function createCloudLocalDeviceRoutes(deps: CloudLocalDeviceRoutes): Hono
             } else sent.clear();
             if (deps.notifications && pendingNotifications.size) {
               const hints = [...pendingNotifications.values()]; pendingNotifications.clear();
-              const notifications = await deps.notifications.read(user,identity,hints,initial.checkedAt);
+              const notifications = await deps.notifications.read(user,identity,hints,initial.checkedAt,includeNotificationTurnKey);
               for (const notification of notifications) await stream.writeSSE({ event: "notify",data: JSON.stringify(notification) });
             }
             if (heartbeat) {

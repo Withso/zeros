@@ -27,7 +27,8 @@
     "@noble/hashes": "^2.2.0",
     "@zeros/design-core": "workspace:*",
     "parse5": "^7.3.0",
-    "postcss": "^8.5.25"
+    "postcss": "^8.5.25",
+    "postcss-selector-parser": "6.1.5"
   },
   "devDependencies": {
     "typescript": "^5.7.3"

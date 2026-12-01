@@ -1680,6 +1680,13 @@ d("cloud v2 ready copies", () => {
     const config = await withSystemTx(pool, tx => workerRepositories(tx, current, { forked: true }));
     expect(config.firstSetup).toEqual({ setup: "make api" });
     expect(config.repositories?.map(repository => repository.setup)).toEqual(["make api", undefined, "make docs"]);
+    const prs = new CloudGithubPrStore(pool), token = await store.rotateWorkerToken(made.id), boot = randomUUID();
+    await store.acceptWorkerHello(token, boot);
+    await prs.checkout(token, boot, { sequence: 1, branch, baseBranch: "main", headSha: null });
+    const apiId = repositoryId("withso/api");
+    expect(await prs.documents([current])).toMatchObject([{ github: { repositoryId: apiId, headSha: null },
+      repositories: [{ github: { repositoryId: apiId } }, expect.anything(), expect.anything()] }]);
+    expect(await prs.context(made.id, member)).toMatchObject({ repositoryId: apiId, repositoryBound: false });
   });
 
   it("updates every repository of a fork to its base branch with its own token, one failing fetch stopping no other, and never forks a copy laid out otherwise", async () => {

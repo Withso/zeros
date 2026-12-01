@@ -4,6 +4,7 @@ vi.mock("../workspace-bridge", () => ({ requestWorkspaceList: request }));
 import {
   refillBridgeWorkspaces,
   resolveBridgeWorkspaceIdForCwd,
+  resolveExactBridgeWorkspaceIdForCwd,
 } from "../workspace-id-resolver";
 import type { RuntimeClient } from "../ws-client";
 
@@ -38,4 +39,14 @@ it("isolates workspace lookups across clients and runtime switches", async () =>
   };
   request.mockResolvedValue([{ id: "new-local", path: "/repo" }]);
   expect(await resolveBridgeWorkspaceIdForCwd(b, "/repo")).toBe("new-local");
+});
+
+it("matches an adopted worktree only at its exact root for native read fallback", async () => {
+  const bridge = {} as RuntimeClient;
+  request.mockResolvedValue([
+    { id: "parent", path: "/tmp/project" },
+    { id: "adopted", path: "/tmp/project/adopted" },
+  ]);
+  expect(await resolveExactBridgeWorkspaceIdForCwd(bridge, "/private/tmp/project/adopted/")).toBe("adopted");
+  expect(await resolveExactBridgeWorkspaceIdForCwd(bridge, "/tmp/project/adopted/nested")).toBeNull();
 });

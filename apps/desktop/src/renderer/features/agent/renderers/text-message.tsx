@@ -139,6 +139,41 @@ export async function handleMarkdownActivate(e: SyntheticEvent, ctx: RendererCon
   }
 }
 
+/** A quick press inside selected text starts a native text drag on macOS too.
+ * Only arm the pressed element for this gesture so ordinary selection still works. */
+function armSelectedTextDrag(event: React.PointerEvent<HTMLDivElement>): void {
+  const target = event.target;
+  if (event.button !== 0 || event.pointerType !== "mouse" || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey ||
+    !(target instanceof HTMLElement) || target.closest('a,button,input,textarea,select,[contenteditable]:not([contenteditable="false"]),[draggable]')) return;
+  const doc = target.ownerDocument;
+  const selection = doc.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+  const range = selection.getRangeAt(0);
+  if (!event.currentTarget.contains(range.commonAncestorContainer) ||
+      !Array.from(range.getClientRects()).some(rect => event.clientX >= rect.left && event.clientX < rect.right &&
+        event.clientY >= rect.top && event.clientY < rect.bottom)) return;
+  const text = selection.toString();
+  const view = doc.defaultView;
+  if (!text || !view) return;
+  const gesture = new AbortController();
+  const options = { signal: gesture.signal };
+  const finish = () => {
+    gesture.abort();
+    target.removeAttribute("draggable");
+  };
+  target.draggable = true;
+  target.addEventListener("dragstart", drag => {
+    if (!drag.dataTransfer) return;
+    drag.dataTransfer.clearData();
+    drag.dataTransfer.setData("text/plain", text);
+    drag.dataTransfer.effectAllowed = "copy";
+  }, options);
+  view.addEventListener("pointerup", finish, { ...options, capture: true });
+  view.addEventListener("pointercancel", finish, { ...options, capture: true });
+  view.addEventListener("dragend", finish, { ...options, capture: true });
+  view.addEventListener("blur", finish, options);
+}
+
 export const TextMessage: Renderer<AgentTextMessage> = memo(
   function TextMessage({ message, ctx }) {
     // Hooks must be declared above any conditional return — otherwise a
@@ -206,6 +241,7 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
             text now reads as direct page content rather than a
             chat bubble. */}
           <MessageContent
+            onPointerDownCapture={armSelectedTextDrag}
             variant={role === "system" ? "default" : "flat"}
             // Auto-sent bubbles (PR island / Create PR) read as --accent-on-bg on
             // the blue bubble TurnPromptHeader paints (cn/twMerge lets this
