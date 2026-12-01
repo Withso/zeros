@@ -32,7 +32,7 @@ import { SyncService } from "./workspace/sync-service";
 import { SyncTransferActivity } from "./workspace/sync-activity";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
-import { WorkspaceService, type WorkspaceServiceOptions } from "./workspace/service";
+import { canArchiveMergedCheckouts, WorkspaceService, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
 import { GithubBroker, GithubTokens, githubEnvironment, type GithubToken } from "./credentials/github";
 import { githubAuthenticationError } from "./credentials/github-failure";
@@ -169,10 +169,11 @@ export class CloudWorker {
       const confirmation = needsApproval.length ? createHash("sha256").update(JSON.stringify([this.instanceId, needsApproval])).digest("hex") : undefined;
       if (confirmation && confirmation === params.confirmedUnpushedHead)
         this.archiveConfirmation = { expires: Date.now() + 60_000, heads: new Map(needsApproval.map(([i, head]) => [services[i]!, head])) };
-      const eligible = !merged || !this.busy && !this.terminals?.runtimeBusy && checkouts[0]?.autoArchive === true &&
-        checkouts[0]?.head === merged.head && checkouts[0]?.branch === merged.branch &&
-        checkouts.every((row, i) => row.clean && (row.published || i === 0 && row.head === merged.head));
+      const eligible = !merged || !this.busy && !this.terminals?.runtimeBusy && canArchiveMergedCheckouts(checkouts, merged);
       if (release && eligible && !confirmation) {
+        // A merged PR also proves publication if GitHub already removed the tracking ref.
+        const primary = services[0]!;
+        this.archiveConfirmation = { expires: Date.now() + 30_000, heads: new Map([[primary, checkouts[0]!.head]]) };
         heldForStop = true;
         setTimeout(release, 30_000).unref(); // Lost renderer or rejected lifecycle request.
       }

@@ -21,7 +21,7 @@ import { securityStreamAuthority } from "../security-events.js";
 import { HttpError } from "../authz.js";
 import { CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
-import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
+import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import { memberOnHoldSql, organizationMemberOnHold } from "../organization-seats.js";
 import { CloudV2PromptOutbox, type CloudApiPrompt } from "./prompt-outbox.js";
 import { computerSourceReviewRequired, readComputerSourceTargets } from "./computer-provenance.js";
@@ -934,7 +934,7 @@ export class CloudV2Store {
       const before = proof ? await authority.assert(proof, tx) : admission?.person ?? await authority.snapshot(tx, id, userId);
       if (!admission && action !== "stop") throw new HttpError(409, "actor_changed", "Execution authority changed");
       if (!ownership && row.creator_user_id === null) throw teamOwnershipRequired();
-      if (action === "archive" && before.role === "member" && row.creator_user_id !== userId) throw new HttpError(403, "workspace_management_denied", "Only the Creator or an administrator may archive this workspace");
+      if (action === "archive") requireArchiveManager(before.role, row.creator_user_id, userId);
       if (unarchived && row.archived_at) throw new HttpError(409, "cloud_workspace_not_running", "This cloud workspace is not ready for a connection");
       const result = await this.lifecycleIntent(tx, id, row, action, userId, admission ? executionIntentAuthority(admission) : undefined, options);
       if (admission) await authority.assert(admission, tx, true);

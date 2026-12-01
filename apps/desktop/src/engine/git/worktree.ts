@@ -2699,21 +2699,6 @@ export async function resolveRepoForGitOp(
   }
 }
 
-/** Archive a workspace. We capture the WHOLE working tree (committed +
- *  uncommitted + untracked-not-ignored), plus explicitly configured
- *  files-to-copy such as ignored `.env` files, into a durable per-workspace ref
- *  `refs/zeros/archive/<id>` via the per-turn snapshot plumbing, persist that
- *  snapshot's commit OID + the branch-tip anchor (`archived_head`) on the row,
- *  then remove the worktree folder. The branch ref is kept, and
- *  `restoreWorkspace` recreates the worktree and overlays the snapshot.
- *
- *  This replaces the old `git stash` path: the snapshot ref lives in the repo's
- *  shared object store (so it outlives the folder removal AND a later orphaned
- *  gitdir). Removal is verified before SQLite publishes the archive, so a
- *  blocked directory leaves a recoverable live row rather than a false success.
- *
- *  `repoRoot` is read off the workspace record (stored at create time),
- *  so callers don't need to re-supply it. */
 async function deletePublishedBranch(ws: Workspace, approvedHead: string): Promise<void> {
   const record = getWorkspaceMeta(ws.id, "published_branch");
   if (!record) return;
@@ -2737,11 +2722,11 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise
   }
   await assertManagedWorktreeOwnership(ws);
   const head = await revParseCommitOrNull(ws.path, "HEAD");
-  if (merged && (!head || head !== merged.head ||
+  if (merged && (!head || head !== merged.head || (merged.branch !== undefined && merged.branch !== ws.branch) ||
     (await runGit(ws.path, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])).stdout)) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace has unpublished or uncommitted changes." });
   }
-  if (!head || git.delete_branch_on_archive !== true || getWorkspaceMeta(ws.id, "owned_branch") !== ws.branch) return null;
+  if (!head || ws.branch === ws.baseBranch || git.delete_branch_on_archive !== true || getWorkspaceMeta(ws.id, "owned_branch") !== ws.branch) return null;
   const unpublished = !merged && (await runGit(ws.path, ["rev-list", "-1", head, "--not", "--remotes"])).stdout.trim();
   if (unpublished && opts.confirmedUnpushedHead !== head) {
     throw new GitError({ code: "VALIDATION_FAILED", message: "This branch has unpushed commits.",
@@ -2750,6 +2735,21 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise
   return head;
 }
 
+/** Archive a workspace. We capture the WHOLE working tree (committed +
+ *  uncommitted + untracked-not-ignored), plus explicitly configured
+ *  files-to-copy such as ignored `.env` files, into a durable per-workspace ref
+ *  `refs/zeros/archive/<id>` via the per-turn snapshot plumbing, persist that
+ *  snapshot's commit OID + the branch-tip anchor (`archived_head`) on the row,
+ *  then remove the worktree folder. By default the branch ref is kept, and
+ *  `restoreWorkspace` recreates the worktree and overlays the snapshot.
+ *
+ *  This replaces the old `git stash` path: the snapshot ref lives in the repo's
+ *  shared object store (so it outlives the folder removal AND a later orphaned
+ *  gitdir). Removal is verified before SQLite publishes the archive, so a
+ *  blocked directory leaves a recoverable live row rather than a false success.
+ *
+ *  `repoRoot` is read off the workspace record (stored at create time),
+ *  so callers don't need to re-supply it. */
 export function archiveWorkspace(
   opts: ArchiveOptions,
   beforeMutation?: () => Promise<void>,

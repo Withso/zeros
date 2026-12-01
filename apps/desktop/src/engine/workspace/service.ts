@@ -5354,7 +5354,7 @@ export class WorkspaceService {
       }
       case "workspace.archive": {
         const workspaceId = reqStr(params, "workspaceId");
-        const merged = params.mergedPullRequest as { number?: unknown; head?: unknown } | undefined;
+        const merged = params.mergedPullRequest as { number?: unknown; head?: unknown; branch?: unknown } | undefined;
         if (merged !== undefined && (!merged || typeof merged.number !== "number" || typeof merged.head !== "string" || !/^[0-9a-f]{40,64}$/.test(merged.head))) {
           throw new GitError({ code: "VALIDATION_FAILED", message: "A merged pull request must identify its number and head." });
         }
@@ -5363,7 +5363,8 @@ export class WorkspaceService {
             workspaceId,
             stashUncommitted: optBool(params, "stashUncommitted") ?? false,
             confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
-            ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string } } : {}),
+            ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string,
+              ...(typeof merged.branch === "string" ? { branch: merged.branch } : {}) } } : {}),
           },
           async () => {
             // This callback runs INSIDE the engine lifecycle single-flight, so a

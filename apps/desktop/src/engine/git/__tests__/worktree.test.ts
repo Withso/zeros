@@ -195,6 +195,12 @@ describe("worktree lifecycle (integration)", () => {
     expect(existsSync(created.path)).toBe(true);
     expect(() => opSettingsWrite("repo-local", { workspaces: { path: created.path } }, repoRoot)).toThrow();
     expect(() => opSettingsWrite("repo-local", { workspaces: { path: repoRoot } }, repoRoot)).toThrow();
+    expect(() => opSettingsWrite("repo-local", { workspaces: { path: path.join(custom, "missing") } }, repoRoot)).toThrow(/writable/);
+    if (process.getuid?.() !== 0 && process.platform !== "win32") {
+      await fs.chmod(custom, 0o555);
+      try { expect(() => opSettingsWrite("repo-local", { workspaces: { path: custom } }, repoRoot)).toThrow(/writable/); }
+      finally { await fs.chmod(custom, 0o755); }
+    }
   });
 
   it("deletes a clean workspace branch on archive only when requested and restores its tip", async () => {
@@ -207,17 +213,19 @@ describe("worktree lifecycle (integration)", () => {
     await expect(execFileAsync("git", ["show-ref", "--verify", ref], { cwd: repoRoot })).resolves.toBeDefined();
   });
 
-  it.each([true, false])("deletes a Zeros-published remote branch only with no open PR (%s)", async allowed => {
+  it.each([true, false, "api-error"] as const)("deletes a Zeros-published remote branch only after a positive GitHub check (%s)", async allowed => {
     const created = await createWorkspace({ repoRoot });
     const { branch } = getWorkspace(created.workspaceId);
     await push({ workspaceId: created.workspaceId });
     opSettingsWrite("repo-local", { git: { delete_branch_on_archive: true } }, repoRoot);
-    const check = vi.spyOn(github, "canDeletePublishedBranch").mockResolvedValue(allowed);
+    const check = vi.spyOn(github, "canDeletePublishedBranch");
+    if (allowed === "api-error") check.mockRejectedValue(new Error("GitHub unavailable"));
+    else check.mockResolvedValue(allowed);
     try {
       await archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true });
       const { stdout } = await execFileAsync("git", ["ls-remote", "--heads", "origin", `refs/heads/${branch}`], { cwd: repoRoot });
       expect(check).toHaveBeenCalledOnce();
-      expect(stdout.trim() === "").toBe(allowed);
+      expect(stdout.trim() === "").toBe(allowed === true);
     } finally { check.mockRestore(); }
   });
 

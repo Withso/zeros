@@ -1702,7 +1702,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // sorted priciest-first for the usage popover and can lead with an
         // expensive subagent/fallback instead of the foreground turn model.
         const effectiveModel =
-          state.model ||
+          (state.reviewModelActive ? review : undefined) || state.model ||
           usage?.perModel?.find((entry) => entry.model)?.model ||
           undefined;
         // (The context-gauge usage refresh fires in runConsumer on every

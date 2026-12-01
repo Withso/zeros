@@ -15,6 +15,14 @@ import type { WorkerCodeReview } from "./code-review";
 import { recordStartupTiming, type StartupTimingObserver } from "../startup-timings";
 import { ResourceSampler } from "../resources/sampler";
 
+/** The merged primary head may no longer have a tracking ref after GitHub deletes its branch. */
+export function canArchiveMergedCheckouts(checkouts: Awaited<ReturnType<WorkspaceService["archiveStatus"]>>[],
+  merged: { head?: unknown; branch?: unknown }) {
+  const primary = checkouts[0];
+  return !!primary?.autoArchive && !!primary.head && primary.head === merged.head && primary.branch === merged.branch &&
+    checkouts.every((row, index) => row.clean && (index === 0 || row.published));
+}
+
 export interface PrSummary { prNumber: number | null; prState: "draft" | "ready" | "merged" | "closed" | null; prUrl: string | null }
 const EMPTY_PR: PrSummary = { prNumber: null, prState: null, prUrl: null };
 interface State { workspaceId: string; root: string; baseBranch: string; configuredBase: string; createdAt: number; ownedBranch?: string; publishedBranch?: { branch: string; repository: string; id: string } }
@@ -135,12 +143,15 @@ export class WorkspaceService {
 
   async archiveStatus(run = this.run) {
     const read = async (args: string[]) => (await run("git", args, { readOnly: true })).stdout.trim();
-    const branch = await read(["branch", "--show-current"]);
-    const head = await read(["rev-parse", "--verify", "HEAD^{commit}"]);
-    const clean = !(await read(["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"]));
-    const published = !(await read(["rev-list", "-1", head, "--not", "--remotes=origin"]));
+    const status = (await read(["status", "--porcelain=v2", "--branch", "--untracked-files=all", "--ignore-submodules=none"])).split("\n");
+    const oid = status.find(line => line.startsWith("# branch.oid "))?.slice("# branch.oid ".length);
+    const branch = status.find(line => line.startsWith("# branch.head "))?.slice("# branch.head ".length) ?? "";
+    const head = oid === "(initial)" ? "" : oid;
+    if (head === undefined) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Could not read the checkout head.");
+    const clean = status.every(line => line.startsWith("# "));
+    const published = !!head && !(await read(["rev-list", "-1", head, "--not", "--remotes=origin"]));
     return { branch, head, clean, published, autoArchive: this.behavior?.archive_on_merge === true,
-      deletesBranch: this.behavior?.delete_branch_on_archive === true && branch === this.scope.workspace.branch &&
+      deletesBranch: !!head && this.behavior?.delete_branch_on_archive === true && branch === this.scope.workspace.branch &&
         branch === this.state.ownedBranch && branch !== this.state.baseBranch };
   }
 

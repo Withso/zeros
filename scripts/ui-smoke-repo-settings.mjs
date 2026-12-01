@@ -79,11 +79,22 @@ export async function runRepoSettingsSmoke({ page, check }) {
     await selectRepo(owner);
     await tab("Git").click();
     await expect(page.getByRole("switch", { name: "Delete branch on archive" })).toBeVisible();
-    await expect(page.getByRole("switch", { name: "Archive on merge" })).toBeVisible();
+    const archive = page.getByRole("switch", { name: "Archive on merge" });
+    await expect(archive).not.toBeChecked();
+    if (owner === "Local") {
+      await archive.click();
+      await expect(archive).toBeChecked();
+    }
     await expect(page.getByRole("combobox", { name: "Review model" })).toBeVisible();
     await tab("Actions").click();
     await expect(page.getByRole("switch", { name: "Auto-run after setup" })).toBeVisible();
-    await expect(page.getByRole("combobox", { name: "Run mode" })).toBeVisible();
+    const mode = page.getByRole("combobox", { name: "Run mode" });
+    await expect(mode).toHaveText("In parallel");
+    if (owner === "Local") {
+      await mode.click();
+      await page.getByRole("option", { name: "One at a time" }).click();
+      await expect(mode).toHaveText("One at a time");
+    }
     if (owner === "Organization local") await tab("Paths").click();
   }
   await selectRepo("Local");

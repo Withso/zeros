@@ -190,6 +190,7 @@ function openProject(projectId: string) {
 }
 
 const requests: string[] = [];
+const repositorySettings = new Map<string, Record<string, Record<string, unknown>>>();
 // Only Clone to this Mac reaches the add-project flows from this fixture; it records the request.
 const cloneRequests: unknown[] = [];
 const addProject = { openGithubProject: (options: unknown) => cloneRequests.push(options) } as unknown as AddProjectActions;
@@ -266,11 +267,19 @@ RuntimeClient.prototype.request = async function <
   );
   if (request.op) requests.push(request.op);
   let result: unknown = {};
+  const settings = repositorySettings.get(root) ?? {};
+  if (request.op === "settings.write") {
+    for (const [table, values] of Object.entries((request.params?.patch ?? {}) as Record<string, Record<string, unknown>>)) {
+      settings[table] = { ...settings[table], ...values };
+    }
+    repositorySettings.set(root, settings);
+    result = { doc: settings, path: `${root}/.zeros/settings.local.toml` };
+  }
   if (request.op === "settings.resolve")
-    result = { effective: {}, sources: {}, warnings: [] };
+    result = { effective: settings, sources: {}, warnings: [] };
   if (request.op === "settings.read")
     result = {
-      doc: {},
+      doc: settings,
       text: "",
       exists: false,
       path: `${root}/.zeros/settings.local.toml`,

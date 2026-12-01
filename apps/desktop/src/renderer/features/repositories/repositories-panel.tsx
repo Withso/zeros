@@ -429,7 +429,7 @@ export function RepoDetail({
         />
       );
     case "actions":
-      return <ActionsSection project={project} layer={layer} root={root} />;
+      return <ActionsSection project={project} layer={layer} root={root} surfaceActive={surfaceActive} />;
     default:
       return null;
   }
@@ -457,7 +457,7 @@ export function ProjectLocalPart({
     case "run-actions":
       return <RunActionsSection project={project} layer="repo-local" root={root} />;
     case "actions":
-      return <ActionsSection project={project} layer="repo-local" root={root} />;
+      return <ActionsSection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
     case "files":
       return <FilesToCopySection project={project} layer="repo-local" root={root} surfaceActive={surfaceActive} />;
     case "paths":
@@ -1624,14 +1624,16 @@ function ActionsSection({
   layer,
   root,
   mainRepoRoot,
+  surfaceActive,
 }: {
   project: Project;
   layer: EditableRepoLayer;
   root: string;
   mainRepoRoot?: string;
+  surfaceActive: boolean;
 }) {
-  const resolved = useResolvedSettings(root, mainRepoRoot);
-  const repo = useSettingsLayer(layer, root);
+  const resolved = useResolvedSettings(root, mainRepoRoot, surfaceActive);
+  const repo = useSettingsLayer(layer, root, surfaceActive);
   const saved = ((repo.layer?.doc ?? {}) as RepoSharedDoc).prompts ?? {};
   const [generalDraft, setGeneralDraft] = useSyncedDraft(saved.general ?? "");
   const dirty = generalDraft.trim() !== (saved.general ?? "");
@@ -1700,7 +1702,7 @@ function ActionsSection({
             className="font-mono"
           />
         </SettingsField>
-        <RepositoryBehaviorSettings part="actions" root={root} />
+        <RepositoryBehaviorSettings part="actions" root={root} active={surfaceActive} />
       </SettingsList>
       <SettingsActions>
         <Button
@@ -1827,7 +1829,7 @@ function PathsSection({ project }: { project: Project }) {
               <Button
                 variant="secondary"
                 onClick={() => void handleSave()}
-                disabled={local.loading || draft.trim() === repoPath}
+                disabled={!local.layer || !!local.readError || !!resolved.readError || draft.trim() === repoPath}
               >
                 Save
               </Button>

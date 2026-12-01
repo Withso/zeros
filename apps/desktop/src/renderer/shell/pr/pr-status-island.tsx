@@ -337,7 +337,7 @@ export function PrStatusIsland({
   // Park git-mutating actions while an agent turn is in flight (see
   // isActionGatedWhileAgentWorking for the policy).
   const agentWorking = useWorkspaceAgentWorking(workspace);
-  const mergedHead = data?.pr?.state === "merged" ? data.pr.headSha : null;
+  const mergedHead = data?.pr?.state === "merged" && data.pr.headBranch === workspace.branch ? data.pr.headSha : null;
   const archiveAttempt = useRef<string | null>(null);
   useEffect(() => {
     if (!active || agentWorking || !mergedHead || !prNumber || workspace.prState !== "merged") return;

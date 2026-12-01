@@ -11,6 +11,7 @@ import { SettingsRow } from "../settings/settings-ui";
 import { useResolvedSettings, useSettingsLayer } from "../settings/use-settings";
 
 export function localReviewModels(registry: ReturnType<typeof useAgentsSnapshot>) {
+  // The optional registry entry lets Bedrock restrict the Local catalog when available.
   const catalog: (id: string, initialize: null, agent?: NonNullable<typeof registry>[number]) => ModelOption[] = modelsForAgent;
   return ["claude", "codex"].flatMap(id => {
     const agent = registry?.find(row => row.id === id);
@@ -22,8 +23,8 @@ export function localReviewModels(registry: ReturnType<typeof useAgentsSnapshot>
 export function RepositoryBehaviorSettings({ root, part, active = true }: {
   root: string; part: "git" | "actions"; active?: boolean;
 }) {
-  const resolved = useResolvedSettings(root);
-  const layer = useSettingsLayer("repo-local", root);
+  const resolved = useResolvedSettings(root, undefined, active);
+  const layer = useSettingsLayer("repo-local", root, active);
   const [saving, setSaving] = useState(false);
   const registry = useAgentsSnapshot();
   const bridge = useBridge();
@@ -35,10 +36,10 @@ export function RepositoryBehaviorSettings({ root, part, active = true }: {
   }, [active, part, bridge]);
   const models = localReviewModels(registry);
   const effective = resolved.resolved?.effective;
-  const disabled = saving || !effective;
+  const disabled = saving || !layer.layer || !effective || !!layer.readError || !!resolved.readError;
   const save = async (table: string, key: string, value: boolean | string | null) => {
     setSaving(true);
-    try { await layer.write({ [table]: { [key]: value } }); }
+    try { await layer.write({ [table]: { [key]: value } }); resolved.refresh(); }
     catch (error) { toast.error(error instanceof Error ? error.message : "Couldn't save repository settings"); }
     finally { setSaving(false); }
   };

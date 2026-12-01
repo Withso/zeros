@@ -2,7 +2,7 @@ import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BridgeMessage } from "@zeros/protocol/messages";
-import { WorkspaceService } from "../service";
+import { canArchiveMergedCheckouts, WorkspaceService } from "../service";
 import { repositoryFixture } from "./repository-fixture";
 import { DEFERRED_GIT_OPS } from "../git";
 import { commandRunner } from "../commands";
@@ -197,6 +197,34 @@ it("uses a configuration-confirmed transfer for publishing while retaining the c
   expect(service.scope.workspace.repository).toBe("fixture/repo");
 });
 
+it("auto-archives a merged primary checkout only if every repository is clean and other heads are published", async () => {
+  const checkouts = await Promise.all([repositoryFixture(), repositoryFixture()]);
+  const [primary, secondary] = await Promise.all(checkouts.map(async fixture => {
+    const service = await WorkspaceService.open(fixture.scope, fixture.state, { watch: false, lookupPr: noPr });
+    services.push(service);
+    await service.configure({ ...fixture.scope.workspace, behavior: { archive_on_merge: true } });
+    return service;
+  }));
+  const status = async () => Promise.all([primary!.archiveStatus(), secondary!.archiveStatus()]);
+  const [first] = await status(), merged = { head: first!.head, branch: first!.branch };
+  expect(canArchiveMergedCheckouts(await status(), merged)).toBe(false);
+  await checkouts[1]!.git("update-ref", "refs/remotes/origin/feature", "HEAD");
+  expect(canArchiveMergedCheckouts(await status(), merged)).toBe(true);
+  await writeFile(join(checkouts[1]!.root, "changes.txt"), "keep");
+  expect(canArchiveMergedCheckouts(await status(), merged)).toBe(false);
+});
+
+it("can check an unborn checkout for manual archive without deleting a branch", async () => {
+  const { scope, state, git } = await repositoryFixture();
+  await git("switch", "--orphan", "unborn");
+  const service = await WorkspaceService.open(scope, state, { watch: false, lookupPr: noPr });
+  services.push(service);
+  await service.configure({ ...scope.workspace, behavior: { delete_branch_on_archive: true } });
+  expect(await service.archiveStatus()).toMatchObject({ head: "", branch: "unborn", deletesBranch: false });
+  await service.archiveBranch();
+  expect(await git("symbolic-ref", "--short", "HEAD")).toBe("unborn");
+});
+
 it("keeps unconfirmed unpublished branches and restores the approved archived tip", async () => {
   const { scope, state, git } = await repositoryFixture();
   const service = await WorkspaceService.open(scope, state, { createdBranch: true, watch: false, lookupPr: noPr });
@@ -214,3 +242,43 @@ it("keeps unconfirmed unpublished branches and restores the approved archived ti
   expect(resumed.createdBranch).toBe(false);
   await resumed.refresh?.dispose();
 });
+
+it.each(["allowed", "fork", "default", "open-pr", "auth-error", "push-error"])(
+  "requires GitHub ownership and PR verification before remote archive cleanup (%s)", async reason => {
+    const fixture = await repositoryFixture();
+    const root = await realpath(fixture.root), branch = fixture.scope.workspace.branch;
+    const repository = "fixture/repo", destination = "https://github.com/fixture/repo.git";
+    const scope = new WorkspaceScope({ ...fixture.scope.workspace, checkoutPath: root,
+      github: { repository, repositoryId: "42", previousRepositories: [] }, behavior: { delete_branch_on_archive: true } });
+    await fixture.git("remote", "add", "origin", destination);
+    const head = await fixture.git("rev-parse", "HEAD");
+    const run = commandRunner(root, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+    const deletions: string[][] = [];
+    const service = await WorkspaceService.open(scope, fixture.state, { watch: false, createdBranch: true,
+      lookupPr: noPr, reportGithubCheckout: async () => {}, run: async (program, args, options) => {
+        if (program === "gh") {
+          if (reason === "auth-error") throw new Error("Authentication unavailable");
+          const result = args.includes(`repos/${repository}/pulls`) ? (reason === "open-pr" ? [{ number: 1 }] : []) :
+            { id: 42, fork: reason === "fork", default_branch: reason === "default" ? branch : "main" };
+          return { code: 0, stdout: JSON.stringify(result) };
+        }
+        if (args[0] === "ls-remote") return { code: 0, stdout: `${head}\tHEAD\n` };
+        if (args[0] === "push") {
+          if (args.includes("--porcelain")) return { code: 0, stdout: `*\t${head}:refs/heads/${branch}\t[new branch]\n` };
+          deletions.push(args);
+          if (reason === "push-error") throw new Error("Remote changed");
+          return { code: 0, stdout: "" };
+        }
+        return run(program, args, options);
+      } });
+    services.push(service);
+    await service.handle("workspace.prepareGithub", { branch, baseBranch: "main" });
+    const cleanup = service.archiveBranch();
+    if (reason === "auth-error" || reason === "push-error") await expect(cleanup).rejects.toThrow();
+    else await cleanup;
+    expect(await fixture.git("rev-parse", `refs/zeros/archived/${branch}`)).toBe(head);
+    const ref = `refs/heads/${branch}`;
+    expect(deletions).toEqual(["allowed", "push-error"].includes(reason) ?
+      [["push", `--force-with-lease=${ref}:${head}`, "--", destination, `:${ref}`]] : []);
+  },
+);

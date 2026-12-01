@@ -33,6 +33,7 @@ export function repositoryBehaviorRoutes(pool: pg.Pool, authorize: CloudEnvironm
     if (c.req.method === "GET") {
       const settings = await withSystemTx(pool, tx => readRepositoryBehavior(tx, organization, user, proof.repositoryId));
       await proof.assertReadable();
+      await withSystemTx(pool, tx => requireCloudRepositoryMember(tx, scope));
       return c.json({ repositoryId: proof.repositoryId, settings: settings ?? {} });
     }
     const patch = z.object({ repositoryId: z.literal(proof.repositoryId), changes: RepositoryBehaviorSchema.extend({

@@ -32,6 +32,12 @@ describe("relay read classification", () => {
     expect(cloudClientReadFrame({ type: "WORKSPACE_REQUEST", id: "request", op: "git.blame", params: { filePath: "src/a.ts" } })).toBe(true);
   });
 
+  it("requires lifecycle admission to prepare an archive", () => {
+    const frame = { type: "WORKSPACE_REQUEST", id: "request", op: "workspace.get" };
+    expect(cloudClientReadFrame(frame)).toBe(true);
+    expect(cloudClientReadFrame({ ...frame, params: { archiveCheck: true } })).toBe(false);
+  });
+
   it("distinguishes the branch catalog's cached read from its fetch", () => {
     const frame = { type: "WORKSPACE_REQUEST", id: "request", op: "git.repoBranchCatalog" };
     expect(cloudClientReadFrame(frame)).toBe(true);
