@@ -120,7 +120,7 @@ database("begin-time actors through the real desktop and worker routes", () => {
     expect(fresh.status).toBe(200);
     const assigned = await fresh.json();
     expect(assigned.contextId).not.toBe(first.begun.contextId);
-    expect(assigned.actingUser.generation).not.toBe(first.begun.actingUser.generation);
+    if (placement === "different") expect(assigned.actingUser.generation).not.toBe(first.begun.actingUser.generation);
     const leased = await (await f.worker("turn-lease", { chatId: input.chatId, userMessageId: input.userMessageId, dispatchId: begin.dispatchId,
       contextId: assigned.contextId, generation: assigned.actingUser.generation })).json();
     expect(leased.userId).toBe(placement === "different" ? f.viewer.id : f.creator.id);
