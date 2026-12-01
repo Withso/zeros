@@ -25,7 +25,7 @@ function disposableDatabaseConfig(connectionString: string): pg.PoolConfig {
   if (
     !target ||
     !["postgres:", "postgresql:"].includes(target.protocol) ||
-    !["localhost", "127.0.0.1", "[::1]"].includes(target.hostname) ||
+    !["", "localhost", "127.0.0.1", "[::1]"].includes(target.hostname) ||
     target.search ||
     target.hash ||
     !/^\/(?:postgres|test|test_[a-z0-9_]+|[a-z0-9_]+_test)$/i.test(
