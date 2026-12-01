@@ -165,3 +165,12 @@ it("answers a transcript delta larger than the reader's bound with a reset, so i
   expect(await call("messages.changes", { ...after, maxBytes: 256 * 1024 })).toMatchObject({ reset: true });
   expect(await call("messages.changes", after)).toMatchObject({ ids: expect.any(Array) });
 });
+
+it("resets a row's pieces when the transcript is cut, even though its version was kept for streaming", async () => {
+  const { store, call } = await setup([row("prompt", "user", 10), row("big", "agent", 200_000)]);
+  const first = await call("messages.window", { limit: 200, maxBytes: 100_000 });
+  const piece = await call<{ chunk: string; done: boolean }>("messages.rowPart", { msgId: "big", offset: 0, ...first.at, maxBytes: 100_000 });
+  expect(piece.done).toBe(false);
+  await store.truncateMessages("c", "prompt");
+  expect(await call("messages.rowPart", { msgId: "big", offset: piece.chunk.length, ...first.at, maxBytes: 100_000 })).toEqual({ reset: true });
+});

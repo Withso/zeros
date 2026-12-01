@@ -1408,7 +1408,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       // Each part has at most what is left of the whole read's time.
       const given = typeof options === "number" ? { timeoutMs: options } : options;
       const response = raw = await this.readNativeOnce(entry, { type: "WORKSPACE_REQUEST", op, params: { ...values, maxBytes: WINDOW_PART_BYTES } } as unknown as Message,
-        { ...given, timeoutMs: Math.min(given.timeoutMs ?? 5000, remaining) });
+        { ...given, timeoutMs: Math.min(given.timeoutMs ?? 5000, remaining) }, deadline);
       if (response.type === "WORKSPACE_ERROR" && (response as unknown as WireRecord).code === "history_too_large") throw new BoundedHistoryUnavailable();
       return response.type === "WORKSPACE_RESPONSE" ? record(record(response).result) : response;
     };
@@ -1459,8 +1459,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     throw new Error("Could not read the current cloud transcript");
   }
 
-  private async readNativeOnce(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000): Promise<BridgeMessage> {
-    const deadline = performance.now() + 8_000;
+  /** `until`: an absolute deadline (performance.now) that also bounds conflict retries and their backoff. */
+  private async readNativeOnce(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000, until = Number.POSITIVE_INFINITY): Promise<BridgeMessage> {
+    const deadline = Math.min(performance.now() + 8_000, until);
     const requestOptions = typeof options === "number" ? { timeoutMs: options } : options;
     const current = () => {
       this.assertCurrent(entry);

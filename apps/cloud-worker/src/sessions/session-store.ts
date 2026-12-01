@@ -962,7 +962,10 @@ export class SessionStore {
   rowPart(chatId: string, msgId: string, offset: number, cursor: Pick<WindowCursor, "epoch" | "after">, budget: number): { chunk: string; done: boolean } | null {
     this.requireReadable(chatId);
     // The version this read's stub was taken from, while kept: a row still streaming does not restart the read.
-    const kept = this.stubs.get(stubKey(chatId, cursor, msgId));
+    const kept = this.stubs.get(stubKey(chatId, cursor, msgId)), log = this.messageLogs.get(chatId);
+    // A kept version stands for edits since (a streaming answer), never across a removal, a replaced history, a
+    // deleted chat or another worker run: those reset the read.
+    if (kept && (!this.sessions.get(chatId)?.chat || cursor.epoch !== this.chatEpoch || (log && log.removedAt > cursor.after))) return null;
     let payload = kept?.payload;
     if (payload === undefined) {
       const row = this.sessions.get(chatId)?.rows.find(candidate => candidate.msgId === msgId), changed = this.changedSince(chatId, cursor);
