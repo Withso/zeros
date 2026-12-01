@@ -92,6 +92,7 @@ import {
   applyDesignEditCached,
   applyDesignTransactionCached,
   prepareDesignMovementFrame,
+  runDesignMeasuredCommand,
   designFoundationCache,
   designFoundationKey,
   designWorkspaceSnapshotCache,
@@ -1638,6 +1639,56 @@ describe("design workspace cache", () => {
         expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
       },
     );
+
+    it("remeasures Ungroup when an inspector rotation confirms during its first measurement", async () => {
+      const before = snapshot(), frame = before.frames[0]!;
+      const after = structuredClone(before);
+      after.frames[0]!.sourceVersion = "b".repeat(24);
+      designWorkspaceSnapshotCache.setData(workspaceId, before);
+      platformMocks.updateStyles.mockResolvedValue({ frame: after.frames[0], snapshot: after });
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:2"));
+      platformMocks.applyTransaction.mockResolvedValue({ result: null });
+      const measuredVersions: string[] = [];
+      await runDesignMeasuredCommand(workspaceId, frame, () => true, async measured => {
+        measuredVersions.push(measured.sourceVersion);
+        if (measuredVersions.length === 1) {
+          await updateDesignNodeStylesCached(workspaceId, { frame: frame.file, sourceVersion: frame.sourceVersion,
+            nodeId: "group", styles: { rotate: "90deg" } });
+        }
+        await applyDesignEditCached(workspaceId, measured, draft(), {
+          movementGuard: { sourceVersion: measured.sourceVersion }, isCurrent: () => true,
+        });
+      });
+      expect(measuredVersions).toEqual([frame.sourceVersion, after.frames[0]!.sourceVersion]);
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction.mock.calls[0]?.at(-1)).toMatchObject({ sourceVersion: after.frames[0]!.sourceVersion });
+    });
+
+    it("refuses a foreign generation and never retries a submitted grouping transaction", async () => {
+      const before = snapshot(), frame = before.frames[0]!;
+      const foreign = structuredClone(before);
+      foreign.frames[0]!.sourceVersion = "f".repeat(24);
+      designWorkspaceSnapshotCache.setData(workspaceId, before);
+      const measure = vi.fn(async () => {
+        designWorkspaceSnapshotCache.setData(workspaceId, foreign);
+        await applyDesignEditCached(workspaceId, frame, draft(), {
+          movementGuard: { sourceVersion: frame.sourceVersion }, isCurrent: () => true,
+        });
+      });
+      await expect(runDesignMeasuredCommand(workspaceId, frame, () => true, measure)).rejects.toThrow(/frame changed/);
+      expect(measure).toHaveBeenCalledOnce();
+      expect(platformMocks.applyTransaction).not.toHaveBeenCalled();
+
+      designWorkspaceSnapshotCache.setData(workspaceId, before);
+      platformMocks.foundationOpen.mockResolvedValue(opened("document:home", "home:1"));
+      platformMocks.applyTransaction.mockRejectedValue(new Error("Connection closed"));
+      await expect(runDesignMeasuredCommand(workspaceId, frame, () => true, async measured => {
+        await applyDesignEditCached(workspaceId, measured, draft(), {
+          movementGuard: { sourceVersion: measured.sourceVersion }, isCurrent: () => true,
+        });
+      })).rejects.toThrow("Connection closed");
+      expect(platformMocks.applyTransaction).toHaveBeenCalledOnce();
+    });
 
     it("does not replay measured geometry against a fresh source revision", async () => {
       const current = snapshot();

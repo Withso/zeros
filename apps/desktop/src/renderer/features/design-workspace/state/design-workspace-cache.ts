@@ -341,6 +341,33 @@ export async function prepareDesignMovementFrame(
   return current;
 }
 
+class RetiredDesignMeasurement extends Error {
+  constructor() { super("The measured movement changed or retired. Select the layer again before moving it."); }
+}
+
+/** A local inspector edit may confirm while a grouping command is reading its
+ * children. Only a renderer preflight refusal permits another measurement:
+ * a submitted transaction or an unknown engine outcome cannot be replayed. */
+export async function runDesignMeasuredCommand(
+  workspaceId: string,
+  frame: DesignCanvasFrameWire,
+  isCurrent: () => boolean,
+  measureAndApply: (frame: DesignCanvasFrameWire) => Promise<void>,
+): Promise<void> {
+  const owner = designMutationOwner(workspaceId);
+  const run = async () => {
+    assertDesignMutationOwner(workspaceId, owner);
+    const current = await prepareDesignMovementFrame(workspaceId, frame);
+    if (isCurrent()) await measureAndApply(current);
+  };
+  try {
+    await run();
+  } catch (error) {
+    if (!(error instanceof RetiredDesignMeasurement)) throw error;
+    if (isCurrent()) await run();
+  }
+}
+
 /** Edits (not history steps) queued or running in each workspace's lane. An
  * edit still saving has not recorded its history prediction yet. */
 const pendingEditCountByWorkspace = new Map<string, number>();
@@ -2493,7 +2520,7 @@ async function applyPreparedDesignTransactionCached(
     const assertCurrent = () => {
       assertOwner();
       if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== measured.movementGuard.sourceVersion))
-        throw new Error("The measured movement changed or retired. Select the layer again before moving it.");
+        throw new RetiredDesignMeasurement();
     };
     try {
       assertCurrent();
@@ -2507,7 +2534,7 @@ async function applyPreparedDesignTransactionCached(
     const assertCurrent = () => {
       assertOwner();
       if (measured && (!measured.isCurrent() || currentFrameSourceVersion(workspaceId, frame) !== measured.movementGuard.sourceVersion))
-        throw new Error("The measured movement changed or retired. Select the layer again before moving it.");
+        throw new RetiredDesignMeasurement();
     };
     const assertPreparedCurrent = () => {
       assertCurrent();

@@ -265,8 +265,7 @@ describe("design workspace interaction wiring", () => {
     expect(source).toContain("void keyboardCutRef.current().then(");
     expect(source).toContain("clipboardRef.current = { ...clip, cut: { source: document.source, sourceVersion: document.sourceVersion } };");
     expect(source).toContain("cutSource: clip.cut?.source");
-    expect(source).toContain("navigator.clipboard.writeText");
-    expect(source).not.toContain('document.execCommand("copy")');
+    expect(source).toContain("navigator.clipboard.writeText(`Zeros Design selection: ${clip.token}`)");
     expect(source).toContain('window.addEventListener("paste", paste)');
     expect(source).toContain("void duplicateSelectedFrame()");
     expect(source).toContain("void duplicateSelectedNode()");

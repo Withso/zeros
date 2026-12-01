@@ -93,6 +93,7 @@ export interface DesignWebMutation {
   inverseOperations: DesignOperation[];
   affectedNodeIds: string[];
   affectedFiles: string[];
+  /** Applied declaration edits. Properties already absent require no write. */
   decisions?: DesignStyleMutationDecision[];
 }
 

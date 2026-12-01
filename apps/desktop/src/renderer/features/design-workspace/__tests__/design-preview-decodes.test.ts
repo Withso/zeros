@@ -29,7 +29,7 @@ function setup(maxWarmBytes = 256, maxDecodedBytes = 1024, now = Date.now) {
     retain: (key) => memory.acquire(key)!.release,
     decode: (picture, signal) => new Promise((resolve, reject) => calls.push({ picture, signal, resolve, reject })),
   }, maxWarmBytes, now);
-  budget.subscribePressure(() => previews.clearWarm());
+  budget.subscribePressure(fits => previews.reclaimWarmUntil(fits));
   const seed = (input: DesignPreviewTarget) => memory.put(designPreviewKey(input), {
     blob: new Blob(["png"]), url: `blob:${designPreviewKey(input)}`, width: 4, height: 4,
   });
@@ -59,6 +59,28 @@ describe("decoded Design preview continuity", () => {
     cover.confirmDecoded(); expect(confirmed).toHaveBeenCalledTimes(1);
     cover.release(); previews.clearWarm();
     expect(budget.usage().decodedBytes).toBe(0);
+  });
+
+  it("keeps overview covers when a foreground allocation needs only one warm detail lease", async () => {
+    const { previews, seed, ready, budget } = setup(384, 384);
+    const inputs = [target("first.html"), target("second.html"), { ...target("detail.html"), level: "detail" as const }];
+    for (const [index, input] of inputs.entries()) {
+      seed(input);
+      const lease = previews.acquire(input)!;
+      await ready(index); await lease.whenReady; lease.release();
+    }
+    expect(budget.acquire("oversized capture", 8, 8)).toBeNull();
+    expect(previews.usage().warmBytes).toBe(384);
+    const foreground = budget.acquire("foreground", 4, 4);
+    expect(foreground).not.toBeNull();
+    expect(previews.usage().warmBytes).toBe(256);
+    for (const input of inputs.slice(0, 2)) {
+      const cover = previews.acquireReady(input);
+      expect(cover?.ready).toBe(true);
+      cover?.release();
+    }
+    foreground!.release();
+    previews.clearWarm();
   });
 
   it("does not scan every decoded entry for a warm cache hit", async () => {

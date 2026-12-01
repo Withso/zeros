@@ -1044,6 +1044,8 @@ export async function selectDesignNode(input: {
   /** Open and scroll to the Layers row (default). Background re-selection of
    * an unchanged node passes false so the user's folds and scroll survive. */
   reveal?: boolean;
+  /** The transfer already published this selection before the destination painted. */
+  explicit?: boolean;
   owner?: DesignPageOwner;
   targets?: readonly DesignSelectionTarget[];
 }): Promise<DesignRuntimeNodeDetails | null> {
@@ -1058,16 +1060,17 @@ export async function selectDesignNode(input: {
   );
   const version = nextSelectionVersion();
   const current = designWorkspaceView(workspaceId);
+  const explicit = input.explicit ?? input.reveal !== false;
   if (
-    input.reveal !== false || input.targets ||
+    explicit || input.targets ||
     current.selectedFrame !== frame.file ||
     current.selectedNodeId !== nodeId ||
     current.selectedNodeIds.length !== 1 ||
     current.selectedNodeIds[0] !== nodeId
   ) {
     const store = useDesignWorkspaceUiStore.getState();
-    if (input.targets) store.setSelectedTargets(workspaceId, input.targets, { owner, explicit: input.reveal !== false });
-    else store.setSelection(workspaceId, frame.file, nodeId, undefined, { owner, explicit: input.reveal !== false });
+    if (input.targets) store.setSelectedTargets(workspaceId, input.targets, { owner, explicit });
+    else store.setSelection(workspaceId, frame.file, nodeId, undefined, { owner, explicit });
   }
   if (input.reveal !== false) {
     revealDesignSelectionPath(workspaceId, frame, [nodeId]);

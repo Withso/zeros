@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -215,6 +215,28 @@ describe("page operations through WorkspaceService", () => {
       ...params, pageId, title: "Without opt-in",
     }, options) as { snapshot: { frames: Array<{ file: string; componentIdentity?: unknown }> } };
     expect(omitted.snapshot.frames.every((frame) => !Object.hasOwn(frame, "componentIdentity"))).toBe(true);
+  });
+
+  it("pastes and undoes a captured layer through the Local route after its frame was deleted", async () => {
+    const call = (op: string, extra = {}) => service.handle(op, { ...params, ...extra }, options);
+    const create = async (title: string) => (await call("design.frame.create", { title }) as { frame: { file: string; x: number; y: number; width: number; height: number; z: number } }).frame;
+    const source = await create("Source");
+    const destination = await create("Destination");
+    const captured = '<!doctype html><html><body><main data-oid="root"><div data-oid="child">Saved layer</div></main></body></html>';
+    await writeFile(path.join(root, initial.directory, source.file), captured);
+    const read = async (frame: string) => (await call("design.frame", { frame }) as { frame: { sourceVersion: string } }).frame;
+    const { sourceVersion } = await read(source.file);
+    await call("design.frame.delete", { frame: source.file });
+    const destinationFile = path.join(root, initial.directory, destination.file);
+    const before = await readFile(destinationFile, "utf8");
+    await call("design.node.transfer", { frame: source.file, sourceVersion, cutSource: captured, nodeId: "child",
+      movementGuard: { sourceVersion, geometry: { x: source.x, y: source.y, w: source.width, h: source.height, z: source.z } },
+      duplicateNodeId: "restored-child", destinationFrame: destination.file, destinationSourceVersion: (await read(destination.file)).sourceVersion,
+      parentId: "::zeros-document-body", x: 0, y: 0, w: 100, h: 100, z: 1 });
+    expect(await readFile(destinationFile, "utf8")).toContain("restored-child");
+    await call("design.history.undo");
+    expect(await readFile(destinationFile, "utf8")).toBe(before);
+    await expect(readFile(path.join(root, initial.directory, source.file))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("keeps history selection on an empty affected page when another page still has frames", async () => {

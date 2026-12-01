@@ -429,6 +429,17 @@ describe("design selection workflows", () => {
     expect(runtime.getElementAtLoc).toHaveBeenCalledTimes(2);
   });
 
+  it("hydrates the pasted group without retiring the next Ungroup command", async () => {
+    const workspaceId = "workspace-a";
+    useDesignWorkspaceUiStore.getState().setSelection(workspaceId, FRAME.file, "copy-group");
+    const event = designWorkspaceView(workspaceId).selectionEvent;
+    const input = { workspaceId, folder: "/design/a", frame: FRAME, nodeId: "copy-group", details: details("copy-group") };
+    await selectDesignNode({ ...input, explicit: false });
+    expect(designWorkspaceView(workspaceId).selectionEvent).toBe(event);
+    await selectDesignNode(input);
+    expect(designWorkspaceView(workspaceId).selectionEvent).not.toBe(event);
+  });
+
   it("enters a selected instance on a double-click, picks the part under the pointer, and leaves with a click outside", async () => {
     const { designComponentPartNodeId } = await import("@zeros/protocol/design-runtime");
     const bindings = { layers: { "cc-send": { text: ["label"] }, "cc-chip": { visible: ["attachments"] } } };

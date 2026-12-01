@@ -344,4 +344,13 @@ describe("deleting a layer", () => {
     expect(mutateDesignNodeDeleteSource(source, "a")).toBe('<main data-oid="root">\n   <i data-oid="b">B</i>\n</main>');
     expect(mutateDesignNodeDeleteSource(source, "b")).toBe('<main data-oid="root">\n  <b data-oid="a">A</b> \n</main>');
   });
+  it("preserves grouping when a legacy wrapper or a subtree containing one is pasted", () => {
+    const source = '<main data-oid="parent"><div data-oid="selection-group-old"><b data-oid="label"></b></div></main>';
+    const direct = mutateDesignNodeDuplicateSource(source, "selection-group-old", "copy-1");
+    expect(direct).toContain('data-oid="copy-1" data-zeros-selection-wrapper');
+    const nested = mutateDesignNodeDuplicateSource(source, "parent", "copy-2");
+    expect(nested).toContain('data-oid="copy-2-selection-group-old" data-zeros-selection-wrapper');
+    expect(nested).not.toContain('data-oid="copy-2" data-zeros-selection-wrapper');
+  });
+
 });

@@ -53,13 +53,12 @@ it("grows a corner's radius as its handle moves toward the box's centre", () => 
 });
 
 it("drags every corner together, clearing single-corner overrides, or one corner with Option", () => {
-  expect(designRadiusDragStyles("bottom-right", 12, false, false)).toEqual({ "border-radius": "12px" });
-  const all = designRadiusDragStyles("bottom-right", 12, false, true);
+  const all = designRadiusDragStyles("bottom-right", 12, false);
   expect(Object.entries(all)).toEqual([
     ["border-top-left-radius", null], ["border-top-right-radius", null],
     ["border-bottom-right-radius", null], ["border-bottom-left-radius", null], ["border-radius", "12px"],
   ]);
-  expect(designRadiusDragStyles("bottom-right", 12, true, true)).toEqual({ "border-bottom-right-radius": "12px" });
+  expect(designRadiusDragStyles("bottom-right", 12, true)).toEqual({ "border-bottom-right-radius": "12px" });
 });
 
 it("never shrinks a corner already past half the short side when dragged inward", () => {

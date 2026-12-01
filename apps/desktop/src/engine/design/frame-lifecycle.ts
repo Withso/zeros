@@ -39,6 +39,7 @@ import { stat } from "node:fs/promises";
 import path from "node:path";
 
 import {
+  copiedDesignOidAttribute,
   createDesignWebDocumentState,
   designSlotOfNodeId,
   mutateDesignNodeAttributeSource,
@@ -549,7 +550,7 @@ function reseedFrameOids(source: string, salt: string): string {
     edits.push({
       start: location.startOffset,
       end: location.endOffset,
-      text: `data-oid="${next}"`,
+      text: copiedDesignOidAttribute(element, oid, next),
     });
   }
   const parts: string[] = [];
@@ -582,6 +583,9 @@ export async function duplicateDesignFrame(
     pageId?: string; geometry?: DesignFrameGeometry; sourceVersion?: string; componentCopy?: DesignComponentCopy;
     /** The frame's source as a cut captured it; the cut may have deleted it. */
     cutSource?: string;
+    cutFrameId?: string;
+    cutTitle?: string;
+    cutKind?: DesignFrameSummary["kind"];
   } = {},
 ): Promise<DesignFrameSummary> {
   const originalFile = assertFrameFile(frame);
@@ -615,13 +619,20 @@ export async function duplicateDesignFrame(
       canvas,
     );
     // A cut frame comes back as itself, not as a copy of itself.
-    const title = cut === undefined ? `${originalMeta.title} copy`.slice(0, 120) : originalMeta.title;
+    const title = cut === undefined
+      ? `${originalMeta.title} copy`.slice(0, 120)
+      : input.cutTitle?.trim().slice(0, 120) || originalMeta.title;
     const directory = designDirectory(workspacePath);
-    const base = `${designTitleSlug(originalMeta.title, { maxLength: 72, fallback: "frame" })}${cut === undefined ? "-copy" : ""}`;
+    const kind = (cut !== undefined ? input.cutKind : undefined) ?? originalMeta.kind;
+    const extension = cut !== undefined ? path.posix.extname(originalFile) : ".html";
+    const base = cut !== undefined
+      ? path.posix.basename(originalFile, extension)
+      : `${designTitleSlug(originalMeta.title, { maxLength: 72, fallback: "frame" })}-copy`;
     const folder = page.folder;
-    let file = folder ? `${folder}/${base}.html` : `${base}.html`;
+    const prefix = folder ? `${folder}/${base}` : base;
+    let file = `${prefix}${extension}`;
     for (let suffix = 2; existsSync(path.join(directory, file)); suffix += 1) {
-      file = folder ? `${folder}/${base}-${suffix}.html` : `${base}-${suffix}.html`;
+      file = `${prefix}-${suffix}${extension}`;
     }
     const componentName = input.componentCopy
       ? [...designComponentRegistry(canvas).files].find(([, source]) => source === originalFile)?.[0]
@@ -632,7 +643,13 @@ export async function duplicateDesignFrame(
       ? duplicateFrameGeometry(originalGeometry, existing, originalMeta)
       : nextFrameGeometry(existing, originalMeta);
     const geometry = input.geometry ? normalizeGeometry(input.geometry, automatic) : automatic;
-    const source = componentName
+    const cutId = cut !== undefined ? input.cutFrameId : undefined;
+    const restoreIdentity = cutId !== undefined && !Object.keys(canvas.frames).some(
+      file => (canvas.frame_info[file]?.id ?? legacyFrameId(file)) === cutId,
+    );
+    const source = restoreIdentity
+      ? rebaseDesignHtmlReferences(original, originalFile, file, { strict: true })
+      : componentName
       ? FRAME_SEED(
           title,
           `f-${createHash("sha256").update(`${file}:${randomUUID()}`).digest("hex").slice(0, 8)}`,
@@ -651,7 +668,7 @@ export async function duplicateDesignFrame(
           `${file}:${randomUUID()}`,
         ), originalFile, file, { strict: true });
     canvas.frames[file] = geometry;
-    canvas.frame_info[file] = { id: `frame_${randomUUID().replace(/-/g, "")}`, title, kind: originalMeta.kind };
+    canvas.frame_info[file] = { id: restoreIdentity ? cutId : `frame_${randomUUID().replace(/-/g, "")}`, title, kind };
     await writeCanvas(workspacePath, canvas, [
       {
         file: `${designDirectoryNameFor(workspacePath)}/${file}`,
@@ -666,7 +683,7 @@ export async function duplicateDesignFrame(
       frameId: canvas.frame_info[file]!.id,
       pageId: page.id,
       title,
-      kind: originalMeta.kind,
+      kind,
       width: geometry.w,
       height: geometry.h,
       x: geometry.x,
@@ -1056,14 +1073,15 @@ export async function transferDesignNode(
     throw new Error("A cut layer can only be pasted as a plain copy.");
   return withDocumentWrite(workspacePath, async () => {
     await initializeDesignDocumentUnlocked(workspacePath);
-    const { restorePoint: from } = await designFrameRestorePointUnlocked(
-      workspacePath,
-      input.frame,
-    );
+    const sourceFile = assertFrameFile(input.frame);
+    const from = input.cutSource === undefined
+      ? (await designFrameRestorePointUnlocked(workspacePath, sourceFile)).restorePoint
+      : null;
+    const original = input.cutSource ?? from!.source;
     if (
       input.movementGuard &&
       (input.movementGuard.sourceVersion !== input.sourceVersion ||
-        (input.movementGuard.geometry && input.cutSource === undefined &&
+        (input.movementGuard.geometry && from &&
           !isDeepStrictEqual(input.movementGuard.geometry, from.geometry)))
     )
       throw new Error(
@@ -1081,16 +1099,15 @@ export async function transferDesignNode(
       validateDesignCssValue("background-color", input.frameBackground);
     // A cut has already removed the layer: its copy comes from the source
     // the cut captured, which must still be the version the paste names.
-    const identity = await readDesignFrameRenderIdentityFromSource(
-      workspacePath,
-      from.file,
-      input.cutSource ?? from.source,
-    );
+    const cutGeometry = input.cutSource !== undefined ? input.movementGuard?.geometry : undefined;
+    const canvasAtCut = cutGeometry ? await readCanvas(workspacePath) : undefined;
+    const identity = await prepareFrameRenderSourceForFile(workspacePath, sourceFile, original, { identityOnly: true },
+      canvasAtCut && cutGeometry ? { ...canvasAtCut, frames: { ...canvasAtCut.frames, [sourceFile]: cutGeometry } } : undefined);
     if (identity.sourceVersion !== input.sourceVersion)
       throw new Error("The source frame changed before the layer move.");
-    if (input.destinationFrame === from.file && !relocationStyles)
+    if (input.destinationFrame === sourceFile && !relocationStyles)
       throw new Error("Use a node move for layers in the same frame.");
-    const fromSource = healDesignOids(input.cutSource ?? from.source).html;
+    const fromSource = healDesignOids(original).html;
     const sourceDocument = parse(fromSource, { sourceCodeLocationInfo: true });
     const bodyElement = elementRecords(sourceDocument).find(
       ({ element }) => element.tagName === "body",
@@ -1115,7 +1132,7 @@ export async function transferDesignNode(
     );
     const canvas = input.componentCopy ? await readCanvas(workspacePath) : undefined;
     const componentName = canvas
-      ? [...designComponentRegistry(canvas).files].find(([, source]) => source === from.file)?.[0]
+      ? [...designComponentRegistry(canvas).files].find(([, source]) => source === sourceFile)?.[0]
       : undefined;
     const linkedMainCopy = input.componentCopy !== undefined && componentName !== undefined;
     const semanticRootCopy = input.duplicateNodeId !== undefined &&
@@ -1133,12 +1150,12 @@ export async function transferDesignNode(
     if (
       wholeFrame &&
       (!input.destinationFrame ||
-        input.destinationFrame === from.file ||
+        input.destinationFrame === sourceFile ||
         !relocationStyles)
     )
       throw new Error("A whole frame can only be nested into another frame.");
     // Within its own frame an instance keeps the definition it expands from.
-    if (relocationStyles && !wholeFrame && !semanticRootCopy && input.destinationFrame !== from.file)
+    if (relocationStyles && !wholeFrame && !semanticRootCopy && input.destinationFrame !== sourceFile)
       assertDesignRelocationSource(fromSource, input.nodeId);
     const record = wholeFrame
       ? undefined
@@ -1156,7 +1173,7 @@ export async function transferDesignNode(
       : record?.element.sourceCodeLocation;
     if ((!wholeFrame && !record) || !span)
       throw new Error("The layer has no movable source span.");
-    if (input.destinationFrame === from.file && relocationStyles && input.cutSource === undefined) {
+    if (input.destinationFrame === sourceFile && relocationStyles && from) {
       if (input.destinationSourceVersion !== input.sourceVersion)
         throw new Error("The destination frame changed before the layer move.");
       const nodeId = input.duplicateNodeId ?? input.nodeId;
@@ -1168,8 +1185,8 @@ export async function transferDesignNode(
       );
       const state = createDesignWebDocumentState({
         documentId: "transfer",
-        entryFile: from.file,
-        files: { [from.file]: moved },
+        entryFile: sourceFile,
+        files: { [sourceFile]: moved },
       });
       // A flex or grid drop slot places the layer in that flow, as across frames.
       const sameFrameFlowSlot = input.styles?.position === "relative" || input.styles?.position === "static";
@@ -1178,15 +1195,15 @@ export async function transferDesignNode(
         styles: sameFrameFlowSlot ? designRelocationFlowRootStyles(input.relocation, input.styles!) : relocationStyles,
         scope: "inline",
         appendInlineOverrides: true,
-      }).files[from.file]!;
-      source = withPositionedParent(source, from.file, input.parentId, input.parentStyles);
+      }).files[sourceFile]!;
+      source = withPositionedParent(source, sourceFile, input.parentId, input.parentStyles);
       const changes = [{ before: from, after: { ...from, source } }];
       await applyDesignFrameChangesUnlocked(
         workspacePath,
         changes,
-        new Map([[from.file, input.sourceVersion]]),
+        new Map([[sourceFile, input.sourceVersion]]),
       );
-      return { frame: from.file, nodeId, changes };
+      return { frame: sourceFile, nodeId, changes };
     }
     const body = bodyElement;
     const bodySpan = bodyLocation;
@@ -1202,7 +1219,7 @@ export async function transferDesignNode(
       do nodeId = `frame-${randomUUID().slice(0, 8)}`;
       while (taken.has(nodeId));
       if (input.componentCopy && componentName) {
-        fragment = designComponentHost(from.source, componentName, input.componentCopy.variant, `o-${randomUUID().replace(/-/g, "")}`);
+        fragment = designComponentHost(original, componentName, input.componentCopy.variant, `o-${randomUUID().replace(/-/g, "")}`);
         linkedComponentCopy = true;
       }
       // The body's own class and inline style carry to the new layer unless
@@ -1231,7 +1248,7 @@ export async function transferDesignNode(
             "tagName" in child &&
             child.attrs.some((attribute) => attribute.name === "data-oid"),
         ).length === 1);
-    const remaining = removeFrame
+    const remaining = removeFrame || input.duplicateNodeId || !from
       ? null
       : {
           ...from,
@@ -1293,11 +1310,11 @@ export async function transferDesignNode(
         nodeId,
         "data-zeros-frame-root",
         null,
-        from.file,
+        sourceFile,
       );
       // HTML insertion takes Design-root-relative fragments. Retain the
       // original source origin before adapting to that existing contract.
-      fragment = rebaseDesignHtmlReferences(fragment, from.file, "", {
+      fragment = rebaseDesignHtmlReferences(fragment, sourceFile, "", {
         strict: true,
       });
       let source = mutateDesignNodeHtmlSource(
@@ -1337,7 +1354,7 @@ export async function transferDesignNode(
             return [];
           const content = rebaseDesignHtmlReferences(
             fromSource.slice(location.startOffset, location.endOffset),
-            from.file,
+            sourceFile,
             destination!.file,
             { strict: true },
           );
@@ -1365,7 +1382,7 @@ export async function transferDesignNode(
         nodeId,
         "data-zeros-frame-root",
         "",
-        from.file,
+        sourceFile,
       );
       after = {
         file,
@@ -1374,7 +1391,7 @@ export async function transferDesignNode(
           fromSource.slice(0, bodySpan.startTag.endOffset) +
             fragment +
             fromSource.slice(bodySpan.endTag.startOffset),
-          from.file,
+          sourceFile,
           file,
           { strict: true },
         ),
@@ -1442,14 +1459,14 @@ export async function transferDesignNode(
       }).files[after.file]!;
     }
     const changes = [
-      ...(input.duplicateNodeId ? [] : [{ before: from, after: remaining }]),
+      ...(from && !input.duplicateNodeId ? [{ before: from, after: remaining }] : []),
       { before: destination, after },
     ];
     await applyDesignFrameChangesUnlocked(
       workspacePath,
       changes,
       new Map([
-        ...(input.cutSource === undefined ? [[from.file, input.sourceVersion] as const] : []),
+        ...(input.cutSource === undefined ? [[sourceFile, input.sourceVersion] as const] : []),
         ...(destination
           ? [[destination.file, input.destinationSourceVersion!] as const]
           : []),

@@ -1730,7 +1730,7 @@ async function main() {
           await new Promise((resolve) => window.setTimeout(resolve, 700));
         if (new URLSearchParams(location.search).has("rejectTransfer"))
           throw new Error("Transfer failed in the delayed regression fixture.");
-        if (params.destinationFrame && params.destinationFrame !== params.frame) {
+        if (params.destinationFrame && (params.destinationFrame !== params.frame || params.duplicateNodeId)) {
           // A layer released over another frame joins it; a whole frame (its
           // body or its only root layer) leaves the canvas, as the engine's
           // frame-lifecycle transfer does.
