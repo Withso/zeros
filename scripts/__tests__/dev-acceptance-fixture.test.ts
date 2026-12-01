@@ -6,7 +6,10 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { bridgeGhPrCreate, bridgeGitCommit, workspaceOp } from "../../apps/desktop/src/renderer/platform/bridge/workspace-bridge";
+import { cloudWorkspaceKey } from "../../apps/desktop/src/renderer/platform/bridge/cloud-workspace-key";
+import type { RuntimeClient } from "../../apps/desktop/src/renderer/platform/bridge/ws-client";
 import { cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout } from "../../apps/cloud-worker/src/workspace/checkout.js";
 import { commandRunner } from "../../apps/cloud-worker/src/workspace/commands.js";
 import { WorkspaceScope } from "../../apps/cloud-worker/src/workspace/scope.js";
@@ -14,6 +17,10 @@ import { WorkspaceService } from "../../apps/cloud-worker/src/workspace/service.
 import { executeDevFixturePr } from "../../apps/control-plane/src/cloud/dev-github-pr.js";
 import { fullStages, runFullScenario } from "../dev-acceptance/full.mjs";
 const fixtureAction = createRequire(import.meta.url)("../dev-acceptance/renderer-fixture.cjs");
+const prClient = vi.hoisted(() => ({ requestCloudGithubPr: vi.fn(), cloudGithubPrAuthority: vi.fn() }));
+vi.mock("../../apps/desktop/src/renderer/platform/cloud-github-pr", async importOriginal => ({
+  ...await importOriginal<object>(), ...prClient,
+}));
 
 const git = async (path: string, ...args: string[]) =>
   (await promisify(execFile)("git", ["-C", path, ...args])).stdout.trim();
@@ -74,10 +81,17 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
     await prepareCheckout(workspace, environment);
     expect(await git(checkout, "config", "--local", "--get", "remote.origin.url")).toBe(`https://github.com/${repository}.git`);
     expect(await git(checkout, "config", "--local", "--list")).not.toContain(capability);
-    service = await WorkspaceService.open(new WorkspaceScope(workspace), join(directory, "workspace-state"),
-      { watch: false, run: commandRunner(checkout, environment), reportGithubCheckout: async () => {} });
     const context = { workspaceId, organizationId, creatorUserId: "creator", repository, repositoryId: "19",
       branch: run.branch, baseBranch: run.baseBranch, headSha: base, revision: "1" };
+    const checkoutReports: string[] = [];
+    service = await WorkspaceService.open(new WorkspaceScope(workspace), join(directory, "workspace-state"),
+      { watch: false, run: commandRunner(checkout, environment), async reportGithubCheckout(value) {
+        expect(value).toMatchObject({ branch: run.branch, baseBranch: run.baseBranch });
+        if (!value.headSha) throw new Error("Checkout report lacks a head");
+        checkoutReports.push(value.headSha);
+        context.headSha = value.headSha;
+        context.revision = String(value.sequence);
+      } });
     let authority: Awaited<ReturnType<typeof executeDevFixturePr>>["authority"] | undefined;
     const repo = { id: 19, full_name: repository, private: true };
     let state: "open" | "closed" | undefined;
@@ -98,32 +112,33 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
           user: { login: "zeros-dev-tester-1" }, merged_at: null, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
           head: { ref: run.branch, sha: head, repo }, base: { ref: run.baseBranch, sha: base, repo } };
         return action === "pr-list" ? state ? [pull] : [] : pull;
-      } }, run, context, { op, params, ...(op === "gh.prSync" ? {} : { expected: authority }) },
+      } }, run, context, { op, params, ...(["gh.repoAccess", "gh.prSync"].includes(op) ? {} : { expected: authority }) },
       async () => {}, async () => {});
       authority = value.authority;
       return value.result;
     };
+    const bridge = { async request({ op, params }: { op: string; params: Record<string, unknown> }) {
+      const result = await service!.handle(op, { ...params, workspaceId });
+      return { type: "WORKSPACE_RESPONSE", op, result };
+    } } as unknown as RuntimeClient;
+    const desktopRequests: string[] = [];
+    prClient.requestCloudGithubPr.mockImplementation((_target, op: string, params: Record<string, unknown>) => {
+      desktopRequests.push(op);
+      const { workspaceId: _workspaceId, ...input } = params;
+      return pr(op, input);
+    });
+    prClient.cloudGithubPrAuthority.mockImplementation(() => authority);
     const modules: Record<string, unknown> = {
-      "active-bridge": { getActiveBridge: () => ({}) },
-      "cloud-workspace-key": { cloudWorkspaceKey: () => workspaceId },
-      "active-workspace-folder": { getActiveWorkspaceFolder: () => workspaceId },
+      "active-bridge": { getActiveBridge: () => bridge },
+      "cloud-workspace-key": { cloudWorkspaceKey },
+      "active-workspace-folder": { getActiveWorkspaceFolder: () => cloudWorkspaceKey({ organizationId, workspaceId }) },
       "cloud-workspace-catalog": { cloudWorkspaceDocument: () => ({
         status: "ready", sharing: { viewerRole: "creator" }, capabilities: { canWrite: true },
         repository: { forge: "github", owner: "zeros-dev-tester-1", name: "zd-fixture-1" },
         github: { branch: run.branch, baseBranch: run.baseBranch },
       }) },
-      "workspace-bridge": {
-        bridgeGitCommit: (_bridge: unknown, input: Record<string, unknown>) => service!.handle("git.commit", { ...input, workspaceId }),
-        async workspaceOp(_bridge: unknown, op: string, input: Record<string, unknown>) {
-          const published = await service!.handle(op, { ...input, workspaceId }) as { headSha: string };
-          context.headSha = published.headSha;
-          return published;
-        },
-        bridgeGhPrCreate: (_bridge: unknown, { title, body, draft }: { title: string; body: string; draft: boolean }) =>
-          pr("gh.prCreate", { title, body, draft }),
-      },
-      "cloud-github-pr": { requestCloudGithubPr: (_target: unknown, op: string, params: object) => pr(op, params),
-        cloudGithubPrAuthority: () => authority },
+      "workspace-bridge": { bridgeGitCommit, workspaceOp, bridgeGhPrCreate },
+      "cloud-github-pr": prClient,
     };
     // The desktop compiles this exact function in the renderer. Replace its module loader
     // with bridge doubles so the runner can execute it without a native app or live services.
@@ -160,6 +175,8 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
       expect(steps[stage]?.status, `${stage}: ${String(errors.get(stage) ?? "did not run")}`).toBe("passed");
     expect(state).toBe("closed");
     expect(requests).toEqual(["pr-list", "pr-open", "pr-list", "pr-close"]);
+    expect(desktopRequests).toEqual(["gh.prSync", "gh.repoAccess", "gh.repoAccess", "gh.prCreate", "gh.prSync", "gh.prUpdate"]);
+    expect(checkoutReports).toContain(fixture.commit);
     expect(requestsToGit).toContain("/fixture-git/git-receive-pack");
     expect(await git(remote, "rev-parse", "main")).toBe(base);
     expect(await git(remote, "rev-parse", "unrelated")).toBe(base);
