@@ -4,11 +4,12 @@ type LayoutKeyboard = {
 };
 
 const LATIN_LETTER = /^[a-z]$/i;
+const SINGLE_UNICODE_LETTER = /^\p{L}$/u;
 
 export function matchesShortcutLetter(event: Pick<KeyboardEvent, "key" | "code">, letter: string): boolean {
   return LATIN_LETTER.test(event.key)
     ? event.key.toLowerCase() === letter
-    : event.code === `Key${letter.toUpperCase()}`;
+    : SINGLE_UNICODE_LETTER.test(event.key) && event.code === `Key${letter.toUpperCase()}`;
 }
 
 const layoutByEvent = new WeakMap<KeyboardEvent, Promise<LayoutMap>>();

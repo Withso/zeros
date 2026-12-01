@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { handleShortcutLetter } from "../shortcut-letter";
+import { handleShortcutLetter, matchesShortcutLetter } from "../shortcut-letter";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -11,6 +11,26 @@ function keydown(key: string, code: string, altKey = true): KeyboardEvent {
     altKey,
   }) as KeyboardEvent;
 }
+
+it.each([
+  ["Dvorak comma", ",", "KeyW", "w"],
+  ["AZERTY comma", ",", "KeyM", "m"],
+  ["a named key", "Unidentified", "KeyT", "t"],
+  ["multiple letters", "λλ", "KeyT", "t"],
+])("does not use the physical code for %s", (_, key, code, letter) => {
+  expect(matchesShortcutLetter({ key, code }, letter)).toBe(false);
+});
+
+it.each([",", "Dead", "λλ"])("ignores an Option layout mapping of %s", async (mappedKey) => {
+  const layout = Promise.resolve(new Map([["KeyT", mappedKey]]));
+  vi.stubGlobal("navigator", { keyboard: { getLayoutMap: () => layout } });
+  vi.stubGlobal("document", { activeElement: {} });
+  const action = vi.fn();
+
+  handleShortcutLetter(keydown("\uFFFD", "KeyT"), "t", action);
+  await layout;
+  expect(action).not.toHaveBeenCalled();
+});
 
 it.each(["е", "א"])("falls back to the physical key for an Option layout mapping of %s", async (mappedKey) => {
   const layout = Promise.resolve(new Map([["KeyT", mappedKey]]));
