@@ -160,7 +160,7 @@ describe("fallback transcript persistence", () => {
       "Withdrawn failure",
     );
   });
-  it.each(["local", "session"] as const)("exports Claude model changes but hides one-response fallbacks (%s)", scope => {
+  it.each(["local", "session"] as const)("keeps Claude model changes and exports one-response fallbacks only in full copy (%s)", scope => {
     const messages = applyUpdate([], {
       sessionId: "s",
       update: {
@@ -181,7 +181,10 @@ describe("fallback transcript persistence", () => {
       expect(output).toContain("Opus 5");
     } else {
       expect(working).toHaveLength(0);
-      expect(output).not.toContain("Opus 5");
+      expect(output).toContain("Provider notice");
+      expect(output).toContain("Opus 5");
+      expect(formatTranscript(messages, "concise").text).not.toContain("Opus 5");
+      expect(formatTranscript(messages, "handoff").text).not.toContain("Opus 5");
     }
   });
 });

@@ -119,7 +119,7 @@ describe("turn failure presentation", () => {
       expect(
         turnFailureForCard({ events: history, turnId, status: "failed" })
           ?.message,
-      ).toBe(`${provider}: Provider could not complete the turn.`);
+      ).toBe("Provider could not complete the turn.");
       expect(history.length).toBe(provider === "codex" ? 3 : 2);
     },
   );
