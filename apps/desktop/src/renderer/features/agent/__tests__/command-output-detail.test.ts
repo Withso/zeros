@@ -61,9 +61,18 @@ describe.each(PLACEMENTS)("expanded command output (%s)", (_placement, cwd) => {
     expect(html).toContain('<pre data-lang="text">first\nsecond</pre>');
   });
 
-  it("keeps the label from a complete OSC link and strips backspaces", () => {
-    const html = run("pnpm test", "\x1b]8;;https://example.org/docs\x1b\\Docs\x1b]8;;\x07\b\nnext");
+  it("keeps the label from a complete OSC link and applies a following backspace", () => {
+    const html = run("pnpm test", "\x1b]8;;https://example.org/docs\x1b\\Docs\x1b]8;;\x07X\b\nnext");
     expect(html).toContain('<pre data-lang="text">Docs\nnext</pre>');
+  });
+
+  it.each([
+    ["N\bNA\bAM\bME\bE", "NAME"],
+    ["50%\b\b\b60%", "60%"],
+    ["abc\b\bX", "aX"],
+    ["discarded\r🙂\bX\r\n\bY", "X\nY"],
+  ])("applies backspace edits to %j", (output, expected) => {
+    expect(run("pnpm test", output)).toContain('<pre data-lang="text">' + expected + '</pre>');
   });
 
   it("renders a comparison's differences although its exit code 1 marked the tool failed", () => {

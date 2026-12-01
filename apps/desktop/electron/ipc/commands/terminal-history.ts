@@ -5,6 +5,7 @@ import {
   isTerminalHistoryOutput,
   type TerminalHistoryEntry,
   type TerminalHistoryKey,
+  type TerminalHistoryRead,
 } from "../../../shared/terminal-history";
 import { TerminalHistoryStore } from "../../terminal-history-store";
 import { snapshotLocalTerminals } from "../../terminal-history-snapshot";
@@ -35,7 +36,9 @@ function validKeys(value: unknown): value is TerminalHistoryKey[] {
 function validEntries(value: unknown): value is TerminalHistoryEntry[] {
   return Array.isArray(value) && value.length <= 50 && value.every((record) =>
     isTerminalHistoryKey(record?.key) && isTerminalHistoryOutput(record?.output) &&
-    (record.observedAt === undefined || (Number.isSafeInteger(record.observedAt) && record.observedAt >= 0)),
+    (record.observedAt === undefined || (Number.isSafeInteger(record.observedAt) && record.observedAt >= 0)) &&
+    (record.clearGeneration === undefined ||
+      (Number.isSafeInteger(record.clearGeneration) && record.clearGeneration > 0)),
   );
 }
 
@@ -49,7 +52,10 @@ export const terminalHistory: CommandHandler = (args, event) => {
       if (validKeys(args.keys)) return store().clear(args.keys);
       break;
     case "read":
-      if (isTerminalHistoryKey(args.key)) return store().read(args.key);
+      if (isTerminalHistoryKey(args.key)) {
+        const history = store();
+        return { output: history.read(args.key), clearGeneration: history.clearedGeneration(args.key) } satisfies TerminalHistoryRead;
+      }
       break;
     case "save":
       if (validEntries(args.entries)) return store().saveAll(args.entries);

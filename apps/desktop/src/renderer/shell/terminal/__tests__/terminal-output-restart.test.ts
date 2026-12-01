@@ -5,10 +5,10 @@ import { createElement as h } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { TerminalHistoryKey, TerminalHistoryOutput, TerminalHistorySnapshot } from "../../../../../shared/terminal-history";
+import type { TerminalHistoryEntry, TerminalHistoryKey, TerminalHistoryOutput, TerminalHistorySnapshot } from "../../../../../shared/terminal-history";
 import { TerminalMirror } from "../../../../engine/pty/mirror";
 import { TerminalSessionView } from "../terminal-session-view";
-import { clearTerminalFolders, startTerminalHistory, useTerminalStore } from "../terminal-store";
+import { clearSavedTerminalHistory, clearTerminalFolders, startTerminalHistory, useTerminalStore } from "../terminal-store";
 
 const transport = vi.hoisted(() => ({
   create: vi.fn(),
@@ -379,13 +379,24 @@ beforeEach(() => {
   localStorage.clear();
   records.clear();
   mirrors.clear();
+  const cleared = new Map<string, number>();
+  let generation = 0;
   transport.create.mockReset();
   transport.replies.mockReset().mockResolvedValue(undefined);
   transport.openUrl.mockReset().mockResolvedValue(undefined);
   window.__ZEROS_NATIVE__ = {
     invoke: vi.fn(async (_command, args) => {
       const argsWithKeys = args as { key: TerminalHistoryKey; keys: TerminalHistoryKey[] };
-      if (args?.action === "read") return records.get(recordKey(argsWithKeys.key.folder, argsWithKeys.key.id));
+      if (args?.action === "read") {
+        const key = recordKey(argsWithKeys.key.folder, argsWithKeys.key.id);
+        return { output: records.get(key), clearGeneration: cleared.get(key) };
+      }
+      if (args?.action === "clear") {
+        records.clear();
+        generation++;
+        for (const { folder, id } of argsWithKeys.keys) cleared.set(recordKey(folder, id), generation);
+        return generation;
+      }
       if (args?.action === "snapshot") return argsWithKeys.keys.flatMap(({ folder, id }) => {
         const mirror = mirrors.get(recordKey(folder, id));
         return mirror ? [mirror] : [];
@@ -400,8 +411,9 @@ beforeEach(() => {
         }
       }
       if (args?.action === "save") {
-        for (const { key, output } of args.entries as { key: TerminalHistoryKey; output: TerminalHistoryOutput }[]) {
-          records.set(recordKey(key.folder, key.id), output);
+        for (const { key, output, clearGeneration } of args.entries as TerminalHistoryEntry[]) {
+          const identity = recordKey(key.folder, key.id);
+          if (cleared.get(identity) === clearGeneration) records.set(identity, output);
         }
       }
     }) as NonNullable<Window["__ZEROS_NATIVE__"]>["invoke"],
@@ -428,6 +440,28 @@ afterEach(() => {
 });
 
 describe("Local terminal output at app restart", () => {
+  it.each([local, other])("keeps live scrollback and saves only new output after clearing %s", async (folder) => {
+    const id = createSession(folder);
+    const term = await mount(folder, id, { pid: 7, prompt: "" });
+    const key = recordKey(folder, id);
+    write(id, "old visible text");
+    expect(await rendered(term)).toContain("old visible text");
+    records.set(key, { text: "old saved text", pid: 7, prefixLength: 0, hasInput: true });
+    await clearSavedTerminalHistory();
+    expect(records.has(key)).toBe(false);
+    expect(await rendered(term)).toContain("old visible text");
+    write(id, " and new output\r\n");
+    await vi.waitFor(async () => expect(await rendered(term)).toContain("old visible text and new output"));
+    mirrors.set(key, { folder, id, pid: 7, text: "old visible text and new output", observedAt: Date.now() });
+    await quit();
+    expect(records.get(key)?.text).toBe(" and new output");
+    const reattached = await mount(folder, id, { pid: 7, replay: "old visible text and new output\r\n", prompt: "" });
+    await vi.waitFor(async () => expect(await rendered(reattached)).toContain("old visible text and new output"));
+    write(id, "more output\r\n");
+    await quit();
+    expect(records.get(key)?.text).toBe(" and new output\nmore output");
+  });
+
   it("puts bounded dimmed history before an early fresh prompt, with only one separator after successive restarts", async () => {
     const id = createSession(local);
     await mount(local, id);
@@ -559,9 +593,12 @@ describe("Local terminal output at app restart", () => {
     await new Promise<void>((resolve) => mirror.write("new prompt $ \r\nnew shell output\r\n", resolve));
     const replay = addon.serialize();
     mirror.dispose();
-    const visible = await rendered(await mount(local, id, { pid: 8, replay }));
-    expect(visible).toContain(`old shell output\n${restoreLine}\nnew prompt $`);
-    expect(visible.match(/new shell output/g)).toHaveLength(1);
+    const reloaded = await mount(local, id, { pid: 8, replay });
+    await vi.waitFor(async () => {
+      const visible = await rendered(reloaded);
+      expect(visible).toContain(`old shell output\n${restoreLine}\nnew prompt $`);
+      expect(visible.match(/new shell output/g)).toHaveLength(1);
+    });
   });
 
   it("saves a reattach replay when the shell exits without sending new output", async () => {

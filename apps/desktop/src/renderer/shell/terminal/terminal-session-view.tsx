@@ -696,8 +696,10 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         const held = createOutputRef.current;
         createOutputRef.current = null;
         if (held?.length && xtermRef.current === term) {
-          localOutput?.noteOutput();
-          for (const data of held) term.write(data);
+          for (const data of held) {
+            localOutput?.noteOutput(data);
+            term.write(data);
+          }
         }
       }
       if (xtermRef.current !== term) return;
@@ -870,7 +872,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
       // attachment starts, continue buffering output through later hides.
       if (!spawnStartedRef.current) return;
       if (createOutputRef.current) { createOutputRef.current.push(data); return; }
-      localOutputRef.current?.noteOutput();
+      localOutputRef.current?.noteOutput(data);
       xtermRef.current?.write(data);
     });
   }, [sessionId]);
@@ -1087,7 +1089,7 @@ export const TerminalSessionView = React.memo(function TerminalSessionView({
         <div
           role="status"
           dir="ltr"
-          className="bg-bg3 border-border2 text-fg2 text-3xxs pointer-events-none absolute inset-x-2 bottom-2 z-1 max-h-24 overflow-hidden rounded-xl border px-2 py-1 wrap-anywhere"
+          className="bg-bg3 border-border2 text-fg2 text-3xxs pointer-events-none absolute inset-x-2 bottom-2 z-1 max-h-24 overflow-hidden rounded-xl border px-2 py-1 shadow-[var(--shadow-dropdown)] wrap-anywhere"
         >
           {linkDestination}
         </div>

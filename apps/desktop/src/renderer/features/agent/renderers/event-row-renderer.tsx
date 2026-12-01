@@ -750,13 +750,20 @@ function ToolText({ tool, text: rawText }: { tool: AgentToolMessage; text: strin
 }
 
 // eslint-disable-next-line no-control-regex -- Match terminal OSC and CSI escape sequences.
-const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c|(?=[\x1b\r\n]|$))|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x1b[\x20-\x2f]*[\x30-\x7e]|\x08/g;
+const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c|(?=[\x1b\r\n]|$))|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x1b[\x20-\x2f]*[\x30-\x7e]/g;
 
 function cleanCommandOutput(text: string): string {
   const plain = text.replace(TERMINAL_ESCAPE, "").replaceAll("\r\n", "\n");
-  if (!plain.includes("\r")) return plain;
+  if (!plain.includes("\r") && !plain.includes("\b")) return plain;
   return plain.split("\n").map((line) => {
     const end = line.endsWith("\r") ? line.length - 1 : line.length;
-    return line.slice(line.lastIndexOf("\r", end - 1) + 1, end);
+    const latest = line.slice(line.lastIndexOf("\r", end - 1) + 1, end);
+    if (!latest.includes("\b")) return latest;
+    const characters = [];
+    for (const character of latest) {
+      if (character === "\b") characters.pop();
+      else characters.push(character);
+    }
+    return characters.join("");
   }).join("\n");
 }

@@ -41,8 +41,7 @@ export function TerminalHistorySetting({ surfaceActive }: { surfaceActive: boole
         </DialogHeader>
         <DialogBody>
           <DialogDescription>
-            Permanently delete saved terminal output from all workspaces on this Mac. Open tabs keep their current
-            scrollback until they close. New tabs can save history again.
+            Permanently delete saved terminal output from all workspaces on this Mac. Open tabs keep their current scrollback.
           </DialogDescription>
         </DialogBody>
         <DialogFooter>

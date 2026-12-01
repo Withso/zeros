@@ -36,7 +36,8 @@ export class TerminalHistoryStore {
   private locked = false;
   private retainedWhileLocked: Set<string> | undefined;
   private readonly removedWhileLocked = new Set<string>();
-  private readonly clearedSessions = new Set<string>();
+  private readonly clearedSessions = new Map<string, number>();
+  private clearGeneration = 0;
 
   constructor(
     private readonly file: string,
@@ -215,7 +216,11 @@ export class TerminalHistoryStore {
     return { text, prefixLength, pid, hasInput };
   }
 
-  clear(keys: TerminalHistoryKey[]): true {
+  clearedGeneration(key: TerminalHistoryKey): number | undefined {
+    return this.clearedSessions.get(terminalHistoryKey(key));
+  }
+
+  clear(keys: TerminalHistoryKey[]): number {
     rmSync(this.temporary, { force: true });
     rmSync(this.file, { force: true });
     this.cancelRecencyFlush();
@@ -225,15 +230,15 @@ export class TerminalHistoryStore {
     this.needsRewrite = false;
     this.retainedWhileLocked = undefined;
     this.removedWhileLocked.clear();
-    // An open tab (or its engine mirror) can still contain the cleared screen.
-    for (const key of keys) this.clearedSessions.add(terminalHistoryKey(key));
-    return true;
+    const generation = ++this.clearGeneration;
+    for (const key of keys) this.clearedSessions.set(terminalHistoryKey(key), generation);
+    return generation;
   }
 
   retain(keys: TerminalHistoryKey[]): void {
     this.expire();
     const retained = new Set(keys.map(terminalHistoryKey));
-    for (const key of this.clearedSessions) {
+    for (const key of this.clearedSessions.keys()) {
       if (!retained.has(key)) this.clearedSessions.delete(key);
     }
     if (this.locked) {
@@ -268,11 +273,12 @@ export class TerminalHistoryStore {
     const cutoff = now - RETENTION_MS;
     let changed = this.removeWhere(({ updatedAt }) => updatedAt <= cutoff);
     let accessedAt = Math.max(now, ...Array.from(this.records.values(), (record) => record.accessedAt + 1));
-    for (const { key, output, observedAt } of entries) {
+    for (const { key, output, observedAt, clearGeneration } of entries) {
       const updatedAt = Math.min(observedAt ?? now, now);
       if (updatedAt <= cutoff) continue;
       const identity = terminalHistoryKey(key);
-      if (this.clearedSessions.has(identity)) continue;
+      // Full-screen mirrors and saves already in flight can still contain cleared output.
+      if (this.clearedSessions.get(identity) !== clearGeneration) continue;
       const existing = this.records.get(identity);
       if (!output.text) {
         changed = this.records.delete(identity) || changed;

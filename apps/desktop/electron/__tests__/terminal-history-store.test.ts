@@ -161,7 +161,7 @@ describe("native Local terminal history file", () => {
     const store = await openStore(encrypt);
     const file = join(directory, "terminal-history");
     writeFileSync(`${file}.tmp`, "fixture");
-    expect(store.clear([key, organization])).toBe(true);
+    const clearGeneration = store.clear([key, organization]);
     expect(existsSync(file)).toBe(false);
     expect(existsSync(`${file}.tmp`)).toBe(false);
     expect((await openStore()).read(key)).toBeUndefined();
@@ -169,6 +169,15 @@ describe("native Local terminal history file", () => {
     store.save(key, output);
     store.save(organization, output);
     expect(existsSync(file)).toBe(false);
+    store.saveAll([{ key, output: { ...output, text: "after clear" }, clearGeneration }]);
+    expect((await openStore(encrypt)).read(key)?.text).toBe("after clear");
+    store.save(key, output);
+    expect(store.read(key)?.text).toBe("after clear");
+    const nextGeneration = store.clear([key, organization]);
+    store.saveAll([{ key, output, clearGeneration }]);
+    expect(store.read(key)).toBeUndefined();
+    store.saveAll([{ key, output: { ...output, text: "after second clear" }, clearGeneration: nextGeneration }]);
+    expect(store.read(key)?.text).toBe("after second clear");
     store.save({ folder, id: "new-tab" }, { ...output, text: "new history" });
     expect((await openStore(encrypt)).read({ folder, id: "new-tab" })?.text).toBe("new history");
   });

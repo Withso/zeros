@@ -209,7 +209,7 @@ describe("unified Settings rail", () => {
   it.each([null, ORGANIZATION])("confirms before clearing saved Mac terminal history under %o", async (owner) => {
     state.organization = owner;
     state.saved.set(`${owner ? ORGANIZATION_OWNER : "local"}:section`, "user:general");
-    const invoke = vi.fn().mockResolvedValue(true);
+    const invoke = vi.fn().mockImplementation(async (_command, args) => args?.action === "clear" ? 1 : true);
     const clears = () => invoke.mock.calls.filter(([command, args]) => command === "terminal_history" && args?.action === "clear");
     const native = window.__ZEROS_NATIVE__;
     window.__ZEROS_NATIVE__ = { ...native, invoke } as Window["__ZEROS_NATIVE__"];
@@ -222,6 +222,7 @@ describe("unified Settings rail", () => {
       expect(clearButton()).toBeDefined();
       act(() => clearButton().click());
       expect(dialog()?.textContent).toContain("this Mac");
+      expect(dialog()?.textContent).toContain("Open tabs keep their current scrollback.");
       const descriptionId = dialog()?.getAttribute("aria-describedby");
       expect(document.getElementById(descriptionId!)?.closest('[data-slot="dialog-body"]')).not.toBeNull();
       const confirmationButton = (label: string) => [...dialog()!.querySelectorAll("button")]
