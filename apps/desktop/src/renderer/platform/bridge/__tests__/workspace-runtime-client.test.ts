@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 const github = vi.hoisted(() => ({ request: vi.fn(async () => ({})) }));
 // A workspace of one repository: every cloud pull request request goes to its workspace, through the transport stub.
 vi.mock("../../cloud-github-pr", async () => {
@@ -450,7 +451,8 @@ describe("workspace runtime routing", () => {
       peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", result: live });
       expect(await client.request(request)).toMatchObject({ result: live });
       expect(peer.request).toHaveBeenLastCalledWith(expect.objectContaining({
-        op: "messages.window", params: { chatId: "chat", limit: 100 },
+        // A window read asks for parts no larger than a bridge frame (less 64 KiB for envelopes).
+        op: "messages.window", params: { chatId: "chat", limit: 100, maxBytes: MAX_BRIDGE_FRAME_BYTES - 64 * 1024 },
       }), { timeoutMs: 5000 });
       Object.defineProperty(peer.peer.client, "status", { value: "disconnected" });
       expect(await client.request(request)).toMatchObject({ result: remote });

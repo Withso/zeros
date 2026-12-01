@@ -8,6 +8,7 @@ import { cloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { SessionStore } from "../../../../../../cloud-worker/src/sessions/session-store";
 import { ChatService } from "../../../../../../cloud-worker/src/workspace/chat-service";
 import { WorkspaceScope } from "../../../../../../cloud-worker/src/workspace/scope";
+import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 
 const organizationId = "11111111-1111-4111-8111-111111111111", workspaceId = "22222222-2222-4222-8222-222222222222";
 const cleanups: Array<() => unknown> = [];
@@ -28,7 +29,7 @@ async function realWorker() {
   let historyReplacement = false;
   const service = new ChatService(store, workerScope, async () => {}, undefined, { historyReplacement: () => historyReplacement });
   await store.upsert({ id: "c", folder: directory, createdAt: 1, agentId: "codex", title: "C" });
-  const ops: string[] = [], replies: Array<Record<string, unknown>> = [];
+  const ops: string[] = [], replies: Array<Record<string, unknown>> = [], frames: number[] = [];
   const handlers = new Map<string, (message: unknown) => void>();
   const request = vi.fn(async (message: Record<string, unknown>) => {
     const op = String(message.op);
@@ -36,7 +37,9 @@ async function realWorker() {
     try {
       const result = await service.handle(op, (message.params ?? {}) as Record<string, unknown>);
       if (op === "messages.changes") replies.push(result as Record<string, unknown>);
-      return { type: "WORKSPACE_RESPONSE", op, result };
+      const response = { type: "WORKSPACE_RESPONSE", op, result };
+      frames.push(Buffer.byteLength(JSON.stringify(response)));
+      return response;
     }
     catch (error) { return { type: "WORKSPACE_ERROR", op, code: "WORKSPACE_ERROR", message: String(error) }; }
   });
@@ -52,7 +55,7 @@ async function realWorker() {
   const strip = (window: Record<string, unknown>) => ({ messages: window.messages, turnOpening: window.turnOpening, messageFeed: window.messageFeed,
     historyState: window.historyState });
   return {
-    store, ops, replies, setHistoryReplacement: (enabled: boolean) => { historyReplacement = enabled; },
+    store, ops, replies, frames, setHistoryReplacement: (enabled: boolean) => { historyReplacement = enabled; },
     /** The bridge's read, after a messages notice. */
     async read(limit?: number, before?: number) {
       handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["messages"], chatIds: ["c"] });
@@ -159,3 +162,15 @@ it("answers an up-to-date reader without rebuilding, and keeps a long turn's ope
   expect(reply).toMatchObject({ turnOpeningId: "u1" });
   expect(reply).not.toHaveProperty("turnOpening");
 });
+
+it("delivers a window larger than one bridge frame whole, in replies that each fit a frame", async () => {
+  const w = await realWorker();
+  // Eighteen rows of about 1 MB each: the whole window is larger than a 16 MiB frame.
+  await w.store.importMessages("c", [text("u1", "user", "Go"), ...Array.from({ length: 18 }, (_, index) => text(`a${index}`, "agent", "x".repeat(990_000)))]);
+  const oracle = await w.oracle();
+  expect(Buffer.byteLength(JSON.stringify(oracle))).toBeGreaterThan(MAX_BRIDGE_FRAME_BYTES);
+  w.frames.splice(0);
+  expect(await w.read()).toEqual(oracle);
+  expect(w.ops).toEqual(["messages.window", "messages.windowPart"]);
+  expect(Math.max(...w.frames)).toBeLessThanOrEqual(MAX_BRIDGE_FRAME_BYTES);
+}, 30_000);

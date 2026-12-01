@@ -1,6 +1,6 @@
 // Response shapes follow engine/workspace/service.ts at 4baf69ec. Only the
 // shared protocol is imported by the worker; Local remains a separate runtime.
-import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
+import { CloudV2MessageRowSchema, type CloudV2MessageRow } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
 import type { SessionStore } from "../sessions/session-store";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
@@ -114,9 +114,17 @@ export class ChatService {
       }
       case "messages.window": {
         const id = chatId(), before = number("before");
-        return { ...this.store.window(id, number("limit"), before), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}),
+        return this.bounded(id, { ...this.store.window(id, number("limit"), before), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}),
           // The latest window holds every transcript change up to this number; messages.changes continues from it.
-          ...(before === undefined ? { messageFeed: this.store.messageFeed(id) } : {}) };
+          ...(before === undefined ? { messageFeed: this.store.messageFeed(id) } : {}) }, this.store.windowRange(id, number("limit"), before), number("maxBytes"));
+      }
+      case "messages.windowPart": {
+        const id = chatId(), start = number("start"), end = number("end"), after = number("after"), maxBytes = number("maxBytes");
+        if ([start, end, after, maxBytes].some(value => value === undefined || !Number.isSafeInteger(value) || value < 0))
+          throw new WorkspaceError("VALIDATION_FAILED", "Invalid window part.");
+        const rows = this.store.windowPart(id, start!, end!, reqString(params, "epoch"), after!);
+        if (!rows) return { reset: true };
+        return this.bounded(id, { messages: rows }, { start: start!, end: end! }, maxBytes, { epoch: reqString(params, "epoch"), after: after! });
       }
       case "messages.changes": {
         const id = chatId(), epoch = reqString(params, "epoch"), after = params.after;
@@ -127,8 +135,9 @@ export class ChatService {
       }
       case "messages.search": return this.store.search(params.query, params.limit, params.chatId === undefined ? undefined : chatId());
       case "messages.windowOlder": {
-        const id = chatId();
-        return { ...this.store.older(id, reqString(params, "beforeMsgId"), number("limit")), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
+        const id = chatId(), beforeMsgId = reqString(params, "beforeMsgId");
+        return this.bounded(id, { ...this.store.older(id, beforeMsgId, number("limit")), ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) },
+          this.store.olderRange(id, beforeMsgId, number("limit")), number("maxBytes"));
       }
       case "messages.import": {
         const id = chatId();
@@ -180,6 +189,24 @@ export class ChatService {
       }
       default: return unsupported();
     }
+  }
+
+  /** A window read whose encoded reply exceeds the reader's `maxBytes` (a bridge frame) sends its newest rows that
+   * fit, at least one, and a continuation naming the rest (`messages.windowPart`). Without `maxBytes`, or when it
+   * fits, the reply is unchanged. One row always fits a frame: a payload is at most 1,000,000 characters. */
+  private bounded<T extends { messages: CloudV2MessageRow[] }>(chatId: string, reply: T, range: { start: number; end: number },
+    maxBytes: number | undefined, feed?: { epoch: string; after: number }): T | (T & { continuation: { start: number; end: number; epoch: string; after: number } }) {
+    if (maxBytes === undefined || Buffer.byteLength(JSON.stringify(reply)) <= maxBytes) return reply;
+    const position = feed ?? { epoch: this.store.messageFeed(chatId).epoch, after: this.store.messageFeed(chatId).sequence };
+    const continuation = { start: range.start, end: range.end, ...position };
+    let size = Buffer.byteLength(JSON.stringify({ ...reply, messages: [], continuation })), first = reply.messages.length;
+    while (first > 0) {
+      const bytes = Buffer.byteLength(JSON.stringify(reply.messages[first - 1])) + 1;
+      if (first < reply.messages.length && size + bytes > maxBytes) break;
+      size += bytes; first--;
+    }
+    const messages = reply.messages.slice(first);
+    return first === 0 ? { ...reply, messages } : { ...reply, messages, continuation: { ...continuation, end: range.start + first } };
   }
 
   private chat(raw: unknown) {

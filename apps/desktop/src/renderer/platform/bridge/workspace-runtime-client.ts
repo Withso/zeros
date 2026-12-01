@@ -1,6 +1,7 @@
 import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/cloud-chat-cache";
 import type { CloudHistoryReadOptions } from "../cloud-v2";
 import type { BridgeMessage } from "./messages";
+import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 import { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
 import { RuntimeClient, runtimeExecutionKey, type ConnectionStatus } from "./ws-client";
 import { CloudRuntimeAccessError } from "./cloud-runtime-access-error";
@@ -36,6 +37,9 @@ type RequestOptions = Exclude<
   Parameters<RuntimeClient["request"]>[1],
   number | undefined
 >;
+/** A window part's budget: a bridge frame less room for the envelopes around it. */
+const WINDOW_PART_BYTES = MAX_BRIDGE_FRAME_BYTES - 64 * 1024;
+
 export interface CloudPeer {
   client: RuntimeClient;
   scope: CloudRuntimeScope;
@@ -1372,7 +1376,38 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   /** Retry only acknowledged history conflicts, within the same elapsed budget and authority fences. */
+  /** A worker history read. A window read asks for parts no larger than a bridge frame and joins them, so a
+   * transcript window larger than one frame still arrives whole; a worker that predates parts answers in one. */
   private async readNativeHistory(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000): Promise<BridgeMessage> {
+    const wire = message as unknown as WireRecord;
+    if (wire.type !== "WORKSPACE_REQUEST" || (wire.op !== "messages.window" && wire.op !== "messages.windowOlder"))
+      return this.readNativeOnce(entry, message, options);
+    const params = record(wire.params);
+    // Rows removed between parts move positions: the read starts over, a bounded number of times.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const first = await this.readNativeOnce(entry, { ...message, params: { ...params, maxBytes: WINDOW_PART_BYTES } } as Message, options);
+      const result = record(record(first).result);
+      if (first.type !== "WORKSPACE_RESPONSE" || !result.continuation) return first;
+      const parts: unknown[][] = [Array.isArray(result.messages) ? result.messages : []];
+      let next: unknown = result.continuation, restarted = false;
+      while (next) {
+        const response = await this.readNativeOnce(entry, { type: "WORKSPACE_REQUEST", op: "messages.windowPart",
+          params: { chatId: params.chatId, ...record(next), maxBytes: WINDOW_PART_BYTES } } as unknown as Message, options);
+        if (response.type !== "WORKSPACE_RESPONSE") return response;
+        const part = record(record(response).result);
+        if (part.reset === true) { restarted = true; break; }
+        if (!Array.isArray(part.messages)) throw new Error("Could not read the current cloud transcript");
+        parts.unshift(part.messages);
+        next = part.continuation;
+      }
+      if (restarted) continue;
+      const { continuation: _continuation, ...whole } = result;
+      return { ...first, result: { ...whole, messages: parts.flat() } } as BridgeMessage;
+    }
+    throw new Error("Could not read the current cloud transcript");
+  }
+
+  private async readNativeOnce(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000): Promise<BridgeMessage> {
     const deadline = performance.now() + 8_000;
     const requestOptions = typeof options === "number" ? { timeoutMs: options } : options;
     const current = () => {

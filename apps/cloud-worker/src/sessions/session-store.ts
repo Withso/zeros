@@ -880,6 +880,28 @@ export class SessionStore {
     return index < 0 ? { messages: [] } : messageWindow(rows, limit, index + 1);
   }
 
+  /** Where the rows `window` or `older` returns sit in the transcript: `rows.slice(start, end)`. */
+  windowRange(chatId: string, limit = 200, before?: number): { start: number; end: number } {
+    const { start, end } = messageWindowRange(this.sessions.get(chatId)?.rows ?? [], limit, before);
+    return { start, end };
+  }
+  olderRange(chatId: string, beforeMsgId: string, limit = 200): { start: number; end: number } {
+    const rows = this.sessions.get(chatId)?.rows ?? [];
+    const index = rows.findIndex((row) => row.msgId === beforeMsgId);
+    return index < 0 ? { start: 0, end: 0 } : this.windowRange(chatId, limit, index + 1);
+  }
+
+  /** `rows.slice(start, end)` of a window read whose first part was taken at message change `after`, or null when
+   * a row was removed since (positions moved), the worker run or chat changed, or the range is no longer there.
+   * Appends never move older rows. */
+  windowPart(chatId: string, start: number, end: number, epoch: string, after: number): CloudV2MessageRow[] | null {
+    this.requireReadable(chatId);
+    const session = this.sessions.get(chatId), log = this.messageLogs.get(chatId);
+    if (!session?.chat || epoch !== this.chatEpoch || after > this.messageFeed(chatId).sequence || (log && log.removedAt > after) ||
+        start < 0 || end < start || end > session.rows.length) return null;
+    return structuredClone(session.rows.slice(start, end));
+  }
+
   async importMessages(chatId: string, input: unknown[]): Promise<number> {
     if (input.length > 5000) throw new Error("messages.import: batch too large (max 5000 messages).");
     const rows = input.flatMap((value) => {
