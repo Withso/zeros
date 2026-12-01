@@ -4,22 +4,27 @@ export async function runModelFallbackSmoke({ page, check }) {
   const fixture = page.locator("#model-fallback-fixture");
   const selected = fixture.locator("[data-model-pill-name]");
   await expect(selected).toContainText("Fable 5");
-  await fixture
-    .getByRole("button", { name: "Local fallback", exact: true })
-    .click();
+  const refusal = fixture.getByRole("button", {
+    name: "Local refusal fallback",
+    exact: true,
+  });
+  await refusal.click();
   await fixture
     .getByRole("button", { name: "Agent Fallback audit", exact: true })
     .click();
-  await expect(
-    fixture.getByText("Model fallback used Opus 5", { exact: true }),
-  ).toHaveCount(0);
-  await expect(selected).toContainText("Fable 5");
+  const refusalNotice = fixture.getByText("Model fallback used Opus 5", {
+    exact: true,
+  });
+  await expect(refusalNotice).toBeVisible();
+  await refusal.click();
+  await expect(refusalNotice).toHaveCount(1);
   await fixture
-    .getByRole("button", { name: "Local fallback", exact: true })
+    .getByRole("button", { name: "Local overload fallback", exact: true })
     .click();
   await expect(
-    fixture.getByText("Model fallback used Opus 5", { exact: true }),
+    fixture.getByText("Model fallback used Haiku 4.5", { exact: true }),
   ).toHaveCount(0);
+  await expect(selected).toContainText("Fable 5");
   await fixture
     .getByRole("button", { name: "Session fallback", exact: true })
     .click();
@@ -51,7 +56,7 @@ export async function runModelFallbackSmoke({ page, check }) {
   ).toHaveCount(0);
   await expect(fixture.locator("[data-tool-detail]")).toHaveCount(0);
   check(
-    "Claude local fallbacks stay hidden while chat-wide model switches and the Codex safety fallback remain visible",
+    "Claude refusal fallbacks, chat-wide model switches and the Codex safety fallback remain visible while routine local fallbacks stay hidden",
     true,
   );
 }
