@@ -59,15 +59,17 @@ export const CLOUD_V2_CHECKPOINT_ERRORS = ["checkpoint_failed", "checkpoint_too_
   "checkpoint_corrupt", "checkpoint_repository_missing", "checkpoint_prerequisites_missing", "checkpoint_restore_failed"] as const;
 export type CloudV2CheckpointError = typeof CLOUD_V2_CHECKPOINT_ERRORS[number];
 
+const CHECKPOINT_ROOT = "cloud-v2/checkpoints/";
+
 export function cloudV2CheckpointObject(workspaceId: string, checkpointId: string): string {
   const workspace = workspaceId.toLowerCase(), checkpoint = checkpointId.toLowerCase();
   if (!UUID.test(workspace) || !UUID.test(checkpoint)) throw new Error("Invalid checkpoint identity");
-  return `cloud-v2/checkpoints/${workspace}/${checkpoint}.zck`;
+  return `${CHECKPOINT_ROOT}${workspace}/${checkpoint}.zck`;
 }
 const checkpointPrefix = (workspaceId: string) => {
   const workspace = workspaceId.toLowerCase();
   if (!UUID.test(workspace)) throw new Error("Invalid checkpoint identity");
-  return `cloud-v2/checkpoints/${workspace}/`;
+  return `${CHECKPOINT_ROOT}${workspace}/`;
 };
 function objectOf(workspaceId: string, object: string): string {
   const match = OBJECT.exec(object);
@@ -1558,21 +1560,25 @@ export interface CloudV2CheckpointStorage {
   workspacePrefixes?(after: string | undefined, limit: number): Promise<{ ids: string[]; unparsed: number; next?: string }>;
 }
 
-export function cloudV2CheckpointStorage(client: S3Client, store: Pick<CloudV2RuntimeStore, "bucket">): CloudV2CheckpointStorage {
+export function cloudV2CheckpointStorage(client: S3Client, store: Pick<CloudV2RuntimeStore, "bucket">, previewScope?: string): CloudV2CheckpointStorage {
   const Bucket = store.bucket;
+  const root = previewScope ? `${CHECKPOINT_ROOT}${previewScope}/` : CHECKPOINT_ROOT;
+  // The database and checkpoint encryption still use the canonical object name.
+  const storageKey = (object: string) => root + object.slice(CHECKPOINT_ROOT.length);
+  const keyFor = (workspaceId: string, object: string) => storageKey(objectOf(workspaceId, object));
   return {
-    uploadUrl: (workspaceId, object) => getSignedUrl(client, new PutObjectCommand({ Bucket, Key: objectOf(workspaceId, object) }), { expiresIn: URL_TTL_SECONDS }),
-    downloadUrl: (workspaceId, object) => getSignedUrl(client, new GetObjectCommand({ Bucket, Key: objectOf(workspaceId, object) }), { expiresIn: URL_TTL_SECONDS }),
+    uploadUrl: (workspaceId, object) => getSignedUrl(client, new PutObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }), { expiresIn: URL_TTL_SECONDS }),
+    downloadUrl: (workspaceId, object) => getSignedUrl(client, new GetObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }), { expiresIn: URL_TTL_SECONDS }),
     async size(workspaceId, object) {
-      try { return (await client.send(new HeadObjectCommand({ Bucket, Key: objectOf(workspaceId, object) }))).ContentLength ?? null; }
+      try { return (await client.send(new HeadObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }))).ContentLength ?? null; }
       catch (error) { if (runtimeObjectMissing(error)) return null; throw error; }
     },
     async delete(workspaceId, object) {
-      await client.send(new DeleteObjectCommand({ Bucket, Key: objectOf(workspaceId, object) }));
+      await client.send(new DeleteObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }));
     },
     async prune(workspaceId, keep = [], before) {
-      const Prefix = checkpointPrefix(workspaceId);
-      const kept = new Set(keep.map(object => objectOf(workspaceId, object)));
+      const Prefix = storageKey(checkpointPrefix(workspaceId));
+      const kept = new Set(keep.map(object => keyFor(workspaceId, object)));
       let ContinuationToken: string | undefined;
       do {
         const page = await client.send(new ListObjectsV2Command({ Bucket, Prefix, ContinuationToken, MaxKeys: 1000 }));
@@ -1584,7 +1590,7 @@ export function cloudV2CheckpointStorage(client: S3Client, store: Pick<CloudV2Ru
       } while (ContinuationToken);
     },
     async workspacePrefixes(after, limit) {
-      const Prefix = "cloud-v2/checkpoints/";
+      const Prefix = root;
       const page = await client.send(new ListObjectsV2Command({ Bucket, Prefix, Delimiter: "/", MaxKeys: Math.min(1000, Math.max(1, limit)),
         ...(after ? { StartAfter: after } : {}) }));
       const ids: string[] = []; let unparsed = 0, last: string | undefined;

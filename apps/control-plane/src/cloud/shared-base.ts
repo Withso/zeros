@@ -9,7 +9,7 @@ import { withSystemTx, type Tx } from "../db.js";
 import type { CloudV2SharedBaseOverride } from "../config.js";
 import type { CloudV2Compute } from "./boat.js";
 import { installBase } from "./computer.js";
-import { cloudV2BoatSnapshotName, cloudV2ResourcePrefix, cloudV2SandboxName, cloudV2SharedBaseName, cloudV2SharedSnapshotReference, cloudV2SnapshotName } from "./resource-names.js";
+import { cloudV2BoatSnapshotName, cloudV2ResourcePrefix, cloudV2SandboxName, cloudV2SharedBaseName, cloudV2SharedSnapshotReference, cloudV2SnapshotName, type CloudV2ResourceOwner } from "./resource-names.js";
 import { buildClaimAllowed } from "./runtime-build-drain.js";
 
 /** The worker runtime a base installs. */
@@ -44,10 +44,10 @@ const HEARTBEAT_MS = 60_000;
 /** How long the resolver keeps an answer. */
 export const SHARED_BASE_CACHE_MS = 60_000;
 
-export type SharedBaseScope = { channel: string; localOwner?: string | undefined };
+export type SharedBaseScope = { channel: string; owner?: CloudV2ResourceOwner | undefined };
 /** The start every name of this deployment's shared bases has: `zeros-<channel>-base-` or `zeros-local-<owner>-base-`. */
 export function sharedBasePrefix(scope: SharedBaseScope): string {
-  return `${cloudV2ResourcePrefix(scope.channel, scope.localOwner)}base-`;
+  return `${cloudV2ResourcePrefix(scope.channel, scope.owner)}base-`;
 }
 
 export type SharedBaseRow = {
@@ -115,7 +115,7 @@ export class CloudV2SharedBases {
     // Interruptions in a row carry on, so a fourth counts as a failure (failInterrupted); anything else starts them again.
     const interruptions = last?.state === "failed" && last.error_code === "shared_base_interrupted" && last.interruptions <= SHARED_BASE_INTERRUPTION_RETRIES
       ? last.interruptions : 0;
-    return { kind: "claimed", row: { name: cloudV2SharedBaseName(scope.channel, runtimeSha256, rebuild, scope.localOwner), rebuild, failures,
+    return { kind: "claimed", row: { name: cloudV2SharedBaseName(scope.channel, runtimeSha256, rebuild, scope.owner), rebuild, failures,
       interruptions } as SharedBaseRow };
   }
 
@@ -277,7 +277,7 @@ export type SharedBaseState =
  * sweeper (what it claims) and the resolver (whether a base is "building") both read, so they cannot disagree. */
 export function sharedBaseBuilds(scope: SharedBaseScope, override: CloudV2SharedBaseOverride | null | undefined): boolean {
   if (override?.kind === "off") return false;
-  return scope.localOwner === undefined || override?.kind === "auto" || override?.kind === "name";
+  return typeof scope.owner !== "string" || override?.kind === "auto" || override?.kind === "name";
 }
 
 export async function sharedBaseState(bases: CloudV2SharedBases, input: SharedBaseScope & {
@@ -403,7 +403,7 @@ export async function buildSharedBase(deps: SharedBaseBuildDeps, input: SharedBa
 
 /** The builder's create, the same body for a replay: Computer builds' naming and kind, an empty environment. */
 export function sharedBaseBuilderInput(scope: SharedBaseScope, buildId: string) {
-  return { key: `shared-base:${buildId}`, name: cloudV2SandboxName(scope.channel, "build", buildId, scope.localOwner), env: {} };
+  return { key: `shared-base:${buildId}`, name: cloudV2SandboxName(scope.channel, "build", buildId, scope.owner), env: {} };
 }
 
 async function exists(compute: CloudV2Compute, name: string): Promise<boolean> {
@@ -676,7 +676,7 @@ export async function dailySnapshotInventory(deps: Pick<SharedBaseSweepDeps, "po
   const { pool, compute, scope } = deps;
   if (!compute.listNamedSnapshots) return null;
   const listed = await compute.listNamedSnapshots();
-  const prefix = cloudV2ResourcePrefix(scope.channel, scope.localOwner);
+  const prefix = cloudV2ResourcePrefix(scope.channel, scope.owner);
   const ours = [...new Set(listed.snapshots.map(snapshot => snapshot.name).filter(name => name.startsWith(prefix)))];
   const known = await withSystemTx(pool, async tx => {
     const shared = (await tx.query<{ name: string }>("SELECT name FROM cloud_v2_shared_bases WHERE starts_with(name, $1) AND deleted_at IS NULL",
@@ -686,7 +686,7 @@ export async function dailySnapshotInventory(deps: Pick<SharedBaseSweepDeps, "po
        WHERE snapshot_deleted_at IS NULL AND (snapshot_id IS NOT NULL OR cleanup_requested_at IS NOT NULL)`)).rows;
     // Older builds may have cleared snapshot_id before a failed delete; their names are deterministic (computer.ts cleanup).
     return new Set([...shared, ...builds.map(build => build.snapshot_id ? cloudV2BoatSnapshotName(build.snapshot_id)
-      : cloudV2SnapshotName(scope.channel, build.org_id, build.version, scope.localOwner))]);
+      : cloudV2SnapshotName(scope.channel, build.org_id, build.version, scope.owner))]);
   });
   const unaccounted = ours.filter(name => !known.has(name)).sort();
   const result: SharedBaseInventory = { listed: ours.length, accounted: ours.length - unaccounted.length, unaccounted,

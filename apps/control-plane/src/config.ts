@@ -13,6 +13,7 @@ import { validateDatabaseConnections } from "./database-config.js";
 import { developmentIdentity, previewRouterProof, type DevelopmentIdentity } from "./development-environment.js";
 import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { cloudWorkspaceChannelEnabled } from "./cloud/channel-policy.js";
+import { cloudV2ResourcePrefix } from "./cloud/resource-names.js";
 import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-auth-config.js";
 import { BOAT_BILLING_ORG_PATTERN } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
@@ -320,7 +321,7 @@ export type CloudV2Config = {
   runtimeCanary?: RuntimeCanaryPolicy;
 };
 
-function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Config | null {
+function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development: DevelopmentIdentity | undefined): CloudV2Config | null {
   const enabled = env.CLOUD_V2_ENABLED?.trim().toLowerCase();
   if (enabled !== "true") {
     if (enabled && enabled !== "false") throw new Error("Invalid environment: CLOUD_V2_ENABLED must be true or false");
@@ -366,6 +367,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Conf
   if (sharedBaseSetting && sharedBaseSetting !== "off" && sharedBaseSetting !== "auto" && !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(sharedBaseSetting))
     throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must be a Boat snapshot name, off or auto");
   const sharedBaseSnapshot = sharedBaseSetting === "off" || sharedBaseSetting === "auto" ? undefined : sharedBaseSetting;
+  const preview = development && "kind" in development && development.kind === "preview" ? development : undefined;
+  if (preview && sharedBaseSnapshot && !sharedBaseSnapshot.startsWith(cloudV2ResourcePrefix(channel, preview)))
+    throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must belong to this preview lease");
   const sharedBaseOverride: CloudV2SharedBaseOverride | null = sharedBaseSetting === "off" ? { kind: "off" }
     : sharedBaseSetting === "auto" ? { kind: "auto" } : sharedBaseSetting ? { kind: "name", name: sharedBaseSetting } : null;
   const executionAuthCache = env.CLOUD_V2_EXECUTION_AUTH_CACHE?.trim().toLowerCase() || "off";
@@ -375,20 +379,17 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string): CloudV2Conf
   const actingUserDefault = env.ZEROS_CLOUD_ACTING_USER_DEFAULT?.trim();
   if (actingUserDefault && !["0", "1"].includes(actingUserDefault)) throw new Error("Invalid environment: ZEROS_CLOUD_ACTING_USER_DEFAULT must be 0 or 1");
   const teamOwnership = readCloudTeamOwnership(env.ZEROS_CLOUD_TEAM_OWNERSHIP);
-  // An origin; only a Zeros Dev preview may use its router base
-  // `<origin>/p/<slot>/<lease>`, and every URL built from it keeps that path.
-  const previewBase = env.ZEROS_DEV_ENVIRONMENT === "preview" &&
-    /^zd-(?:[1-9][0-9]?|[a-z0-9]{8})$/.test(env.RAILWAY_ENVIRONMENT_NAME ?? "") && /^[0-9a-f]{12}$/.test(env.ZEROS_PREVIEW_LEASE ?? "")
-    ? `/p/${env.RAILWAY_ENVIRONMENT_NAME}/${env.ZEROS_PREVIEW_LEASE}` : undefined;
+  const basePath = preview ? `/p/${preview.slot}/${preview.lease}` : "";
   const origin = (name: string, protocol: "https:" | "wss:") => {
     const raw = env[name]?.trim();
+    const invalid = () => new Error(`Invalid environment: ${name} must be a ${protocol}// ${preview ? "base URL for this preview lease" : "origin"}`);
     let url: URL;
-    try { url = new URL(raw ?? ""); } catch { throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin or base URL`); }
+    try { url = new URL(raw ?? ""); } catch { throw invalid(); }
     const local = protocol === "wss:" ? url.protocol === "ws:" : url.protocol === "http:";
-    if ((url.protocol !== protocol && !(local && ["localhost", "127.0.0.1"].includes(url.hostname))) ||
-        !(url.pathname.replace(/\/+$/, "") === "" || (previewBase && url.pathname.replace(/\/+$/, "") === previewBase)) ||
+    if ((url.protocol !== protocol && !(!preview && local && ["localhost", "127.0.0.1"].includes(url.hostname))) ||
+        url.pathname.replace(/\/+$/, "") !== basePath ||
         url.search || url.hash || url.username || url.password)
-      throw new Error(`Invalid environment: ${name} must be a ${protocol}// origin or base URL`);
+      throw invalid();
     return trimmedBase(url);
   };
   const sha256 = env.CLOUD_V2_RUNTIME_SHA256?.trim() ?? "";
@@ -1122,6 +1123,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
     feedback: loadFeedbackConfig(env, diagnostics),
     chatTitleApiKey: e.CHAT_TITLE_OPENAI_API_KEY || null,
     cloudAgentCredentials: cloudChannel ? loadCloudAgentCredentialConfig(env) : null,
-    cloudV2: cloudChannel ? loadCloudV2Config(env, deploymentChannel) : null,
+    cloudV2: cloudChannel ? loadCloudV2Config(env, deploymentChannel, development) : null,
   };
 }

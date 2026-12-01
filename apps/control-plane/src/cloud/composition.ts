@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { localDevelopmentOwner } from "../development-environment.js";
 import { githubRepositoryAccess } from "./github-repository-access.js";
 import { otherRepositories, lifecycleCheckouts, workerRepositories, workspaceTokenSource, type WorkerRepositoryConfig } from "./workspace-repositories.js";
 import { repositorySetupReports } from "./workspace-repository-setup.js";
@@ -61,7 +60,7 @@ import { CloudV2WorkerSigner } from "./worker-auth.js";
 import { openPortToken, sealPortToken } from "./worker-port-token.js";
 import { workerReroute } from "./worker-reroute.js";
 import type { CloudV2WorkerRouteDeps } from "./worker-routes.js";
-import { cloudV2SandboxName } from "./resource-names.js";
+import { cloudV2PreviewResourceScope, cloudV2ResourceOwner, cloudV2SandboxName } from "./resource-names.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
 import { createMcpServices } from "../mcp/composition.js";
 import { CLOUD_ENVIRONMENT_RELOAD_CHANNEL, CloudEnvironments } from "./environment-store.js";
@@ -143,7 +142,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   if (!v2) return null;
   // Retention's document fields and Keep routes exist only where retention runs (CLOUD_V2_RETENTION_ENABLED).
   setCloudV2RetentionDocuments(v2.retention === true);
-  const localOwner = localDevelopmentOwner(config.development);
+  const owner = cloudV2ResourceOwner(config.development);
+  const previewScope = typeof owner === "object" ? cloudV2PreviewResourceScope(owner) : undefined;
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
   const store = new CloudV2Store(pool, keys);
@@ -166,7 +166,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const compute = new BoatCloudV2Compute(new BoatApiClient({
     apiKey: v2.boat.apiKey, timeoutMs: 120_000, ...(v2.boat.billingOrg ? { billingOrg: v2.boat.billingOrg } : {}),
-  }));
+  }), undefined, undefined, previewScope);
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool);
   const localCommands = new CloudLocalCommands(pool,keys,localDevices);
@@ -187,7 +187,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const proxyBase = `${v2.apiUrl}${CLOUD_V2_PROXY_PREFIX}`;
   // Zeros's shared base for the pinned runtime (shared-base.ts): the builder makes it whatever the ready-copies switch
   // says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off. Read through one resolver (cached a minute).
-  const sharedBaseScope = { channel: config.deploymentChannel, ...(localOwner ? { localOwner } : {}) };
+  const sharedBaseScope = { channel: config.deploymentChannel, owner };
   const sharedBases = new CloudV2SharedBases(pool);
   const sharedBase = new CloudV2SharedBaseResolver(sharedBases, { ...sharedBaseScope, runtimeSha256: runtime.sha256, override: v2.sharedBaseOverride ?? null });
   // Whether Boat has a shared base, asked at most once a minute per name (a base made from it costs no machine).
@@ -726,7 +726,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }
   };
   const checkpoints = {
-    storage: cloudV2CheckpointStorage(runtimeStorageClient(v2.runtime.store), v2.runtime.store),
+    storage: cloudV2CheckpointStorage(runtimeStorageClient(v2.runtime.store), v2.runtime.store, previewScope),
     seal: (key: Buffer, id: string, object: string) => sealCheckpointKey(key, id, object, keys),
     open: (sealed: unknown, id: string, object: string) => openCheckpointKey(sealed, id, object, keys),
   };
@@ -757,7 +757,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }),
     recordUnrestoredSubmodules: (id, change) => store.recordUnrestoredSubmodules(id, change),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl, CLOUD_V2_RUNTIME_SHA256: selected.sha256, ZEROS_WORKSPACE_ID: workspace.id }),
-    sandboxName: (workspace, attempt) => `${cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, localOwner)}-r${attempt.slice(0, 8)}`,
+    sandboxName: (workspace, attempt) => `${cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, owner)}-r${attempt.slice(0, 8)}`,
     sealToken: (token, id) => sealPortToken(token, id, keys), openToken: (envelope, id) => openPortToken(envelope, id, keys),
     ready: async (workspace, attempt) => {
       const route = await workerRoute(workspace.id);
@@ -768,7 +768,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     logger: console,
   }) : null;
   const builder = roles.lifecycle ? new CloudV2ComputerBuilder({
-    computers, compute, channel: config.deploymentChannel, localOwner, runtime, publicKeys: signer.publicKeys,
+    computers, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys,
     cloneToken: async (organizationId, userId, target) => {
       return (await github.token({ organizationId, userId }, target, "read", "computer",
         () => authorizeSourceTargets(organizationId, userId, [target]))).token;
@@ -791,7 +791,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       () => authorizeSourceTargets(organizationId, userId, [target]))).token;
   // Every role queues generations through it (Build now, Retry now, saves); only the lifecycle role runs its loop.
   const readyCopyBuilder = readyCopies ? new CloudV2ReadyCopyBuilder({
-    copies: readyCopies, compute, channel: config.deploymentChannel, localOwner, runtime, publicKeys: signer.publicKeys,
+    copies: readyCopies, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys,
     cloneToken: copyCloneToken, ...(v2.readyCopyVerifyFork ? { verifyArchiveByFork: true } : {}),
     ...(repositoryLevels ? { sharedCloneToken: organizationCloneToken({ levels: repositoryLevels, config: config.github ?? null }) } : {}),
     ...(readyCopySecrets ? { secrets: (organizationId: string, projectId: string) => readyCopySecrets.open(organizationId, projectId) } : {}),
@@ -887,8 +887,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     stopWorker: workspace => connections!.stopWorkspace(workspace),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl,
       CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id }),
-    sandboxName: workspace => cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, localOwner),
-    // Checkpoints share the runtime's bucket, under cloud-v2/checkpoints/.
+    sandboxName: workspace => cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, owner),
     checkpoints,
     remoteHead: async workspace => {
       const actor = await lifecycleExecution(execution, workspace);

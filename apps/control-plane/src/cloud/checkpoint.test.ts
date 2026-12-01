@@ -1025,6 +1025,36 @@ describe("cloud v2 checkpoints", () => {
     expect(() => openCheckpointKey(sealed, workspace, cloudV2CheckpointObject(workspace, randomUUID()), keys)).toThrow();
     expect(() => openCheckpointKey(sealed, workspace, object, { keys: { 1: keys.keys[1] }, currentKeyVersion: 1 })).toThrow();
   });
+
+  it("limits checkpoint reads, listing and pruning to the preview lease", async () => {
+    const { cloudV2CheckpointStorage } = await import("./checkpoint.js");
+    const workspace = randomUUID();
+    const keep = cloudV2CheckpointObject(workspace, randomUUID());
+    const remove = cloudV2CheckpointObject(workspace, randomUUID());
+    const leases = ["0123456789ab", "fedcba987654"];
+    const roots = leases.map(lease => `cloud-v2/checkpoints/zeros-dev-ab12cd34-${lease}/`);
+    const kept = roots.map(root => root + keep.slice("cloud-v2/checkpoints/".length));
+    const expired = roots.map(root => root + remove.slice("cloud-v2/checkpoints/".length));
+    const reads: unknown[] = [], deleted: unknown[] = [];
+    const client = { send: async (command: { constructor: { name: string }; input: Record<string, unknown> }) => {
+      const { Prefix, Key, Delimiter } = command.input;
+      if (command.constructor.name === "ListObjectsV2Command") {
+        return Delimiter ? { CommonPrefixes: roots.map(root => ({ Prefix: `${root}${workspace}/` })) }
+          : { Contents: [remove, ...kept, ...expired].map(Key => ({ Key })) };
+      }
+      if (command.constructor.name === "HeadObjectCommand") { reads.push(Key); return { ContentLength: 1 }; }
+      if (command.constructor.name === "DeleteObjectCommand") { deleted.push(Key); return {}; }
+      throw new Error(`unexpected ${command.constructor.name} for ${Prefix}`);
+    } };
+    for (const lease of leases) {
+      const storage = cloudV2CheckpointStorage(client as never, { bucket: "bucket" }, `zeros-dev-ab12cd34-${lease}`);
+      expect(await storage.size(workspace, keep)).toBe(1);
+      expect(await storage.workspacePrefixes?.(undefined, 10)).toEqual({ ids: [workspace], unparsed: 0 });
+      await storage.prune(workspace, [keep]);
+    }
+    expect(reads).toEqual(kept);
+    expect(deleted).toEqual(expired);
+  });
 });
 
 /** Captures as the stop command does, reporting its real result line. */

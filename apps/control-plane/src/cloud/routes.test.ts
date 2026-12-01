@@ -467,7 +467,7 @@ describe("cloud v2 creation", () => {
 describe("cloud v2 connect wake intent", () => {
   const id = "33333333-3333-4333-8333-333333333333";
   const path = `/v1/cloud-v2/workspaces/${id}/connect`;
-  function setup() {
+  function setup(bridgeBaseUrl = "wss://dev.example.test") {
     const store = {
       get: vi.fn(async () => ({ id, state: "stopped", archivedAt: null as string | null })),
       transition: vi.fn(async () => null),
@@ -477,9 +477,17 @@ describe("cloud v2 connect wake intent", () => {
     app.use("*", async (c, next) => { c.set("user", { id: member } as never); await next(); });
     app.onError((error, c) => error instanceof HttpError
       ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: { code: "internal" } }, 500));
-    app.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://dev.example.test" } as unknown as CloudV2RouteDeps));
+    app.route("/", createCloudV2Routes({ store, bridgeBaseUrl } as unknown as CloudV2RouteDeps));
     return { app, store };
   }
+
+  it("issues a WebSocket URL with the preview router's slot and lease", async () => {
+    const base = "wss://dev-api.zeros.build/p/zd-1/0123456789ab";
+    const { app } = setup(`${base}/`);
+    const response = await app.request(path, { method: "POST" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ url: `${base}/v2/cloud/workspaces/${id}/bridge` });
+  });
 
   describe("a workspace of several repositories", () => {
     const several = () => ({ id, state: "stopped", archivedAt: null, folder: "zeros-app", checkoutFolder: "zeros-app/api" });

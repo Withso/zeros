@@ -172,9 +172,14 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
     expect(loadConfig({ ...preview, CLOUD_V2_API_URL: `https://dev-api.zeros.build/p/zd-1/0123456789ab${suffix}`,
       CLOUD_V2_REALTIME_URL: `wss://dev-api.zeros.build/p/zd-1/0123456789ab${suffix}` }).cloudV2)
       .toMatchObject({ apiUrl: "https://dev-api.zeros.build/p/zd-1/0123456789ab", realtimeUrl: "wss://dev-api.zeros.build/p/zd-1/0123456789ab" });
-  // Another slot's or lease's base is not this preview's.
-  for (const path of ["/p/zd-2/0123456789ab", "/p/zd-1/ffffffffffff", "/p/zd-1/0123456789ab/extra"])
-    expect(() => loadConfig({ ...preview, CLOUD_V2_API_URL: `https://dev-api.zeros.build${path}` })).toThrow("CLOUD_V2_API_URL");
+  const routed = { ...preview, CLOUD_V2_API_URL: "https://dev-api.zeros.build/p/zd-1/0123456789ab",
+    CLOUD_V2_REALTIME_URL: "wss://dev-api.zeros.build/p/zd-1/0123456789ab" };
+  for (const path of ["", "/p/zd-2/0123456789ab", "/p/zd-1/ffffffffffff", "/p/zd-1/0123456789ab/extra"]) {
+    expect(() => loadConfig({ ...routed, CLOUD_V2_API_URL: `https://dev-api.zeros.build${path}` })).toThrow("CLOUD_V2_API_URL");
+    expect(() => loadConfig({ ...routed, CLOUD_V2_REALTIME_URL: `wss://dev-api.zeros.build${path}` })).toThrow("CLOUD_V2_REALTIME_URL");
+  }
+  expect(() => loadConfig({ ...routed, ZEROS_PREVIEW_ID: "../other" })).toThrow(/preview/i);
+  expect(() => loadConfig({ ...routed, CLOUD_V2_SHARED_BASE_SNAPSHOT: "zeros-alpha-base-aaaaaaaaaaaa" })).toThrow("CLOUD_V2_SHARED_BASE_SNAPSHOT");
 });
 it("keeps cloud in Personal organizations off until a deployment enables it", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");
