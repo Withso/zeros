@@ -865,6 +865,12 @@ export class Agents {
         if (event.update.sessionUpdate === "current_mode_update" &&
             cloudPermissionMode(route.agentId, event.update.currentModeId) !== route.activePermissionMode) route.activePermissionMode = undefined;
         const notification = { ...(this.application?.value(event) ?? event), sessionId: route.id };
+        if (notification.update.sessionUpdate === "error_notice" && notification.update.rawMessage !== undefined) {
+          // Worker logs own provider diagnostics. History and relay share the display notice.
+          const { rawMessage, ...update } = notification.update;
+          this.providerLogs.get(route)?.(`[${route.agentId}] ${redactLogSecrets(rawMessage)}`);
+          notification.update = update;
+        }
         if (isQuietProviderUpdate(notification.update)) {
           route.events = route.events.then(async () => {
             if (this.chats.get(route.chatId) !== route) return;
@@ -887,7 +893,6 @@ export class Agents {
           const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud }, "prompt", update.turnFailure?.kind ?? update.failureKind);
           const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.kind;
           notification.update = { ...update, message: sanitizeProviderDisplayText(failure.message) || "The turn failed.", code, failureKind: failure.kind,
-            rawMessage: redactLogSecrets(update.rawMessage ?? update.message),
             ...(failure.cloud ? { cloud: failure.cloud } : {}),
             ...(active && !update.parentToolId && !update.turnFailure ? { turnFailure: { turnId: active.userMessageId, kind: failure.kind } } : {}) };
         }
@@ -1205,7 +1210,6 @@ export class Agents {
           await this.turnState(route, entry, "running");
         }
         let response: PromptResponse | undefined, failure: BridgeAgentFailure | undefined;
-        let rawFailureMessage: string | undefined;
         // Activated: the step a failed turn stopped at, for one journal line (closed classes only).
         let stage: TurnFailureClass | undefined;
         // Activated: the context begin created for this turn, retired below if the turn settles without running in it.
@@ -1358,10 +1362,7 @@ export class Agents {
           failure = providerFailure(route.agentId, error, "prompt");
           const raw = error instanceof Error && "rawMessage" in error ? error.rawMessage : undefined;
           // Only provider drivers can identify which detail came from a native failure.
-          if (typeof raw === "string") {
-            rawFailureMessage = redactLogSecrets(raw);
-            this.providerLogs.get(route)?.(`[${route.agentId}] ${rawFailureMessage}`);
-          }
+          if (typeof raw === "string") this.providerLogs.get(route)?.(`[${route.agentId}] ${redactLogSecrets(raw)}`);
           if (stage) this.log?.(failureLine("turn", classOf(error) ?? new ClosedFailure(stage, errorCode(error))));
         }
         finally { route.nativeRunning = false; }
@@ -1378,7 +1379,7 @@ export class Agents {
           const error = failure ? sanitizeProviderDisplayText(failure.message) || "The turn failed." : undefined;
           const notice: SessionNotification | undefined = failure && !route.turnFailureNotice && !entry.cancelRequested && response?.stopReason !== "cancelled"
             ? { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `failure:${entry.userMessageId}`,
-                severity: "error", message: error ?? failure.message, rawMessage: rawFailureMessage,
+                severity: "error", message: error ?? failure.message,
                 ...(failure.cloud ? { cloud: failure.cloud } : {}),
                 turnFailure: { turnId: entry.userMessageId, kind: failure.kind }, at: Date.now() } }
             : undefined;

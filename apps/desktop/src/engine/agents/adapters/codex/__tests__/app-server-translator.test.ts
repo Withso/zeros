@@ -1867,10 +1867,14 @@ describe("CodexAppServerTranslator", () => {
       });
     });
 
-    it("keeps successful hooks quiet and explains a blocked hook without raw details", () => {
+    it.each([
+      ["blocked", "preToolUse", "The preToolUse hook blocked this action."],
+      ["failed", "postToolUse", "The postToolUse hook failed."],
+      ["stopped", "stop", "The stop hook stopped the agent."],
+    ])("keeps successful hooks quiet and explains a %s hook by name", (status, eventName, message) => {
       const run = {
         id: "hook-1",
-        eventName: "afterTool",
+        eventName,
         status: "running",
         sourcePath: "/private/hooks/secret.sh",
         displayOrder: 1n,
@@ -1881,11 +1885,12 @@ describe("CodexAppServerTranslator", () => {
       });
       const quiet = expect.objectContaining({ sessionUpdate: "error_notice", display: "quiet" });
       expect(env.out.emitted.map(({ update }) => update)).toEqual([quiet, quiet]);
-      env.t.handle("hook/completed", { run: { ...run, status: "blocked", statusMessage: "Raw provider details" } });
+      env.t.handle("hook/completed", { run: { ...run, status, statusMessage: "Raw provider details" } });
       expect(env.out.emitted.map(({ update }) => update)).toEqual([
         quiet, quiet,
-        expect.objectContaining({ sessionUpdate: "error_notice", message: "A Stop hook blocked this action." }),
+        expect.objectContaining({ sessionUpdate: "error_notice", message }),
       ]);
+      expect(env.out.emitted.at(-1)?.update).not.toHaveProperty("display");
     });
 
     it("maps reroute, verification, and opt-in safety buffering", () => {

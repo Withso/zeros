@@ -1,4 +1,4 @@
-import { codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
+import { CODEX_FAST_CATALOG_UNAVAILABLE, codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
 
@@ -1541,7 +1541,12 @@ export class CodexAppServerAdapter implements AgentAdapter {
       };
       const runTurn = () => {
         const selectedModel = session.env?.OPENAI_MODEL?.trim() || session.threadModel || undefined;
-        if (selectedModel === dispatchModel) turnSettings.fastTier = selectedFastTier(session, dispatchModel);
+        if (selectedModel === dispatchModel) {
+          turnSettings.fastTier = selectedFastTier(session, dispatchModel);
+          if (session.env?.ZEROS_FAST_MODE === "1" && !session.modelState.models) {
+            this.providerLogs.get(session.threadId)?.(CODEX_FAST_CATALOG_UNAVAILABLE);
+          }
+        }
         return session.runtime.runTurn(
             {
               threadId: session.threadId,

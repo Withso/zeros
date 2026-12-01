@@ -6,7 +6,7 @@ import { codexAnyModeAllowed, codexModeAllowed, codexModePolicy, codexPolicyBloc
   type ContentBlock, type PromptResponse, type SessionNotification, type QuestionResponse, type RequestPermissionResponse } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
-import { codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
+import { CODEX_FAST_CATALOG_UNAVAILABLE, codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
 import { CLOUD_MACHINE_INSTRUCTIONS, logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
 import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
@@ -70,6 +70,8 @@ export class CodexDriver implements Driver {
   private effort?: ReturnType<typeof codexEffort>;
   private fast = false;
   private fastModels = new Map<string, CodexFastTier>();
+  private fastCatalogAvailable = false;
+  private loggedFastCatalogUnavailable = false;
   private active?: Turn;
   private lastTurnId?: string;
   private state: "new" | "opening" | "ready" | "closed" = "new";
@@ -451,7 +453,13 @@ export class CodexDriver implements Driver {
     if (this.state !== "ready" || !this.rpc || !this.nativeSessionId) throw new Error("Codex driver is not ready.");
   }
   private selectedFastTier(model: string | undefined): CodexFastTier | null {
-    return this.fast && model ? this.fastModels.get(model) ?? null : null;
+    if (!this.fast) return null;
+    const tier = model ? this.fastModels.get(model) : undefined;
+    if (!tier && !this.fastCatalogAvailable && !this.loggedFastCatalogUnavailable) {
+      this.loggedFastCatalogUnavailable = true;
+      logProviderDiagnostic("codex", this.input!, CODEX_FAST_CATALOG_UNAVAILABLE);
+    }
+    return tier ?? null;
   }
 
   private async readFastModels(): Promise<Map<string, CodexFastTier>> {
@@ -468,6 +476,7 @@ export class CodexDriver implements Driver {
           nextCursor?: string | null;
         }>("model/list", { includeHidden: false, ...(cursor ? { cursor } : {}) }, { timeoutMs, fatalTimeout: false });
         if (!Array.isArray(page?.data)) break;
+        this.fastCatalogAvailable = true;
         for (const model of page.data) {
           if (typeof model?.id !== "string") continue;
           const tier = codexFastTier(model);
@@ -501,8 +510,9 @@ export class CodexDriver implements Driver {
   private error(error: unknown): Error {
     const native = normalizeProviderError("codex", error);
     const rawMessage = this.redact(native.message);
-    return Object.assign(retainProviderFailure("codex", error, native.category === "model-unavailable"
-      ? codexModelUnavailableMessage(native.message) : rawMessage), { rawMessage });
+    const failure = retainProviderFailure("codex", error, native.category === "model-unavailable"
+      ? codexModelUnavailableMessage(native.message) : rawMessage);
+    return Object.defineProperty(failure, "rawMessage", { value: rawMessage });
   }
   private pinnedEntry(): string {
     const require = createRequire(import.meta.url);

@@ -83,6 +83,21 @@ async function setup() {
 }
 
 describe("Codex active-turn settings", () => {
+  it("sends default and logs once when Fast is selected and the catalog is unavailable", async () => {
+    native.request.mockImplementation(async (method: string) => {
+      if (method === "model/list") throw new Error("Fixture catalog unavailable");
+      return method === "config/read" ? { config: {} } : {};
+    });
+    const f = await setup();
+    await f.update(env("high", true));
+    for (const id of ["turn-1", "turn-2"]) {
+      const turn = await f.start(id);
+      expect(native.runTurn.mock.calls.at(-1)?.[0]).toMatchObject({ serviceTierForTurn: "default" });
+      await turn.finish();
+    }
+    expect(f.log.mock.calls.filter(([, line]) => line === "Codex Fast is using the default tier because the model catalog is unavailable.")).toHaveLength(1);
+  });
+
   it("uses the advertised modern ID and explicitly resets a model with no tier", async () => {
     native.request.mockImplementation(async (method: string) => method === "model/list" ? { data: [
       { id: "gpt-6.1-sol", serviceTiers: [{ id: "priority" }], additionalSpeedTiers: ["fast"] },

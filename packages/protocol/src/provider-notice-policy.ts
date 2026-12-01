@@ -14,8 +14,26 @@ export function codexAdvisoryText(method: CodexAdvisory, params: unknown): strin
   return fields?.length ? `Codex ${method}: ${fields.join(" ").slice(0, 8000)}` : undefined;
 }
 
+const codexHookOutcomes = {
+  blocked: "blocked this action",
+  failed: "failed",
+  stopped: "stopped the agent",
+} as const;
+
+function isCodexHookOutcome(status: unknown): status is keyof typeof codexHookOutcomes {
+  return typeof status === "string" && Object.hasOwn(codexHookOutcomes, status);
+}
+
 export function codexHookDisposition(completed: boolean, status: unknown): "log" | "render" {
-  return completed && (status === "failed" || status === "blocked") ? "render" : "log";
+  return completed && isCodexHookOutcome(status) ? "render" : "log";
+}
+
+export function codexHookLabel(eventName: unknown): string {
+  return typeof eventName === "string" && /^[a-z][a-z0-9]{0,119}$/i.test(eventName) ? eventName : "workflow";
+}
+
+export function codexHookMessage(label: string, completed: boolean, status: unknown): string | undefined {
+  if (completed && isCodexHookOutcome(status)) return `The ${label} hook ${codexHookOutcomes[status]}.`;
 }
 
 export function claudeFeedbackDisposition(kind: unknown, event: Record<string, unknown>): "log" | "render" | "ignore" {
@@ -33,8 +51,8 @@ export function claudeFeedbackDisposition(kind: unknown, event: Record<string, u
       return event.status === "started" || event.status === "completed" ? "log" : "ignore";
     case "rate_limit_event": {
       const info = event.rate_limit_info as Record<string, unknown> | undefined;
-      if (info?.isUsingOverage === true || info?.overageInUse === true) return "log";
       if (info?.status === "rejected") return "render";
+      if (info?.isUsingOverage === true || info?.overageInUse === true) return "log";
       return info?.status === "allowed_warning" || info?.status === "allowed" ? "log" : "ignore";
     }
     case "files_persisted": return Array.isArray(event.failed) && event.failed.length > 0 ? "log" : "ignore";
@@ -56,16 +74,13 @@ export function distinctProviderLog(write?: (message: string) => void): (message
   };
 }
 
-export function isQuietClaudeModelFallback(update: { scope?: "session" | "local" }): boolean {
-  return update.scope !== "session";
-}
-
 export function quietProviderNotice(noticeId: string, message: string, parentToolId?: string): ErrorNoticeUpdate {
   return { sessionUpdate: "error_notice", noticeId, severity: "warning", recoverable: true,
     display: "quiet", message: redactLogSecrets(message), ...(parentToolId ? { parentToolId } : {}) };
 }
 
-export function isQuietProviderUpdate(update: { sessionUpdate: string; display?: unknown }): boolean {
+export function isQuietProviderUpdate(update: { sessionUpdate: string; display?: unknown; provider?: unknown; reason?: unknown }): boolean {
+  if (update.sessionUpdate === "model_fallback" && update.provider === "claude" && update.reason === "refusal") return false;
   return update.display === "quiet" &&
     (update.sessionUpdate === "error_notice" || update.sessionUpdate === "model_fallback" ||
       update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update");
@@ -76,6 +91,10 @@ const quietClaudeFeedback = /^(?:Hook [^\n]+ failed\.|Installing Claude plugins�
 const cursorCaptureIssue = /^(?:Subagent details were truncated\.|Some subagent details could not be loaded\.)$/;
 
 export function isQuietTranscriptNotice(message: AgentMessage): boolean {
+  if (message.kind === "text" && message.role === "agent" && message.modelFallback?.provider === "claude") {
+    return message.modelFallback.reason !== "refusal" &&
+      (message.display === "quiet" || message.modelFallback.scope !== "session");
+  }
   if ("display" in message && message.display === "quiet") return true;
   if (message.kind === "error_notice") {
     return codexAdvisoryId.test(message.id) || message.code === "mcp_startup_status" ||
@@ -83,18 +102,18 @@ export function isQuietTranscriptNotice(message: AgentMessage): boolean {
   }
   if (message.kind === "tool" && message.toolKind === "other") {
     const input = message.rawInput as { eventName?: unknown; importId?: unknown; type?: unknown; id?: unknown } | null;
-    const output = message.rawOutput as { results?: unknown; verifications?: unknown } | null;
+    const output = message.rawOutput as { results?: unknown; verifications?: unknown; status?: unknown } | null;
     if (message.title === "hookPrompt" && input?.type === "hookPrompt" &&
         typeof input.id === "string" && input.id === message.nativeToolCallId) return true;
     if (message.nativeToolCallId) return false;
     return (message.title === "Model verification" && message.toolCallId.startsWith("model-verification-") &&
         Array.isArray(output?.verifications)) ||
       (message.title === "Import agent configuration" && typeof input?.importId === "string" && Array.isArray(output?.results)) ||
-      (typeof input?.eventName === "string" && message.title === `Hook · ${input.eventName}` && message.status !== "failed");
+      (typeof input?.eventName === "string" && message.title === `Hook · ${input.eventName}` &&
+        message.status !== "failed" && codexHookDisposition(true, output?.status) === "log");
   }
   if (message.kind === "text" && message.role === "agent") {
     const fallback = message.modelFallback;
-    if (fallback?.provider === "claude") return isQuietClaudeModelFallback(fallback);
     if (fallback?.provider === "codex") return fallback.reason === "unknown" && fallback.scope === "local";
     return message.phase === "commentary" &&
       (((message.messageId ?? message.id).startsWith("claude-feedback-") && quietClaudeFeedback.test(message.text)) ||

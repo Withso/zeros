@@ -36,6 +36,10 @@ input.on("line", async (line) => {
       return;
     case "initialized": return;
     case "model/list":
+      if (process.argv.includes("--fixture-model-list-unavailable")) {
+        output({ id: frame.id, error: { code: -32601, message: "Fixture catalog unavailable" } });
+        return;
+      }
       reply(frame.id, { data: [{ id: "fixture-model", serviceTiers: [{ id: "fast" }] }] });
       return;
     case "thread/start":

@@ -1,5 +1,7 @@
 export type CodexFastTier = "priority" | "fast";
 
+export const CODEX_FAST_CATALOG_UNAVAILABLE = "Codex Fast is using the default tier because the model catalog is unavailable.";
+
 export function codexFastTier(model: { serviceTiers?: unknown; additionalSpeedTiers?: unknown }): CodexFastTier | null | undefined {
   if (Array.isArray(model.serviceTiers)) {
     const ids = model.serviceTiers.map((tier: unknown) =>

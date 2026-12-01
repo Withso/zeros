@@ -17,6 +17,7 @@ import {
   TRANSCRIPT_TOTAL_MAX,
 } from "../transcript-format";
 import { applyUpdate, decodeStoredAgentMessage } from "@zeros/protocol/agent-messages";
+import { fromPersistedMessage } from "../agent-history-client";
 import type {
   AgentMessage,
   AgentTextMessage,
@@ -105,6 +106,20 @@ describe("provider status in copied transcripts", () => {
     expect(full).toContain('"source": "provider"');
     expect(full).toContain("### Provider notice\n\nSet up Claude in Chrome.");
     expect(formatTranscript([prompt, call, notice], "concise")).toEqual(formatTranscript([prompt], "concise"));
+  });
+
+  it("uses the clean Cloud failure text in full copies of history from older workers", () => {
+    const prompt = text("user", "Inspect the workspace");
+    const notice: AgentMessage = { id: "notice-failure", kind: "error_notice", severity: "error",
+      recoverable: false, createdAt: 4, message: "The agent could not complete this request.",
+      rawMessage: "Private provider detail for fixture 412", turnFailure: { turnId: prompt.id, kind: "protocol-error" } };
+    const row = { msgId: notice.id, kind: notice.kind, createdAt: notice.createdAt, payload: JSON.stringify(notice) };
+    const restored = fromPersistedMessage(row, "cloud")!;
+    const full = formatTranscript([prompt, restored], "full").text;
+    expect(full).toContain(notice.message);
+    expect(full).not.toContain(notice.rawMessage);
+    const local = fromPersistedMessage(row, "local")!;
+    expect(formatTranscript([prompt, local], "full").text).toContain(notice.rawMessage);
   });
 
   it("copies clean direct and terminal failures with their redacted provider detail", () => {

@@ -1,4 +1,4 @@
-import { codexAdvisoryText, codexHookDisposition, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
+import { codexAdvisoryText, codexHookLabel, codexHookMessage, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 // Ported from apps/desktop/src/engine/agents/adapters/codex/app-server-translator.ts
 // at 4baf69ec (Zeros, MIT). Keep native presentation parity with the Local mapper.
@@ -1456,12 +1456,18 @@ export class CodexEventMapper {
     const p = params as { run?: { id?: string; eventName?: string; status?: string; statusMessage?: string } };
     if (typeof p?.run?.id !== "string") return;
     const { eventName, status, statusMessage } = p.run;
-    const detail = `Codex hook ${eventName ?? "workflow"}: ${status ?? (completed ? "completed" : "started")}${typeof statusMessage === "string" ? `: ${truncate(redactLogSecrets(statusMessage), 2000)}` : ""}`;
-    if (codexHookDisposition(completed, status) === "log") {
-      this.emitQuiet(`hook-${p.run.id}-${completed ? "completed" : "started"}`, detail);
+    const label = codexHookLabel(eventName);
+    const message = codexHookMessage(label, completed, status);
+    const phase = completed ? "completed" : "started";
+    const detail = `Codex hook ${label}: ${status ?? phase}${typeof statusMessage === "string" ? `: ${truncate(redactLogSecrets(statusMessage), 2000)}` : ""}`;
+    this.onLog(detail);
+    if (!message) {
+      this.emit({
+        sessionId: this.sessionId,
+        update: quietProviderNotice(`${this.turnPrefix}-hook-${p.run.id}-${phase}`, `Codex hook ${label}: ${phase}`),
+      });
       return;
     }
-    this.onLog(detail);
     this.emit({
       sessionId: this.sessionId,
       update: {
@@ -1470,8 +1476,7 @@ export class CodexEventMapper {
         severity: "warning",
         recoverable: true,
         code: "codex_hook_blocked",
-        message: "A Stop hook blocked this action.",
-        rawMessage: redactLogSecrets(detail),
+        message,
       },
     });
   }
@@ -1710,7 +1715,6 @@ export class CodexEventMapper {
         noticeId: `${this.turnPrefix}-error-${this.noticeSeq++}`,
         severity: "error",
         failureKind: category,
-        rawMessage: redactLogSecrets(message),
         message: category === "model-unavailable"
           ? codexModelUnavailableMessage(sanitizeProviderDisplayText(message))
           : `Codex: ${sanitizeProviderDisplayText(message) || "The turn failed."}`,

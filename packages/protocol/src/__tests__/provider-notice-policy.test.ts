@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentErrorNoticeMessage } from "../agent-messages";
-import { claudeFeedbackDisposition, codexAdvisoryText, distinctProviderLog, isQuietTranscriptNotice } from "../provider-notice-policy";
+import { applyUpdate, decodeStoredAgentMessage } from "../agent-messages";
+import { claudeFeedbackDisposition, codexAdvisoryText, codexHookDisposition, distinctProviderLog, isQuietProviderUpdate, isQuietTranscriptNotice } from "../provider-notice-policy";
 import { sanitizeProviderDisplayText } from "../scrub";
 
 const notice = (id: string, message: string, code?: string): AgentErrorNoticeMessage => ({
@@ -18,7 +19,30 @@ describe("provider notice policy", () => {
     expect(isQuietTranscriptNotice(notice("notice-claude-feedback-b", "Claude has reached its usage limit. Wait for the limit to reset before retrying."))).toBe(false);
     expect(claudeFeedbackDisposition("informational", { level: "error", content: "Routine" })).toBe("log");
     expect(claudeFeedbackDisposition("informational", { prevent_continuation: true })).toBe("render");
-    expect(claudeFeedbackDisposition("rate_limit_event", { rate_limit_info: { status: "rejected", isUsingOverage: true } })).toBe("log");
+    expect(claudeFeedbackDisposition("rate_limit_event", { rate_limit_info: { status: "rejected", isUsingOverage: true } })).toBe("render");
+    expect(claudeFeedbackDisposition("rate_limit_event", { rate_limit_info: { status: "allowed", overageInUse: true } })).toBe("log");
+  });
+
+  it.each(["local", "cloud"] as const)("shows stopped hooks in older %s transcripts", source => {
+    expect(codexHookDisposition(true, "stopped")).toBe("render");
+    const hook = { kind: "tool", id: "hook-1", toolCallId: "hook-1", title: "Hook · preToolUse",
+      toolKind: "other", status: "completed", createdAt: 1, rawInput: { eventName: "preToolUse" },
+      rawOutput: { status: "stopped" } };
+    const row = { msgId: hook.id, kind: hook.kind, createdAt: hook.createdAt, payload: JSON.stringify(hook) };
+    expect(isQuietTranscriptNotice(decodeStoredAgentMessage(row, source)!)).toBe(false);
+    expect(isQuietTranscriptNotice(decodeStoredAgentMessage({ ...row, payload: JSON.stringify({
+      ...hook, rawOutput: { status: "completed" },
+    }) }, source)!)).toBe(true);
+  });
+
+  it("keeps a refusal fallback visible even if an earlier build marked it quiet", () => {
+    const update = { sessionUpdate: "model_fallback", provider: "claude", fromModel: "claude-opus-5",
+      toModel: "claude-sonnet-4-5", reason: "refusal", scope: "local", display: "quiet",
+      noticeId: "fallback" } as const;
+    expect(isQuietProviderUpdate(update)).toBe(false);
+    const [saved] = applyUpdate([], { sessionId: "session", update });
+    expect(isQuietTranscriptNotice(saved)).toBe(false);
+    expect(isQuietTranscriptNotice({ ...saved, display: undefined } as typeof saved)).toBe(false);
   });
 
   it("uses real config warning fields and deduplicates the resulting lines", () => {

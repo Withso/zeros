@@ -1330,7 +1330,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             const message = `Claude switched models (${update.reason}): ${update.fromModel ?? "default"} → ${update.toModel}`;
             this.providerLog(zerosSessionId)(message);
             this.ctx.emit.onSessionUpdate(this.agentId, { ...n,
-              update: { ...update, scope: "local", display: "quiet" } });
+              update: { ...update, scope: "local", ...(update.reason === "refusal" ? {} : { display: "quiet" }) } });
             return;
           }
           if (state && update.sessionUpdate === "model_fallback" && update.scope === "session" && !update.parentToolId) {

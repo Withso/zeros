@@ -442,11 +442,12 @@ describe("Claude SDK lifecycle and feedback events", () => {
     const { t, events } = setup();
     t.feed({
       type: "rate_limit_event",
-      rate_limit_info: { status: "rejected", overageStatus: "allowed" },
+      rate_limit_info: { status: "rejected", overageStatus: "allowed", isUsingOverage: true },
     });
     expect(events.find(e => e.sessionUpdate === "error_notice")).toMatchObject({
       message: "Claude has reached its included usage limit. Extra usage is available.",
     });
+    expect(events.find(e => e.sessionUpdate === "error_notice")).not.toHaveProperty("display");
     expect(t.sawResult).toBe(false);
   });
 

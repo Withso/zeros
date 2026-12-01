@@ -1,4 +1,4 @@
-import { codexAdvisoryText, codexHookDisposition, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
+import { codexAdvisoryText, codexHookLabel, codexHookMessage, distinctProviderLog, quietProviderNotice, type CodexAdvisory } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { boundedStructuredOutput, canonicalToolContent } from "../shared/tool-content";
 import { codexModelUnavailableMessage } from "@zeros/protocol/model-rejection";
@@ -1555,8 +1555,10 @@ export class CodexAppServerTranslator {
     const p = params as { run?: { id?: string; eventName?: string; status?: string; statusMessage?: string } };
     if (typeof p?.run?.id !== "string") return;
     const { eventName, status, statusMessage } = p.run;
-    const detail = `Codex hook ${eventName ?? "workflow"}: ${status ?? (completed ? "completed" : "started")}${typeof statusMessage === "string" ? `: ${truncate(redactLogSecrets(statusMessage), 2000)}` : ""}`;
-    if (codexHookDisposition(completed, status) === "log") {
+    const label = codexHookLabel(eventName);
+    const message = codexHookMessage(label, completed, status);
+    const detail = `Codex hook ${label}: ${status ?? (completed ? "completed" : "started")}${typeof statusMessage === "string" ? `: ${truncate(redactLogSecrets(statusMessage), 2000)}` : ""}`;
+    if (!message) {
       this.emitQuiet(`hook-${p.run.id}-${completed ? "completed" : "started"}`, detail);
       return;
     }
@@ -1569,7 +1571,7 @@ export class CodexAppServerTranslator {
         severity: "warning",
         recoverable: true,
         code: "codex_hook_blocked",
-        message: "A Stop hook blocked this action.",
+        message,
         rawMessage: redactLogSecrets(detail),
       },
     });
