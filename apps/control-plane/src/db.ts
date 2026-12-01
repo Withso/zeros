@@ -17,7 +17,7 @@ import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
 import { observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
 import { SqlFragment } from "./sql-fragment.js";
-import { SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext } from "./db-context.js";
+import { CANONICAL_UUID, SYSTEM_DATABASE_CONTEXT, USER_DATABASE_CONTEXT, configuredDatabaseContext, userContextWithLiteral } from "./db-context.js";
 
 export type Db = pg.Pool;
 export type Tx = pg.PoolClient;
@@ -195,11 +195,17 @@ export async function withUserTx<T>(
   let discard = false;
   try {
     connection.assert();
-    // Batch only static transaction setup. Identity values remain in a
-    // separate parameterized statement, never interpolated into SQL.
-    await client.query(`BEGIN; ${ENTER_APP_ROLE}`);
-    // set_config with is_local=true scopes the GUC to this transaction.
-    await client.query(configuredDatabaseContext(pool, USER_DATABASE_CONTEXT), [userId]);
+    // set_config with is_local=true scopes the GUC to this transaction. A user
+    // ID that is a canonical UUID travels in the same batch as BEGIN, saving a
+    // round trip per transaction: the strict pattern admits only hex digits and
+    // hyphens, so the literal cannot carry SQL. Anything else stays a separate
+    // parameterized statement, never interpolated.
+    const context = configuredDatabaseContext(pool, USER_DATABASE_CONTEXT);
+    if (CANONICAL_UUID.test(userId)) await client.query(`BEGIN; ${ENTER_APP_ROLE}; ${userContextWithLiteral(context, userId)}`);
+    else {
+      await client.query(`BEGIN; ${ENTER_APP_ROLE}`);
+      await client.query(context, [userId]);
+    }
     connection.assert();
     const result = await fn(client);
     connection.assert();

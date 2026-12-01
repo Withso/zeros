@@ -5,6 +5,18 @@ export const PROTOCOL_DATABASE_CONTEXT = `SELECT ${protocol}`;
 export const SYSTEM_DATABASE_CONTEXT = `SELECT set_config('app.system', 'on', true), ${protocol}`;
 export const USER_DATABASE_CONTEXT = `SELECT set_config('app.user_id', $1, true), ${protocol}`;
 
+/** Lowercase canonical UUIDs only: hex digits and hyphens, nothing a SQL literal could escape from. */
+export const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A configured user context with its `$1` replaced by the user ID as a literal, for a simple-protocol batch. */
+export function userContextWithLiteral(context: string, userId: string): string {
+  if (!CANONICAL_UUID.test(userId) || context.split("$1").length !== 2) throw new Error("user_context_literal_invalid");
+  return context.replace("$1", `'${userId}'`);
+}
+/** The parameterized form of a context statement whose user ID was sent as a literal. */
+export function parameterizedUserContext(text: string): string {
+  return text.replace(/set_config\('app\.user_id', '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', true\)/, "set_config('app.user_id', $1, true)");
+}
+
 const ownership = new WeakSet<object>();
 export function readCloudTeamOwnership(value: string | undefined): boolean {
   const flag = value?.trim();
