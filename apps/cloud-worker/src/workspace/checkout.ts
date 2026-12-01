@@ -129,6 +129,23 @@ const CLONE_TIMEOUT_MS = 15 * 60_000;
  * bootstrap lease. An existing checkout is left alone, and a folder that holds
  * anything else is never cloned over. True when it cloned.
  */
+export function fixtureGitEnvironment(base: NodeJS.ProcessEnv, repository: string,
+  fixture: NonNullable<WorkerConfig["workspace"]["devFixture"]>): NodeJS.ProcessEnv {
+  const settings = [
+    [`url.${fixture.url}.insteadOf`, `https://github.com/${repository}.git`],
+    [`http.${fixture.url}/.extraHeader`, `Authorization: Bearer ${fixture.capability}`],
+    [`http.${fixture.url}/.followRedirects`, "false"],
+    ["user.name", "Zeros Dev Fixture"],
+    ["user.email", "fixture@zeros.example"],
+  ];
+  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(settings.length) };
+  settings.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return mergeGitEnvironment(base, env);
+}
+
 export async function cloneMissingCheckout(workspace: WorkerConfig["workspace"], repository: string, gitEnvironment: NodeJS.ProcessEnv = {},
   origin = `https://github.com/${repository}.git`): Promise<boolean> {
   if (!REPOSITORY.test(repository)) throw new WorkspaceError("VALIDATION_FAILED", "Invalid repository.");

@@ -1,10 +1,16 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout } from "../../apps/cloud-worker/src/workspace/checkout.js";
+import { commandRunner } from "../../apps/cloud-worker/src/workspace/commands.js";
+import { WorkspaceScope } from "../../apps/cloud-worker/src/workspace/scope.js";
+import { WorkspaceService } from "../../apps/cloud-worker/src/workspace/service.js";
 import { executeDevFixturePr } from "../../apps/control-plane/src/cloud/dev-github-pr.js";
 import { fullStages, runFullScenario } from "../dev-acceptance/full.mjs";
 const fixtureAction = createRequire(import.meta.url)("../dev-acceptance/renderer-fixture.cjs");
@@ -14,20 +20,62 @@ const git = async (path: string, ...args: string[]) =>
 
 it("uses the full runner and renderer validators for a real fixture Git checkout, push and draft PR", async () => {
   const directory = await mkdtemp(join(tmpdir(), "zeros-fixture-runner-"));
+  const capability = "d".repeat(64);
+  const requestsToGit: string[] = [];
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url!, "http://localhost");
+    if (request.headers.authorization !== "Bearer " + capability || !url.pathname.startsWith("/fixture-git/")) {
+      response.writeHead(403).end();
+      return;
+    }
+    requestsToGit.push(url.pathname);
+    const gitBackend = spawn("git", ["http-backend"], { env: {
+      PATH: process.env.PATH, GIT_PROJECT_ROOT: directory, GIT_HTTP_EXPORT_ALL: "1", REMOTE_USER: "fixture",
+      PATH_INFO: url.pathname.replace(/^\/fixture-git/, "/remote.git"), REQUEST_METHOD: request.method,
+      QUERY_STRING: url.search.slice(1), CONTENT_TYPE: request.headers["content-type"],
+      HTTP_GIT_PROTOCOL: request.headers["git-protocol"]?.toString(), HTTP_CONTENT_ENCODING: request.headers["content-encoding"],
+    }, stdio: ["pipe", "pipe", "ignore"] });
+    gitBackend.stdin.on("error", () => {});
+    request.pipe(gitBackend.stdin);
+    try {
+      const chunks = [];
+      for await (const chunk of gitBackend.stdout) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks), end = bytes.indexOf("\r\n\r\n");
+      const type = /^Content-Type: (.+)$/mi.exec(bytes.toString("utf8", 0, end))?.[1];
+      if (end < 0 || !type) throw new Error("Synthetic Git backend returned invalid headers");
+      response.writeHead(200, { "Content-Type": type }).end(bytes.subarray(end + 4));
+    } catch {
+      response.writeHead(500).end();
+    }
+  });
+  let service: WorkspaceService | undefined;
   try {
     const id = "ghfix001", repository = "zeros-dev-tester-1/zd-fixture-1";
     const run = { branch: `zd-${id}-87abc123555545558555555555555555`, baseBranch: "main",
-      repository, repositoryId: 19, capability: "d".repeat(64), expiresAt: Date.now() + 60_000 };
+      repository, repositoryId: 19, capability, expiresAt: Date.now() + 60_000 };
     const workspaceId = "aaaaaaaa-1234-4123-8123-012345678abc", organizationId = "bbbbbbbb-1234-4123-8123-012345678abc";
-    const remote = join(directory, "remote.git"), checkout = join(directory, "checkout");
+    const remote = join(directory, "remote.git"), seed = join(directory, "seed"), checkout = join(directory, "checkout");
     const marker = "a".repeat(24);
     await git(directory, "init", "--bare", "--initial-branch=main", remote);
-    await git(directory, "clone", remote, checkout);
-    await git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "base");
-    await git(checkout, "push", "origin", "main");
-    await git(checkout, "push", "origin", "main:refs/heads/unrelated");
-    const base = await git(checkout, "rev-parse", "HEAD");
-    await git(checkout, "switch", "-c", run.branch);
+    await git(directory, "clone", remote, seed);
+    await git(seed, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-m", "base");
+    await git(seed, "push", "origin", "main");
+    await git(seed, "push", "origin", "main:refs/heads/unrelated");
+    const base = await git(seed, "rev-parse", "HEAD");
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Synthetic Git listener unavailable");
+    const devFixture = { url: `http://127.0.0.1:${address.port}/fixture-git`, capability };
+    const workspace = { id: workspaceId, organizationId, repository, checkoutPath: checkout,
+      branch: run.branch, baseBranch: run.baseBranch, devFixture };
+    const environment = fixtureGitEnvironment({}, repository, devFixture);
+    await cloneMissingCheckout(workspace, repository, environment);
+    await prepareCheckout(workspace, environment);
+    expect(await git(checkout, "config", "--local", "--get", "remote.origin.url")).toBe(`https://github.com/${repository}.git`);
+    expect(await git(checkout, "config", "--local", "--list")).not.toContain(capability);
+    service = await WorkspaceService.open(new WorkspaceScope(workspace), join(directory, "workspace-state"),
+      { watch: false, run: commandRunner(checkout, environment), reportGithubCheckout: async () => {} });
     const context = { workspaceId, organizationId, creatorUserId: "creator", repository, repositoryId: "19",
       branch: run.branch, baseBranch: run.baseBranch, headSha: base, revision: "1" };
     let authority: Awaited<ReturnType<typeof executeDevFixturePr>>["authority"] | undefined;
@@ -65,17 +113,11 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
         github: { branch: run.branch, baseBranch: run.baseBranch },
       }) },
       "workspace-bridge": {
-        async bridgeGitCommit(_bridge: unknown, input: { files: string[]; message: string }) {
-          await git(checkout, "add", ...input.files);
-          await git(checkout, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-m", input.message);
-          return { branch: await git(checkout, "branch", "--show-current"), sha: await git(checkout, "rev-parse", "HEAD") };
-        },
-        async workspaceOp(_bridge: unknown, op: string, input: { branch: string; baseBranch: string }) {
-          expect(op).toBe("workspace.prepareGithub");
-          expect(input).toMatchObject({ branch: run.branch, baseBranch: run.baseBranch });
-          await git(checkout, "push", "origin", "HEAD:refs/heads/" + input.branch);
-          context.headSha = await git(checkout, "rev-parse", "HEAD");
-          return { branch: run.branch, baseBranch: run.baseBranch, headSha: context.headSha };
+        bridgeGitCommit: (_bridge: unknown, input: Record<string, unknown>) => service!.handle("git.commit", { ...input, workspaceId }),
+        async workspaceOp(_bridge: unknown, op: string, input: Record<string, unknown>) {
+          const published = await service!.handle(op, { ...input, workspaceId }) as { headSha: string };
+          context.headSha = published.headSha;
+          return published;
         },
         bridgeGhPrCreate: (_bridge: unknown, { title, body, draft }: { title: string; body: string; draft: boolean }) =>
           pr("gh.prCreate", { title, body, draft }),
@@ -118,9 +160,12 @@ it("uses the full runner and renderer validators for a real fixture Git checkout
       expect(steps[stage]?.status, `${stage}: ${String(errors.get(stage) ?? "did not run")}`).toBe("passed");
     expect(state).toBe("closed");
     expect(requests).toEqual(["pr-list", "pr-open", "pr-list", "pr-close"]);
+    expect(requestsToGit).toContain("/fixture-git/git-receive-pack");
     expect(await git(remote, "rev-parse", "main")).toBe(base);
     expect(await git(remote, "rev-parse", "unrelated")).toBe(base);
   } finally {
+    await service?.dispose();
+    server.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

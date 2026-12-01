@@ -24,8 +24,7 @@ import { HistoryMirrorMetrics } from "./sessions/history-mirror-metrics";
 import { MessageChangeNotices } from "./sessions/message-change-notices";
 import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
-import { cloneMissingCheckout, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
-import { mergeGitEnvironment } from "./drivers/shared/agent-environment";
+import { cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
@@ -788,21 +787,7 @@ export class CloudWorker {
   }
 
   private workspaceGitEnvironment(repository: string): NodeJS.ProcessEnv {
-    const fixture = this.fixture;
-    if (!fixture) return this.gitEnvironment;
-    const settings = [
-      [`url.${fixture.url}.insteadOf`, `https://github.com/${repository}.git`],
-      [`http.${fixture.url}/.extraHeader`, `Authorization: Bearer ${fixture.capability}`],
-      [`http.${fixture.url}/.followRedirects`, "false"],
-      ["user.name", "Zeros Dev Fixture"],
-      ["user.email", "fixture@zeros.example"],
-    ];
-    const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(settings.length) };
-    settings.forEach(([key, value], index) => {
-      env[`GIT_CONFIG_KEY_${index}`] = key;
-      env[`GIT_CONFIG_VALUE_${index}`] = value;
-    });
-    return mergeGitEnvironment(this.gitEnvironment, env);
+    return this.fixture ? fixtureGitEnvironment(this.gitEnvironment, repository, this.fixture) : this.gitEnvironment;
   }
 
   private async initialize(scope: WorkspaceScope, config: WorkerConfig, timing?: StartupTimingObserver): Promise<boolean> {
