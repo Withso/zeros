@@ -15,8 +15,10 @@ in the private `ZEROS_DEV_ACCEPTANCE_ACCESS_TOKEN` environment variable. Use a
 Dev-scoped connection that stays valid through teardown. The runner checks
 `whoami` before admitting a preview. Install the repository dependencies and
 Playwright Chromium ahead of time. The preview needs the synthetic WorkOS
-fixture and a workspace titled `Home` with an available agent model. To
-exercise a separate provisioned cloud workspace, add
+fixture and a remote-backed Personal workspace titled `Home` with an
+available agent model. Both copies must see the same workspace from the Home
+dashboard because device-local workspaces keep history in their own engine.
+To exercise a separate provisioned cloud workspace, add
 `--cloud-workspace <exact workspace title>`.
 
 The runner verifies the reported branch, commit and live lease before starting two

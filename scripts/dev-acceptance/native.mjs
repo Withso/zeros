@@ -54,14 +54,14 @@ export async function launchDesktops(target, fixture, signal) {
     } while (Date.now() < until);
     throw missing();
   }
-  async function chat(title, cloud) {
+  async function chat(title) {
     const open = async app => {
       await poll(() => app("click", "Home"), 20_000);
-      return poll(() => app("open-workspace", { title, cloud }), 20_000);
+      return poll(() => app("open-workspace", title), 20_000);
     };
     const workspace = await open(apps[0]);
     if (await open(apps[1]) !== workspace) throw new Error("native_workspace_mismatch");
-    const previous = await apps[0]("active-chat");
+    const previous = await poll(() => apps[0]("active-chat"), 20_000);
     await poll(() => apps[0]("new-chat"), 20_000);
     const chatId = await poll(async () => {
       const active = await apps[0]("active-chat");
@@ -70,10 +70,10 @@ export async function launchDesktops(target, fixture, signal) {
     const turn = async (sender, receiver) => {
       const marker = `DEV-${randomBytes(12).toString("hex")}`;
       const prompt = `Reply with exactly ${marker} and perform no actions.`;
-      await poll(() => sender("send", prompt), 20_000);
-      await poll(() => sender("reply", marker), 90_000);
+      await poll(() => sender("send", { chatId, prompt }), 20_000);
+      await poll(() => sender("reply", { chatId, marker }), 90_000);
       await poll(() => receiver("open-chat", chatId), 45_000, () => new Error("native_peer_missing_chat"));
-      await poll(() => receiver("reply", marker), 45_000, () => new Error("native_peer_missing_reply"));
+      await poll(() => receiver("reply", { chatId, marker }), 45_000, () => new Error("native_peer_missing_reply"));
       return marker;
     };
     await turn(apps[0], apps[1]);
@@ -81,7 +81,7 @@ export async function launchDesktops(target, fixture, signal) {
     if (!await apps[1]("reload")) throw new Error("native_reconnect_unavailable");
     if (await open(apps[1]) !== workspace) throw new Error("native_reconnect_workspace_mismatch");
     await poll(() => apps[1]("open-chat", chatId), 45_000, () => new Error("native_reconnect_missing_chat"));
-    await poll(() => apps[1]("reply", last), 45_000, () => new Error("native_reconnect_missing_history"));
+    await poll(() => apps[1]("reply", { chatId, marker: last }), 45_000, () => new Error("native_reconnect_missing_history"));
     await turn(apps[0], apps[1]);
   }
   let proxy;
@@ -101,7 +101,7 @@ export async function launchDesktops(target, fixture, signal) {
       if (signal.aborted || !await app("callback", result.link)) throw new Error("native_sign_in_callback_failed");
       await poll(() => app("present", "Home"), 90_000);
     }
-    return { home: () => chat("Home", false), cloud: name => chat(name, true), close };
+    return { home: () => chat("Home"), cloud: chat, close };
   } catch (error) {
     await close().catch(() => {});
     throw error;
