@@ -89,33 +89,39 @@ export class GitService {
     return alias ? githubRemoteRepository(alias.replace(/^ssh:\/\/git@(?:www\.|ssh\.)github\.com\//, "ssh://git@github.com/")) : null;
   }
 
-  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false, bestEffort = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null; repository?: string; multiple?: boolean } | null> {
+  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false, ordinaryPush = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null; repository?: string; multiple?: boolean } | null> {
     try {
       const urls = (await this.probe(["remote", "get-url", "--push", "--all", remote]))?.split("\n") ?? [];
       const url = urls[0];
       if (!url || urls.some(value => !value || value.startsWith("-") || value.includes("\r"))) return null;
       if (urls.length > 1 && !allowMultiple) return null;
       const trackedUrl = localRefsFirst ? await this.trackedPushUrl(remote) : null;
-      const list = (args: string[]) => this.git(["ls-remote", ...args], { readOnly: true, timeout: bestEffort ? 1_000 : 5_000 }).then(value => value.trim());
+      const timeout = ordinaryPush ? 1_000 : 5_000;
+      const list = (args: string[]) => this.git(["ls-remote", ...args], { readOnly: true, timeout }).then(value => value.trim());
       const hasRefs = async (destination: string, repository: string | null) => {
         if (destination === trackedUrl && !repository) return true;
-        if (bestEffort) return Boolean(await list(["--", destination, "HEAD", "refs/*"]));
+        if (ordinaryPush) return Boolean(await list(["--", destination, "HEAD", "refs/*"]));
         return Boolean(await list(["--", destination, "HEAD"]) || await list(["--refs", "--", destination]));
       };
       if (urls.length > 1) {
         const results = await Promise.allSettled(urls.map(async destination => hasRefs(destination, await this.githubPushRepository(destination))));
         const emptyIndex = results.findIndex(result => result.status === "fulfilled" && !result.value);
         if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null, multiple: true };
-        return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null } : null;
+        const failed = results.find(result => result.status === "rejected");
+        if (failed) throw failed.reason;
+        return { url, empty: false, branch: null };
       }
       const repository = await this.githubPushRepository(url);
       if (await hasRefs(url, repository)) return { url, empty: false, branch: null, ...(repository ? { repository } : {}) };
       if (!repository) return { url, empty: true, branch: null };
       try {
-        const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout: bestEffort ? 1_000 : 5_000 })).stdout.trim());
+        const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout })).stdout.trim());
         return { url, empty: true, branch, repository };
       } catch { return { url, empty: true, branch: null, repository }; }
-    } catch { return null; }
+    } catch {
+      if (ordinaryPush) throw new WorkspaceError("FIRST_PUSH_PROBE_UNAVAILABLE", "Couldn't check the repository. Try again.");
+      return null;
+    }
   }
 
   private async requirePublishedDestination(remote: string) {
@@ -517,7 +523,7 @@ export class GitService {
           return { remoteRef, ahead: 0, behind: 0, publishedFirstCommit: true, firstCommitRepository: destination.repository };
         }
         const remote = await this.remote(params.remote);
-        const destination = await this.pushDestination(remote, { localRefsFirst: true, allowMultiple: true, bestEffort: true });
+        const destination = await this.pushDestination(remote, { localRefsFirst: true, allowMultiple: true, ordinaryPush: true });
         if (destination?.empty && destination.multiple)
           throw invalid("Seed each empty push destination's default branch or remove the empty mirror from this remote.");
         if (destination?.empty)

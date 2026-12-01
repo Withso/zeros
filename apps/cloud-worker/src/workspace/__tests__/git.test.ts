@@ -196,6 +196,34 @@ it("probes a GitHub SSH alias even when its stale tracking ref still exists", as
   expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
 });
 
+it.each(["a stale", "no"])("waits for an authoritative remote probe with %s tracking ref", async tracking => {
+  const { root, scope, git } = await repositoryFixture();
+  const destination = `git@github-work:${scope.workspace.repository}.git`;
+  await git("remote", "add", "origin", destination);
+  if (tracking === "a stale") await git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const branch = (await git("branch", "--show-current")).trim();
+  const command = commandRunner(root);
+  let probeTimesOut = true;
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (args[0] === "ls-remote") {
+      if (probeTimesOut) throw gitCommandError("", { killed: true });
+      return { stdout: "a\trefs/heads/main\n", code: 0 };
+    }
+    if (args[0] === "push") return { stdout: "", code: 0 };
+    return command(program, args, options);
+  });
+  const service = new GitService(scope, { run, resolveSshAlias: async () => `ssh://git@github.com/${scope.workspace.repository}.git` });
+  await expect(service.handle("git.push", {})).rejects.toMatchObject({
+    code: "FIRST_PUSH_PROBE_UNAVAILABLE", message: "Couldn't check the repository. Try again.",
+  });
+  expect(run).toHaveBeenCalledWith("git", ["ls-remote", "--", destination, "HEAD", "refs/*"], { readOnly: true, timeout: 1_000 });
+  expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
+
+  probeTimesOut = false;
+  await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
+  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
+});
+
 it("includes committed, worktree and untracked changes from the fork point", async () => {
   const { root, scope, git } = await repositoryFixture(); const service = new GitService(scope);
   await writeFile(join(root, "committed.txt"), "one\n"); await git("add", "."); await git("commit", "-m", "work");

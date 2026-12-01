@@ -1,0 +1,70 @@
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { expect, it, vi } from "vitest";
+import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
+import type { Workspace } from "../../../platform/git";
+import { PrStatusIsland } from "../pr-status-island";
+
+const calls = vi.hoisted(() => ({ push: vi.fn(), error: vi.fn() }));
+vi.mock("../../../platform/git", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../platform/git")>(),
+  gitPush: calls.push,
+  ghPrGet: vi.fn(async () => ({ number: 1, state: "ready", baseBranch: "main" })),
+  ghPrChecks: vi.fn(async () => null),
+}));
+vi.mock("../../../platform/use-cloud-github-pr", async () => ({
+  useCloudGithubPrDocument: () => ({ status: "ready" }),
+  useCloudGithubPrScope: (await import("../../../platform/cloud-github-pr-scope")).useCloudGithubPrScope,
+}));
+vi.mock("../../workbench/tabs/changes-tab", () => ({
+  changeCountsForGeneration: vi.fn(async () => ({ uncommitted: 0 })),
+  statusForGeneration: vi.fn(async () => ({ ahead: 1, behind: 0, conflicted: [] })),
+}));
+vi.mock("../../../shared/ui/primitives/elements", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../shared/ui/primitives/elements")>(),
+  toast: { error: calls.error },
+}));
+vi.mock("../../../state/use-document-active", () => ({ useDocumentActive: (active: boolean) => active }));
+vi.mock("../../../state/archive-actions", () => ({ useArchiveWorkspace: () => vi.fn() }));
+vi.mock("../../../features/settings/use-git-remote", () => ({ useGitRemote: () => "origin" }));
+vi.mock("../use-open-review-tab", () => ({ useShowReviewTab: () => vi.fn() }));
+vi.mock("../use-send-to-active-chat", () => ({ useSendToActiveChat: () => vi.fn() }));
+vi.mock("../use-agent-working", () => ({ useWorkspaceAgentWorking: () => false }));
+
+it.each([false, true])("offers Retry for an unverified Cloud push (owner switched: %s)", async switchOwner => {
+  const workspaceId = "00000000-0000-4000-8000-000000000001";
+  const workspaceFor = (organization: number) => {
+    const id = cloudWorkspaceKey({
+      organizationId: `00000000-0000-4000-8000-00000000000${organization}`, workspaceId,
+    });
+    return { id, path: id, branch: "feature", baseBranch: "main", prNumber: 1, prState: "ready" } as Workspace;
+  };
+  const workspace = workspaceFor(switchOwner ? 2 : 3);
+  calls.push.mockReset().mockRejectedValueOnce(Object.assign(new Error("Couldn't check the repository. Try again."), {
+    code: "FIRST_PUSH_PROBE_UNAVAILABLE",
+  })).mockResolvedValue({ remoteRef: "origin/feature", ahead: 0, behind: 0 });
+  calls.error.mockClear();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = (current: Workspace) => act(async () => root.render(createElement(PrStatusIsland, {
+    workspace: current, active: true, localDesktop: false, presentation: "git-status",
+  })));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await render(workspace);
+    const push = [...container.querySelectorAll("button")].find(button => button.textContent === "Push");
+    expect(push).toBeDefined();
+    await act(async () => push!.click());
+    expect(calls.error).toHaveBeenCalledExactlyOnceWith("Couldn't check the repository. Try again.", {
+      action: { label: "Retry", onClick: expect.any(Function) },
+    });
+    const retry = calls.error.mock.calls[0]![1].action.onClick;
+    if (switchOwner) await render(workspaceFor(4));
+    await act(async () => retry());
+    expect(calls.push.mock.calls).toEqual(Array.from({ length: switchOwner ? 1 : 2 }, () => [{ workspaceId: workspace.id }]));
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
