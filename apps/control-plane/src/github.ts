@@ -13,7 +13,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type pg from "pg";
@@ -26,6 +26,7 @@ import type { CloudGithubConnections } from "./cloud/github-connections.js";
 import { GithubRepositoryAuthority } from "./github-repository-authority.js";
 export { mintGithubInstallationToken } from "./github-installation-tokens.js";
 import { createGithubAppJwt } from "./github-app-jwt.js";
+import { mountPreviewGithubReceivers, type previewGithubRouter } from "./github-preview-oauth.js";
 import { githubCommitProfile, type GithubCommitProfile } from "./github-git-author.js";
 import { rateLimit } from "./ratelimit.js";
 import { rememberMcpRepositories } from "./mcp/repositories.js";
@@ -996,6 +997,7 @@ export function createGithubPublicRoutes(
   pool: pg.Pool,
   config: GithubBackendConfig,
   dependencies: GithubRouteDependencies = {},
+  previewRouter?: ReturnType<typeof previewGithubRouter>,
 ): Hono {
   const app = new Hono();
   const fetchImpl = dependencies.fetch ?? fetch;
@@ -1031,6 +1033,10 @@ export function createGithubPublicRoutes(
       <div class="sub">Return to Zeros to continue. You can close this tab.</div>`,
       ));
     }
+    return finishDesktopCallback(c, state, c.req.query("code"), c.req.query("error"));
+  });
+
+  async function finishDesktopCallback(c: Context, state: string, code?: string, oauthError?: string) {
     // Keep expiry sweeps off this unauthenticated route to prevent arbitrary
     // table-wide writes. The atomic DELETE and expiry predicate guard this state.
     const pending = await withSystemTx(pool, async (tx) => {
@@ -1051,8 +1057,6 @@ export function createGithubPublicRoutes(
       );
     }
 
-    const oauthError = c.req.query("error");
-    const code = c.req.query("code");
     if (oauthError || !code) {
       return c.redirect(
         githubCompletionUrl(
@@ -1150,7 +1154,9 @@ export function createGithubPublicRoutes(
         302,
       );
     }
-  });
+  }
+
+  if (previewRouter) mountPreviewGithubReceivers(app, previewRouter, finishDesktopCallback);
 
   return app;
 }
