@@ -134,6 +134,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "file_media_download",
   "read_image_thumbnail",
   "write_file",
+  "resolve_open_item",
   "reveal_in_finder",
   "shell_open_url",
   "skills_list",

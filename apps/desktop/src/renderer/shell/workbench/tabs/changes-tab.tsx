@@ -5,6 +5,7 @@
 // shape is the change type and whose color is the lifecycle. Discard is the
 // only write control; commit, push and pull are agent-driven.
 
+import { FileItemContextMenu } from "../file-item-menu";
 import { upsertProject } from "../../../state/projects-store";
 import { notifyProjectsChanged } from "../../../state/use-projects";
 import React, {
@@ -1451,6 +1452,7 @@ function VirtualizedFlatFiles({
 }
 
 export interface RowActions {
+  itemFolder?: string;
   selected: string | null;
   busy: boolean;
   /** Section default for the badge colour + A/M/D letter: a committed scope (a
@@ -1555,6 +1557,7 @@ function FileSection({
 
 const FileRow = React.memo(function FileRow({
   file,
+  itemFolder,
   depth,
   showDir,
   isSelected,
@@ -1578,7 +1581,7 @@ const FileRow = React.memo(function FileRow({
   const canDiscard = interactive && file.committed === false;
   const isRename =
     file.status === "renamed" && !!file.oldPath && file.oldPath !== file.path;
-  return (
+  const row = (
     <div
       data-change-file={file.path}
       data-zeros-arrow-navigation=""
@@ -1670,6 +1673,11 @@ const FileRow = React.memo(function FileRow({
       </div>
     </div>
   );
+  return itemFolder ? (
+    <FileItemContextMenu cwd={itemFolder} path={file.path}>
+      {row}
+    </FileItemContextMenu>
+  ) : row;
 });
 
 function RowBtn({

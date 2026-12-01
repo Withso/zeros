@@ -26,6 +26,16 @@ function fixture(options: { connect?: SyncManagerDeps["connect"]; open?: typeof 
 }
 
 describe("SyncManager", () => {
+  it("resolves the actively synced folder only for the current account and device", async () => {
+    const f = fixture();
+    expect(f.manager.itemFolderFor(WS)).toBeUndefined();
+    await f.manager.enable(WS, "/f");
+    expect(f.manager.itemFolderFor(WS)).toBe("/real/f");
+    f.setAccount({ accountId: "acct-b", deviceId: "22222222-2222-4222-8222-222222222222" });
+    expect(f.manager.itemFolderFor(WS)).toBeUndefined();
+    await f.manager.stop();
+  });
+
   it("joins the sync writer before copying an archive and forgets only the completed archive's binding", async () => {
     let entered!: () => void, finish!: () => void;
     const started = new Promise<void>(resolve => { entered = resolve; });
@@ -223,6 +233,7 @@ describe("SyncManager after this person lost access (team sharing 3A)", () => {
     expect(connects).toBe(1);
     expect(f.logs.some(line => line.includes("reason=access_revoked"))).toBe(true);
     expect(f.manager.folderFor(WS)).toBe("/real/f");
+    expect(f.manager.itemFolderFor(WS)).toBeUndefined();
   });
 });
 
