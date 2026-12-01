@@ -171,11 +171,18 @@ export async function acceptDev({ revision, connect, launch, health, cloudWorksp
         await step("sweep", "sweep_inventory_unavailable_or_not_empty", async () => {
           const sweep = { branch: revision.branch, commit: revision.commit, slot: observedTarget.slot,
             lease: observedTarget.lease, deleted_at: deletedAt };
-          const result = await gateway.call("zeros_dev_status", { ...env, id, sweep });
-          if (result?.id !== id || result.status !== "deleted" || result.environment !== "dev" || result.tool !== "zeros_dev_status" ||
-              Object.entries(sweep).some(([key, expected]) => result[key] !== expected)) {
+          const result = await gateway.call("zeros_dev_status", { ...env, id, sweep }).catch(() => { throw new Unverified(); });
+          if (!result) throw new Unverified();
+          if (result.id !== id || result.status !== "deleted" || result.environment !== "dev" || result.tool !== "zeros_dev_status") {
             throw new Error("sweep_identity_mismatch");
           }
+          if (result.providers === undefined && result.lease === undefined &&
+              result.railway_slot === sweep.slot && result.deleted_at === sweep.deleted_at) {
+            verifyRevision(result, revision, id);
+            throw new Unverified();
+          }
+          if (Object.entries(sweep).some(([key, expected]) => result[key] !== expected))
+            throw new Error("sweep_identity_mismatch");
           providers = sweepCounts(result.providers);
           const evidence = Object.values(providers);
           if (evidence.some(provider => provider.status === "verified" && provider.remaining > 0))

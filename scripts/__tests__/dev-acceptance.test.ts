@@ -133,9 +133,13 @@ it("skips inventory reads after an incomplete deletion receipt", async () => {
   expect(report).toMatchObject({ status: "failed", steps: { down: { status: "failed" }, sweep: { status: "unverified" } } });
 });
 
-it("keeps sweep unverified when the deployed gateway only supports recorded status", async () => {
+it.each(["tool error", "transport rejection", "legacy status"])("keeps sweep unverified after a %s", async (failure) => {
   const s = scenario();
-  s.sweepResponse.mockRejectedValue(new Unverified());
+  if (failure === "legacy status") {
+    s.sweepResponse.mockResolvedValue({ ...downReceipt, tool: "zeros_dev_status", environment: "dev" });
+  } else {
+    s.sweepResponse.mockRejectedValue(failure === "tool error" ? new Unverified() : new Error("private transport failure"));
+  }
   const report = await acceptDev(s.options);
   expect(report).toMatchObject({ status: "unverified", steps: { down: { status: "passed" }, sweep: { status: "unverified" } },
     receipts: { sweep: { providers: { railway: { status: "unverified" } } } } });
