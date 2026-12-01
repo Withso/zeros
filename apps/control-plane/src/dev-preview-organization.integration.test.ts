@@ -16,7 +16,7 @@ import { grantTestPro } from "./test-pro.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
-async function disposableDatabase(value: string) {
+async function assertDisposableDatabase(value: string) {
   const refused = new Error(
     "Use a disposable loopback TEST_DATABASE_URL named postgres, test, test_* or *_test",
   );
@@ -33,43 +33,13 @@ async function disposableDatabase(value: string) {
     throw refused;
   const hosts =
     target.hostname === "localhost"
-      ? [
-          ...new Set(
-            (await lookup("localhost", { all: true })).map(({ address }) =>
-              address === "::1" ? "[::1]" : address,
-            ),
-          ),
-        ]
-      : [target.hostname];
+      ? (await lookup("localhost", { all: true })).map(({ address }) => address)
+      : [target.hostname === "[::1]" ? "::1" : target.hostname];
   if (
     !hosts.length ||
-    hosts.some((host) => host !== "127.0.0.1" && host !== "[::1]")
+    hosts.some((host) => host !== "127.0.0.1" && host !== "::1")
   )
     throw refused;
-  for (const host of hosts) {
-    target.hostname = host;
-    const connection = {
-      host: host === "[::1]" ? "::1" : host,
-      port: Number(target.port || 5432),
-      database: target.pathname.slice(1),
-      user: decodeURIComponent(target.username),
-      password: decodeURIComponent(target.password),
-      connectionTimeoutMillis: 3_000,
-    };
-    const ownerDb = new pg.Pool({ ...connection, max: 1 });
-    try {
-      (await ownerDb.connect()).release();
-      return { ownerDb, connection, connectionString: target.href };
-    } catch (error) {
-      await ownerDb.end();
-      if (
-        (error as NodeJS.ErrnoException).code !== "ECONNREFUSED" ||
-        host === hosts.at(-1)
-      )
-        throw error;
-    }
-  }
-  throw refused;
 }
 
 it.skipIf(!databaseUrl)(
@@ -81,11 +51,12 @@ it.skipIf(!databaseUrl)(
       kid: "local-dev-fixture",
       alg: "RS256",
     };
-    const { ownerDb, connection, connectionString } = await disposableDatabase(
-      databaseUrl!,
-    );
+    const connectionString = databaseUrl!;
+    await assertDisposableDatabase(connectionString);
+    // Match Vitest's migration setup, including node-postgres URL and PGPORT handling.
+    const ownerDb = new pg.Pool({ connectionString, max: 1 });
     const runtime = new pg.Pool({
-      ...connection,
+      connectionString,
       options: "-c role=zeros_app",
       max: 3,
     });
