@@ -110,4 +110,54 @@ describe("mirror transcript reads carry the chats.list revision", () => {
       expect(readHistory.mock.calls.filter(([, op]) => op === "messages.window").at(-1)?.[3]).toEqual({ known: { revision: 8, messageCount: 8 } });
     } finally { client.dispose(); }
   });
+
+  it("stops supplying a chat's cached revision once its transcript changes, until a later mirror list covers it", async () => {
+    let revision = 7;
+    const readHistory = vi.fn(async (_target: unknown, op: string) => op === "chats.list"
+      ? { chats: [chat("a", { revision, messageCount: revision }), chat("b", { revision: 3, messageCount: 3 })] } : { messages: [] });
+    const client = new WorkspaceRuntimeClient({ open: vi.fn(), readHistory, historyRoot: () => "/home/user/Owner/repo", workspaces: () => [] });
+    try {
+      await client.warmHistoryWorkspace(target);
+      expect(await client.chatHistoryRevision(cloudScopedId(target, "a"))).toEqual({ revision: 7, messageCount: 7 });
+      // A worker notice names A's transcript: the list's revision no longer proves it. B is unaffected.
+      (client as unknown as { invalidateHistory(target: unknown, scope: unknown): void })
+        .invalidateHistory(target, { kinds: ["messages"], chatIds: [cloudScopedId(target, "a")] });
+      revision = 8;
+      expect(await client.chatHistoryRevision(cloudScopedId(target, "a"))).toBeUndefined();
+      expect(await client.chatHistoryRevision(cloudScopedId(target, "b"))).toEqual({ revision: 3, messageCount: 3 });
+      // A mirror list read after the change covers A again.
+      await new Promise(resolve => setTimeout(resolve, 1_100));
+      await client.request({ type: "WORKSPACE_REQUEST", op: "chats.list", params: { folder: cloudWorkspaceKey(target) } });
+      await client.warmHistoryWorkspace(target);
+      expect(await client.chatHistoryRevision(cloudScopedId(target, "a"))).toEqual({ revision: 8, messageCount: 8 });
+    } finally { client.dispose(); }
+  });
+
+  it("keeps a changed chat's revision unproven until the fresh mirror list is published, not merely fetched", async () => {
+    let revision = 7, release: (() => void) | undefined;
+    const readHistory = vi.fn(async (_target: unknown, op: string) => {
+      if (op !== "chats.list") return { messages: [] };
+      if (revision === 8) await new Promise<void>(resolve => { release = resolve; });
+      return { chats: [chat("a", { revision, messageCount: revision })] };
+    });
+    const client = new WorkspaceRuntimeClient({ open: vi.fn(), readHistory, historyRoot: () => "/home/user/Owner/repo", workspaces: () => [] });
+    try {
+      await client.warmHistoryWorkspace(target);
+      (client as unknown as { invalidateHistory(target: unknown, scope: unknown): void })
+        .invalidateHistory(target, { kinds: ["messages"], chatIds: [cloudScopedId(target, "a")] });
+      revision = 8;
+      await new Promise(resolve => setTimeout(resolve, 1_100));
+      const listed = client.request({ type: "WORKSPACE_REQUEST", op: "chats.list", params: { folder: cloudWorkspaceKey(target) } });
+      await vi.waitFor(() => expect(release).toBeDefined());
+      const known = () => (client as unknown as { knownHistory(target: unknown, op: string, params: unknown): { known: { revision: number } } | undefined })
+        .knownHistory(target, "messages.window", { chatId: cloudScopedId(target, "a") })?.known.revision;
+      release!();
+      // At every turn between the reply and its publication the old list may still be shown: it never proves 7.
+      const seen: (number | undefined)[] = [];
+      for (let turn = 0; turn < 50; turn++) { seen.push(known()); await Promise.resolve(); }
+      expect(seen).not.toContain(7);
+      await listed;
+      expect(await client.chatHistoryRevision(cloudScopedId(target, "a"))).toEqual({ revision: 8, messageCount: 8 });
+    } finally { client.dispose(); }
+  });
 });

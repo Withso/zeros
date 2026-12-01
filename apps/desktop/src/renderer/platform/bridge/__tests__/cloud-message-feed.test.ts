@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { RuntimeClient, type ConnectionStatus } from "@/renderer/platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "@/renderer/platform/bridge/workspace-runtime-client";
-import { cloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { SessionStore } from "../../../../../../cloud-worker/src/sessions/session-store";
 import { ChatService } from "../../../../../../cloud-worker/src/workspace/chat-service";
 import { WorkspaceScope } from "../../../../../../cloud-worker/src/workspace/scope";
@@ -55,7 +55,13 @@ async function realWorker() {
   const strip = (window: Record<string, unknown>) => ({ messages: window.messages, turnOpening: window.turnOpening, messageFeed: window.messageFeed,
     historyState: window.historyState });
   return {
-    store, ops, replies, frames, setHistoryReplacement: (enabled: boolean) => { historyReplacement = enabled; },
+    store, ops, replies, frames, client, scope,
+    /** A worker notice, as the relay delivers it. */
+    notify: (message: Record<string, unknown>) => handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", ...message }),
+    /** A window read of any chat, without a notice first. */
+    window: async (chat: string) => ((await client.request({ type: "WORKSPACE_REQUEST", op: "messages.window",
+      params: { chatId: cloudScopedId(scope, chat), limit: 50 } })) as unknown as { result: Record<string, unknown> }).result,
+    setHistoryReplacement: (enabled: boolean) => { historyReplacement = enabled; },
     /** The bridge's read, after a messages notice. */
     async read(limit?: number, before?: number) {
       handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", kinds: ["messages"], chatIds: ["c"] });
@@ -161,6 +167,87 @@ it("answers an up-to-date reader without rebuilding, and keeps a long turn's ope
   const reply = w.replies.at(-1)!;
   expect(reply).toMatchObject({ turnOpeningId: "u1" });
   expect(reply).not.toHaveProperty("turnOpening");
+});
+
+it("drops only the cached reads a worker notice names", async () => {
+  const w = await realWorker();
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D" });
+  await w.store.importMessages("c", [text("c1", "user", "Hi")]);
+  await w.store.importMessages("d", [text("d1", "user", "Hi")]);
+  await w.window("c"); await w.window("d");
+  const reread = async () => { w.ops.splice(0); await w.window("c"); await w.window("d"); return [...w.ops]; };
+  expect(await reread()).toEqual([]);
+  // Another chat's transcript changed: only that window is read again.
+  await w.store.importMessages("d", [text("d2", "agent", "Hello")]);
+  w.notify({ kinds: ["messages"], chatIds: ["d"] });
+  expect(await reread()).toEqual(["messages.changes"]);
+  // Notices about agents or code review leave transcripts alone.
+  w.notify({ kinds: ["agents"] }); w.notify({ kinds: ["codeReview"] });
+  expect(await reread()).toEqual([]);
+  // A notice that names nothing drops everything, as before.
+  w.notify({});
+  expect(await reread()).toEqual(["messages.changes", "messages.changes"]);
+});
+
+it("keeps another chat's cached transcript through a folder-summary read and drops a deleted chat's", async () => {
+  const w = await realWorker();
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D" });
+  await w.store.importMessages("c", [text("c1", "user", "Hi")]);
+  await w.store.importMessages("d", [text("d1", "user", "Hi")]);
+  await w.window("c"); await w.window("d");
+  // The mounted chat picker reads the folder's summaries: a read, so nothing cached goes.
+  await w.client.request({ type: "WORKSPACE_REQUEST", op: "chats.summariesForFolder", params: { folder: cloudWorkspaceKey(w.scope) } });
+  expect(w.ops.at(-1)).toBe("chats.summariesForFolder");
+  w.ops.splice(0);
+  await w.window("d");
+  expect(w.ops).toEqual([]);
+  // A deletion notice drops the deleted chat's window; the other stays.
+  await w.store.delete("c");
+  w.notify({ kinds: ["chats", "workspaces"], chatDeletions: ["c"] });
+  w.ops.splice(0);
+  await w.window("d");
+  expect(w.ops).toEqual([]);
+  await w.window("c").catch(() => {});
+  expect(w.ops).not.toEqual([]);
+});
+
+it("drops a deleted chat's cached transcript when a numbered catch-up, not its own notice, reports the deletion", async () => {
+  const w = await realWorker();
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D" });
+  await w.store.importMessages("c", [text("c1", "user", "Hi")]);
+  await w.store.importMessages("d", [text("d1", "user", "Hi")]);
+  await w.client.chatSnapshot("retained");
+  await w.window("c"); await w.window("d");
+  // C's deletion notice is lost; the next numbered change (D's rename) reveals the gap.
+  await w.store.delete("c");
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D2", updatedAt: Date.now() });
+  w.notify({ kinds: ["chats"], chats: [w.store.metadata("d")!.chat], chatFeed: w.store.chatFeed() });
+  await vi.waitFor(async () => expect(((await w.client.chatSnapshot("retained")).chatDeletions as string[]).some(id => id.endsWith(":c"))).toBe(true));
+  w.ops.splice(0);
+  await w.window("d");
+  expect(w.ops).toEqual([]);
+  await w.window("c").catch(() => {});
+  expect(w.ops).not.toEqual([]);
+});
+
+it("forgets a deleted chat's kept transcript and its quiet retry, so no outage can show it again", async () => {
+  const w = await realWorker();
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D" });
+  await w.store.importMessages("c", [text("c1", "user", "Hi")]);
+  await w.store.importMessages("d", [text("d1", "user", "Hi")]);
+  await w.client.chatSnapshot("retained");
+  await w.window("c"); await w.window("d");
+  const internals = w.client as unknown as { history: { keys(): string[]; peekSnapshot(key: string): { data?: unknown } };
+    historyRetries: Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number; error: unknown }> };
+  const keyOf = (chat: string) => internals.history.keys().find(key => key.includes("messages.window") && key.includes(encodeURIComponent(chat) === chat ? `:${chat}"` : chat))!;
+  const [c, d] = [keyOf("c"), keyOf("d")];
+  // A temporary outage left a quiet retry serving C's kept transcript.
+  internals.historyRetries.set(c, { timer: setTimeout(() => {}, 60_000), failures: 1, error: new Error("github_unavailable") });
+  await w.store.delete("c");
+  w.notify({ kinds: ["chats", "workspaces"], chatDeletions: ["c"], chats: [], chatFeed: w.store.chatFeed() });
+  await vi.waitFor(() => expect(internals.history.peekSnapshot(c).data).toBeUndefined());
+  expect(internals.historyRetries.has(c)).toBe(false);
+  expect(internals.history.peekSnapshot(d).data).toBeDefined();
 });
 
 it("delivers a window larger than one bridge frame whole, in replies that each fit a frame", async () => {
