@@ -130,7 +130,12 @@ export function CloudRepositoryPicker({
               Loading GitHub connections…
             </p>
           )}
-          {connected && catalog.data && (
+          {catalog.data?.fixtureOnly && (
+            <p className="text-fg2 text-xs">
+              Dev fixture GitHub provides repository metadata only. Cloud Environment settings require a full GitHub connection.
+            </p>
+          )}
+          {connected && catalog.data && !catalog.data.fixtureOnly && (
             <RepositoryPage
               key={`${scope}:${catalog.data.generation}`}
               userId={userId}
@@ -141,7 +146,7 @@ export function CloudRepositoryPicker({
               active={active && open}
             />
           )}
-          {!catalog.loading && !connected && (
+          {!catalog.loading && !connected && !catalog.data?.fixtureOnly && (
             <p className="text-fg2 text-xs">
               {
                 cloudGithubHealthCopy[
