@@ -43,6 +43,7 @@ const rt = vi.hoisted(() => ({
   /** Generic JSON-RPC requests the adapter fires (method, params) — e.g.
    *  compactContext → thread/compact/start. */
   requests: [] as Array<[string, unknown]>,
+  revert: null as null | ((params: unknown) => unknown),
   /** `model/list` payload. Overridable so a test can model an app-server that
    *  omits the capability fields entirely, which must read as "unknown" rather
    *  than as an authoritative "no effort knob / no Fast". */
@@ -63,6 +64,7 @@ vi.mock("../app-server", () => ({
       rt.lastOnUserInputRequest = opts.onUserInputRequest ?? null;
       const request = vi.fn(async (method: string, params: unknown) => {
         rt.requests.push([method, params]);
+        if (method === "thread/revert") return rt.revert?.(params);
         if (method === "config/read") return { config: {} };
         if (method === "model/list") {
           if (rt.modelListReader) return rt.modelListReader(params);
@@ -305,6 +307,7 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
     rt.lastOnUserInputRequest = null;
     rt.runTurnImpl = null;
     rt.requests = [];
+    rt.revert = null;
     rt.modelList = null;
     rt.modelListReader = null;
     rt.notificationHandlers.clear();
@@ -700,8 +703,15 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
     const { adapter, emit } = makeAdapter();
     const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
     let attempts = 0;
-    rt.runTurnImpl = async (_params, options) => {
+    const history = new Map<string, unknown>();
+    rt.revert = params => {
+      const { beforeTurnId } = params as { beforeTurnId: string };
+      history.delete(beforeTurnId);
+      return { thread: { id: "thread-1" } };
+    };
+    rt.runTurnImpl = async (params, options) => {
       const turnId = `turn-${++attempts}`;
+      history.set(turnId, params);
       options.onTurnStarted?.(turnId);
       const error = { codexErrorInfo: "rateLimitExceeded", message: "rate limit exceeded" };
       const failed = attempts === 1 || !recovers;
@@ -721,6 +731,7 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
       if (recovers) await expect(prompt).resolves.toMatchObject({ stopReason: "end_turn" });
       else await expect(prompt).rejects.toMatchObject({ failure: { kind: "rate-limited" } });
       expect(attempts).toBe(2);
+      expect([...history.keys()]).toEqual(["turn-2"]);
       const severities = emit.onSessionUpdate.mock.calls.flatMap(([, notification]) =>
         notification.update.sessionUpdate === "error_notice" ? [notification.update.severity] : []);
       expect(severities).toEqual(recovers ? ["warning"] : ["warning", "error"]);

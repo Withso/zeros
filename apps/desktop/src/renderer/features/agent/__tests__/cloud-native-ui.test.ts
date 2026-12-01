@@ -14,14 +14,15 @@ describe("cloud native commands",()=>{
     (_placement,folder)=>{
       const projectSkill={name:"wrangler",description:"Deploy",kind:"skill"} as const;
       const agentSkill={name:"review-guide",description:"Review guide",kind:"skill"} as const;
-      const prompt={name:"my-prompt",description:"Custom prompt"};
       const retired=["init","diff","plan","mention","status","skills","new"];
+      const custom=retired.map((name,index)=>({name,description:`Custom ${name}`,kind:index%2 ? "command" as const : "skill" as const}));
       const commands=filterCloudNativeCommands(composerCommandsFor("codex",mergeCommands(
         [projectSkill],
-        [agentSkill,prompt,...retired.map(name=>({name,description:"Retired"}))],
+        [agentSkill,...custom],
       )),folder);
-      expect(commands).toEqual(expect.arrayContaining([projectSkill,agentSkill,prompt]));
-      for(const name of retired)expect(commands.some(command=>command.name===name)).toBe(false);
+      expect(commands).toEqual(expect.arrayContaining([projectSkill,agentSkill,...custom]));
+      const floor=composerCommandsFor("codex");
+      for(const name of retired)expect(floor.some(command=>command.name===name)).toBe(false);
     },
   );
 });

@@ -1626,7 +1626,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         const stopControl = () => stopped.resolve();
         state.pendingModelControlStop = stopControl;
         try {
-          await Promise.race([query.setModel(pending.model), stopped.promise]);
+          await Promise.race([this.setQueryModelWithinDeadline(query, pending.model), stopped.promise]);
         } catch (error) {
           if (!state.cancelRequested && !state.disposed)
             throw providerErrorFailure("claude", normalizeProviderError("claude", error), "prompt");
@@ -3025,16 +3025,25 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.contextUsageModelControl = control;
     state.contextUsageRevision++;
     try {
-      await query.setModel(state.model);
+      await this.setQueryModelWithinDeadline(query, state.model);
+    } catch {
+      /* A pending model selection is reapplied before the next prompt. */
+    } finally {
       if (state.contextUsageModelControl === control) {
         state.contextUsageModelControl = undefined;
         if (state.query === query) void this.emitContextUsage(state);
       }
-    } catch {
-      /* between turns / no live query — applied at next query creation */
-    } finally {
-      if (state.contextUsageModelControl === control) state.contextUsageModelControl = undefined;
     }
+  }
+
+  private async setQueryModelWithinDeadline(query: NonNullable<SdkSession["query"]>, model: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([query.setModel(model), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Claude model update timed out.")), 5_000);
+        timer.unref?.();
+      })]);
+    } finally { clearTimeout(timer); }
   }
 
   /** Live config update: re-derive the composer knobs (effort/fast/ultracode/

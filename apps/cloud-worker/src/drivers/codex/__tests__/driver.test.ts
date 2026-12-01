@@ -30,8 +30,8 @@ describe("Codex driver with an offline app-server process", () => {
   it("keeps reconnecting through one extra attempt and suppresses the superseded failure", async () => {
     const { driver, events } = setup();
     await driver.open(openInput);
-    await expect(driver.prompt(content("retry-exhausted-once"))).resolves.toMatchObject({ stopReason: "end_turn" });
-    expect(prose(events)).toBe("connected");
+    await expect(driver.prompt(content("retry-exhausted-check-history"))).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(prose(events)).toBe("connected (1 native input)");
     expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning"]);
   });
 

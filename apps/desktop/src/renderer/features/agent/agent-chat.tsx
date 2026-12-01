@@ -1526,8 +1526,26 @@ function AgentChatBody({
           effort={stagedConfiguration?.effort ?? chatThread.effort}
           fast={stagedConfiguration ? stagedConfiguration.fast : !!chatThread.fast}
           onSelectAgentModel={(sel) => {
-            if (conversationStarted) stagePick(sel);
-            else switchAgentModel(sel);
+            if (!conversationStarted) {
+              switchAgentModel(sel);
+              return;
+            }
+            if (
+              chatId && stagedPick &&
+              isHarnessChange(chatThread.agentId, stagedPick.agentId) &&
+              !isHarnessChange(chatThread.agentId, sel.agentId) &&
+              agentFamily(sel.agentId) === "claude"
+            ) {
+              const slot = useSessionsStore.getState().sessions[chatId];
+              const activity = agentSessions.getCloseActivity(chatId);
+              if (slot?.status === "ready" && !activity.running && activity.queuedCount === 0) {
+                setStagedPickState(null);
+                if (sel.model === chatThread.model) applyModelInPlace(sel.model);
+                else applyModelPick(sel);
+                return;
+              }
+            }
+            stagePick(sel);
           }}
           onConfigure={({ effort, fast }) => {
             // A staged pick's settings wait for it; the running harness keeps its own.

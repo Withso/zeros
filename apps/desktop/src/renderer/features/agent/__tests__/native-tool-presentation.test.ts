@@ -34,13 +34,14 @@ function call(surface: unknown, code = "await tab.getAXState()") {
 }
 
 it.each([
-  ["SendMessage", { to: "reviewer", message: "Please rerun the tests." }, "reviewer"],
-  ["SendMessage", { to: "worker", message: "Please rerun the tests." }, "worker"],
-  ["Messaging agent 019f2e0c", { tool: "sendMessage", receiverThreadIds: ["019f2e0c"], prompt: "Please rerun the tests." }, "agent"],
-  ["Messaging agent 019f2e0c", { tool: "sendInput", recipient: "worker", prompt: "Please rerun the tests." }, "worker"],
-])("presents %s with a readable recipient and preview", (title, rawInput, recipient) => {
+  ["SendMessage", { to: "reviewer", message: "Please rerun the tests." }, "Message to reviewer"],
+  ["SendMessage", { type: "broadcast", message: "Please rerun the tests." }, "Broadcast message"],
+  ["Messaging agent 019f2e0c", { tool: "sendMessage", receiverThreadIds: ["019f2e0c"], prompt: "Please rerun the tests." }, "Message to a subagent"],
+  ["Messaging agent 019f2e0c", { tool: "sendInput", recipient: "worker", prompt: "Please rerun the tests." }, "Message to worker"],
+  ["Messaging agents", { tool: "sendMessage", receiverThreadIds: ["a", "b"], prompt: "Please rerun the tests." }, "Message to 2 agents"],
+])("presents %s with a readable recipient and preview", (title, rawInput, label) => {
   expect(metaForEvent({ ...call({}), title, toolKind: "other", rawInput })).toMatchObject({
-    label: `Message to ${recipient}`,
+    label,
     target: "Please rerun the tests.",
   });
 });

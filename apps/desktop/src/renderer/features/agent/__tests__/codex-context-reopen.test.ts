@@ -33,6 +33,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it.each(["/personal/workspace", "/organization/workspace"])("rebinds existing Local usage when the exact chat row returns for %s", (folder) => {
+  const id = "late-chat";
+  const chat: ChatThread = {
+    id, folder, providerBinding: binding, agentId: "codex", agentName: "Codex",
+    model: null, effort: "medium", permissionMode: "auto", title: "Fixture chat", createdAt: 1, updatedAt: 2,
+  };
+  const store = useSessionsStore.getState;
+  const report = (used: number) => {
+    const notification = { sessionId: "execution-a", chatId: id, update: { sessionUpdate: "usage_update" as const, used, size: 258_000 } };
+    store().applyBridgeUpdate(notification);
+  };
+  useWorkspaceStore.setState({ chats: [chat] });
+  store().setSession(id, { ...BLANK, cwd: folder, agentId: "codex", sessionId: "execution-a", executionId: "execution-a", providerBinding: binding });
+  report(50_000);
+  useWorkspaceStore.setState({ chats: [] });
+  bindAccountPresentationOwner(accountB);
+  store().retireCodexContext();
+  report(60_000);
+  expect(store().sessions[id].usage.used).toBe(0);
+  useWorkspaceStore.setState({ chats: [{ ...chat, providerBinding: { ...binding, resumeId: "different-thread" } }] });
+  report(65_000);
+  expect(store().sessions[id].usage.used).toBe(0);
+  useWorkspaceStore.setState({ chats: [chat] });
+  report(70_000);
+  expect(store().sessions[id].usage.used).toBe(70_000);
+});
+
 it.each([
   { placement: "Personal Local", folder: "/personal/workspace", id: "personal-chat" },
   { placement: "organization Local", folder: "/organization/workspace", id: "legacy-org-chat" },

@@ -364,16 +364,30 @@ export class CodexDriver implements Driver {
       if (failure && !turn.stopping && this.mapper!.shouldRetryTurn) {
         if (turn.retryTimer) return;
         turn.retryTimer = setTimeout(() => {
-          turn.retryTimer = undefined;
-          turn.id = undefined;
-          turn.ack = new Promise((acknowledge) => { turn.acknowledge = acknowledge; });
-          this.dispatchTurn(turn, false);
+          void this.retryTurn(turn);
         }, 1000);
         return;
       }
       this.mapper!.flushDeferredTerminalNotice();
       this.settle(failure ? this.error(failure) : undefined);
     }
+  }
+
+  private async retryTurn(turn: Turn): Promise<void> {
+    const reverted = turn.id && await this.rpc!.request("thread/revert", {
+      threadId: this.nativeSessionId, beforeTurnId: turn.id,
+    }, { fatalTimeout: false }).then(() => true, () => false);
+    turn.retryTimer = undefined;
+    if (this.active !== turn || turn.stopping) return;
+    if (!reverted || !this.mapper!.shouldRetryTurn) {
+      const failure = this.mapper!.terminalFailure ?? this.mapper!.terminalError;
+      this.mapper!.flushDeferredTerminalNotice();
+      this.settle(failure ? this.error(failure) : undefined);
+      return;
+    }
+    turn.id = undefined;
+    turn.ack = new Promise(acknowledge => { turn.acknowledge = acknowledge; });
+    this.dispatchTurn(turn, false);
   }
 
   private observe(turn: Turn): void {

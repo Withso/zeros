@@ -441,6 +441,8 @@ export interface AgentQuotaWindow {
  * use PromptResponse/usage_update and is deliberately not duplicated here. */
 export interface AgentProviderQuota {
   providerId: string;
+  /** Local Settings can consume a live snapshot once its subscription owner is confirmed. */
+  settingsUsageOwner?: { method: "account" | "cli"; accountId?: string; identity: string };
   /** Provider-confirmed permission for ordinary included usage. Null is
    * unknown, never evidence of recovery. Older peers may omit this field. */
   ordinaryUsageAllowed?: boolean | null;

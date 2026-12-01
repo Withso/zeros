@@ -2870,9 +2870,9 @@ describe("ClaudeSdkAdapter", () => {
     const readings = (emitted: SessionNotification[]) => emitted.flatMap((n) =>
       n.update.sessionUpdate === "usage_update" && n.update.used !== undefined ? [n.update] : [],
     );
-    async function setup(getContextUsage: (options?: ContextUsageOptions) => Promise<ContextUsage>) {
+    async function setup(getContextUsage: (options?: ContextUsageOptions) => Promise<ContextUsage>, setModel?: (model: string) => Promise<void>) {
       const emitted: SessionNotification[] = [];
-      const mock = makePushableQuery({ getContextUsage });
+      const mock = makePushableQuery({ getContextUsage, setModel });
       const adapter = new ClaudeSdkAdapter(makeCtx(emitted, []), { queryFn: mock.queryFn });
       const { session } = await adapter.newSession({ cwd: "/tmp" });
       let turn = 0;
@@ -2965,6 +2965,32 @@ describe("ClaudeSdkAdapter", () => {
           ],
         });
       } finally { await t.adapter.dispose(); }
+    });
+
+    it.each(["rejected", "expired"])("refreshes a turn that ends during a %s model change", async (outcome) => {
+      vi.useFakeTimers();
+      let reject!: (error: Error) => void;
+      const unsettled = new Promise<void>((_, fail) => { reject = fail; });
+      const read = vi.fn(async () => snapshot(25));
+      const t = await setup(read, () => unsettled);
+      try {
+        await t.complete();
+        const turn = t.send();
+        await flushMicrotasks();
+        const change = t.adapter.setModel({ sessionId: t.session.sessionId, model: "haiku" });
+        t.mock.push({ ...resultOk("sdk-context"), uuid: "model-race-result" });
+        await turn;
+        expect(read).toHaveBeenCalledTimes(1);
+        if (outcome === "rejected") reject(new Error("Model settings unavailable"));
+        else await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledTimes(2);
+        await change;
+      } finally {
+        reject(new Error("Fixture cleanup"));
+        await t.adapter.dispose();
+        vi.useRealTimers();
+      }
     });
 
     it("refreshes context on a model change before another reply", async () => {
