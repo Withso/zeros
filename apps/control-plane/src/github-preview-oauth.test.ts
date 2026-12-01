@@ -143,7 +143,25 @@ describe("sealed Dev GitHub receivers", () => {
       expect(result.flowKind).toBe("oauth");
       expect(new URL(result.authorizeUrl).searchParams.get("redirect_uri")).toBe(github.oauthCallbackUrl);
       const sealed = seal("callback", { ...callbackFields(), state: result.state });
-      const raced = await Promise.all([post(app, "callback", sealed), post(app, "callback", sealed)]);
+      // Pin the pending row until both callback transactions are waiting in
+      // DELETE. A scheduler that runs one request to completion cannot pass.
+      const lock = await pool.connect();
+      let deliveries: Promise<Response[]>;
+      try {
+        await lock.query("BEGIN");
+        await lock.query("SELECT state_hash FROM github_oauth_states WHERE client_nonce = $1 FOR UPDATE", [input.nonce]);
+        deliveries = Promise.all([post(app, "callback", sealed), post(app, "callback", sealed)]);
+        await expect.poll(async () => {
+          const waiting = await pool.query(`SELECT count(*)::int AS count FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock'
+              AND ltrim(query) LIKE 'DELETE FROM github_oauth_states%'`);
+          return waiting.rows[0].count;
+        }).toBe(2);
+      } finally {
+        await lock.query("ROLLBACK");
+        lock.release();
+      }
+      const raced = await deliveries;
       expect(raced.map(res => res.status).sort()).toEqual([302, 422]);
       expect(raced.find(res => res.status === 302)?.headers.get("location")).toBe(
         github.completionPageUrl + "#scheme=zeros-dev&nonce=" + input.nonce);
