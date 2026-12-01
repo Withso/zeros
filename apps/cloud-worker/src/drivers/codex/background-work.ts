@@ -30,28 +30,30 @@ export class CodexBackgroundWork {
     clearTimeout(this.timer);
     if (this.closed) return Promise.resolve();
     if (this.flight) return this.flight;
+    const wasBusy = this.busy;
+    const wasRetrying = this.retrying;
     this.flight = this.read().then(busy => {
+      if (this.closed) return;
       this.failures = 0;
-      this.setBusy(busy);
+      this.busy = busy;
     }, () => {
-      if (++this.failures >= maxFailures) this.setBusy(false);
+      if (!this.closed && ++this.failures >= maxFailures) this.busy = false;
     }).finally(() => {
       this.flight = undefined;
-      if (!this.closed && (this.busy || this.retrying)) this.timer = setTimeout(() => void this.refresh(), pollMs).unref();
+      if (this.closed) return;
+      if (this.busy || this.retrying) this.timer = setTimeout(() => void this.refresh(), pollMs).unref();
+      if (this.busy !== wasBusy || this.retrying !== wasRetrying) this.changed();
     });
     return this.flight;
   }
 
   close(): void {
     clearTimeout(this.timer);
+    const changed = this.busy || this.retrying;
     this.closed = true;
-    this.setBusy(false);
-  }
-
-  private setBusy(busy: boolean): void {
-    if (this.busy === busy || this.closed && busy) return;
-    this.busy = busy;
-    this.changed();
+    this.busy = false;
+    this.failures = 0;
+    if (changed) this.changed();
   }
 
   private async read(): Promise<boolean> {

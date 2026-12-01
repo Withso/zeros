@@ -38,7 +38,7 @@ input.on("line", async (line) => {
     case "thread/list": {
       if (existsSync("fixture-disconnect")) process.exit(0);
       const active = !existsSync("fixture-retired");
-      const child = mode === "fixture-subagent" && params.ancestorThreadId === threadId;
+      const child = ["fixture-subagent", "fixture-live-parent-with-subagent"].includes(mode) && params.ancestorThreadId === threadId;
       reply(frame.id, { data: child ? [{ id: "child", status: { type: active ? "active" : "idle", activeFlags: [] } }] : [], nextCursor: null });
       return;
     }
@@ -120,6 +120,10 @@ input.on("line", async (line) => {
       if (["fixture-terminal", "fixture-subagent", "fixture-held-terminal", "fixture-retry-terminal", "fixture-failing-terminal"].includes(mode)) {
         fixtureBackgroundTerminal ||= mode !== "fixture-subagent";
         complete(); return;
+      }
+      if (mode === "fixture-live-parent-with-subagent") {
+        writeFileSync("fixture-child-started", "");
+        return;
       }
       if (mode === "fixture-follow-up") {
         writeFileSync("fixture-follow-up-started", "");

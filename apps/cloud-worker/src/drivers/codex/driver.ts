@@ -62,6 +62,7 @@ export class CodexDriver implements Driver {
   private rpc?: JsonRpcProcess;
   private inventory?: CodexBackgroundWork;
   get backgroundWork(): boolean { return this.inventory?.busy ?? false; }
+  get backgroundWorkPending(): boolean { return !this.closed && (this.inventory?.checking ?? false); }
   get closed(): boolean { return this.state === "closed"; }
   private mapper?: CodexEventMapper;
   private input?: DriverOpen;
@@ -300,9 +301,10 @@ export class CodexDriver implements Driver {
   }
 
   async stopRoute(): Promise<void> {
-    const ownsBackground = this.backgroundWork || this.inventory?.checking;
+    // The foreground turn may already have spawned work before its first inventory.
+    const retire = !!this.active || this.backgroundWork || this.backgroundWorkPending;
     await this.interrupt();
-    if (ownsBackground) await this.dispose();
+    if (retire) await this.dispose();
   }
 
   async interrupt(): Promise<void> {

@@ -67,6 +67,19 @@ it("cannot resurrect a Codex terminal from an inventory reply after Stop", async
   } finally { await f.worker.dispose(); }
 });
 
+it("Conversation Stop retires Codex when its first turn spawns an unobserved child", async () => {
+  const driver = codex();
+  const f = await fixture("codex", () => driver, "fixture-live-parent-with-subagent");
+  try {
+    await expect.poll(() => access(join(f.root, "fixture-child-started")).then(() => true, () => false)).toBe(true);
+    await f.request("AGENT_CANCEL");
+    await f.completed();
+    expect(f.relay.bridge("AGENT_PROMPT_COMPLETE")[0]?.frame).toMatchObject({ stopReason: "cancelled" });
+    expect(driver.closed).toBe(true);
+    await expect.poll(f.idle).toBe(true);
+  } finally { await f.worker.dispose(); }
+});
+
 it("discovers a surviving Codex terminal after the first inventory read fails", async () => {
   const driver = codex();
   const f = await fixture("codex", () => driver, "fixture-retry-terminal");

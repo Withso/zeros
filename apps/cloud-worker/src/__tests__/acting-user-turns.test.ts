@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CloudV2WorkerFrame } from "@zeros/protocol/cloud-v2-relay";
 import type { CodeReviewThread } from "@zeros/protocol/code-review";
@@ -11,6 +12,7 @@ import { operationEnvironment } from "../sharing/operation-environment";
 import { CloudWorker } from "../worker";
 import { WORKSPACE_IDLE_KEEP_AWAKE_MS } from "../activity";
 import { turnLeaseRetry } from "../agents";
+import { CodexDriver } from "../drivers/codex/driver";
 import { CLOUD_INPUT_TIMEOUT_MS } from "../drivers/shared/native-input";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
 import { CLIENT_A, CLIENT_B, FakeDriver, FakeRelay, WORKSPACE_ID, WORKSPACE_KEY, browserFrame, config } from "./worker-fixtures";
@@ -113,7 +115,7 @@ class ActingRelay extends FakeRelay {
   }
 }
 
-async function setup(options: { interactions?: boolean; identitySource?: "creator" | "actor"; creatorIdentity?: { name: string; email: string }; agentLogins?: Record<string, true>; freshCheckout?: boolean; bootstrapError?: unknown; activated?: boolean; bootstrap?: string; survivors?: number; noSweep?: boolean; beforeStart?: (home: string) => Promise<void>; environment?: unknown; log?: (line: string) => void; setupRunner?: (...args: any[]) => Promise<number>; checkout?: () => void; clone?: (repository: string) => void; several?: boolean; webEnvironment?: boolean; repositoryReports?: unknown[] } = {}) {
+async function setup(options: { interactions?: boolean; identitySource?: "creator" | "actor"; creatorIdentity?: { name: string; email: string }; agentLogins?: Record<string, true>; freshCheckout?: boolean; bootstrapError?: unknown; activated?: boolean; bootstrap?: string; survivors?: number; noSweep?: boolean; beforeStart?: (home: string) => Promise<void>; environment?: unknown; log?: (line: string) => void; setupRunner?: (...args: any[]) => Promise<number>; checkout?: () => void; clone?: (repository: string) => void; several?: boolean; webEnvironment?: boolean; repositoryReports?: unknown[]; codex?: () => CodexDriver } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "zeros-acting-")); directories.push(directory);
   const root = join(directory, "checkout"); await mkdir(root);
   // An existing checkout (a later process on this boot, or an earlier boot's): nothing to clone without a bootstrap.
@@ -136,7 +138,7 @@ async function setup(options: { interactions?: boolean; identitySource?: "creato
     ...(options.noSweep ? {} : { bootClean: async () => options.survivors ?? 0 }),
     contextRenewMs: 20, sharedMemory: join(directory, "shm"),
     ...(options.log ? { log: options.log } : {}),
-    drivers: { claude: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } } });
+    drivers: { codex: options.codex, claude: () => { const driver = new FakeDriver(); drivers.push(driver); return driver; } } });
   workers.push(worker); worker.start();
   await (options.bootstrapError || options.freshCheckout || (options.bootstrap && options.survivors) ? (p: Promise<unknown>) => p.catch(() => {}) : (p: Promise<unknown>) => p)(relay.receive({ ...config, workspace: { ...config.workspace, checkoutPath: root, ...(options.setupRunner ? { setup: "make bootstrap" } : {}),
       ...(options.several ? { root: directory, repositories: [
@@ -806,6 +808,39 @@ it("names why a person's push failed: a closed Git detail in the journal and on 
   await until(() => f.relay.response(push.id)).toMatchObject({ type: "WORKSPACE_ERROR", code: "GIT_COMMAND_FAILED", detail: "remote_rejected" });
   expect(lines).toContain("workspace-request op=git.push failed class=operation_failed code=GIT_COMMAND_FAILED detail=remote_rejected");
 });
+
+it.each(["recovered task ends", "retries exhaust"])("retires an acting user's Codex context after a failed first inventory once %s", async end => {
+  const driver = new CodexDriver({ command: process.execPath, environment: {}, args: [
+    fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url)),
+  ] });
+  const f = await setup({ codex: () => driver });
+  f.relay.leaseReply = body => ({
+    contextId: body.contextId, userId: ALEX, generation: body.generation, expiresAt: Date.now() + f.relay.leaseLifetime,
+    agents: { codex: config.agents.codex }, gitIdentity: null,
+  });
+  const opening = delivery(ALEX);
+  const fixture = end === "retries exhaust" ? "fixture-failing-terminal" : "fixture-retry-terminal";
+  f.relay.deliver({ ...opening, payload: { ...opening.payload, agentId: "codex",
+    model: undefined, effort: undefined, prompt: [{ type: "text", text: fixture }] } });
+  const idle = () => f.relay.frames.filter(frame => frame.t === "idle").at(-1)?.idle;
+  await until(() => f.relay.calls.some(call => call.op === "outcome" && call.body.state === "completed")).toBe(true);
+  const contextId = f.relay.calls.find(call => call.op === "turn-lease")!.body.contextId;
+  const retired = () => f.relay.calls.some(call => call.op === `execution-leases/${contextId}/retired`);
+  await until(idle).toBe(true);
+  expect(driver.backgroundWork).toBe(false);
+  expect(driver.closed).toBe(false);
+  expect(retired()).toBe(false);
+  expect(f.worker.runtimeCensus.agents).toBe(true);
+  if (end === "recovered task ends") {
+    await expect.poll(() => driver.backgroundWork, { timeout: 8_000 }).toBe(true);
+    await until(idle).toBe(false);
+    expect(retired()).toBe(false);
+    await writeFile(join(f.root, "fixture-retired"), "");
+  }
+  await expect.poll(retired, { timeout: 13_000 }).toBe(true);
+  expect(driver.closed).toBe(true);
+  await until(idle).toBe(true);
+}, 25_000);
 
 it.each(["different person", "different binding", "different model", "different effort", "different mode", "steer that needs a new driver"])(
   "retires the context before dispatching non-reusable work (%s)", async change => {

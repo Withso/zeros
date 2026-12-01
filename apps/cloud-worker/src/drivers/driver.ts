@@ -82,6 +82,8 @@ export interface Driver {
   readonly promptRequiresRestart?: boolean;
   readonly closed?: boolean;
   readonly backgroundWork?: boolean;
+  /** Bounded provider discovery can retain a context without counting as machine activity. */
+  readonly backgroundWorkPending?: boolean;
   stopRoute?(): Promise<void>;
   interrupt(): Promise<void>;
   onEvent(emit: (event: SessionNotification) => void): () => void;
