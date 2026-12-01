@@ -27,6 +27,18 @@ describe("CSS provenance and mutation", () => {
     expect(result.files["index.html"]).toContain("border-radius: 12px");
   });
 
+  it.each(["", '[data-oid="card"] { border-bottom-right-radius: 4px; }'])(
+    "refuses a uniform radius when a more-specific base corner still wins (%s)", editable => {
+      const html = '<style>[data-oid="card"] { border-radius: 8px; }' + editable +
+        '.featured[data-oid="card"] { border-bottom-right-radius: 24px; }</style><main class="featured" data-oid="card"></main>';
+      const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
+      expect(() => mutateDesignNodeStyles(state, { nodeId: "card", scope: "auto", styles: {
+        "border-bottom-right-radius": null, "border-radius": "12px",
+      } })).toThrow(DesignStyleAmbiguityError);
+      expect(state.files["index.html"]).toBe(html);
+    },
+  );
+
   it.each(["</style>", "</StYlE >", "</STYLE\t>"])("refuses HTML raw-text termination in embedded CSS: %s", delimiter => {
     const html = '<html><head><style>[data-oid="card"] { --label:"safe"; }</style></head><body><div data-oid="card"></div></body></html>';
     const state = createDesignWebDocumentState({ documentId: "css-boundary", entryFile: "index.html", files: { "index.html": html } });

@@ -934,6 +934,21 @@ export function mutateDesignNodeStyles(
                 input.nodeId,
               ),
           );
+    if (scope === "auto" && value === null && typeof input.styles["border-radius"] === "string" &&
+        /^border-(top|bottom)-(left|right)-radius$/.test(property)) {
+      // Only a rule targeting this node exclusively in an interaction state can
+      // be left out of a base radius edit without leaving a competing base corner.
+      const otherRules = allRules.filter(candidate => !rules.includes(candidate));
+      const stateOnly = otherRules.every(({ declaration }) => {
+        if (!declaration.selector) return false;
+        return splitSelectorList(declaration.selector).every(selector => {
+          const base = selector.trim().replace(/:(?:hover|active|focus-visible|focus|disabled)$/i, "");
+          return base !== selector.trim() && selectorExactlyTargetsNode(base, input.nodeId);
+        });
+      });
+      if (!stateOnly) throw new DesignStyleAmbiguityError(input.nodeId, property, allRules.length);
+      if (!rules.length && otherRules.length) continue;
+    }
     if (rules.length === 1) {
       const rule = rules[0]!;
       const validated = validateFor(rule.declaration.file);
@@ -967,11 +982,6 @@ export function mutateDesignNodeStyles(
       });
       continue;
     }
-    // Setting a base shorthand only clears corner declarations owned by the base.
-    // A conditional or shared rule has no editable corner here.
-    if (scope === "auto" && rules.length === 0 && value === null &&
-        typeof input.styles["border-radius"] === "string" &&
-        /^border-(top|bottom)-(left|right)-radius$/.test(property)) continue;
     if (scope === "rule") {
       throw new DesignStyleAmbiguityError(input.nodeId, property, rules.length);
     }

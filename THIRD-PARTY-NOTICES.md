@@ -35,6 +35,12 @@ runtimes and resolves the matching Cursor runtime during packaging. Codex is
 Apache-2.0 and therefore not release-blocking, but it is redistributed and is
 inventoried accordingly.
 
+## Child process spawning
+
+The desktop and control-plane dependency graphs include [cross-spawn](https://github.com/moxystudio/node-cross-spawn)
+7.1.2 under the MIT license. Its copyright and license text are included in
+`THIRD-PARTY-LICENSES.txt`.
+
 ## Native cloud SSH transport
 
 - **Component:** [`ssh2`](https://github.com/mscdex/ssh2), pinned to `1.17.0` in
