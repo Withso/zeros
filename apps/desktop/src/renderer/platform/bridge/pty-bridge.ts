@@ -1,3 +1,4 @@
+import { terminalEchoMetrics } from "./terminal-echo-metrics";
 
 import type { RuntimeClient } from "./ws-client";
 import type { BridgeMessage } from "./messages";
@@ -89,6 +90,7 @@ export function bridgePtyWrite(
   bridge: RuntimeClient,
   args: Pick<PtyWriteMessage, "sessionId" | "data" | "inputSource">,
 ): void {
+  terminalEchoMetrics.written(args.sessionId, args.data, args.inputSource);
   bridge.send({
     type: "PTY_WRITE",
     sessionId: args.sessionId,
@@ -218,6 +220,7 @@ export function subscribeBridgePtyData(
 ): () => void {
   return bridge.on("PTY_DATA", (msg) => {
     const m = msg as unknown as PtyDataLike;
+    terminalEchoMetrics.output(m.sessionId);
     handler({ sessionId: m.sessionId, data: m.data });
   });
 }
@@ -228,6 +231,7 @@ export function subscribeBridgePtyExit(
 ): () => void {
   return bridge.on("PTY_EXIT", (msg) => {
     const m = msg as unknown as PtyExitLike;
+    terminalEchoMetrics.closed(m.sessionId);
     handler({
       sessionId: m.sessionId,
       exitCode: m.exitCode,

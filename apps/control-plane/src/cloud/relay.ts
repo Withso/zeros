@@ -121,11 +121,13 @@ function terminalWrite(frame: unknown): TerminalWrite | null {
 function parse(data: RawData): unknown {
   return JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : Buffer.concat(data as Buffer[]).toString("utf8"));
 }
-function send(socket: WebSocket | null, value: unknown): void {
-  if (socket?.readyState !== WebSocket.OPEN) return;
+/** Whether the frame was handed to the socket (false when closed or refused by the size and buffer guard). */
+function send(socket: WebSocket | null, value: unknown): boolean {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
   const payload = JSON.stringify(value);
-  if (Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES || socket.bufferedAmount > 4 * 1024 * 1024) { socket.terminate(); return; }
+  if (Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES || socket.bufferedAmount > 4 * 1024 * 1024) { socket.terminate(); return false; }
   socket.send(payload, error => { if (error) socket.terminate(); });
+  return true;
 }
 function acceptsWork(workspace: CloudV2Workspace): boolean {
   return !workspace.archivedAt && ["creating", "starting", "running"].includes(workspace.state);
@@ -648,7 +650,7 @@ export class CloudV2Relay {
   }
 
   private async forwardCurrent(room: Room, worker: WebSocket, clientId: string, frame: unknown): Promise<void> {
-    const client = room.clients.get(clientId), epoch = room.accessEpoch;
+    const client = room.clients.get(clientId), epoch = room.accessEpoch, admitting = this.clock();
     if (!client || room.revoked || room.worker !== worker) return;
     if (room.acting && this.deps.execution) {
       try {
@@ -670,6 +672,7 @@ export class CloudV2Relay {
         }
       } catch (error) {
         const request = frame as { id?: string; type?: string; op?: string };
+        if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalRefused");
         if (error instanceof HttpError && request.id) send(client.ws, { id: randomUUID(), source: "engine", timestamp: Date.now(),
           type: request.type === "AGENT_PROMPT" || request.type === "AGENT_STEER" ? "AGENT_ERROR" : "WORKSPACE_ERROR",
           requestId: request.id, ...(request.op ? { op: request.op } : {}), code: error.code, message: error.message });
@@ -701,7 +704,15 @@ export class CloudV2Relay {
         write.sessionId && write.data && (write.inputSource === "user" || write.inputSource === undefined)) {
       this.markPersonActivity(room);
     }
-    send(worker, { t: "frame", clientId, frame });
+    const admitted = this.clock() - admitting;
+    const handed = send(worker, { t: "frame", clientId, frame });
+    if (write) {
+      // Admission (in a shared workspace, the per-write execution check) by mode; forwarded only when the worker
+      // socket took the frame (the transport has no receipt).
+      const mode = room.acting && this.deps.execution ? "Acting" : "Legacy";
+      this.metrics.duration(room.workspace.id, `terminal${mode}Admit`, admitted);
+      this.metrics.count(room.workspace.id, handed ? `terminal${mode}Forwarded` : "terminalDropped");
+    }
   }
 
   private markPersonActivity(room: Room): void {
@@ -895,6 +906,13 @@ export class CloudV2Relay {
       let frame: unknown = INVALID_FRAME;
       try { frame = parse(data); } catch { /* Refused in order by fromApp. */ }
       const write = terminalWrite(frame);
+      // Terminal writes as sent, before coalescing, by who wrote them: a person, or the terminal itself answering a
+      // query (inputSource "auto"). A write can be one key or a paste; bytes are UTF-8.
+      if (write) {
+        const by = write.inputSource === "auto" ? "Auto" : "User";
+        this.metrics.count(room.workspace.id, `terminal${by}Writes`);
+        this.metrics.count(room.workspace.id, `terminal${by}Bytes`, Buffer.byteLength(write.data));
+      }
       // Each admitted write is a database transaction. Keystrokes typed while
       // one is in flight join the queued write for that terminal, so a burst
       // costs one admission instead of filling the frame bound.
@@ -918,6 +936,7 @@ export class CloudV2Relay {
         this.metrics.max(room.workspace.id, "clients", room.clients.size);
         this.metrics.duration(room.workspace.id, "queueWait", started - arrived);
         this.metrics.duration(room.workspace.id, "frame", this.clock() - started);
+        if (queued) this.metrics.duration(room.workspace.id, "terminalWait", started - arrived);
       }).catch(() => this.closeApp(ws, 1011, "relay_unavailable")).finally(() => { inboundFrames--; inboundBytes -= queued?.bytes ?? bytes; });
     });
     ws.on("close", (code, reason) => {
@@ -1062,6 +1081,7 @@ export class CloudV2Relay {
     const queue = room.queued.get(clientId) ?? [];
     if (queue.length >= MAX_QUEUED_FRAMES) { this.closeApp(ws, 1013, "workspace_starting"); return; }
     queue.push(frame); room.queued.set(clientId, queue);
+    if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalQueued");
     if (ws.protocol !== CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) {
       room.wakeAllowed = true;
       this.wake(room);
