@@ -25,6 +25,7 @@ import { MessageChangeNotices } from "./sessions/message-change-notices";
 import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
 import { cloneMissingCheckout, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
+import { mergeGitEnvironment } from "./drivers/shared/agent-environment";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
@@ -206,6 +207,7 @@ export class CloudWorker {
   private started = false;
   private stopping?: Promise<void>;
   private acceptedConfigurationRevision?: bigint;
+  private fixture?: WorkerConfig["workspace"]["devFixture"];
   private configurationRevision?: bigint;
   private configuredReviewAvailable = false;
   private planReviewAvailable = false;
@@ -668,6 +670,7 @@ export class CloudWorker {
     this.githubUserTokensEnabled = config.githubUserTokens === 1;
     if (this.options.workspaceId && config.workspace.id !== this.options.workspaceId) throw new Error("Workspace identity changed.");
     const scope = new WorkspaceScope(config.workspace);
+    this.fixture = config.workspace.devFixture;
     // A public one needs no token and gets none: its fetch can't ask, and Git never names it here.
     this.submoduleRepositories = new Set(config.workspace.submodules?.filter(entry => !entry.public).map(entry => entry.repository.toLowerCase()));
     if (this.scope && (this.scope.key !== scope.key || this.scope.root !== scope.root || this.scope.workspace.repository !== scope.workspace.repository)) throw new Error("Workspace identity changed.");
@@ -784,6 +787,24 @@ export class CloudWorker {
     else recordStartupTiming("worker_reconfigure", started, timing);
   }
 
+  private workspaceGitEnvironment(repository: string): NodeJS.ProcessEnv {
+    const fixture = this.fixture;
+    if (!fixture) return this.gitEnvironment;
+    const settings = [
+      [`url.${fixture.url}.insteadOf`, `https://github.com/${repository}.git`],
+      [`http.${fixture.url}/.extraHeader`, `Authorization: Bearer ${fixture.capability}`],
+      [`http.${fixture.url}/.followRedirects`, "false"],
+      ["user.name", "Zeros Dev Fixture"],
+      ["user.email", "fixture@zeros.example"],
+    ];
+    const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(settings.length) };
+    settings.forEach(([key, value], index) => {
+      env[`GIT_CONFIG_KEY_${index}`] = key;
+      env[`GIT_CONFIG_VALUE_${index}`] = value;
+    });
+    return mergeGitEnvironment(this.gitEnvironment, env);
+  }
+
   private async initialize(scope: WorkspaceScope, config: WorkerConfig, timing?: StartupTimingObserver): Promise<boolean> {
     if (this.disposed || this.stopping) return false;
     let refresh: CheckoutRefresh | undefined, store: SessionStore | undefined, workspace: WorkspaceService | undefined;
@@ -809,9 +830,10 @@ export class CloudWorker {
         : asStarter(async () => {
           // An active create's control plane leaves the clone to the starter: a ready copy's fork may lack the first
           // checkout too, and it is cloned here like any later one (nothing when it is there).
-          if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, this.gitEnvironment);
+          const gitEnvironment = this.workspaceGitEnvironment(config.workspace.repository);
+          if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, gitEnvironment);
           return this.withSubmodules(0, config.workspace.submodules, config.workspace.checkoutPath,
-            await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, this.gitEnvironment, timing));
+            await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, gitEnvironment, timing));
         }), timing)
         .catch(async error => {
           await this.options.transport.reportCheckoutFailure?.().catch(() => {});
@@ -871,7 +893,8 @@ export class CloudWorker {
       const rootScope = scope.atRoot();
       for (const chat of store.list().chats) if (chat.folder !== rootScope.folder(chat.folder)) await store.upsert({ ...chat, folder: rootScope.root });
       if (this.disposed || this.stopping) return false;
-      const run = this.options.workspaceServices?.run ?? commandRunner(scope.root, this.gitEnvironment);
+      const run: ReturnType<typeof commandRunner> = this.options.workspaceServices?.run ?? ((program, args, options) =>
+        commandRunner(scope.root, program === "git" ? this.workspaceGitEnvironment(config.workspace.repository) : this.gitEnvironment)(program, args, options));
       await reviewConfiguring;
       if (this.disposed || this.stopping) return false;
       const sync = new SyncService(scope, (program, args, options) => run(program, args, options), () => this.syncHint(sync),

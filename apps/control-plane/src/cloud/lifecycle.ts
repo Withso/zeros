@@ -227,6 +227,7 @@ export type CloudV2LifecycleDeps = {
   /** A pending create's GitHub checks and its one-time source scope. */
   resolvePendingSource?(workspace: CloudV2Workspace): Promise<PendingSourceOutcome>;
   prepareRepository?(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void>;
+  fixtureImage?(workspace: CloudV2LifecycleWorkspace): { from: null; prune: []; checkout: false } | undefined;
   /** A workspace of several repositories: every one after the first, for its checkpoint and restore. */
   repositories?(workspace: CloudV2LifecycleWorkspace): Promise<{ repository: string; checkoutFolder: string; baseBranch: string }[]>;
   /** C4: the repositories after the first and the submodules it fetched, in one statement (workspace-repositories.ts
@@ -671,7 +672,8 @@ export class CloudV2Lifecycle {
         const boot = await this.boot(workspace);
         const baseCommit = workspace.baseCommit || !this.deps.remoteHead ? null : this.lookupBaseCommit(workspace);
         let sandboxId = workspace.boatSandboxId;
-        let image = await store.workspaceImage(workspace.id);
+        const fixtureImage = this.deps.fixtureImage?.(workspace);
+        let image = fixtureImage ?? await store.workspaceImage(workspace.id);
         if (!image) {
           // The base it waited for failed or was cancelled: the organization's live base if there is one now, else it fails.
           if (base && base.state !== "succeeded") {
@@ -685,7 +687,7 @@ export class CloudV2Lifecycle {
         }
         // A fork of the repository's ready copy already holds the base, the
         // checkout and its setup. Without one the create clones directly.
-        const forked = this.deps.readyCopies ? await this.deps.readyCopies.prepare(workspace) : null;
+        const forked = this.deps.readyCopies && !fixtureImage ? await this.deps.readyCopies.prepare(workspace) : null;
         if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
         if (forked) {
           image = { from: image.from, prune: [], checkout: true };

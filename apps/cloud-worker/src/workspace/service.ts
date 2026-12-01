@@ -63,11 +63,13 @@ export class WorkspaceService {
   private readonly githubCheckout?: GithubCheckoutReporter;
   private configurationEpoch = 0;
   private githubRepository?: string;
+  private devFixtureUrl?: string;
 
   private constructor(readonly scope: WorkspaceScope, private readonly directory: string, private readonly options: WorkspaceServiceOptions) {
     this.run = options.run ?? commandRunner(scope.root);
     this.git = new GitService(scope, { run: this.run, historyDiff: options.historyDiff, baseBranch: () => this.state.baseBranch,
       githubRepository: () => this.githubRepository ?? this.scope.workspace.repository,
+      devFixtureUrl: () => this.devFixtureUrl,
       setBaseBranch: branch => this.update(state => ({ ...state, baseBranch: branch })), changed: () => this.invalidate(true) });
     this.files = new FileService(scope, this.run, () => this.invalidate(false));
     this.attachments = new AttachmentTransfers(scope, join(directory, "attachment-uploads"), () => this.invalidate(false));
@@ -121,7 +123,10 @@ export class WorkspaceService {
     const remoteStarted = performance.now();
     if (workspace.github) await reconcileGithubRemote(this.scope.root,workspace.github,this.run,() => !this.disposed && epoch === this.configurationEpoch);
     recordStartupTiming("worker_workspace_remote", remoteStarted, timing);
-    if (!this.disposed && epoch === this.configurationEpoch) this.githubRepository = workspace.github?.repository;
+    if (!this.disposed && epoch === this.configurationEpoch) {
+      this.githubRepository = workspace.github?.repository;
+      this.devFixtureUrl = workspace.devFixture?.url;
+    }
   }
 
   async handle(op: string, params: Record<string, unknown>): Promise<unknown> {
