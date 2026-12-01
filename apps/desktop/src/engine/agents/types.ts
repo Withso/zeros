@@ -114,12 +114,13 @@ export interface AgentFailure {
 
 export class AgentFailureError extends Error {
   readonly failure: AgentFailure;
-  readonly rawMessage?: string;
+  declare readonly rawMessage?: string;
   constructor(failure: AgentFailure, rawMessage?: string) {
     super(failure.message);
     this.name = "AgentFailureError";
     this.failure = failure;
-    this.rawMessage = rawMessage;
+    // The engine explicitly retains this for diagnostics. Generic error serialization is public copy.
+    if (rawMessage !== undefined) Object.defineProperty(this, "rawMessage", { value: rawMessage });
   }
 }
 
