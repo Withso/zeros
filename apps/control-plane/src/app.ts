@@ -13,6 +13,7 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createAuthMiddleware } from "./auth.js";
+import { previewGithubRouter } from "./github-preview-oauth.js";
 import { createCloudV2ProxyRoutes, CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./cloud/proxy.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./cloud/routes.js";
 import { createMcpServices } from "./mcp/composition.js";
@@ -356,7 +357,8 @@ export function createApp(
   const cloudGithub = dependencies.cloudV2?.routes.githubConnections;
   if (config.github) {
     app.route("/", createGithubPublicRoutes(pool, config.github, cloudGithub
-      ? { cloudCallback: (state,code,denied,setupAction) => cloudGithub.callback(state,code,denied,setupAction) } : {}));
+      ? { cloudCallback: (state,code,denied,setupAction) => cloudGithub.callback(state,code,denied,setupAction) } : {},
+      previewGithubRouter(config, app)));
   } else {
     console.warn(
       "[control-plane] GitHub App sign-in is not configured — " +

@@ -5,6 +5,26 @@ import { BoatApiClient } from "./boat-client.js";
 describe("cloud v2 Boat compute", () => {
   const client = () => ({ request: vi.fn() });
 
+  it("retries each preview workspace's create and fork with one Boat receipt per action and lease", async () => {
+    const boat = client();
+    const receipts = new Map<string, string>();
+    boat.request.mockImplementation(async (_path, { idempotencyKey }) => {
+      if (!receipts.has(idempotencyKey)) receipts.set(idempotencyKey, `bx_fixture${receipts.size}`);
+      return { sandbox: { id: receipts.get(idempotencyKey) } };
+    });
+    for (const lease of ["0123456789ab", "fedcba987654"]) {
+      const scope = `zeros-dev-ab12cd34-${lease}`;
+      const compute = new BoatCloudV2Compute(boat, undefined, undefined, scope);
+      const input = { key: "same-workspace", name: `${scope}-ws-12345678`, env: {} };
+      const created = await compute.create(input);
+      expect(await compute.create(input)).toEqual(created);
+      const fork = { key: "same-workspace-fork", ttlSeconds: 600 };
+      const forked = await compute.fork(created.sandboxId, fork);
+      expect(await compute.fork(created.sandboxId, fork)).toEqual(forked);
+    }
+    expect(receipts.size).toBe(4);
+  });
+
   it("carries a runtime handoff cancellation through the actual command request without replay", async () => {
     const stop = new AbortController();
     let entered!: () => void, release!: () => void;

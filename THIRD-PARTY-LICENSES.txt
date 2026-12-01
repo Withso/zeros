@@ -4608,7 +4608,7 @@ wrappy@1.0.2
   Source: https://github.com/npm/wrappy
   License documents: 4ec3d4c66cd8
 
-ws@8.21.2
+ws@8.23.1
   License: MIT
   Surfaces: control plane, root pnpm workspace
   Author: Einar Otto Stangvik <einaros@gmail.com> (http://2x.io)
@@ -9477,8 +9477,8 @@ THE SOFTWARE.
 ================================================================================
 DOCUMENT 2b29dcfe0d64
 SHA-256: 2b29dcfe0d6471f7e8c92c5fb38c9f93edee10330937055440192f1832b1ecef
-Applies to: ws@8.21.2
-Source labels: ws@8.21.2 — LICENSE
+Applies to: ws@8.23.1
+Source labels: ws@8.23.1 — LICENSE
 ================================================================================
 
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com>
