@@ -911,6 +911,12 @@ export class CloudV2Relay {
       const write = terminalWrite(frame);
       // Terminal writes as sent, before coalescing, by who wrote them: a person, or the terminal itself answering a
       // query (inputSource "auto"). A write can be one key or a paste; bytes are UTF-8.
+      // Units: terminal{User,Auto}Writes count writes as sent. Writes typed while one waits are coalesced into one
+      // frame. A frame's final outcome is one of terminal{Acting,Legacy}Forwarded (handed to the worker socket),
+      // terminalDropped (that socket's guard dropped it), terminalRefused (execution admission refused it) or
+      // terminalRejected (a full queue closed the app socket instead). terminalQueued is an event, not an outcome:
+      // a frame held while no worker is connected is counted again when its successor worker receives it. These
+      // counters do not sum to the writes.
       if (write) {
         const by = write.inputSource === "auto" ? "Auto" : "User";
         this.metrics.count(room.workspace.id, `terminal${by}Writes`);
@@ -923,7 +929,10 @@ export class CloudV2Relay {
           typing.bytes + bytes <= MAX_COALESCED_WRITE_BYTES && inboundBytes + bytes <= MAX_QUEUED_OUTPUT_BYTES) {
         typing.frame.data += write.data; typing.bytes += bytes; inboundBytes += bytes; return;
       }
-      if (inboundFrames >= MAX_QUEUED_FRAMES || inboundBytes + bytes > MAX_QUEUED_OUTPUT_BYTES) { this.closeApp(ws, 1013, "relay_backpressure"); return; }
+      if (inboundFrames >= MAX_QUEUED_FRAMES || inboundBytes + bytes > MAX_QUEUED_OUTPUT_BYTES) {
+        if (write) this.metrics.count(room.workspace.id, "terminalRejected");
+        this.closeApp(ws, 1013, "relay_backpressure"); return;
+      }
       inboundFrames++; inboundBytes += bytes;
       const queued = write ? { frame: write, bytes } : undefined;
       typing = queued;
@@ -1082,7 +1091,10 @@ export class CloudV2Relay {
     if (answer) { send(ws, answer); return; }
     if (room.ready && room.worker) { await this.forward(room, room.worker, clientId, frame); return; }
     const queue = room.queued.get(clientId) ?? [];
-    if (queue.length >= MAX_QUEUED_FRAMES) { this.closeApp(ws, 1013, "workspace_starting"); return; }
+    if (queue.length >= MAX_QUEUED_FRAMES) {
+      if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalRejected");
+      this.closeApp(ws, 1013, "workspace_starting"); return;
+    }
     queue.push(frame); room.queued.set(clientId, queue);
     if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalQueued");
     if (ws.protocol !== CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) {
