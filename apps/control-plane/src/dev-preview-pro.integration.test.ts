@@ -16,19 +16,26 @@ const uuid = () => randomUUID();
 async function runFd(payload: string, authority?: Awaited<ReturnType<ResolveDevProAuthority>>) {
   const program = `import {runDevPreviewProFromFd} from ${JSON.stringify(
     new URL("./dev-preview-pro.ts", import.meta.url).href,
-  )}; await runDevPreviewProFromFd(async () => (${JSON.stringify(authority)}));`;
+  )};
+  process.stderr.write("fd-3 entry loaded\\n");
+  await runDevPreviewProFromFd(async () => (${JSON.stringify(authority)}));`;
   const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-"], {
-    cwd: "/", env: {}, stdio: ["pipe", "pipe", "ignore", "pipe"], timeout: 4000, killSignal: "SIGKILL",
+    cwd: "/", env: {}, stdio: ["pipe", "pipe", "pipe", "pipe"], timeout: 4000, killSignal: "SIGKILL",
   });
   const fd = child.stdio[3]!;
   let output = "";
+  let diagnostic = "";
   child.stdout!.setEncoding("utf8").on("data", chunk => { output += chunk; });
+  child.stderr!.setEncoding("utf8").on("data", chunk => { diagnostic += chunk; });
   return new Promise<{ code: number | null; output: string }>((resolve, reject) => {
     child.once("error", reject);
     // A rejecting child may close fd 3 while the parent is still writing.
     fd.on("error", reject);
     child.stdin!.on("error", reject);
-    child.once("close", code => resolve({ code, output }));
+    child.once("close", code => {
+      if (diagnostic !== "fd-3 entry loaded\n") return reject(new Error("Unexpected fd-3 child diagnostics"));
+      resolve({ code, output });
+    });
     fd.end(payload);
     child.stdin!.end(program);
   });
