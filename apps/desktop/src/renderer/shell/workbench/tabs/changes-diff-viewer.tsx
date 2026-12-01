@@ -100,6 +100,8 @@ interface Props {
   files: ChangedFile[];
   selected: string | null;
   selectionRequest: number;
+  /** A file another surface asked Changes to open; it outranks restored scroll. */
+  requestedFile?: string;
   workspaceId: string;
   cwd: string;
   ownerKey: string;
@@ -170,6 +172,7 @@ export function ChangesDiffViewer({
   files,
   selected,
   selectionRequest,
+  requestedFile,
   workspaceId,
   cwd,
   ownerKey,
@@ -493,7 +496,7 @@ export function ChangesDiffViewer({
     lastNavigation.current = { selected, request: selectionRequest };
     // Reactivating a retained surface is not navigation. On remount, let keyed
     // scroll memory restore the reader; consume only new file/open intents.
-    if (!previous && restoringPosition.current) return;
+    if (!previous && restoringPosition.current && requestedFile !== selected) return;
     setFolds((old) => {
       const isCollapsed = old.all !== old.exceptions.has(selected);
       if (!isCollapsed) return old;
@@ -503,7 +506,7 @@ export function ChangesDiffViewer({
       return { ...old, exceptions };
     });
     view.current?.scrollTo({ type: "item", id: selected, align: "start" });
-  }, [active, selected, selectionRequest, scroller, byPath]);
+  }, [active, selected, selectionRequest, requestedFile, scroller, byPath]);
   // A comment pill or the Overview list asked for a line: once its file is
   // a renderable diff here (seeded from the patch or hydrated), unfold it and
   // bring the line (and its thread) up.

@@ -41,7 +41,9 @@ export function openTurnChanges(turn: TurnInfo, path?: string): void {
   const updates = {
     filePath: selected.path, diff: true, diffScope: "history" as const,
     diffHistory: target.history, diffSha: undefined, turnChatId: undefined, turnId: undefined,
-    discardable: false, isNewFile: false, viewerMode: undefined, changesRequestedFile: undefined,
+    discardable: false, isNewFile: false, viewerMode: undefined,
+    // A clicked file is scrolled to even over a restored reading position.
+    changesRequestedFile: path,
   };
   if (tab) state.dispatch({ type: "OPEN_WORKBENCH_TAB", scope: target.scope, id: tab.id,
     updates: isWorkbenchEditorDirty(tab.id) ? undefined : updates });

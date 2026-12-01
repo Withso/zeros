@@ -875,8 +875,7 @@ export function ChangesSurface({
         </div>
       </WorkbenchTabToolbar>
       <div ref={containerRef} className="flex min-h-0 flex-1">
-        {/* Diff pane — one virtualized stream for every file by default, or
-          the selected file when the user chooses focused presentation. */}
+        {/* Diff pane — one virtualized stream for every file. */}
         <div className="h-full min-h-0 min-w-0 flex-1 overflow-hidden">
           <div className="relative h-full min-h-0 overflow-hidden">
             {!dirtyEditorIds.has(tab.id) && (
@@ -886,6 +885,7 @@ export function ChangesSurface({
                 files={diffFiles}
                 selected={selected}
                 selectionRequest={selectionRequest}
+                requestedFile={tab.changesRequestedFile}
                 workspaceId={workspaceId}
                 reviewExternal={reviewExternal}
                 cwd={folder}
