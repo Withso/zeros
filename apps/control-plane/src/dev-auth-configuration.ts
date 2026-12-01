@@ -32,7 +32,7 @@ export function createDevAuthConfigurationRoutes(config: Config): Hono {
     c.header("cache-control", "no-store");
     const auth = config.auth;
     if (
-      config.workos?.appOrigin !== contract.appOrigin ||
+      (contract.environment === "preview" ? config.previewWorkOS : config.workos)?.appOrigin !== contract.appOrigin ||
       auth.audience !== contract.audience ||
       !CLIENT_ID.test(auth.desktopClientId) ||
       !CLIENT_ID.test(auth.webClientId) ||

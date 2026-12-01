@@ -1103,7 +1103,7 @@ export async function runServiceBootMigrations(
 }
 
 async function runMigrationCli(): Promise<void> {
-  const config = loadConfig();
+  const config = loadConfig(process.env, console, { migrationOnly: true });
   const pool = createMigrationPool(config.databaseMigrationUrl ?? config.databaseUrl, {
     maxConnections: 1,
     applicationName: "zeros-migrator",

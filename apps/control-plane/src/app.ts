@@ -42,6 +42,7 @@ import {
   enqueueSessionsRevokedNotification,
 } from "./workos-desktop-revocation.js";
 import { createWorkOSDesktopAuthorizationRoutes } from "./workos-desktop-authorization.js";
+import { previewDesktopAuthorization } from "./preview-workos.js";
 import { createDevAuthConfigurationRoutes } from "./dev-auth-configuration.js";
 import { createZerosDevAuthRoutes, zerosDevAuthEnabled, ZEROS_DEV_AUTH_PATHS, type ZerosDevAuthDependencies } from "./zeros-dev-auth.js";
 import { DatabaseZerosDevAuthRepository } from "./zeros-dev-auth-repository.js";
@@ -304,6 +305,13 @@ export function createApp(
         config.workos.webhookSecret,
       ),
     );
+  }
+
+  if (config.previewWorkOS) {
+    app.route("/", createWorkOSDesktopAuthorizationRoutes(
+      previewDesktopAuthorization(config.auth),
+      config.previewWorkOS.appOrigin,
+    ));
   }
 
   // /v1 uses explicit bearer tokens, with credentialed CORS disabled;

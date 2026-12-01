@@ -9,7 +9,7 @@
 // signatures, real verification.
 
 import http from "node:http";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey } from "jose";
 import { Hono } from "hono";
 import type pg from "pg";
@@ -26,6 +26,7 @@ let privateKey: CryptoKey;
 let wrongKey: CryptoKey;
 let jwksServer: http.Server;
 let app: Hono;
+let config: Config;
 
 /** A pool stub whose first touch throws a sentinel — reaching it proves the
  *  token cleared every auth check. */
@@ -95,7 +96,7 @@ beforeAll(async () => {
   const address = jwksServer.address();
   const port = typeof address === "object" && address ? address.port : 0;
 
-  const config: Config = {
+  config = {
     databaseUrl: "postgres://unused",
     auth: {
       provider: "workos",
@@ -135,6 +136,47 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise<void>((resolve) => jwksServer.close(() => resolve()));
+});
+
+it("authenticates a preview fixture through Internal before resolving its product account", async () => {
+  const previewWorkOS = { id: "leaseabc", proof: "a".repeat(64), appOrigin: "https://dev-app.zeros.build" };
+  const previewApp = new Hono();
+  previewApp.use("/v1/*", createAuthMiddleware({ ...config, previewWorkOS }, poolStub));
+  previewApp.get("/v1/me", (c) => c.json({ ok: true }));
+  previewApp.onError((err, c) => c.json({ error: { message: err.message } }, 500));
+  const requestPreview = (token: string) => previewApp.request("/v1/me", {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  const desktop = await sign({ ...validClaims(), client_id: DESKTOP_CLIENT_ID, [`${NS}email`]: "zd-test-101@zeros.build" });
+  const fetchLocal = globalThis.fetch;
+  const ownership = vi.fn<() => Promise<Response>>();
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input) === config.auth.jwksUrl) return fetchLocal(input, init);
+    expect(String(input)).toBe("https://internal.zeros.build/dev-workos/v1/identity");
+    expect(init?.method ?? "GET").toBe("GET");
+    expect(init?.redirect).toBe("error");
+    expect(init?.body).toBeUndefined();
+    expect(Object.fromEntries(new Headers(init?.headers))).toEqual({
+      authorization: `Bearer ${desktop}`,
+      "x-zeros-preview-id": previewWorkOS.id,
+      "x-zeros-preview-workos-proof": previewWorkOS.proof,
+    });
+    return ownership();
+  });
+  try {
+    expect((await requestPreview(await sign(validClaims()))).status).toBe(403);
+    expect((await requestPreview("invalid-token")).status).toBe(401);
+    expect(ownership).not.toHaveBeenCalled();
+    ownership.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    expect((await requestPreview(desktop)).status).toBe(403);
+    ownership.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    expect((await requestPreview(desktop)).status).toBe(503);
+    ownership.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    expect(await (await requestPreview(desktop)).json()).toEqual({ error: { message: REACHED_DB } });
+    expect(ownership).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 describe("createAuthMiddleware — rejects", () => {
