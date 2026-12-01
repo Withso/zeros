@@ -10,6 +10,7 @@ import { clearCloudGithubPr } from "../../platform/cloud-github-pr";
 import { cloudRepositoryLayout } from "../../platform/bridge/cloud-repository-routing";
 import { githubReviewCache, githubReviewKey } from "../../features/code-review/github-review-cache";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
+import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
 const api = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), lifecycle: vi.fn(), forget: vi.fn(), projects: vi.fn(() => [] as unknown[]), rollout: false, complete: true }));
 vi.mock("../../platform/cloud-workspace-access", async importOriginal => ({
   ...await importOriginal<typeof import("../../platform/cloud-workspace-access")>(), forgetCloudWorkspacePortForwarding:api.forget,
@@ -62,6 +63,24 @@ it("keeps Viewed marks across account retirement and clears them on a cloud tomb
   acceptCloudWorkspaceDocument(doc(2, "deleted"));
   expect(isFileViewed(key, "file.md")).toBe(false);
   expect(isFileViewed(repositoryKey, "file.md")).toBe(false);
+});
+
+it("keeps terminal layouts across archive and account retirement, then prunes a deleted Cloud workspace", () => {
+  const key = `cloud://${target.organizationId}/${target.workspaceId}`;
+  const repositoryKey = `${key}/frontend`;
+  const unrelated = "/terminal-layout-local";
+  const store = useTerminalPanelLayoutStore;
+  try {
+    acceptCloudWorkspaceDocument(doc(1));
+    for (const scope of [key, repositoryKey, unrelated]) store.getState().setHeightPct(63, scope);
+    acceptCloudWorkspaceDocument(doc(2, "archived"));
+    clearCloudWorkspaceCatalog();
+    expect([...store.getState().layouts.keys()]).toEqual([key, repositoryKey, unrelated]);
+    acceptCloudWorkspaceDocument(doc(3, "deleted"));
+    expect([...store.getState().layouts.keys()]).toEqual([unrelated]);
+  } finally {
+    store.setState(store.getInitialState(), true);
+  }
 });
 
 function doc(version: number, status = "ready"): CloudWorkspaceDocument {

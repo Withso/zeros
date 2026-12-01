@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { Terminal } from "@xterm/headless";
+import type { ILinkHandler, ILinkProvider } from "@xterm/xterm";
 import { createElement as h } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TerminalHistoryKey, TerminalHistoryOutput, TerminalHistorySnapshot } from "../../../../../shared/terminal-history";
+import { TerminalMirror } from "../../../../engine/pty/mirror";
 import { TerminalSessionView } from "../terminal-session-view";
 import { clearTerminalFolders, startTerminalHistory, useTerminalStore } from "../terminal-store";
 
@@ -13,6 +15,7 @@ const transport = vi.hoisted(() => ({
   exit: undefined as ((event: { sessionId: string; exitCode: number; signal: null }) => void) | undefined,
   replies: vi.fn(),
   data: undefined as ((event: { sessionId: string; data: string }) => void) | undefined,
+  openUrl: vi.fn(),
 }));
 
 vi.mock("@xterm/xterm", async () => {
@@ -20,8 +23,28 @@ vi.mock("@xterm/xterm", async () => {
   return {
     Terminal: class extends Headless {
       private readonly keys = new Set<() => void>();
-      open() {}
-      attachCustomKeyEventHandler() {}
+      private keyHandler?: (event: KeyboardEvent) => boolean;
+      private linkProvider?: ILinkProvider;
+      host!: HTMLElement;
+      open(host: HTMLElement) { this.host = host; }
+      attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) {
+        this.keyHandler = handler;
+      }
+      registerLinkProvider(provider: ILinkProvider) {
+        this.linkProvider = provider;
+        return { dispose: () => { this.linkProvider = undefined; } };
+      }
+      linksAt(line: number) {
+        return new Promise((resolve) => {
+          if (this.linkProvider) this.linkProvider.provideLinks(line, resolve);
+          else resolve(undefined);
+        });
+      }
+      pressEnter(options: KeyboardEventInit = {}) {
+        const event = new KeyboardEvent("keydown", { key: "Enter", cancelable: true, ...options });
+        if (this.keyHandler?.(event) !== false) this.sendKey("\r");
+        return event;
+      }
       refresh() {}
       focus() {}
       onKey(listener: () => void) {
@@ -67,6 +90,11 @@ vi.mock("../../../features/agent/renderers/syntax", () => ({
   getThemeColorsSync: () => undefined,
 }));
 
+vi.mock("../../../platform/app", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../platform/app")>(),
+  shellOpenUrl: transport.openUrl,
+}));
+
 vi.mock("../../../state/cloud-workspace-catalog", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../state/cloud-workspace-catalog")>(),
   cloudWorkspaceDocument: () => ({ status: "ready", capabilities: { canWrite: true } }),
@@ -76,11 +104,21 @@ const restoreLine = "── Restored from your last session ──";
 const local = "/terminal-fixture/local";
 const other = "/terminal-fixture/organization-local";
 const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+const placements = [
+  ["Local Personal", local],
+  ["organization Local fixture", other],
+  ["Cloud fixture", cloud],
+] as const;
 const quitPreparers = new Set<() => Promise<void>>();
 const records = new Map<string, TerminalHistoryOutput>();
 const mirrors = new Map<string, TerminalHistorySnapshot>();
 const recordKey = (folder: string, id: string) => JSON.stringify([folder, id]);
-type InputTerminal = Terminal & { sendKey(value: string): void };
+type InputTerminal = Terminal & {
+  host: HTMLElement;
+  linksAt(line: number): Promise<import("@xterm/xterm").ILink[] | undefined>;
+  pressEnter(options?: KeyboardEventInit): KeyboardEvent;
+  sendKey(value: string): void;
+};
 let root: Root | undefined;
 let stopHistory: () => void;
 
@@ -149,12 +187,158 @@ async function prepareToQuit() {
   await Promise.all([...quitPreparers].map((prepare) => prepare()));
 }
 
+describe.each(placements)("terminal interactions in %s", (_placement, folder) => {
+  it("activates wrapped plain links and OSC 8 links through the host browser on Command-click", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id, { pid: 1, prompt: "" });
+    const url = `http://localhost:5173/${"path/".repeat(16)}page`;
+    await new Promise<void>((resolve) => term.write(`\r\n${url}\r\n`, resolve));
+    const links = await term.linksAt(2);
+    expect(links?.[0]).toMatchObject({ text: url, range: { start: { y: 2 }, end: { y: 3 } } });
+    links![0].activate(new MouseEvent("click"), url);
+    expect(transport.openUrl).not.toHaveBeenCalled();
+    const click = new MouseEvent("click", { metaKey: true });
+    links![0].activate(click, url);
+    const handler = (term.options as unknown as { linkHandler: ILinkHandler }).linkHandler;
+    const range = { start: { x: 1, y: 4 }, end: { x: 4, y: 4 } };
+    handler.activate(click, "https://example.org/docs", range);
+    handler.activate(click, "file:///Users/test/private", range);
+    handler.activate(click, "https://user:secret@example.org/", range);
+    expect(transport.openUrl.mock.calls).toEqual([[url], ["https://example.org/docs"]]);
+  });
+
+  it("uses legacy Enter until the program enables disambiguation, and restores it on pop", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    transport.replies.mockClear();
+    const send = async (sequence: string) => {
+      write(id, sequence);
+      await rendered(term);
+    };
+    term.pressEnter({ shiftKey: true });
+    await send("\x1b[?u\x1b[>1u\x1b[?u");
+    term.pressEnter({ shiftKey: true });
+    term.pressEnter();
+    await send("\x1b[<u\x1b[?u");
+    term.pressEnter({ shiftKey: true });
+    expect(transport.replies.mock.calls.map(([message]) => message)).toEqual(
+      ["\r", "\x1b[?0u", "\x1b[?1u", "\x1b[13;2u", "\r", "\x1b[?0u", "\r"]
+        .map((data) => ({ sessionId: id, data })),
+    );
+  });
+
+  it("applies set modes and keeps independent keyboard stacks for each screen", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    transport.replies.mockClear();
+    for (const sequence of [
+      "\x1b[=1u\x1b[>0u\x1b[=1;2u\x1b[?u",
+      "\x1b[?1049h\x1b[?u\x1b[>1u\x1b[=1;3u\x1b[?u",
+      "\x1b[?1049l\x1b[?u\x1b[<2u\x1b[?u",
+    ]) {
+      write(id, sequence);
+      await rendered(term);
+    }
+    expect(transport.replies.mock.calls.map(([message]) => message)).toEqual(
+      [1, 0, 0, 1, 0].map((flags) => ({ sessionId: id, data: `\x1b[?${flags}u` })),
+    );
+  });
+
+  it("restores the live program's keyboard stack on reattach", async () => {
+    const id = createSession(folder);
+    const mirror = new TerminalMirror(80, 24);
+    try {
+      mirror.write("shell\r\n\x1b[>1u\x1b[?1049h\x1b[H\x1b[>1uagent");
+      const replay = (await mirror.snapshot()).data;
+      const term = await mount(folder, id, { pid: 1, replay, prompt: "" });
+      await rendered(term);
+      expect(term.buffer.active.type).toBe("alternate");
+      expect(term.buffer.active.getLine(0)?.translateToString(true)).toBe("agent");
+      transport.replies.mockClear();
+      term.pressEnter({ shiftKey: true });
+      write(id, "\x1b[<u");
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      write(id, "\x1b[?1049l");
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      write(id, "\x1b[<u");
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      expect(transport.replies.mock.calls.map(([message]) => message.data)).toEqual(
+        ["\x1b[13;2u", "\r", "\x1b[13;2u", "\r"],
+      );
+    } finally {
+      mirror.dispose();
+    }
+  });
+
+  it("clears both keyboard stacks when the prompt returns, including on reattach", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    const mirror = new TerminalMirror(80, 24);
+    try {
+      const negotiation = "\x1b[>1u\x1b[>1u\x1b[?1049h\x1b[>1u";
+      const prompt = "\x1b]133;A\x07shell prompt $ ";
+      write(id, negotiation);
+      mirror.write(negotiation);
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      write(id, prompt);
+      mirror.write(prompt);
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      write(id, "\x1b[?1049l\x1b[<u");
+      await rendered(term);
+      term.pressEnter({ shiftKey: true });
+      const replay = (await mirror.snapshot()).data;
+      const reattached = await mount(folder, id, { pid: 1, replay, prompt: "" });
+      await rendered(reattached);
+      reattached.pressEnter({ shiftKey: true });
+      expect(transport.replies.mock.calls.map(([message]) => message.data)).toEqual(
+        ["\x1b[13;2u", "\r", "\r", "\r"],
+      );
+    } finally {
+      mirror.dispose();
+    }
+  });
+
+  it("keeps fish keyboard mode after its annotated prompt mark", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    write(id, "\x1b]133;A\x07\x1b[=5u\x1b]133;A;click_events=1\x07");
+    await rendered(term);
+    term.pressEnter({ shiftKey: true });
+    expect(transport.replies).toHaveBeenCalledExactlyOnceWith({ sessionId: id, data: "\x1b[13;2u" });
+  });
+
+  it("clears queued keyboard negotiation on PTY exit before restarting the shell", async () => {
+    const id = createSession(folder);
+    const term = await mount(folder, id);
+    write(id, "\x1b[>1u");
+    await rendered(term);
+    term.pressEnter({ shiftKey: true });
+    write(id, "\x1b[>1u");
+    transport.exit?.({ sessionId: id, exitCode: 9, signal: null });
+    expect(await rendered(term)).toContain("process exited with code 9");
+    transport.create.mockImplementationOnce(async () => {
+      write(id, "new shell prompt $ ");
+      return { sessionId: id, pid: 2, cwd: folder, cols: 80, rows: 24 };
+    });
+    term.sendKey("x");
+    await vi.waitFor(async () => expect(await rendered(term)).toContain("new shell prompt"));
+    term.pressEnter({ shiftKey: true });
+    expect(transport.replies.mock.calls.map(([message]) => message.data)).toEqual(["\x1b[13;2u", "\r"]);
+  });
+});
+
 beforeEach(() => {
   localStorage.clear();
   records.clear();
   mirrors.clear();
   transport.create.mockReset();
   transport.replies.mockReset().mockResolvedValue(undefined);
+  transport.openUrl.mockReset().mockResolvedValue(undefined);
   window.__ZEROS_NATIVE__ = {
     invoke: vi.fn(async (_command, args) => {
       const argsWithKeys = args as { key: TerminalHistoryKey; keys: TerminalHistoryKey[] };
@@ -354,6 +538,41 @@ describe("Local terminal output at app restart", () => {
     expect(await rendered(term)).toContain("previous normal output");
     expect(records.get(recordKey(local, id))?.text).toContain("new normal prompt $");
     expect(records.get(recordKey(local, id))?.text).not.toContain("full-screen output");
+  });
+
+  it.each([
+    ["paste", () => new Event("paste"), "pasted text"],
+    ["IME composition", () => new CompositionEvent("compositionend", { bubbles: true, data: "日本語" }), "日本語"],
+  ] as const)("restarts an exited Local shell on %s and forwards the input to the new PTY", async (label, event, data) => {
+    const id = createSession(local);
+    const term = await mount(local, id);
+    transport.exit?.({ sessionId: id, exitCode: 0, signal: null });
+    await new Promise<void>((resolve) => term.write("\x1b[6n", resolve));
+    expect(transport.create).toHaveBeenCalledTimes(1);
+    expect(transport.replies).not.toHaveBeenCalled();
+    let completeRestart!: () => void;
+    transport.create.mockImplementationOnce(() => new Promise((resolve) => {
+      completeRestart = () => resolve({ sessionId: id, pid: 2, cwd: local, cols: 80, rows: 24 });
+    }));
+    const textarea = term.host.appendChild(document.createElement("textarea"));
+    if (label === "IME composition") {
+      textarea.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", data }));
+      await Promise.resolve();
+    }
+    textarea.addEventListener(event().type, () => {
+      // Chromium can drain microtasks between the capture listener and xterm's
+      // compositionend listener, which schedules the committed text for a timer.
+      if (label === "IME composition") {
+        queueMicrotask(() => setTimeout(() => term.input(data, true), 0));
+      } else {
+        term.input(data, true);
+      }
+    }, { once: true });
+    textarea.dispatchEvent(event());
+    await vi.waitFor(() => expect(transport.create).toHaveBeenCalledTimes(2));
+    expect(transport.replies).not.toHaveBeenCalled();
+    completeRestart();
+    await vi.waitFor(() => expect(transport.replies.mock.calls).toEqual([[{ sessionId: id, data }]]));
   });
 
   it("deletes history when the engine registry reports a remote close", async () => {

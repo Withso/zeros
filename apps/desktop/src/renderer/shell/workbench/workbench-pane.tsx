@@ -35,7 +35,6 @@ import { useTerminalStore } from "../terminal/terminal-store";
 import { useWorkbenchFolder } from "./use-workbench-folder";
 import { TerminalPanel } from "./tabs/terminal-tab";
 import { availableWorkspaceTabs } from "./tab-capabilities";
-import { useTerminalPanelLayoutStore } from "../terminal/terminal-panel-layout";
 import { useActiveWorkspace } from "../../state/use-active-workspace";
 import {
   clearWorkspaceSettling,
@@ -435,9 +434,8 @@ export function WorkbenchPane({
   // A newly-created workspace may reuse stale persisted UI state if its path was
   // used before, so defaults are asserted once after BOTH its createdAt and cwd
   // arrive: workbench is reset to Open file / Changes / Review with Open file active;
-  // Setup has its own primary tab; no terminal is docked. The terminal panel height is a single global preference
-  // shared across workspaces and repos (like the column widths), so it is
-  // deliberately NOT reset here.
+  // Setup has its own primary tab and no terminal is docked. Keep the saved
+  // panel height for this workspace.
   useEffect(() => {
     if (!activeWorkspace) return;
     const id = activeWorkspace.id;
@@ -454,12 +452,11 @@ export function WorkbenchPane({
       return;
     }
     // Wait for the real workspace cwd. Marking the id before it arrives would
-    // write Setup/height under the temporary "~" fallback and never retry.
+    // write Setup under the temporary "~" fallback and never retry.
     if (!chatCwd) return;
     initializedFreshWorkspaceIds.add(id);
     dispatch({ type: "RESET_WORKBENCH_TABS" });
     useTerminalStore.getState().setActiveTerminalTab(folderKey, SETUP_SUBTAB);
-    useTerminalPanelLayoutStore.getState().setExpanded(true);
   }, [activeWorkspace, chatCwd, folderKey, dispatch]);
 
   useEffect(() => {

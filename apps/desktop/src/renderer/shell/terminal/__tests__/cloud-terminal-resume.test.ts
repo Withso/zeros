@@ -35,6 +35,7 @@ function harness(cwd = folder, engine = "new-engine", visible = true, commandsRa
     cloudWorkspaceDocument: () => ({ status: "ready", capabilities: { canWrite: true }, deletedAt: null, error: null }),
     cloudCommandsRan: new Set(commandsRan ? ["shell"] : []), RESUMED_LINE,
     createOutputRef: { current: null }, localOutputRef: { current: undefined },
+    keyboardRef: { current: { resetAfterOutput: vi.fn() } },
   };
   vm.runInNewContext(code, context);
   context.row = row;
@@ -51,6 +52,7 @@ describe("cloud terminal resume", () => {
     expect(h.ptyCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: "shell", cwd: folder }));
     expect(h.term.writeln).toHaveBeenCalledExactlyOnceWith(RESUMED_LINE);
     expect(h.markExited).not.toHaveBeenCalled(); expect(h.setReadFailure).not.toHaveBeenCalledWith(expect.any(Error));
+    expect(h.keyboardRef.current.resetAfterOutput).toHaveBeenCalledBefore(h.ptyCreate);
   });
   it("keeps a same-engine closed shell exited without automatically recreating it", async () => {
     const h = harness(folder, "old-engine"); h.row.resumePending = false;
@@ -68,8 +70,13 @@ describe("cloud terminal resume", () => {
     expect(h.term.writeln).not.toHaveBeenCalledWith(RESUMED_LINE);
   });
   it("never respawns a missing cloud Run PTY as a shell", async () => {
-    const h = harness(); h.attachOnly = true; await h.actions.spawn(h.term, true);
+    const h = harness(); h.attachOnly = true;
+    const replay = "\x1b[>1uagent output";
+    h.replayOnMiss = vi.fn(async () => replay);
+    await h.actions.spawn(h.term, true);
     expect(h.ptyCreate).not.toHaveBeenCalled(); expect(h.markExited).toHaveBeenCalledWith("shell");
+    expect(h.term.write).toHaveBeenCalledWith(replay);
+    expect(h.keyboardRef.current.resetAfterOutput).toHaveBeenCalledAfter(h.term.write);
   });
   it("waits for compute readiness without a read, shell or error, then resumes after a shell-exit event", async () => {
     const h = harness(); const doc = { status: "waking", capabilities: { canWrite: true }, deletedAt: null, error: null };

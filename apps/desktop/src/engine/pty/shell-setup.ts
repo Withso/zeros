@@ -1,6 +1,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { TERMINAL_PROMPT_MARK_COMMAND } from "@zeros/protocol/terminal-keyboard";
 import { zerosStateRoot } from "../db/paths";
 import { getLoginShellPath } from "../agents/adapters/shared/login-shell-path";
 import { stripEngineAuthorityEnv } from "../agents/adapters/shared/config-isolation";
@@ -33,6 +34,7 @@ __zeros_prompt_eol_clear() {
   unsetopt PROMPT_SP 2>/dev/null
   unsetopt PROMPT_CR 2>/dev/null
   PROMPT_EOL_MARK=''
+  ${TERMINAL_PROMPT_MARK_COMMAND}
 }
 if (( \${+functions[add-zsh-hook]} )); then
   add-zsh-hook precmd __zeros_prompt_eol_clear
@@ -88,6 +90,18 @@ export function pickShell(): string {
 
 export function buildLoginArgs(): string[] {
   return process.platform === "win32" ? [] : ["-l"];
+}
+
+export function configureInteractiveShell(shell: string, args: string[], env: Record<string, string>): void {
+  const name = path.basename(shell).replace(/^-/, "");
+  if (/^bash[-.\d]*$/.test(name)) {
+    const prompt = env.PROMPT_COMMAND;
+    if (!prompt?.endsWith(TERMINAL_PROMPT_MARK_COMMAND)) {
+      env.PROMPT_COMMAND = prompt ? `${prompt}\n${TERMINAL_PROMPT_MARK_COMMAND}` : TERMINAL_PROMPT_MARK_COMMAND;
+    }
+  } else if (/^fish[-.\d]*$/.test(name)) {
+    args.push("--init-command", `function __zeros_prompt_mark --on-event fish_prompt; ${TERMINAL_PROMPT_MARK_COMMAND}; end`);
+  }
 }
 
 /** Run opts into Terminal startup parity; Setup must not source interactive dotfiles because its environment is scrubbed. Disable zsh/bash job control so background jobs stay in the managed process group. */
