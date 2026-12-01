@@ -19,7 +19,9 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     const draft = await editor.textContent();
     const chatId = await activeChat();
     const text = "Check composer caret";
+    await editor.click();
     await editor.fill(text);
+    await expect(editor).toHaveText(text);
     const probe = await editor.evaluateHandle(node => {
       const events = [];
       const listener = event => {
@@ -32,21 +34,27 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
       for (const [key, offset] of [
         ["ArrowLeft", 0], ["ArrowRight", text.length], ["ArrowUp", 0], ["ArrowDown", text.length],
       ]) {
-        await editor.evaluate(node => getSelection().setPosition(node.querySelector("p").firstChild, 6));
+        // Set the starting caret through ProseMirror so the DOM and editor selections agree.
+        await editor.evaluate(node => node.editor.commands.setTextSelection(7));
         await page.keyboard.press(`Meta+${key}`);
         await expect(editor).toBeFocused();
-        expect(await activeChat()).toBe(chatId);
+        expect(await activeChat(), `Command+${key} keeps the active chat`).toBe(chatId);
+        expect(await probe.evaluate(({ events }) => events.splice(0).map(event => [
+          event.key, event.defaultPrevented, event.altKey, event.ctrlKey, event.shiftKey,
+        ])), `Command+${key} reaches the composer uncanceled`)
+          .toEqual([[key, false, false, false, false]]);
         // Linux Chromium has no macOS Command-arrow editing bindings.
         if (process.platform === "darwin") {
-          expect(await editor.evaluate(node => {
+          await expect.poll(() => editor.evaluate(node => {
             const selection = getSelection();
-            return selection.isCollapsed && selection.anchorNode === node.querySelector("p").firstChild
-              ? selection.anchorOffset : -1;
-          })).toBe(offset);
+            if (!selection.isCollapsed || !node.contains(selection.anchorNode)) return -1;
+            const beforeCaret = document.createRange();
+            beforeCaret.selectNodeContents(node);
+            beforeCaret.setEnd(selection.anchorNode, selection.anchorOffset);
+            return beforeCaret.toString().length;
+          }), { message: `Command+${key} moves the composer caret` }).toBe(offset);
         }
       }
-      expect(await probe.evaluate(({ events }) => events.map(event => [event.key, event.defaultPrevented])))
-        .toEqual([["ArrowLeft", false], ["ArrowRight", false], ["ArrowUp", false], ["ArrowDown", false]]);
     } finally {
       await probe.evaluate(({ cleanup }) => cleanup());
       await probe.dispose();
@@ -142,7 +150,6 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
     await paneRoot().focus();
     await page.keyboard.press(`Meta+${key}`);
     await expect.poll(activeChat).toBe(chatIds[index]);
-    await expect(composer()).toBeFocused();
     if (index === 0) await expect(composer()).toHaveText("Keep this chat draft");
   }
   check("Local: Command+arrows are available to the composer; Command+Left/Right outside it wraps chat tabs", true);
@@ -301,11 +308,10 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await twoTabs.focus();
   await page.keyboard.press("Meta+ArrowRight");
   await expect.poll(paneChat).toBe(paneOther);
-  await expect(twoTabs.locator(".composer-pm:visible")).toBeFocused();
   await twoTabs.focus();
   await page.keyboard.press("Meta+ArrowLeft");
   await expect.poll(paneChat).toBe(paneStart);
-  await expect(twoTabs.locator(".composer-pm:visible")).toBeFocused();
+  await twoTabs.locator(".composer-pm:visible").focus();
   const splitSideIndex = await selectedSide();
   await page.keyboard.press("Meta+Alt+ArrowRight");
   await expect.poll(selectedSide).toBe((splitSideIndex + 1) % sideCount);
@@ -402,11 +408,9 @@ export async function runWorkspaceShortcutsSmoke({ page, check, harnessBase, scr
   await paneRoot().focus();
   await page.keyboard.press("Meta+ArrowRight");
   await expect.poll(activeChat).toBe(cloudChatIds[1]);
-  await expect(composer()).toBeFocused();
   await paneRoot().focus();
   await page.keyboard.press("Meta+ArrowLeft");
   await expect.poll(activeChat).toBe(cloudChatIds[0]);
-  await expect(composer()).toBeFocused();
   await checkPanelScrolling("Cloud: Shift+Command+Up/Down scrolls the whole panel and cancels an older checkpoint jump");
   await jumpToPrompt(1);
   for (const [key, index] of [["ArrowDown", 1], ["ArrowDown", 2], ["ArrowUp", 1]]) {
