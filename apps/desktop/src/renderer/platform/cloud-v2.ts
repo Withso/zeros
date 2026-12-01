@@ -11,6 +11,7 @@ import { isCloudWorkspacePageOwner } from "@zeros/protocol/cloud-workspace-link"
 import { isWorkspaceNumber, type WorkspaceAddress } from "@zeros/protocol/local-orchestration";
 import { prepareCloudPromptErasure } from "./cloud-prompt-erasure";
 import { cloudAccountRequest } from "./cloud-workspaces";
+import { ControlPlaneError } from "../features/team/control-plane";
 import { nativeCloudChatCache } from "./cloud-chat-cache";
 import { readNativeCloudHistory } from "./cloud-chat-cache-history";
 import type { CloudCacheKnown } from "../../../shared/cloud-chat-cache";
@@ -285,7 +286,18 @@ export async function createCloudV2WorkspaceReply(input: Parameters<typeof creat
     ...(input.repositories?.length ? { repositories: input.repositories.map(entry => ({ repository: entry.repository, baseBranch: entry.baseBranch })) } : {}),
     ...(input.name ? { name: input.name } : {}),
   };
-  return cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body, idempotencyKey }, workspaceTitleFeatures);
+  try {
+    return await cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body, idempotencyKey }, workspaceTitleFeatures);
+  } catch (error) {
+    // A control plane that predates sourceBranch rejects the unknown field before creating anything. Ask it the
+    // previous way: a new branch from the source, which is that server's behaviour. A distinct key keeps the
+    // retry from matching the refused request.
+    if (input.sourceBranch === undefined || !(error instanceof ControlPlaneError) || error.status !== 400 || error.code !== "invalid_request")
+      throw error;
+    const { sourceBranch: _sourceBranch, ...previous } = body;
+    return cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema,
+      { body: { ...previous, baseBranch: input.sourceBranch }, idempotencyKey: `${idempotencyKey}:previous` }, workspaceTitleFeatures);
+  }
 }
 
 /** Retention: the person has seen that a restore came back without some work. */

@@ -114,6 +114,24 @@ describe("cloud v2 create", () => {
       repository: { owner: "Example", name: "Fixture" }, sourceBranch: "refs/pull/7/head" })).rejects.toThrow();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+  it("asks a control plane that predates sourceBranch the previous way", async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => fetch.mock.calls.length === 1
+      ? Response.json({ error: { code: "invalid_request", message: "Invalid cloud workspace request" } }, { status: 400 })
+      : Response.json({ workspace: workspace("fix/login") }, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-source",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/login", baseBranch: "release" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(body(fetch, 1)).toEqual({ organizationId, repository: "Example/Fixture", baseBranch: "fix/login" });
+    expect((fetch.mock.calls[1]![1] as RequestInit).headers).toMatchObject({ "idempotency-key": "create-source:previous" });
+    // Any other refusal is the answer.
+    const refused = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ error: { code: "repository_branch_not_found", message: "Branch fix/gone does not exist" } }, { status: 404 }));
+    vi.stubGlobal("fetch", refused);
+    await expect(createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-gone",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/gone" })).rejects.toThrow("does not exist");
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
   it("omits the base branch so the server applies the Cloud Computer's branch", async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("trunk") }, { status: 201 }));
     vi.stubGlobal("fetch", fetch);
