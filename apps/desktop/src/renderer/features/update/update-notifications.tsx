@@ -119,9 +119,9 @@ export function UpdateNotifications(): ReactElement | null {
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
     (!shouldRestartWhenIdle || setupWaitExpired) && !startingRestart;
   const setupRunning = useLocalSetupRunning(useDocumentActive(showReadyToast && !setupWaitExpired));
-  const activity = setupWaitExpired ? "Setup still running" : anyAgentRunning
-    ? (setupRunning ? "Agents and setup running" : "Agents running")
-    : (setupRunning ? "Setup script running" : undefined);
+  const activity = anyAgentRunning
+    ? (setupRunning && !setupWaitExpired ? "Agents and setup running" : "Agents running")
+    : setupWaitExpired ? "Setup still running" : setupRunning ? "Setup script running" : undefined;
 
   // ── Manual "Check for Updates" (macOS app menu) ──
   useEffect(() => {
@@ -198,13 +198,14 @@ export function UpdateNotifications(): ReactElement | null {
       onRestart: handleRestart,
       activity,
       restartLabel: setupWaitExpired ? "Restart anyway" : undefined,
-      onRestartWhenIdle: activity && !setupWaitExpired ? handleRestartWhenIdle : undefined,
+      onRestartWhenIdle: activity && (!setupWaitExpired || anyAgentRunning) ? handleRestartWhenIdle : undefined,
       onDismiss: handleDismiss,
     });
   }, [
     showReadyToast,
     version,
     activity,
+    anyAgentRunning,
     setupWaitExpired,
     handleRestart,
     handleRestartWhenIdle,
@@ -229,60 +230,65 @@ export function UpdateNotifications(): ReactElement | null {
   }, [suppressedUntil]);
 
   useEffect(() => {
-    if (!shouldRestartWhenIdle || setupWait.current?.version !== version) setupWait.current = null;
-    if (required || !shouldRestartWhenIdle || anyAgentRunning || !ready || setupWaitExpired) return;
+    if (required || !shouldRestartWhenIdle || !ready || setupWait.current?.version !== version) {
+      setupWait.current = null;
+      setSetupWaitExpiredVersion(null);
+    }
+    if (required || !shouldRestartWhenIdle || !ready || startingRestart || (anyAgentRunning && !setupWait.current)) return;
     let cancelled = false;
     let id = 0;
     // Work or opt-out can arrive before React runs this effect's cleanup, and
     // again while the idle time is being read.
     const stillWanted = () =>
       !cancelled &&
-      !anyAgentHasActiveWork(useSessionsStore.getState()) &&
       (restartWhenIdle || getRestartAutomaticallyOnUpdate()) &&
       !useRequiredUpdateStore.getState().required;
+    const canRestart = () => stillWanted() && !anyAgentHasActiveWork(useSessionsStore.getState());
     function setupBlocksRestart(setup: boolean | null): boolean {
       if (setup === false || (setup === null && !setupWait.current)) {
         setupWait.current = null;
+        setSetupWaitExpiredVersion(null);
         return false;
       }
       const now = Date.now();
       const waiting = setupWait.current ??= { version, deadline: now + SETUP_WAIT_LIMIT_MS };
-      if (now >= waiting.deadline) setSetupWaitExpiredVersion(version);
-      else id = window.setTimeout(waitForSetup, Math.min(SETUP_WAIT_POLL_MS, waiting.deadline - now));
+      const remaining = waiting.deadline - now;
+      if (remaining <= 0) setSetupWaitExpiredVersion(version);
+      id = window.setTimeout(waitForSetup, remaining > 0 ? Math.min(SETUP_WAIT_POLL_MS, remaining) : SETUP_WAIT_POLL_MS);
       return true;
     }
     async function waitForSetup() {
       if (!stillWanted()) return;
       const setup = await readLocalSetupRunning();
       if (!stillWanted()) return;
-      if (!setupBlocksRestart(setup)) {
+      if (!setupBlocksRestart(setup) && canRestart()) {
         id = window.setTimeout(attempt, IDLE_GRACE_MS);
       }
     }
     async function attempt() {
-      if (!stillWanted()) return;
+      if (!canRestart()) return;
       if (!restartWhenIdle) {
         const idleSeconds = await readUserIdleSeconds();
-        if (!stillWanted()) return;
+        if (!canRestart()) return;
         if (idleSeconds < USER_AWAY_SECONDS) {
           id = window.setTimeout(attempt, (USER_AWAY_SECONDS - idleSeconds) * 1000);
           return;
         }
       }
       const setup = await readLocalSetupRunning();
-      if (!stillWanted()) return;
+      if (!canRestart()) return;
       if (setupBlocksRestart(setup)) return;
       // A stale ready snapshot must never arm main's install-on-download latch.
       void install({ requireReady: true });
     }
-    id = restartWhenIdle === "setup"
+    id = setupWait.current || restartWhenIdle === "setup"
       ? window.setTimeout(waitForSetup, SETUP_WAIT_POLL_MS)
       : window.setTimeout(attempt, IDLE_GRACE_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, setupWaitExpired, install]);
+  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, startingRestart, install]);
 
   return required ? <RequiredUpdateScreen required={required} status={status} install={install} /> : null;
 }

@@ -205,6 +205,62 @@ describe("optional automatic update restarts", () => {
     expect(fixture.install).toHaveBeenCalledOnce();
   });
 
+  it.each(["deferred", "automatic"])("resumes %s restart after setup finishes past the cap", async mode => {
+    fixture.setup = true;
+    fixture.enabled = mode === "automatic";
+    ready();
+    await vi.advanceTimersByTimeAsync(0);
+    render();
+    if (mode === "deferred") {
+      fixture.showToast.mock.lastCall![0].onRestartWhenIdle();
+      render();
+    }
+    await vi.advanceTimersByTimeAsync(330_000);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "Setup still running" }));
+    fixture.readDeferredSetup.mockClear();
+    fixture.dismissToast.mockClear();
+    fixture.setup = false;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(fixture.readDeferredSetup).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    render();
+    expect(fixture.readDeferredSetup).toHaveBeenCalledOnce();
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    expect(fixture.install).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
+  it("shows agents and offers deferred restart when work starts after the setup cap", async () => {
+    fixture.enabled = fixture.setup = true;
+    ready();
+    await vi.advanceTimersByTimeAsync(330_000);
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({ activity: "Setup still running" }));
+
+    fixture.working = true;
+    render();
+    expect(fixture.showToast).toHaveBeenLastCalledWith(expect.objectContaining({
+      activity: "Agents running",
+      onRestartWhenIdle: expect.any(Function),
+    }));
+    fixture.showToast.mock.lastCall![0].onRestartWhenIdle();
+    fixture.enabled = false;
+    render();
+    fixture.setup = false;
+    fixture.dismissToast.mockClear();
+    await vi.advanceTimersByTimeAsync(35_000);
+    render();
+    expect(fixture.dismissToast).toHaveBeenCalled();
+    expect(fixture.install).not.toHaveBeenCalled();
+
+    fixture.working = false;
+    render();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fixture.install).toHaveBeenCalledExactlyOnceWith({ requireReady: true });
+  });
+
   it("retains the last setup activity while revalidating after the window returns", async () => {
     fixture.setup = true;
     ready();

@@ -7,8 +7,12 @@ import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
 import { useSessionsStore } from "../features/agent/sessions-store";
 import type { AgentSessionState } from "../features/agent/use-agent-session";
 import { toast } from "../shared/ui/primitives/elements";
+import { workspaceLabel } from "../shell/workspace-tabs";
 import { cloudWorkspaceDocumentById, refreshCloudWorkspaceCatalog } from "../state/cloud-workspace-catalog";
+import { withFolderWorkspaces } from "../state/local-main-workspace";
+import { loadProjects } from "../state/projects-store";
 import { peekLiveWorkspaceUnion } from "../state/use-projects";
+import { findWorkspaceForFolder } from "../state/workspace-resolution";
 import { cloudScopedId, isCloudWorkspace, parseCloudScopedId } from "./bridge/cloud-workspace-key";
 import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./local-links";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
@@ -87,6 +91,15 @@ function notificationTarget(chatId: string): NotifyUserChat {
   return cloud ? { organizationId: cloud.organizationId, workspaceId: cloud.workspaceId, chatId: cloud.id } : { chatId };
 }
 
+function localNotificationWorkspaceLabel(cwd: string | null | undefined): string | undefined {
+  if (!cwd) return;
+  const workspaces = peekLiveWorkspaceUnion();
+  const workspace = workspaces.find(row => row.path === cwd) ??
+    findWorkspaceForFolder(cwd, workspaces) ??
+    withFolderWorkspaces(loadProjects(), workspaces, new Set([cwd])).find(row => row.path === cwd);
+  return workspace ? workspaceLabel(workspace) : undefined;
+}
+
 function notifyAgent(chatId: string, cwd: string | null | undefined, kind: AgentNotificationKind): void {
   const previous = alertedTurns.get(chatId);
   if (previous?.pending) {
@@ -101,7 +114,7 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
   const target = notificationTarget(chatId);
   const workspaceName = target.workspaceId
     ? cloudWorkspaceDocumentById(target.workspaceId)?.name
-    : peekLiveWorkspaceUnion().find(workspace => workspace.path === cwd)?.title;
+    : localNotificationWorkspaceLabel(cwd);
   const { sessions, pendingLocalTurns } = useSessionsStore.getState();
   const turnId = target.workspaceId ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;
   const settle = (shown: boolean) => {

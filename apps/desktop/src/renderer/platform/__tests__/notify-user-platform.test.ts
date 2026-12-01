@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Project } from "../../state/projects-store";
 
 const ws = "11111111-1111-4111-8111-111111111111", org = "22222222-2222-4222-8222-222222222222";
 const state = vi.hoisted(() => ({ invokes: [] as Array<{ cmd: string; args?: unknown }>, listeners: new Map<string, (value: unknown) => void>(),
-  docs: [] as Array<{ id: string; organizationId: string; number?: number }>, workspaces: [] as unknown[], refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true as boolean | Promise<boolean> }));
+  docs: [] as Array<{ id: string; organizationId: string; name?: string; number?: number }>, workspaces: [] as unknown[], projects: [] as Project[], refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true as boolean | Promise<boolean> }));
 vi.mock("../runtime", async original => ({ ...await original<typeof import("../runtime")>(), isElectron: () => true,
   nativeInvoke: async (cmd: string, args?: unknown) => {
     state.invokes.push({ cmd, args });
@@ -20,6 +21,10 @@ vi.mock("../../state/use-projects", async original => ({
   ...await original<typeof import("../../state/use-projects")>(),
   peekLiveWorkspaceUnion: () => state.workspaces,
 }));
+vi.mock("../../state/projects-store", async original => ({
+  ...await original<typeof import("../../state/projects-store")>(),
+  loadProjects: () => state.projects,
+}));
 vi.mock("../local-links", () => ({ openLocalLink: state.open, resolveLocalLinkScheme: async () => "zeros" }));
 vi.mock("../team-sharing-state", () => ({ myUserId: () => "my-user" }));
 import { chatUnread, resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
@@ -29,18 +34,27 @@ import { noteAttention, openNotifiedChat, startNotifyUser } from "../notify-user
 
 const update = { sessionUpdate: "attention", notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", kind: "review", title: "Ready for review", message: "Done." };
 const scoped = (chatId: string) => cloudScopedId({ organizationId: org, workspaceId: ws }, chatId);
-beforeEach(() => { state.invokes = []; state.listeners.clear(); state.docs = []; state.workspaces = []; state.refreshed = 0; state.toasts = []; state.pendingOpen = null; state.agentShown = true; state.open.mockClear(); resetChatUnreadForTests(); });
+beforeEach(() => { state.invokes = []; state.listeners.clear(); state.docs = []; state.workspaces = []; state.projects = []; state.refreshed = 0; state.toasts = []; state.pendingOpen = null; state.agentShown = true; state.open.mockClear(); resetChatUnreadForTests(); });
 
 describe("NotifyUser in the renderer", () => {
-  it("uses a Local workspace display title instead of its Git branch", () => {
-    const id = "named-workspace-chat";
+  it.each([
+    [{ id: "named", branch: "private-prompt-branch", title: "Review workspace" }, "Review workspace"],
+    [{ id: "untitled", branch: "private-prompt-branch", title: null }, "Untitled"],
+    [{ id: "legacy", branch: "zeros/legacy-worktree" }, "legacy-worktree"],
+    [{ id: "local:fixture", branch: "main", title: "Ignored title" }, "main"],
+    [null, "Local folder"],
+  ] as const)("uses the Local sidebar label %j → %s", (workspace, label) => {
+    const id = `workspace-label-${workspace?.id ?? "folder"}`;
+    const cwd = "/fixture/Local folder";
     const store = useSessionsStore.getState();
-    state.workspaces = [{ path: "/fixture/local", branch: "private-prompt-branch", title: "Review workspace" }];
-    store.patchSession(id, { cwd: "/fixture/local", status: "streaming" });
+    if (workspace) state.workspaces = [{ path: cwd, ...workspace }];
+    else state.projects = [{ id: "folder", repoRoot: cwd, repoSlug: "folder", name: "Display name",
+      addedAt: 1, originUrl: null, isGitRepository: false }];
+    store.patchSession(id, { cwd, status: "streaming" });
     const stop = startNotifyUser();
     try {
       store.patchSession(id, { pendingPermission: { permissionId: "local-p", request: {} } as never });
-      expect(state.invokes.find(call => call.cmd === "notify_user_agent")?.args).toMatchObject({ workspaceName: "Review workspace" });
+      expect(state.invokes.find(call => call.cmd === "notify_user_agent")?.args).toMatchObject({ workspaceName: label });
     } finally {
       stop();
     }
@@ -50,6 +64,7 @@ describe("NotifyUser in the renderer", () => {
     const id = scoped(`attach-${actor}`);
     const store = useSessionsStore.getState();
     const executionId = `execution-${actor}`;
+    state.docs = [{ id: ws, organizationId: org, name: "Cloud workspace" }];
     store.patchSession(id, { cwd: `cloud://${org}/${ws}`, sessionId: executionId, status: "streaming",
       foregroundTurnId: `attached-${actor}`, activeTurnStartedAt: 1 });
     const stop = startNotifyUser();
@@ -58,7 +73,9 @@ describe("NotifyUser in the renderer", () => {
       expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toHaveLength(0);
       store.applyBridgeUpdate({ sessionId: executionId, update: { sessionUpdate: "turn_state", state: "running",
         turnId: `attached-${actor}`, actingUserId: actor, startedAt: 1 } });
-      expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toHaveLength(actor === "my-user" ? 1 : 0);
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toEqual(actor === "my-user" ? [
+        { cmd: "notify_user_agent", args: expect.objectContaining({ workspaceName: "Cloud workspace" }) },
+      ] : []);
     } finally {
       stop();
     }
