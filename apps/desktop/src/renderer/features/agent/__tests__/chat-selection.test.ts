@@ -21,6 +21,19 @@ const bounds = { top: 100, bottom: 700, left: 200, right: 1000 };
 const rect = (top: number, bottom: number, left = 300, right = 700) => ({ top, bottom, left, right });
 
 describe("selection text", () => {
+  it("preserves headings, blockquotes and thematic breaks in a selection", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<h1>One</h1><h2>Two</h2><blockquote><p>First</p><p>Second</p></blockquote><hr><p>After</p>";
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    expect(chatSelectionMarkdown(range)).toBe("# One\n\n## Two\n\n> First\n>\n> Second\n\n---\n\nAfter");
+
+    range.selectNodeContents(root.querySelector("blockquote > p:last-child")!);
+    expect(chatSelectionMarkdown(range)).toBe("> Second");
+    range.selectNodeContents(root.querySelector("h2")!);
+    expect(chatSelectionMarkdown(range)).toBe("## Two");
+  });
+
   it("keeps prose punctuation, separates paragraphs and preserves local link pills", () => {
     const root = document.createElement("div");
     root.innerHTML = '<p>my_var_name [1] and a &lt; b</p>\n<p>See <button data-local-link-pill="chat" data-local-link-href="zeros://chat/a"><span aria-hidden="true">icon</span><span data-local-link-label>Chat A</span></button> and <button data-local-link-pill="workspace"><span data-local-link-label>Workspace B</span></button> for details.<button>Copy</button></p>';

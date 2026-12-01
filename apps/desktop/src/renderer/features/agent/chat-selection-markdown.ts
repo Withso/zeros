@@ -56,6 +56,20 @@ function renderSelectionNode(node: Node): string {
   if (node.matches("button, script, style, [aria-hidden='true']")) return "";
   switch (node.localName) {
     case "br": return "\n";
+    case "h1":
+    case "h2":
+    case "h3":
+    case "h4":
+    case "h5":
+    case "h6": {
+      const heading = children(node).trim().replace(/\n+/g, " ");
+      return heading ? `${BLOCK_GAP}${"#".repeat(Number(node.localName[1]))} ${heading}${BLOCK_GAP}` : "";
+    }
+    case "blockquote": {
+      const quote = children(node).trim();
+      return quote ? BLOCK_GAP + quote.split("\n").map(line => line ? `> ${line}` : ">").join("\n") + BLOCK_GAP : "";
+    }
+    case "hr": return BLOCK_GAP + "---" + BLOCK_GAP;
     case "b":
     case "strong": return node.textContent ? `**${children(node)}**` : "";
     case "em":
@@ -100,7 +114,7 @@ export function chatSelectionMarkdown(range: Range): string {
     element;
     element = element.parentElement) {
     if (insideCell && element.matches("td, th, tr, thead, tbody, tfoot, table")) continue;
-    if (!element.matches("a, b, strong, i, em, code, pre, .zeros-md-codeblock, li, ul, ol, td, th, tr, thead, tbody, tfoot, table, button[data-local-link-pill], [data-local-link-label]")) continue;
+    if (!element.matches("a, b, strong, i, em, code, pre, .zeros-md-codeblock, h1, h2, h3, h4, h5, h6, blockquote, li, ul, ol, td, th, tr, thead, tbody, tfoot, table, button[data-local-link-pill], [data-local-link-label]")) continue;
     const wrapper = element.cloneNode(false);
     if (element.localName === "ol") {
       const start = Array.from(element.children).findIndex(child => range.intersectsNode(child));
