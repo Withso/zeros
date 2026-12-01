@@ -148,7 +148,6 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const previewScope = preview ? cloudV2PreviewResourceScope(preview) : undefined;
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
-  const preview = config.development && "kind" in config.development ? config.development : undefined;
   const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
   const store = new CloudV2Store(pool, keys, devChatWrites?.probe);
   const recoveryStore = new CloudRecoveryStore(pool);
