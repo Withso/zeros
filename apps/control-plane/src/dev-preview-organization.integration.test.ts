@@ -6,7 +6,7 @@ import pg from "pg";
 import { expect, it } from "vitest";
 import { createApp } from "./app.js";
 import type { Config } from "./config.js";
-import { PREVIEW_LEASE_HEADER } from "./development-environment.js";
+import { PREVIEW_API_ORIGIN, PREVIEW_APP_ORIGIN, PREVIEW_LEASE_HEADER } from "./development-environment.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 import { grantTestPro } from "./test-pro.js";
 
@@ -51,26 +51,26 @@ it.skipIf(!databaseUrl)("requires Pro before fixture A creates its already cloud
     const identityOrigin = `http://127.0.0.1:${address.port}`;
     const preview = {
       kind: "preview", id: "a1234567", slot: "zd-1",
-      lease: "00000000-0000-4000-8000-000000000001", commit: "a".repeat(40),
+      lease: "123456789abc", commit: "a".repeat(40),
     } as const;
     const config: Config = {
       databaseUrl: connectionString,
       auth: {
         provider: "workos",
         issuer: `${identityOrigin}/user_management/client_web`,
-        audience: "https://api.test",
+        audience: PREVIEW_API_ORIGIN,
         webClientId: "client_web",
         desktopClientId: "client_desktop",
         jwksUrl: `${identityOrigin}/jwks`,
       },
       workos: {
-        appOrigin: "https://app.test",
+        appOrigin: PREVIEW_APP_ORIGIN,
         opsOrigin: null,
         apiKey: "fixture-api-key",
         cookiePassword: "fixture-cookie-password".repeat(2),
         webhookSecret: "fixture-webhook-secret",
       },
-      inviteLinkBase: "https://app.test/invite",
+      inviteLinkBase: `${PREVIEW_APP_ORIGIN}/invite`,
       port: 0,
       development: preview,
       deploymentChannel: "development",
@@ -95,6 +95,11 @@ it.skipIf(!databaseUrl)("requires Pro before fixture A creates its already cloud
       return { authorization: `Bearer ${token}`, [PREVIEW_LEASE_HEADER]: preview.lease };
     };
     const headers = await signInHeaders(subject, email);
+    const staleLease = await app.request("/v1/me", {
+      headers: { ...headers, [PREVIEW_LEASE_HEADER]: "abcdef123456" },
+    });
+    expect(staleLease.status).toBe(410);
+    expect(await staleLease.json()).toEqual({ error: "preview_lease_ended" });
     const createOrganization = () => app.request("/v1/organizations", {
       method: "POST", headers: { ...headers, "content-type": "application/json" },
       body: JSON.stringify({ name: "Fixture A Desktop Organization" }),
