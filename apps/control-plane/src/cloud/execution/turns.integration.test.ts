@@ -55,4 +55,77 @@ database("begin-time actors through the real desktop and worker routes", () => {
     const actor = (await pool.query("SELECT acting_user_id,acting_generation::text FROM cloud_v2_prompt_chats WHERE workspace_id=$1", [f.workspace.id])).rows[0];
     expect(actor).toEqual({ acting_user_id: f.creator.id, acting_generation: "1" });
   });
+
+  it.each(["same", "same batched", "different", "legacy"] as const)("fences retained background leases for a %s follow-up", async placement => {
+    const creator = await f.login(f.creator), viewer = await f.login(f.viewer);
+    await f.activate();
+    const features = placement === "legacy" ? f.features : `${f.features},begin-lease-v1,shared-turn-follow-ups-v1${placement === "same batched" ? ",history-batch-v1,turn-events-v1" : ""}`;
+    expect((await f.hello(features)).status).toBe(200);
+    const first = await f.dispatch(f.prompt());
+    expect((await f.worker("turn-lease", first.lease)).status).toBe(200);
+    const outcome = { userMessageId: first.input.userMessageId, dispatchId: first.begin.dispatchId, state: "completed" };
+    if (placement === "same batched") {
+      const response = await f.worker("history/batch", { bootId: f.boot, sequence: 1, frames: [], events: [{ t: "outcome", outcome }] }, { features });
+      expect(response.status).toBe(200);
+      expect((await response.json()).events).toEqual([{ ok: true, value: { state: "completed" } }]);
+    } else expect((await f.worker("prompts/outcome", outcome, { features })).status).toBe(200);
+    const context = async () => (await pool.query("SELECT state, material IS NOT NULL AS has_material FROM cloud_v2_execution_contexts WHERE id=$1",
+      [first.begun.contextId])).rows[0];
+    expect(await context()).toEqual({ state: placement === "legacy" ? "revoked" : "active", has_material: placement !== "legacy" });
+    if (placement !== "legacy") {
+      const renewed = await f.worker("execution-leases/renew", { contextIds: [first.begun.contextId] }, { features });
+      expect(renewed.status).toBe(200);
+      expect((await renewed.json()).leases).toEqual([{ contextId: first.begun.contextId, expiresAt: expect.any(Number) }]);
+    }
+
+    const input = f.prompt();
+    expect((await f.send(input, placement === "different" ? f.viewer : f.creator)).status).toBe(201);
+    const { prompts } = await (await f.worker("prompts/pull", { waitMs: 0 })).json();
+    const deliveryId = prompts[0].deliveryId;
+    expect((await f.worker("prompts/ack", { userMessageId: input.userMessageId, deliveryId })).status).toBe(200);
+    const begin = { userMessageId: input.userMessageId, deliveryId, dispatchId: randomUUID() };
+    const withReuse = { features, reuseContextId: first.begun.contextId };
+    expect((await f.worker("prompts/begin", begin)).status).toBe(409);
+    const attempted = await f.worker("prompts/begin", begin, withReuse);
+
+    if (placement === "same" || placement === "same batched") {
+      expect(attempted.status, attempted.ok ? undefined : (await attempted.clone().json()).error?.code).toBe(200);
+      const reused = await attempted.json();
+      expect(reused).toMatchObject({ mode: "follow-up", contextId: first.begun.contextId, parentContextId: first.begun.contextId,
+        actingUser: { userId: f.creator.id, generation: first.begun.actingUser.generation, userMessageId: input.userMessageId } });
+      expect(reused).not.toHaveProperty("lease");
+      expect(await (await f.worker("prompts/begin", begin, withReuse)).json()).toEqual(reused);
+      expect((await f.worker("turn-lease", { ...first.lease, userMessageId: begin.userMessageId, dispatchId: begin.dispatchId }, { features })).status).toBe(409);
+      expect((await f.worker("prompts/outcome", { userMessageId: input.userMessageId, dispatchId: begin.dispatchId, state: "completed" }, { features })).status).toBe(200);
+      expect(await context()).toEqual({ state: "active", has_material: true });
+    } else {
+      expect(attempted.status).toBe(409);
+      const refusal = await attempted.json();
+      expect(refusal).toMatchObject({ error: { code: "actor_busy" } });
+      expect(refusal).not.toHaveProperty("lease");
+    }
+
+    if (placement === "different") {
+      const premature = await f.worker(`execution-leases/${first.begun.contextId}/retired`,
+        { retirementId: randomUUID(), reason: "outcome", processes: 1 });
+      expect(premature.status).toBe(409);
+      expect((await f.worker("prompts/begin", begin, withReuse)).status).toBe(409);
+    }
+    const retirement = { retirementId: randomUUID(), reason: "outcome", processes: 0 };
+    expect((await f.worker(`execution-leases/${first.begun.contextId}/retired`, retirement)).status).toBe(200);
+    expect(await context()).toEqual({ state: "retired", has_material: false });
+    if (placement === "same" || placement === "same batched") return;
+    if (placement === "different") expect((await f.worker("prompts/begin", begin, withReuse)).status).toBe(409);
+    const fresh = await f.worker("prompts/begin", begin, { features });
+    expect(fresh.status).toBe(200);
+    const assigned = await fresh.json();
+    expect(assigned.contextId).not.toBe(first.begun.contextId);
+    expect(assigned.actingUser.generation).not.toBe(first.begun.actingUser.generation);
+    const leased = await (await f.worker("turn-lease", { chatId: input.chatId, userMessageId: input.userMessageId, dispatchId: begin.dispatchId,
+      contextId: assigned.contextId, generation: assigned.actingUser.generation })).json();
+    expect(leased.userId).toBe(placement === "different" ? f.viewer.id : f.creator.id);
+    // In organization workspaces the Creator pays for the provider login; each actor still has a separate lease.
+    expect(leased.agents.claude.apiKey === creator.secret).toBe(true);
+    expect(leased.agents.claude.apiKey === viewer.secret).toBe(false);
+  });
 });

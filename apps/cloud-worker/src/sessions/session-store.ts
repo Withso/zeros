@@ -42,6 +42,7 @@ export interface PromptInput {
   promptId?: string;
   planReview?: CloudV2Prompt["planReview"];
   reviewerUserId?: string;
+  senderUserId?: string;
   /** Present only for capability-gated HTTPS sends, never for Local/legacy. */
   outbox?: OutboxInput;
 }
@@ -1044,11 +1045,13 @@ export class SessionStore {
       if (existing) {
         if (JSON.stringify(existing.prompt) !== JSON.stringify(input.prompt) || JSON.stringify(existing.bubble) !== JSON.stringify(input.bubble) ||
             existing.planReview?.id !== input.planReview?.id || existing.planReview?.decision !== input.planReview?.decision ||
-            existing.reviewerUserId !== input.reviewerUserId)
+            existing.reviewerUserId !== input.reviewerUserId ||
+            existing.senderUserId !== undefined && input.senderUserId !== undefined && existing.senderUserId !== input.senderUserId)
           throw new Error("That message was already submitted with different content.");
         if (!input.planReview && input.outbox) advanceDeliveryEpoch(draft, input.outbox.epoch);
         if (input.outbox) existing.outbox = { ...input.outbox, ...existing.outbox, deliveryId: input.outbox.deliveryId,
           acknowledged: false, reported: undefined };
+        if (input.senderUserId) existing.senderUserId ??= input.senderUserId;
         return { entry: existing, duplicate: true };
       }
       if (input.planReview) {
@@ -1112,6 +1115,7 @@ export class SessionStore {
     const { payload, receipt, deliveryId } = item;
     const { entry } = await this.enqueue(payload.chatId, { requestId: `outbox:${payload.userMessageId}`,
       userMessageId: payload.userMessageId, prompt: payload.prompt, bubble: payload.bubble, startedAt: payload.startedAt,
+      ...(item.senderUserId ? { senderUserId: item.senderUserId } : {}),
       ...(payload.planReview ? { planReview: payload.planReview, reviewerUserId } : {}),
       outbox: { deliveryId, epoch: receipt.epoch, sequence: receipt.sequence, model: payload.model, effort: payload.effort, mode: payload.mode, permissionMode: payload.permissionMode, acknowledged: false } }, admit);
     return entry;

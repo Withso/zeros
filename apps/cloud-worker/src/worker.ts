@@ -731,8 +731,8 @@ export class CloudWorker {
     }
     this.history!.connect();
     if (config.promptOutbox === 1 && this.options.transport.promptRequest) {
-      this.promptInbox ??= new PromptInbox(this.store!, this.agents!, async (op, body, signal) => {
-        const reply = await this.options.transport.promptRequest!(op, body, signal);
+      this.promptInbox ??= new PromptInbox(this.store!, this.agents!, async (op, body, signal, reuseContextId) => {
+        const reply = await this.options.transport.promptRequest!(op, body, signal, reuseContextId);
         // The HTTP inbox bypasses app bridge dispatch. Fence it before the
         // inbox can materialize attachments or open a native driver.
         if (op === "pull") {

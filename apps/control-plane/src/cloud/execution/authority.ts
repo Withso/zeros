@@ -73,7 +73,9 @@ export class CloudExecutionAuthority {
         AND (c.kind<>'turn' OR EXISTS(SELECT 1 FROM cloud_v2_prompt_chats chat JOIN cloud_v2_prompt_outbox p
           ON p.workspace_id=chat.workspace_id AND p.user_message_id=c.user_message_id WHERE chat.workspace_id=w.id
           AND chat.chat_id=c.chat_id AND chat.active_context_id=c.id AND chat.epoch=c.chat_epoch
-          AND p.dispatch_id=c.dispatch_id AND p.state IN ('dispatching','accepted') AND NOT p.cancel_requested)))) AS context_current,
+          AND p.dispatch_id=c.dispatch_id AND NOT p.cancel_requested
+          AND (p.state IN ('dispatching','accepted')
+            OR (p.state='completed' AND p.execution_context_id=c.id AND c.material IS NOT NULL AND c.sender_ended_at IS NULL)))))) AS context_current,
       CASE WHEN $3::text IS NULL THEN '[]'::jsonb ELSE coalesce((SELECT jsonb_agg(jsonb_build_object('repositoryId',v.repository_id::text,'verifiedAt',extract(epoch FROM v.verified_at)*1000,
         'failureCode',v.failure_code,'failureStatus',v.failure_status)) FROM cloud_github_source_verifications v
         WHERE v.org_id=w.org_id AND v.owner_user_id=$2 AND v.fingerprint=$3

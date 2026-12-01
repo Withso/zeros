@@ -69,8 +69,8 @@ interface Runtime {
 
 /** An activated begin: the person the control plane chose for this dispatch and its context. */
 /** lease: begin-lease-v1, the new turn's lease from the begin reply (used once, instead of a turn-lease request). */
-export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string; mode: "prompt" | "steer"; lease?: CloudV2TurnLease }
-type OutboxDispatch = (entry: InboxEntry) => Promise<boolean | OutboxAssignment>;
+export interface OutboxAssignment { actingUser: CloudV2Actor; contextId: string; mode: "prompt" | "steer" | "follow-up"; lease?: CloudV2TurnLease }
+type OutboxDispatch = (entry: InboxEntry, reuseContextId?: string) => Promise<boolean | OutboxAssignment>;
 const contextCode = (error: unknown) => error && typeof error === "object" && "contextCode" in error ? error.contextCode : undefined;
 
 const VERSIONS = { codex: "0.166.0", claude: "0.3.311", cursor: "1.2.0" };
@@ -1038,9 +1038,9 @@ export class Agents {
 
   /** Activated begin: while a previous person's cleanup still holds the chat the control plane answers actor_busy;
    * that is a wait (same dispatch, backed off), never a failed turn. Stop or close ends the wait. */
-  private async beginWhenFree(route: Runtime, entry: InboxEntry, stopping: number): Promise<boolean | OutboxAssignment | undefined> {
+  private async beginWhenFree(route: Runtime, entry: InboxEntry, stopping: number, reuse: Runtime["context"]): Promise<boolean | OutboxAssignment | undefined> {
     for (let attempt = 0; ; attempt++) {
-      try { return await this.outboxDispatch?.(entry); }
+      try { return await this.outboxDispatch?.(entry, reuse?.id); }
       catch (error) {
         // The sender no longer has access (phase 3): their message is cancelled, never a failed turn.
         if (contextCode(error) === "member_access_revoked") return false;
@@ -1048,14 +1048,29 @@ export class Agents {
         // Each refusal costs the control plane several transactions: back off to 30 s, so a busy workspace (or ten) stays cheap.
         await new Promise(resolve => setTimeout(resolve, Math.min(30_000, 500 * 2 ** Math.min(attempt, 6))));
         if (route.closed || stopping !== route.stopping || this.lifetime.signal.aborted) return false;
+        // A legacy control plane ignores the context hint. Once the task drains, retire and retry normally.
+        if (reuse && (!this.hasBackground(route) || reuse.ended)) {
+          if (route.context === reuse) await this.retireContext(route);
+          reuse = undefined;
+          if (route.closed || stopping !== route.stopping || this.lifetime.signal.aborted || entry.cancelRequested) return false;
+        }
       }
     }
   }
 
   /** Activated: the begin must name this turn's person; the lease supplies only that person's material. Fails closed. */
   private async leaseTurn(route: Runtime, entry: InboxEntry, assigned: boolean | OutboxAssignment): Promise<void> {
-    if (assigned === true || assigned === false || assigned.mode !== "prompt" || assigned.actingUser.userMessageId !== entry.userMessageId)
+    if (assigned === true || assigned === false || assigned.mode === "steer" || assigned.actingUser.userMessageId !== entry.userMessageId ||
+        entry.senderUserId && assigned.actingUser.userId !== entry.senderUserId)
       throw tagged(new WorkspaceError("session-expired", "The control plane named no person for this turn."), "no_person");
+    if (assigned.mode === "follow-up") {
+      const context = route.context;
+      if (!context || !this.canReuseTurnContext(route, entry) || assigned.contextId !== context.id ||
+          assigned.actingUser.userId !== context.lease.userId || assigned.actingUser.generation !== context.lease.generation)
+        throw tagged(new WorkspaceError("session-expired", "This follow-up's execution is no longer current."), "context_not_live");
+      return;
+    }
+    if (route.context) throw tagged(new WorkspaceError("session-expired", "The preceding turn is still retiring."), "context_not_live");
     const context: NonNullable<Runtime["context"]> = { id: assigned.contextId, lease: await this.lease(route, entry, assigned) };
     route.context = context;
     // Revoked, refused at renewal or expired: the person's turn stops now; the settled turn then retires the context.
@@ -1177,8 +1192,6 @@ export class Agents {
       while (!route.closed && !route.cancelling && !route.stopInFlight && !this.backgroundBlocksPrompt(route)) {
         await route.events;
         if (route.closed || route.cancelling || route.stopInFlight || this.backgroundBlocksPrompt(route)) break;
-        // The finished turn's person leaves with its driver before anyone else's turn starts.
-        if (route.context) await this.retireContext(route);
         const stopping = route.stopping;
         const modeRevision = route.modeRevision;
         let entry = await this.store.claim(route.chatId, canClaim);
@@ -1195,7 +1208,11 @@ export class Agents {
         let stage: TurnFailureClass | undefined;
         // Activated: the context begin created for this turn, retired below if the turn settles without running in it.
         let begun: string | undefined;
+        let reusedContext: Runtime["context"];
+        let reusedDriver: Runtime["driver"];
         try {
+          // Hold the background lease through begin. A drain during admission must not replace its driver.
+          if (route.context && !this.hasBackground(route)) await this.retireContext(route);
           const review = entry.planReview;
           const requestId = entry.requestId;
           if (review) this.store.parkedPlanText(route.chatId, review.id, entry.reviewerUserId);
@@ -1219,13 +1236,17 @@ export class Agents {
             else {
               entry = prepared; route.active = entry;
               stage = "begin_failed";
-              const assigned = await this.beginWhenFree(route, entry, stopping);
-              if (assigned && assigned !== true) begun = assigned.contextId;
+              const offeredDriver = route.context ? route.driver : undefined;
+              const assigned = await this.beginWhenFree(route, entry, stopping, route.context);
+              if (assigned && assigned !== true && assigned.mode === "prompt") begun = assigned.contextId;
               if (!assigned || route.closed || stopping !== route.stopping) response = { stopReason: "cancelled" };
               else {
                 // The lease first, so the running turn names its person.
                 stage = "lease_refused";
                 await this.leaseTurn(route, entry, assigned);
+                if (assigned !== true && assigned.mode === "follow-up") {
+                  reusedContext = route.context; reusedDriver = offeredDriver;
+                }
                 if (!review) await this.update(route, { sessionId: route.id, update: { sessionUpdate: "user_message_recorded", message: userMessage(entry) } });
                 await this.turnState(route, entry, "running");
               }
@@ -1233,7 +1254,7 @@ export class Agents {
           }
           if (!response) {
             if (acting) stage = "driver_failed";
-            await this.ensureDriver(route);
+            if (!reusedContext) await this.ensureDriver(route);
             route.turnTiming.mark("driver_ready");
             if (acting) stage = "prompt_failed";
           }
@@ -1275,7 +1296,7 @@ export class Agents {
                 const admittedEntry = entry;
                 const mode = review ? (review.decision === "approve" ? "bypass" : "plan") : entry.outbox?.permissionMode;
                 const admission = await this.withModeChange(route, async () => {
-                  if (!route.closed && stopping === route.stopping && mode !== undefined) {
+                  if (!reusedContext && !route.closed && stopping === route.stopping && mode !== undefined) {
                     if (mode === "plan" && this.config.agentInteractions !== 1) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This cloud worker does not support Plan mode yet.");
                     if (!route.driver!.setMode) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This agent cannot change mode.");
                     // Managed policy may bound the frozen mode to a stricter one.
@@ -1329,7 +1350,9 @@ export class Agents {
                       return { completion };
                     }
                   }
-                  if (route.closed || stopping !== route.stopping) return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
+                  if (route.closed || stopping !== route.stopping || reusedContext && (route.context !== reusedContext ||
+                      route.driver !== reusedDriver || route.modeRevision !== modeRevision || !this.canReuseTurnContext(route, admittedEntry)))
+                    return { completion: Promise.resolve<PromptResponse>({ stopReason: "cancelled" }) };
                   route.nativeRunning = true; route.activePermissionMode = route.permissionMode ?? "bypass";
                   const completion = route.driver!.prompt(this.withEnvNotice(route, content)); void completion.catch(() => {});
                   // Release mode admission immediately; a live turn still accepts mode controls.
@@ -1381,10 +1404,13 @@ export class Agents {
       route.turnTiming?.mark("turn_done"); route.turnTiming = undefined;
       // A failed durable write must stop dispatch; never continue a queue that
       // cannot establish whether the provider consumed the last input.
-      route.unsubscribe?.();
-      const tools = this.retireWorkspaceTools(route);
-      await route.driver?.dispose().catch(() => {});
-      await tools;
+      if (route.context) await this.retireContext(route);
+      else {
+        route.unsubscribe?.();
+        const tools = this.retireWorkspaceTools(route);
+        await route.driver?.dispose().catch(() => {});
+        await tools;
+      }
       if (route.active) await this.turnState(route, route.active, "failed");
       for (const waiters of route.waiters.values()) for (const waiter of waiters) {
         await waiter.client.send(createMessage({ type: "AGENT_PROMPT_FAILED", source: "engine", requestId: waiter.requestId,
@@ -1533,9 +1559,17 @@ export class Agents {
 
   private hasBackground(route: Runtime): boolean { return !!route.background && (route.background.tasks.length > 0 || (!!route.background.activity && route.background.activity.state !== "idle")); }
 
+  private canReuseTurnContext(route: Runtime, entry?: InboxEntry): boolean {
+    const context = route.context;
+    if (!this.acting || !context || context.ended || !this.contexts?.live(context.id) || !route.driver || route.driver.promptRequiresRestart ||
+        route.workflowRunning || route.background?.activity && route.background.activity.state !== "idle") return false;
+    return !entry || !!entry.outbox && !entry.planReview && entry.outbox.mode !== "steer" && entry.senderUserId === context.lease.userId &&
+      entry.outbox.model === route.model && entry.outbox.effort === route.effort &&
+      (entry.outbox.permissionMode === undefined || entry.outbox.permissionMode === (route.permissionMode ?? "bypass"));
+  }
+
   private backgroundBlocksPrompt(route: Runtime, entry?: InboxEntry): boolean {
-    // Shared execution must retire the previous person's context before a new turn.
-    if (this.acting || route.context) return this.hasBackground(route);
+    if (this.acting || route.context) return this.hasBackground(route) && !this.canReuseTurnContext(route, entry);
     if (route.workflowRunning) return true;
     const background = route.background;
     return !!background && (

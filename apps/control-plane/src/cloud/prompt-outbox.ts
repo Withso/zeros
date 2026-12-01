@@ -429,12 +429,12 @@ export class CloudV2PromptOutbox {
     });
   }
 
-  async outcome(token: string, bootId: string, input: CloudV2PromptOutcomeInput): Promise<{ state: CloudV2PromptState }> {
-    return withSystemTx(this.pool, tx => this.outcomeIn(tx, token, bootId, input));
+  async outcome(token: string, bootId: string, input: CloudV2PromptOutcomeInput, retiresBackground = false): Promise<{ state: CloudV2PromptState }> {
+    return withSystemTx(this.pool, tx => this.outcomeIn(tx, token, bootId, input, retiresBackground));
   }
 
   /** turn-events-v1: the same outcome inside the caller's transaction (a history batch). */
-  async outcomeIn(tx: Tx, token: string, bootId: string, input: CloudV2PromptOutcomeInput): Promise<{ state: CloudV2PromptState }> {
+  async outcomeIn(tx: Tx, token: string, bootId: string, input: CloudV2PromptOutcomeInput, retiresBackground = false): Promise<{ state: CloudV2PromptState }> {
     {
       const workspace = await this.worker(tx, token, bootId, input.userMessageId), row = this.row(workspace);
       // The current process may repair a saved terminal result from its old
@@ -447,7 +447,9 @@ export class CloudV2PromptOutbox {
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET state=$3,updated_at=clock_timestamp(),
         terminal_at=CASE WHEN $3='accepted' THEN NULL ELSE clock_timestamp() END
         WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId, input.state]);
-      if (input.state !== "accepted") await this.execution?.ended(tx, workspace.id, row.chat_id, row.user_message_id);
+      // A capable worker retires the lease when the driver and any remaining background work actually stop.
+      if (input.state !== "accepted" && !(retiresBackground && row.worker_boot_id === bootId && input.state === "completed"))
+        await this.execution?.ended(tx, workspace.id, row.chat_id, row.user_message_id);
       // A finished turn releases only the messages queued behind it in its chat (pull offers one turn per chat). With
       // none, a wake would cost the worker an empty pull and a fresh long poll, for nothing.
       if (input.state !== "accepted" && (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2

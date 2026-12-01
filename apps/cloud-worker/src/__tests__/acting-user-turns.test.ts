@@ -38,7 +38,7 @@ class ActingRelay extends FakeRelay {
   calls: Array<{ op: string; body: any }> = [];
   senders = new Map<string, string>();   // userMessageId -> sender
   generation = 0; lastUser?: string;
-  beginReply?: (body: any) => unknown;
+  beginReply?: (body: any, reuseContextId?: string) => unknown;
   leaseReply?: (body: any) => unknown;
   waiting?: (batch: { prompts: Delivery[]; stops: [] }) => void;
   authorizations: unknown[][] = [];
@@ -49,7 +49,7 @@ class ActingRelay extends FakeRelay {
     this.authorizations.push(args.filter(arg => !(arg instanceof AbortSignal)));
     throw Object.assign(new Error("sign in"), { code: "mcp_auth_required" });
   };
-  async promptRequest(op: string, body: any, signal?: AbortSignal): Promise<any> {
+  async promptRequest(op: string, body: any, signal?: AbortSignal, reuseContextId?: string): Promise<any> {
     this.calls.push({ op, body });
     if (op === "pull") {
       if (this.queued.length) return this.queued.shift();
@@ -62,7 +62,7 @@ class ActingRelay extends FakeRelay {
     }
     if (op === "ack") return { state: "inboxed" };
     if (op === "begin") {
-      const custom = this.beginReply?.(body);
+      const custom = this.beginReply?.(body, reuseContextId);
       if (custom !== undefined) return custom;
       const userId = this.senders.get(body.userMessageId)!;
       if (userId !== this.lastUser) { this.generation++; this.lastUser = userId; }
@@ -803,10 +803,10 @@ it("names why a person's push failed: a closed Git detail in the journal and on 
   expect(lines).toContain("workspace-request op=git.push failed class=operation_failed code=GIT_COMMAND_FAILED detail=remote_rejected");
 });
 
-it.each([ALEX, SAM])("queues a follow-up from %s behind credential-bound background work", async sender => {
+it("queues a different person's follow-up behind credential-bound background work", async () => {
   const f = await setup();
   const opening = delivery(ALEX);
-  const followUp = delivery(sender, "chat", "2");
+  const followUp = delivery(SAM, "chat", "2");
   const called = (op: string, messageId: string) =>
     f.relay.calls.some(call => call.op === op && call.body.userMessageId === messageId);
   f.relay.deliver(opening);
@@ -825,7 +825,44 @@ it.each([ALEX, SAM])("queues a follow-up from %s behind credential-bound backgro
   f.drivers[0]!.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
   await until(() => f.drivers[1]?.prompts.length).toBe(1);
   expect(f.drivers[0]!.disposed).toBe(true);
+  expect(f.drivers[1]!.opened).toMatchObject({ apiKey: "sam-personal-key-0000" });
   f.drivers[1]!.complete();
+});
+
+it.each([false, true])("runs a same-person follow-up on the existing lease (background finishes during begin: %s)", async drainsDuringBegin => {
+  const f = await setup();
+  const opening = delivery(ALEX);
+  const followUp = delivery(ALEX, "chat", "2");
+  f.relay.deliver(opening);
+  await until(() => f.drivers[0]?.prompts.length).toBe(1);
+  const contextId = f.relay.calls.find(call => call.op === "turn-lease")!.body.contextId;
+  const retired = () => f.relay.calls.some(call => call.op === `execution-leases/${contextId}/retired`);
+  const drain = () => f.drivers[0]!.emit({ sessionUpdate: "background_tasks_update", tasks: [], waiting: false, activity: null });
+  f.drivers[0]!.emit({ sessionUpdate: "background_tasks_update", tasks: [
+    { taskId: "server", taskType: "local_bash", name: "Dev server", command: "npm run dev", startedAt: 1, updatedAt: 1 },
+  ], waiting: true, activity: { state: "idle", startedAt: 1 } });
+  f.drivers[0]!.complete();
+  await until(() => f.relay.calls.some(call => call.op === "outcome" && call.body.userMessageId === opening.payload.userMessageId)).toBe(true);
+  f.relay.beginReply = async (request, reuseContextId) => {
+    expect(request.userMessageId).toBe(followUp.payload.userMessageId);
+    expect(reuseContextId).toBe(contextId);
+    if (drainsDuringBegin) {
+      drain();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(retired()).toBe(false);
+    }
+    return { dispatch: true, state: "dispatching", actingUser: { userId: ALEX, generation: "1", userMessageId: request.userMessageId },
+      contextId, parentContextId: contextId, mode: "follow-up" };
+  };
+  f.relay.deliver(followUp);
+  await until(() => f.drivers[0]?.prompts.length).toBe(2);
+  expect(f.drivers).toHaveLength(1);
+  expect(f.drivers[0]!.disposed).toBe(false);
+  expect(retired()).toBe(false);
+  expect(f.relay.calls.filter(call => call.op === "turn-lease")).toHaveLength(1);
+  f.drivers[0]!.complete();
+  if (!drainsDuringBegin) drain();
+  await until(retired).toBe(true);
 });
 
 it("ends a revoked person's background work too, and retires their context as revoked", async () => {
