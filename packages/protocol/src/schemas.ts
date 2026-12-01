@@ -562,6 +562,7 @@ function assertInboundPayload(env: Record<string, unknown>): void {
     case "PTY_WRITE":
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");
       if (!isStr(env.data)) bad("data");
+      if (env.inputSource !== undefined && env.inputSource !== "user" && env.inputSource !== "auto") bad("inputSource");
       break;
     case "PTY_RESIZE":
       if (!isNonEmptyStr(env.sessionId)) bad("sessionId");

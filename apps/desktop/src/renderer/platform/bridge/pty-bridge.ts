@@ -6,7 +6,7 @@ import type {
   PtyDataEvent,
   PtyExitEvent,
 } from "../pty";
-import type { PtyExitReason } from "@zeros/protocol/messages";
+import type { PtyExitReason, PtyWriteMessage } from "@zeros/protocol/messages";
 
 interface PtyCreatedLike {
   type: "PTY_CREATED";
@@ -87,13 +87,14 @@ export async function bridgePtyCreate(
 
 export function bridgePtyWrite(
   bridge: RuntimeClient,
-  args: { sessionId: string; data: string },
+  args: Pick<PtyWriteMessage, "sessionId" | "data" | "inputSource">,
 ): void {
   bridge.send({
     type: "PTY_WRITE",
     sessionId: args.sessionId,
     data: args.data,
-  } as Partial<BridgeMessage> & { type: string });
+    ...(args.inputSource === undefined ? {} : { inputSource: args.inputSource }),
+  });
 }
 
 export function bridgePtyResize(

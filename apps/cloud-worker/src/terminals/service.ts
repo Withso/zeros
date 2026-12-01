@@ -257,7 +257,7 @@ export class Terminals {
         if (session && !session.exit && frame.data) try {
           session.native.write(frame.data);
           if (!isRunSessionId(session.sessionId)) this.personActivity();
-          this.options.personInput?.(Date.now());
+          if (frame.inputSource !== "auto") this.options.personInput?.(Date.now());
           this.activity(session);
         } catch { /* Exit owns the final status. */ }
         return;

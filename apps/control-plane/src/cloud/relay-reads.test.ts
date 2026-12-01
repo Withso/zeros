@@ -360,4 +360,28 @@ describe("activated relay read admission", () => {
     expect(clients.forward).toHaveBeenCalledTimes(2);
     expect(app.readyState).toBe(WebSocket.OPEN);
   });
+
+  it("coalesces only terminal writes with the same input source and keeps the PTY byte order", async () => {
+    await read("warm");
+    let resume!: () => void;
+    clients.forward.mockImplementationOnce(() => new Promise<void>(resolve => { resume = resolve; }));
+    const write = (id: string, data: string, inputSource?: "user" | "auto") =>
+      app.send(JSON.stringify({ type: "PTY_WRITE", id, sessionId: "terminal", data, inputSource }));
+    write("held", "a", "user");
+    await expect.poll(() => typeof resume).toBe("function");
+    const room = (relay as unknown as { rooms: Map<string, { clients: Map<string, { ws: WebSocket }> }> }).rooms.get(workspaceId)!;
+    let received = 0;
+    [...room.clients.values()][0]!.ws.on("message", () => { received++; });
+    write("cursor", "\x1b[1;1R", "auto");
+    write("attributes", "\x1b[?1;2c", "auto");
+    write("typed", "bc", "user");
+    write("legacy", "d");
+    await expect.poll(() => received).toBe(4);
+    resume();
+    const writes = () => frames.flatMap(item => item.t === "frame" && item.frame.type === "PTY_WRITE"
+      ? [[item.frame.inputSource, item.frame.data]] : []);
+    await expect.poll(writes).toEqual([
+      ["user", "a"], ["auto", "\x1b[1;1R\x1b[?1;2c"], ["user", "bc"], [undefined, "d"],
+    ]);
+  });
 });

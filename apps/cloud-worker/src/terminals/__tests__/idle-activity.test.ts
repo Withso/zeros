@@ -14,6 +14,7 @@ const fixture = vi.hoisted(() => ({
   processListUnavailable: false,
   onKill: () => {},
   output: (_data: string) => {},
+  writes: [] as string[],
 }));
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -47,7 +48,7 @@ vi.mock("node-pty", () => ({
     fixture.environment = options.env;
     return {
       pid: 100,
-      write: () => {}, resize: () => {}, kill: () => fixture.onKill(), pause: () => {}, resume: () => {},
+      write: (data: string) => fixture.writes.push(data), resize: () => {}, kill: () => fixture.onKill(), pause: () => {}, resume: () => {},
       onData: (output: (data: string) => void) => { fixture.output = output; return { dispose: () => {} }; },
       onExit: () => ({ dispose: () => {} }),
     };
@@ -64,6 +65,7 @@ afterEach(async () => {
   fixture.detached.clear();
   fixture.processListUnavailable = false;
   fixture.onKill = () => {};
+  fixture.writes.length = 0;
 });
 
 const foregroundShell = "100 (bash) S 1 100 100 34817 100";
@@ -72,7 +74,7 @@ async function bootTerminal(sessionId = "terminal", pushSignals = false, runtime
   const { scope, state, root } = await repositoryFixture();
   fixture.root = root;
   fixture.processes.set("100", foregroundShell);
-  const relay = Object.assign(new FakeRelay(), { runtimeUpdate }), log = vi.fn();
+  const relay = Object.assign(new FakeRelay(), { runtimeUpdate, personActivity: vi.fn() }), log = vi.fn();
   const worker = new CloudWorker({ directory: state, transport: relay, log, prepareCheckout: async () => {},
     ...(runtimeUpdate ? { runtimePermit: { arm: vi.fn(), revoke: vi.fn() } } : {}) });
   workers.push(worker);
@@ -117,6 +119,21 @@ it("renews the terminal budget on person activity without letting output extend 
   fixture.output("background output\r\n");
   await expect.poll(() => f.relay.bridge("PTY_DATA").length).toBe(1);
   expect(await f.at(299 * 60_000 + 1_000)).toBe(true);
+});
+
+it("delivers automatic, user, and legacy terminal writes while reporting only user and legacy input", async () => {
+  const { relay, start } = await bootTerminal();
+  const auto = "\x1b[1;1R";
+  const user = "\x1b[200~入力\x1b[201~";
+  const legacy = "x";
+  vi.setSystemTime(start + 1_000);
+  await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: auto, inputSource: "auto" }));
+  vi.setSystemTime(start + 2_000);
+  await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: user, inputSource: "user" }));
+  vi.setSystemTime(start + 3_000);
+  await relay.request(CLIENT_A, browserFrame("PTY_WRITE", { sessionId: "terminal", data: legacy }));
+  expect(fixture.writes).toEqual([auto, user, legacy]);
+  expect(relay.personActivity.mock.calls).toEqual([[start + 2_000], [start + 3_000]]);
 });
 
 it("uses the last known process sample for one failed interval and then falls back to recent activity", async () => {

@@ -109,10 +109,11 @@ type Room = {
 function reject(socket: Duplex): void {
   socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => socket.destroy());
 }
-function terminalWrite(frame: unknown): { sessionId: string; data: string } | null {
-  const write = frame as { type?: unknown; sessionId?: unknown; data?: unknown } | null;
+type TerminalWrite = { sessionId: string; data: string; inputSource?: unknown };
+function terminalWrite(frame: unknown): TerminalWrite | null {
+  const write = frame as { type?: unknown; sessionId?: unknown; data?: unknown; inputSource?: unknown } | null;
   return write?.type === "PTY_WRITE" && typeof write.sessionId === "string" && typeof write.data === "string"
-    ? write as { sessionId: string; data: string } : null;
+    ? write as TerminalWrite : null;
 }
 function parse(data: RawData): unknown {
   return JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : Buffer.concat(data as Buffer[]).toString("utf8"));
@@ -817,7 +818,7 @@ export class CloudV2Relay {
     if (grant?.execution) room.acting = true;
     const clientId = randomUUID(), openedAt = Date.now(); this.watch(ws);
     let inboundFrames = 0, inboundBytes = 0;
-    let typing: { sessionId: string; frame: { data: string }; bytes: number } | undefined;
+    let typing: { frame: TerminalWrite; bytes: number } | undefined;
     room.admitting.set(clientId, ws);
     let inbound = this.authorized(room, sessionId, true).then(async allowed => {
       if (allowed !== "allowed" || ws.readyState !== WebSocket.OPEN) {
@@ -873,12 +874,13 @@ export class CloudV2Relay {
       // Each admitted write is a database transaction. Keystrokes typed while
       // one is in flight join the queued write for that terminal, so a burst
       // costs one admission instead of filling the frame bound.
-      if (write && typing?.sessionId === write.sessionId && typing.bytes + bytes <= MAX_COALESCED_WRITE_BYTES && inboundBytes + bytes <= MAX_QUEUED_OUTPUT_BYTES) {
+      if (write && typing?.frame.sessionId === write.sessionId && typing.frame.inputSource === write.inputSource &&
+          typing.bytes + bytes <= MAX_COALESCED_WRITE_BYTES && inboundBytes + bytes <= MAX_QUEUED_OUTPUT_BYTES) {
         typing.frame.data += write.data; typing.bytes += bytes; inboundBytes += bytes; return;
       }
       if (inboundFrames >= MAX_QUEUED_FRAMES || inboundBytes + bytes > MAX_QUEUED_OUTPUT_BYTES) { ws.close(1013, "relay_backpressure"); return; }
       inboundFrames++; inboundBytes += bytes;
-      const queued = write ? { sessionId: write.sessionId, frame: write, bytes } : undefined;
+      const queued = write ? { frame: write, bytes } : undefined;
       typing = queued;
       const arrived = this.clock();
       inbound = inbound.then(async () => {
