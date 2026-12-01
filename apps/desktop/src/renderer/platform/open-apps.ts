@@ -131,10 +131,11 @@ export function resolveOpenInDefault(
 export async function openPathWithApp(
   appId: string,
   path: string,
+  target: "workspace" | "item" = "workspace",
 ): Promise<void> {
   if (!canOpenPathLocally(path)) return;
-  if (appId === FINDER_APP_ID) return revealInFinder(path, { open: true });
-  if (appId === TERMINAL_APP_ID) return openInTerminal(path);
+  if (appId === FINDER_APP_ID) return revealInFinder(path, target === "workspace" ? { open: true } : undefined);
+  if (appId === TERMINAL_APP_ID) return openInTerminal(path, target === "item" ? { item: true } : undefined);
   if (!isNativeRuntime()) return;
-  await nativeInvoke<void>("open_in_app", { appId, path });
+  await nativeInvoke<void>("open_in_app", { appId, path, ...(target === "item" ? { item: true } : {}) });
 }

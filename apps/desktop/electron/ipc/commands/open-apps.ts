@@ -10,7 +10,7 @@
 //                      brand marks, and no crashing app.getFileIcon).
 //                      The renderer calls this when a workspace is created
 //                      (and once on a cold cache) and persists the result.
-//   open_in_app      — open a directory as a project in a detected app.
+//   open_in_app      — open a workspace directory or a selected item in a detected app.
 //
 // Security posture matches shell.ts: the renderer only ever sends
 // an app ID from the fixed OPEN_APPS registry below — never an app path or
@@ -25,7 +25,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
-import { APPLESCRIPT_ESC } from "./shell";
+import { APPLESCRIPT_ESC, appWorkingDirectory } from "./shell";
 
 type OpenAppKind = "system" | "ide" | "cli";
 
@@ -391,9 +391,9 @@ function shellQuote(s: string): string {
 /** `open -a <App> <dir>` — hands the folder to the app as an open-file
  *  event (all the GUI IDEs treat a directory as "open as project").
  *  Waits for `open` to exit so a refusal surfaces as a real error. */
-function openViaOpen(appPath: string, dir: string): Promise<void> {
+function openViaOpen(appPath: string, itemPath: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn("open", ["-a", appPath, dir], {
+    const child = spawn("open", ["-a", appPath, itemPath], {
       env: withoutLocalDevelopment(process.env),
       stdio: ["ignore", "ignore", "pipe"],
     });
@@ -432,16 +432,15 @@ end tell`;
   });
 }
 
-/** Open a directory in a detected IDE. Finder/Terminal deliberately NOT
+/** Open a workspace or item in a detected IDE. Finder/Terminal deliberately NOT
  *  routed here — the renderer keeps using reveal_in_finder /
  *  open_in_terminal for those, so this command's reachable surface stays
- *  "launch a registry IDE" and nothing else. */
+ *  limited to apps in the registry. */
 export const openInApp: CommandHandler = async (args) => {
   const appId = typeof args.appId === "string" ? args.appId : "";
-  const dir = typeof args.path === "string" ? args.path : "";
-  if (!dir) throw new Error("open_in_app: missing path");
-  if (!existsSync(dir)) throw new Error(`path does not exist: ${dir}`);
-  if (!statSync(dir).isDirectory()) throw new Error(`not a directory: ${dir}`);
+  const itemPath = typeof args.path === "string" ? args.path : "";
+  if (!itemPath) throw new Error("open_in_app: missing path");
+  const directory = appWorkingDirectory(itemPath, args.item === true);
 
   const spec = OPEN_APPS.find((s) => s.id === appId && s.kind !== "system");
   if (!spec) throw new Error(`open_in_app: unknown app '${appId}'`);
@@ -456,7 +455,7 @@ export const openInApp: CommandHandler = async (args) => {
   }
   if (!target) throw new Error(`${spec.name} doesn't appear to be installed`);
 
-  if (target.appPath) return openViaOpen(target.appPath, dir);
-  if (target.binPath) return openCliInTerminal(target.binPath, dir);
+  if (target.appPath) return openViaOpen(target.appPath, itemPath);
+  if (target.binPath) return openCliInTerminal(target.binPath, directory);
   throw new Error(`${spec.name} doesn't appear to be installed`);
 };

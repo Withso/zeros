@@ -76,20 +76,49 @@ function checkFinderRevealSymlinks(absolutePath: string): void {
   }
 }
 
-/** Reveal an item, or explicitly open a regular workspace folder in Finder. */
-export const revealInFinder: CommandHandler = async (args) => {
-  const rawPath = typeof args.path === "string" ? args.path : "";
-  if (rawPath.split("/").includes(".."))
+function checkLocalItemPath(p: string): void {
+  if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute path.");
+  if (p.split("/").includes(".."))
     throw new Error("Finder cannot use a path containing parent traversal.");
-  const p = args.open !== true && rawPath.startsWith("~/")
-    ? path.join(os.homedir(), rawPath.slice(2))
-    : rawPath;
-  if (!p) throw new Error("reveal_in_finder: missing path");
-  if (!path.isAbsolute(p))
-    throw new Error(args.open === true ? "Finder requires an absolute folder path." : "Finder requires an absolute path.");
   const normalized = path.normalize(p);
   checkFinderRevealPath(normalized);
   checkFinderRevealSymlinks(normalized);
+}
+
+/** Shells start in the containing directory; GUI editors receive the item itself. */
+export function appWorkingDirectory(p: string, item: boolean): string {
+  if (item) checkLocalItemPath(p);
+  else if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
+  const stat = statSync(p);
+  if (stat.isDirectory()) return p;
+  if (!item) throw new Error(`not a directory: ${p}`);
+  if (stat.isFile()) return path.dirname(p);
+  throw new Error("Expected a file or folder.");
+}
+
+function expandItemPath(rawPath: string): string {
+  // Keep traversal visible to checkLocalItemPath, including after a leading "~/".
+  return rawPath.startsWith("~/") ? os.homedir() + rawPath.slice(1) : rawPath;
+}
+
+/** Menu availability is a snapshot. Every launch validates the item again. */
+export const resolveOpenItem: CommandHandler = (args) => {
+  if (typeof args.path !== "string") return null;
+  const p = expandItemPath(args.path);
+  try {
+    appWorkingDirectory(p, true);
+    return p;
+  } catch {
+    return null;
+  }
+};
+
+/** Reveal an item, or explicitly open a regular workspace folder in Finder. */
+export const revealInFinder: CommandHandler = async (args) => {
+  const rawPath = typeof args.path === "string" ? args.path : "";
+  const p = args.open === true ? rawPath : expandItemPath(rawPath);
+  if (!p) throw new Error("reveal_in_finder: missing path");
+  checkLocalItemPath(p);
   if (args.open !== true) {
     shell.showItemInFolder(p);
     return;
@@ -115,11 +144,10 @@ export const revealInFinder: CommandHandler = async (args) => {
 export const openInTerminal: CommandHandler = (args) => {
   const p = typeof args.path === "string" ? args.path : "";
   if (!p) throw new Error("open_in_terminal: missing path");
-  if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-  if (!statSync(p).isDirectory()) throw new Error(`not a directory: ${p}`);
+  const directory = appWorkingDirectory(p, args.item === true);
 
   return new Promise<void>((resolve, reject) => {
-    const child = spawn("open", ["-a", "Terminal", p], {
+    const child = spawn("open", ["-a", "Terminal", directory], {
       env: withoutLocalDevelopment(process.env),
       stdio: "ignore",
       detached: true,

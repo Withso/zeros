@@ -38,7 +38,7 @@ import {
 import { useWorkspaceFileListScope } from "../../use-workspace-file-list-scope";
 import { prefetchWorkspaceFileRead } from "../../workspace-file-data-cache";
 import { useWorkbenchStatusSource } from "../tab-status";
-import { canOpenPathLocally, revealInFinder } from "@/renderer/platform/app";
+import { FileItemMenuItems } from "../file-item-menu";
 import { cn } from "@/renderer/shared/ui/cn";
 import {
   FILE_ICON_PALETTE_CSS,
@@ -306,20 +306,6 @@ export function baseName(p: string): string {
   const i = p.lastIndexOf("/");
   return i === -1 ? p : p.slice(i + 1);
 }
-function joinPath(cwd: string, rel: string): string {
-  return cwd.endsWith("/") ? cwd + rel : `${cwd}/${rel}`;
-}
-
-/** A repo-relative POSIX path that stays inside the workspace — no
- *  absolute paths, no `..` escapes. Mirrors the read_file IPC gate so the
- *  shell-reveal call site can't be pointed outside cwd, keeping the two
- *  Files-tab IPCs consistent (reveal_in_finder is a shared handler that
- *  doesn't enforce workspace containment itself). */
-function isSafeRelPath(rel: string): boolean {
-  if (!rel || rel.startsWith("/") || /^[A-Za-z]:/.test(rel)) return false;
-  return !rel.split("/").some((seg) => seg === "..");
-}
-
 interface WorkspaceFileTreeProps {
   /** Hidden retained trees keep their warm model but perform no I/O, focus,
    * measurement, selection publication, or expansion polling. */
@@ -919,20 +905,7 @@ const WorkspaceFileTreeForScope = React.forwardRef<
                   }
                 : undefined
             }
-            onCopyPath={() => {
-              if (onCopyPath) onCopyPath(item.path);
-              else
-                void navigator.clipboard?.writeText(item.path).catch(() => {});
-              ctx.close();
-            }}
-            onReveal={
-              cwd && canOpenPathLocally(cwd) && isSafeRelPath(item.path)
-                ? () => {
-                    void revealInFinder(joinPath(cwd, item.path)).catch(() => {});
-                    ctx.close();
-                  }
-                : undefined
-            }
+            onCopyPath={onCopyPath}
           />
         )}
       />
@@ -960,7 +933,6 @@ function TreeMenu({
   isFile,
   onOpenNewTab,
   onCopyPath,
-  onReveal,
 }: {
   active: boolean;
   owner: string | undefined;
@@ -969,9 +941,7 @@ function TreeMenu({
   isFile: boolean;
   /** Omitted when the host doesn't want an "Open in new tab" action. */
   onOpenNewTab?: () => void;
-  onCopyPath: () => void;
-  /** Omitted without a host file manager — the item is then hidden. */
-  onReveal?: () => void;
+  onCopyPath?: (path: string) => void;
 }) {
   const originalOwner = useRef(owner);
   const anchor = useMemo(() => {
@@ -1019,14 +989,7 @@ function TreeMenu({
             Open in new tab
           </ContextMenuItem>
         )}
-        <ContextMenuItem className={TREE_MENU_ITEM_CLASS} onSelect={onCopyPath}>
-          Copy path
-        </ContextMenuItem>
-        {onReveal && (
-          <ContextMenuItem className={TREE_MENU_ITEM_CLASS} onSelect={onReveal}>
-            Reveal in Finder
-          </ContextMenuItem>
-        )}
+        <FileItemMenuItems cwd={owner} path={path} onCopyPath={onCopyPath} />
       </ContextMenuContent>
     </ContextMenu>
   );

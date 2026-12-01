@@ -50,7 +50,7 @@ const files = paths.map(path => {
     primeWorkspaceFileDiff(query, patch);
     primeWorkspaceFileDiff({...query, fullContext:true}, fullPatch);
   }
-  return {path, patch:path === 'src/renderer/changes-surface.tsx' ? '' : patch, fullPatch, status:'modified', additions:path === '.gitignore' ? 2 : path === 'package.json' ? 120 : 3, deletions:path === '.gitignore' ? 2 : path === 'package.json' ? 1 : 0, committed:false, hash:path, isNewFile:false};
+  return {path, patch:path === 'src/renderer/changes-surface.tsx' ? '' : patch, fullPatch, status:path === 'package.json' ? 'deleted' : 'modified', additions:path === '.gitignore' ? 2 : path === 'package.json' ? 120 : 3, deletions:path === '.gitignore' ? 2 : path === 'package.json' ? 1 : 0, committed:false, hash:path, isNewFile:false};
 });
 const sections = [{kind:'committed', title:null, files}];
 const counts = {all:files.length, uncommitted:files.length, staged:0, unstaged:files.length};
@@ -73,7 +73,15 @@ window.__changesLayoutModel = () => {
 };
 const tab = {id:'changes-fixture-tab',type:'changes',title:'Changes',filePath:paths[0],diff:true,diffScope:'all',discardable:true,changesView:'flat'};
 useWorkspaceStore.setState({activeChatId:null, newAgentFolder:cwd, workbenchByScope:{[cwd]:{tabs:[tab],activeId:tab.id}}});
-window.__ZEROS_NATIVE__ = {invoke: async (cmd) => cmd === 'git_has_changes' ? true : null, on: () => () => {}};
+window.__itemProbes = [];
+window.__ZEROS_NATIVE__ = {invoke: async (cmd, args) => {
+  if (cmd === 'resolve_open_item') {
+    window.__itemProbes.push(args.path);
+    return window.__recreated ? args.path : null;
+  }
+  if (cmd === 'reveal_in_finder') window.__changesReveal = args;
+  return cmd === 'git_has_changes' ? true : null;
+}, on: () => () => {}};
 const workspace = {id, path:cwd, branch:'zeros/layout', baseBranch:'main', repoSlug:'fixture', repoRoot:cwd, state:'ready'};
 function Fixture() {
  const current = useWorkspaceStore(s=>selectWorkbench(s).tabs[0]);
@@ -138,6 +146,20 @@ try {
   }
   const fileRows = page.locator('[class~="group/change-row"]');
   const packageRow = fileRows.filter({ hasText: "package.json" });
+  const itemPath = "/changes-layout-fixture/package.json";
+  const openIn = page.getByRole("menuitem", { name: "Open in", exact: true });
+  expect(await page.evaluate(() => window.__itemProbes)).toEqual([]);
+  await packageRow.click({ button: "right" });
+  await expect.poll(() => page.evaluate(() => window.__itemProbes)).toEqual([itemPath]);
+  await expect(page.getByRole("menuitem", { name: "Copy path", exact: true })).toBeVisible();
+  await expect(openIn).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.evaluate(() => { window.__recreated = true; });
+  await packageRow.click({ button: "right" });
+  await openIn.hover();
+  await page.getByRole("menuitem", { name: /^Finder/ }).click();
+  expect(await page.evaluate(() => window.__changesReveal)).toEqual({ path: itemPath });
   await packageRow.click();
   await expect(packageRow).toHaveClass(/bg-selected-bg/);
   await expect(packageRow).toBeFocused();

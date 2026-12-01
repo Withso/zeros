@@ -7,6 +7,7 @@ let statuses: readonly WorkspaceSyncStatus[] = [];
 const listeners = new Set<() => void>();
 let started: Promise<() => void> | null = null;
 let generation = 0;
+let consumers = 0;
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 function syncStatus(value: unknown): WorkspaceSyncStatus | null {
   if (!value || typeof value !== "object") return null;
@@ -37,9 +38,13 @@ export function startWorkspaceSyncStatus(): () => void {
       return stop;
     });
   }
-  const listening = started;
+  consumers++;
+  let released = false;
   return () => {
-    if (started !== listening) return;
+    if (released) return;
+    released = true;
+    if (--consumers > 0) return;
+    const listening = started!;
     generation++; started = null;
     void listening.then(stop => stop());
     accept([]);
