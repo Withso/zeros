@@ -6728,7 +6728,7 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           // A cut frame comes back where it was, from the source the cut kept.
           const { x, y, width: w, height: h, z } = clip.frame;
           const result = await duplicateDesignFrameCached(workspaceId, clip.frame.file, owner.pageId,
-            { sourceVersion: cut.sourceVersion, geometry: { x, y, w, h, z }, cutSource: cut.source, cutFrameId: clip.frame.frameId, cutTitle: clip.frame.title });
+            { sourceVersion: cut.sourceVersion, geometry: { x, y, w, h, z }, cutSource: cut.source, cutFrameId: clip.frame.frameId, cutTitle: clip.frame.title, cutKind: clip.frame.kind });
           const pasted = result.snapshot.frames.find(candidate => candidate.file === result.frame.file);
           if (pasted && current()) void selectDesignFrame(workspaceId, pasted, { selected: true, reveal: true, owner }).catch(() => {});
           return;

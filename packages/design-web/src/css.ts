@@ -967,6 +967,11 @@ export function mutateDesignNodeStyles(
       });
       continue;
     }
+    // Setting a base shorthand only clears corner declarations owned by the base.
+    // A conditional or shared rule has no editable corner here.
+    if (scope === "auto" && rules.length === 0 && value === null &&
+        typeof input.styles["border-radius"] === "string" &&
+        /^border-(top|bottom)-(left|right)-radius$/.test(property)) continue;
     if (scope === "rule") {
       throw new DesignStyleAmbiguityError(input.nodeId, property, rules.length);
     }

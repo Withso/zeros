@@ -186,6 +186,7 @@ export function designUngroupOperations(
   const transformed = ["transform", "rotate", "scale", "translate"].some(
     property => (group.styles[property] || "none") !== "none",
   );
+  const joinsFlow = group.styles.position === "relative" || group.styles.position === "static";
   const space = group.parentCoordinateSpace === undefined ? parent.childCoordinateSpace : group.parentCoordinateSpace;
   for (const child of children) {
     const margin = {
@@ -216,6 +217,7 @@ export function designUngroupOperations(
       stateContext: "default",
       styles: {
         ...placement,
+        ...(joinsFlow ? { position: "relative", left: "auto", top: "auto", order: group.styles.order || "0" } : {}),
         right: "auto",
         bottom: "auto",
       },

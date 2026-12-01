@@ -145,6 +145,28 @@ describe("design document", () => {
     expect(second.file).not.toBe(pasted.file);
   });
 
+  it("restores a cut text frame with its original filename casing and canvas kind", async () => {
+    const seed = await createDesignFrame(root, { seed: { kind: "text", nodeId: "label", text: "Heading", fixedSize: false } });
+    const point = await captureDesignFrameRestorePoint(root, seed.file);
+    await deleteDesignFrame(root, seed.file);
+    const file = seed.file.replace(/[^/]+$/, "Heading.HTML");
+    const original = await restoreDesignFrame(root, { ...point, file });
+    const { sourceVersion } = await readDesignFrameRenderIdentity(root, file);
+    await deleteDesignFrame(root, file);
+    const cut = { cutFrameId: original.frameId, cutKind: original.kind, cutSource: point.source, geometry: point.geometry, sourceVersion };
+    expect(await duplicateDesignFrame(root, file, cut)).toMatchObject({ file, kind: "text", frameId: original.frameId });
+    expect(await duplicateDesignFrame(root, file, cut)).toMatchObject({ file: file.replace(".HTML", "-2.HTML"), kind: "text" });
+  });
+
+  it("accepts an earlier client's cut payload without explicit identity metadata", async () => {
+    const frame = await createDesignFrame(root, { title: "Earlier client" });
+    const point = await captureDesignFrameRestorePoint(root, frame.file);
+    const { sourceVersion } = await readDesignFrameRenderIdentity(root, frame.file);
+    await deleteDesignFrame(root, frame.file);
+    expect(await duplicateDesignFrame(root, frame.file, { geometry: point.geometry, sourceVersion, cutSource: point.source }))
+      .toMatchObject({ file: frame.file, title: "Earlier client", kind: "frame" });
+  });
+
   it("restores a cut frame's canvas name independently of its HTML title", async () => {
     const frame = await createDesignFrame(root, { title: "Performance 1" });
     const html = '<!doctype html><html><head><title>Card</title></head><body><p data-oid="label">Card</p></body></html>';

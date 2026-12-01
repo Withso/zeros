@@ -1284,7 +1284,7 @@ export async function bridgeDesignDuplicateFrame(
   workspaceId: string,
   frame: string,
   pageId?: string,
-  placement?: { sourceVersion?: string; geometry?: DesignFrameGeometryWire; componentCopy?: DesignComponentCopy; cutSource?: string; cutFrameId?: string; cutTitle?: string },
+  placement?: { sourceVersion?: string; geometry?: DesignFrameGeometryWire; componentCopy?: DesignComponentCopy; cutSource?: string; cutFrameId?: string; cutTitle?: string; cutKind?: DesignFrameSummaryWire["kind"] },
 ): Promise<{
   frame: DesignFrameSummaryWire;
   snapshot: DesignWorkspaceSnapshotWire;

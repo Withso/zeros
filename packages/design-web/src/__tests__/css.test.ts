@@ -16,6 +16,17 @@ import { createDesignWebDocumentState } from "../revision";
 import { FRAME_CSS, FRAME_HTML, webState } from "./fixtures";
 
 describe("CSS provenance and mutation", () => {
+  it("edits the default radius without removing a hover-only corner", () => {
+    const hover = '[data-oid="card"]:hover { border-bottom-right-radius: 24px; }';
+    const html = '<style>[data-oid="card"] { border-radius: 8px; }' + hover + '</style><main data-oid="card"></main>';
+    const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
+    const result = mutateDesignNodeStyles(state, { nodeId: "card", scope: "auto", styles: {
+      "border-bottom-right-radius": null, "border-radius": "12px",
+    } });
+    expect(result.files["index.html"]).toContain(hover);
+    expect(result.files["index.html"]).toContain("border-radius: 12px");
+  });
+
   it.each(["</style>", "</StYlE >", "</STYLE\t>"])("refuses HTML raw-text termination in embedded CSS: %s", delimiter => {
     const html = '<html><head><style>[data-oid="card"] { --label:"safe"; }</style></head><body><div data-oid="card"></div></body></html>';
     const state = createDesignWebDocumentState({ documentId: "css-boundary", entryFile: "index.html", files: { "index.html": html } });

@@ -167,6 +167,19 @@ describe("child frame insertion", () => {
     }
   });
 
+  it("promotes children of a pasted flow group into the same flow slot on Ungroup", () => {
+    const layout = { parentId: parent.oid, x: 0, y: 40, parentWidth: 200, parentHeight: 200,
+      parentDisplay: "flex", parentPosition: "relative", isContainingBlock: true };
+    const group = { ...parent, oid: "copy-flow", selectionWrapper: true, layout, styles: { position: "relative" } } as DesignRuntimeNodeDetails;
+    const children = ["a", "b"].map(oid => ({ ...parent, oid, styles: { position: "absolute" },
+      layout: { ...layout, parentId: group.oid } } as DesignRuntimeNodeDetails));
+    const operations = designUngroupOperations({ ...parent, styles: { display: "flex" } }, group, children);
+    expect(operations.filter(op => op.type === "node.move").map(op => [op.nodeId, op.beforeId])).toEqual([["a", group.oid], ["b", group.oid]]);
+    for (const op of operations.filter(op => op.type === "node.set-styles")) {
+      expect(op.styles).toMatchObject({ position: "relative", left: "auto", top: "auto" });
+    }
+  });
+
   it("ungroups a generated wrapper by restoring children to its parent", () => {
     const group = {
       ...parent,

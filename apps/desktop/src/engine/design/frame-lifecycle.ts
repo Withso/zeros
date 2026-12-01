@@ -585,6 +585,7 @@ export async function duplicateDesignFrame(
     cutSource?: string;
     cutFrameId?: string;
     cutTitle?: string;
+    cutKind?: DesignFrameSummary["kind"];
   } = {},
 ): Promise<DesignFrameSummary> {
   const originalFile = assertFrameFile(frame);
@@ -622,13 +623,16 @@ export async function duplicateDesignFrame(
       ? `${originalMeta.title} copy`.slice(0, 120)
       : input.cutTitle?.trim().slice(0, 120) || originalMeta.title;
     const directory = designDirectory(workspacePath);
+    const kind = (cut !== undefined ? input.cutKind : undefined) ?? originalMeta.kind;
+    const extension = cut !== undefined ? path.posix.extname(originalFile) : ".html";
     const base = cut !== undefined
-      ? path.posix.basename(originalFile, ".html")
+      ? path.posix.basename(originalFile, extension)
       : `${designTitleSlug(originalMeta.title, { maxLength: 72, fallback: "frame" })}-copy`;
     const folder = page.folder;
-    let file = folder ? `${folder}/${base}.html` : `${base}.html`;
+    const prefix = folder ? `${folder}/${base}` : base;
+    let file = `${prefix}${extension}`;
     for (let suffix = 2; existsSync(path.join(directory, file)); suffix += 1) {
-      file = folder ? `${folder}/${base}-${suffix}.html` : `${base}-${suffix}.html`;
+      file = `${prefix}-${suffix}${extension}`;
     }
     const componentName = input.componentCopy
       ? [...designComponentRegistry(canvas).files].find(([, source]) => source === originalFile)?.[0]
@@ -664,7 +668,7 @@ export async function duplicateDesignFrame(
           `${file}:${randomUUID()}`,
         ), originalFile, file, { strict: true });
     canvas.frames[file] = geometry;
-    canvas.frame_info[file] = { id: restoreIdentity ? cutId : `frame_${randomUUID().replace(/-/g, "")}`, title, kind: originalMeta.kind };
+    canvas.frame_info[file] = { id: restoreIdentity ? cutId : `frame_${randomUUID().replace(/-/g, "")}`, title, kind };
     await writeCanvas(workspacePath, canvas, [
       {
         file: `${designDirectoryNameFor(workspacePath)}/${file}`,
@@ -679,7 +683,7 @@ export async function duplicateDesignFrame(
       frameId: canvas.frame_info[file]!.id,
       pageId: page.id,
       title,
-      kind: originalMeta.kind,
+      kind,
       width: geometry.w,
       height: geometry.h,
       x: geometry.x,

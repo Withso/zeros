@@ -400,7 +400,7 @@ export async function runCodeReviewSmoke({
   await expect(last()).toHaveText("workspace create file 2–2");
   const editor = page.locator(".cm-content[contenteditable=true]");
   await editor.locator(".cm-line").first().click();
-  await editor.press("ControlOrMeta+Shift+m");
+  await editor.press("ControlOrMeta+Shift+KeyM");
   await expect(composer()).toHaveAccessibleName("Comment on line 1");
   await expect(input()).toBeFocused();
   await input().fill("Keyboard review.");
@@ -500,7 +500,7 @@ async function checkReviewAvailability({ page, check, harnessBase }) {
       await line.click();
       await expect(page.locator('[data-gutter-utility]')).toHaveCount(0);
     }
-    await page.keyboard.press("ControlOrMeta+Shift+m");
+    await page.keyboard.press("ControlOrMeta+Shift+KeyM");
     await expect(page.locator("[data-review-composer]")).toHaveCount(0);
     await expect(page.locator("[data-review-selection-toolbar]")).toHaveCount(0);
   }
