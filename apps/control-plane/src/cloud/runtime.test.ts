@@ -4,10 +4,25 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { installRuntimeCommand, prepareRuntimeCommand } from "./runtime.js";
+import { cloudV2PreviewResourceScope } from "./resource-names.js";
+import { cloudV2Runtime, installRuntimeCommand, prepareRuntimeCommand } from "./runtime.js";
 
 const sha256 = "a".repeat(64);
 const url = "https://r2.example.test/bucket/cloud-v2/runtime/aaa.tar.gz?X-Amz-Signature=abc&X-Amz-Expires=900";
+
+it("presigns only the preview lease's archive paths", async () => {
+  const store = { endpoint: "https://r2.example.test", bucket: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture" };
+  const otherSha = "b".repeat(64);
+  for (const lease of ["0123456789ab", "fedcba987654"]) {
+    const scope = cloudV2PreviewResourceScope({ kind: "preview", id: "ab12cd34", slot: "zd-1", lease, commit: "c".repeat(40) });
+    const runtime = cloudV2Runtime(sha256, store, scope);
+    const pinned = new URL(await runtime.url());
+    expect(pinned.pathname).toBe(`/fixture/cloud-v2/runtime/zeros-dev-ab12cd34-${lease}/${sha256}.tar.gz`);
+    expect(pinned.searchParams.get("X-Amz-Signature")).toBeTruthy();
+    expect(new URL(await runtime.url(otherSha)).pathname).toBe(`/fixture/cloud-v2/runtime/zeros-dev-ab12cd34-${lease}/${otherSha}.tar.gz`);
+  }
+  expect(new URL(await cloudV2Runtime(sha256, store).url()).pathname).toBe(`/fixture/cloud-v2/runtime/${sha256}.tar.gz`);
+});
 
 describe("cloud v2 runtime install", () => {
   it("downloads a missing runtime once, checks its sha256 and points the worker at it", () => {

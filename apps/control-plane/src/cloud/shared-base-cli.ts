@@ -54,13 +54,13 @@ async function main(): Promise<void> {
   catch { console.error("code: shared_base_configuration"); process.exitCode = 1; return; }
   const v2 = config.cloudV2;
   if (!v2 || v2.boat.preview) { console.error("code: shared_base_cloud_disabled"); process.exitCode = 1; return; }
-  const localOwner = localDevelopmentOwner(config.development);
+  const owner = localDevelopmentOwner(config.development);
   const pool = createPool(config.databaseUrl, { workload: "worker", applicationName: "zeros-shared-base", maxConnections: 2 });
   configureCloudPersonal(pool, v2.personalCloud === true);
   try {
-    const compute = new BoatCloudV2Compute(new BoatApiClient({ apiKey: v2.boat.apiKey, timeoutMs: 120_000, ...(v2.boat.billingOrg ? { billingOrg: v2.boat.billingOrg } : {}) }));
+    const compute = new BoatCloudV2Compute(new BoatApiClient({ ...v2.boat, timeoutMs: 120_000 }));
     process.exitCode = await runSharedBaseCli(process.argv.slice(2), {
-      bases: new CloudV2SharedBases(pool), compute, scope: { channel: config.deploymentChannel, localOwner },
+      bases: new CloudV2SharedBases(pool), compute, scope: { channel: config.deploymentChannel, owner },
       runtime: cloudV2Runtime(v2.runtime.sha256, v2.runtime.store), override: v2.sharedBaseOverride ?? null,
       publicKeys: new CloudV2WorkerSigner(v2.workerSigningKey, v2.workerSigningKeyPrevious).publicKeys, print: line => console.log(line),
     });

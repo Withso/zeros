@@ -268,7 +268,7 @@ d("cloud v2 Cloud Computer builds", () => {
 
   it("uses its local namespace for builds and for snapshot cleanup after a lost name", async () => {
     const boat = compute(), localOwner = "a".repeat(24);
-    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "development", localOwner, runtime, cloneToken: async () => "fixture" });
+    const builder = new CloudV2ComputerBuilder({ computers, compute: boat, channel: "development", owner: localOwner, runtime, cloneToken: async () => "fixture" });
     const job = await computers.enqueue(org, admin, recipe);
     await builder.tick();
     const name = cloudV2SnapshotName("development", org, 1, localOwner);

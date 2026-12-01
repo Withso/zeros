@@ -2,6 +2,13 @@ import { createHash } from "node:crypto";
 
 // Each reviewed migration lists its exact exempted statements by rule.
 const reviewed: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  "0280_cloud_v2_preview_shared_base_names.sql": {
+    "widen-check": [`ALTER TABLE cloud_v2_shared_bases
+  DROP CONSTRAINT cloud_v2_shared_bases_name_check,
+  ADD CONSTRAINT cloud_v2_shared_bases_name_check CHECK (
+    name ~ '^zeros-(alpha|production|development|local-[a-f0-9]{24}|dev-[a-z0-9]{8}-[0-9a-f]{12})-base-[0-9a-f]{12}(-r[1-9][0-9]{0,2})?$'
+  );`],
+  },
   "0273_cloud_v2_running_at.sql": {
     "prompt-fence-reentry": [`CREATE OR REPLACE FUNCTION fence_cloud_v2_prompts() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER
