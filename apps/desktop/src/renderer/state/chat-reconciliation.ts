@@ -62,7 +62,15 @@ const PERSISTED_CHAT_FIELDS: readonly PersistedChatField[] = [
   ["parentChatId", (l, r) => l.parentChatId === r.parentChatId],
   ["rootChatId", (l, r) => l.rootChatId === r.rootChatId],
   ["additionalDirectories", (l, r) => sameDirectories(l.additionalDirectories ?? [], r.additionalDirectories ?? [])],
+  ["revision", (l, r) => l.revision === r.revision],
 ];
+
+/** Whether two rows hold the same value for one persisted field. */
+export function sameChatField(name: string, left: ChatThread, right: ChatThread): boolean {
+  const field = PERSISTED_CHAT_FIELDS.find(([candidate]) => candidate === name);
+  if (!field) throw new Error(`Unknown chat field ${name}`);
+  return field[1](left, right);
+}
 
 /** Semantic equality for a persisted chat row. `updatedAt` alone is not enough:
  * older builds did not consistently touch it for every picker field. */
@@ -75,7 +83,7 @@ export function samePersistedChat(
 
 /** Fields a cloud worker keeps from its own row on every upsert
  * (SessionStore.upsert); a pushed difference in these alone changes nothing. */
-const WORKER_OWNED_CHAT_FIELDS = new Set(["createdAt", "composerModeRevision", "sessionId", "providerBinding", "providerMetadata"]);
+const WORKER_OWNED_CHAT_FIELDS = new Set(["createdAt", "composerModeRevision", "sessionId", "providerBinding", "providerMetadata", "revision"]);
 
 /** Whether pushing `left` over `right` could change the stored row: Local
  * compares every persisted field, a cloud chat only those its worker accepts. */

@@ -705,6 +705,23 @@ export async function bridgeChatSwitchAgent(
   }
 }
 
+/** Field edits of chats in one cloud workspace (`folder`), applied by name on its worker; one outcome per entry. */
+export async function bridgeChatEdit(
+  bridge: RuntimeClient,
+  folder: string,
+  chats: (Record<string, unknown> & { id: string; folder: string })[],
+): Promise<{ status: string; revision?: number; refused?: string[] }[]> {
+  const result = (await workspaceOp(bridge, "chats.edit", { folder, chats })) as { outcomes?: unknown } | undefined;
+  const outcomes = Array.isArray(result?.outcomes) ? result.outcomes : [];
+  if (outcomes.length !== chats.length) throw new Error("Could not save the chat edits");
+  return outcomes.map(value => {
+    const outcome = (value ?? {}) as { status?: unknown; revision?: unknown; refused?: unknown };
+    return { status: typeof outcome.status === "string" ? outcome.status : "unknown",
+      ...(Number.isSafeInteger(outcome.revision) ? { revision: outcome.revision as number } : {}),
+      ...(Array.isArray(outcome.refused) ? { refused: outcome.refused.filter((field): field is string => typeof field === "string") } : {}) };
+  });
+}
+
 export async function bridgeChatBulkUpsert(
   bridge: RuntimeClient,
   chats: ChatRowWire[],

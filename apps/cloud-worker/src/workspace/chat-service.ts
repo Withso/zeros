@@ -2,7 +2,7 @@
 // shared protocol is imported by the worker; Local remains a separate runtime.
 import { CloudV2MessageRowSchema } from "@zeros/protocol/cloud-v2-relay";
 import { coerceChat } from "../sessions/chat-history";
-import type { SessionStore } from "../sessions/session-store";
+import { CHAT_EDIT_FIELDS, type ChatEditField, type ChatFieldEdit, type SessionStore } from "../sessions/session-store";
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 import { TurnService } from "./turns";
 import { randomUUID } from "node:crypto";
@@ -105,6 +105,17 @@ export class ChatService {
         for (const chat of chats) await this.store.upsert(chat);
         return { ok: true };
       }
+      case "chats.edit": {
+        const raw = Array.isArray(params.chats) ? params.chats : [];
+        if (raw.length > 500) throw new WorkspaceError("VALIDATION_FAILED", "Too many chat edits in one request.");
+        // Each entry is validated and settled on its own: one bad or refused entry never holds back another.
+        const outcomes = [];
+        for (const value of raw) {
+          const parsed = this.fieldEdit(value);
+          outcomes.push(parsed ? await this.store.editChat(parsed.id, parsed.edit) : { status: "invalid" as const });
+        }
+        return { outcomes };
+      }
       case "chats.delete": {
         const id = reqString(params, "id");
         await this.closeChat(id);
@@ -180,6 +191,35 @@ export class ChatService {
       }
       default: return unsupported();
     }
+  }
+
+  /** One `chats.edit` entry, or null when it is malformed. */
+  private fieldEdit(raw: unknown): { id: string; edit: ChatFieldEdit } | null {
+    const entry = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
+    const nullableString = (value: unknown) => value === null || typeof value === "string";
+    if (typeof entry.id !== "string" || !entry.id || entry.id.length > 256) return null;
+    if (typeof entry.writer !== "string" || !entry.writer || entry.writer.length > 128) return null;
+    if (!Number.isSafeInteger(entry.sequence) || (entry.sequence as number) < 0) return null;
+    if (typeof entry.updatedAt !== "number" || !Number.isFinite(entry.updatedAt) || entry.updatedAt < 0) return null;
+    // No fields is a touch: only the time moves.
+    if (!Array.isArray(entry.fields) || entry.fields.some(field => !(CHAT_EDIT_FIELDS as readonly unknown[]).includes(field))) return null;
+    const fields = [...new Set(entry.fields)] as ChatEditField[];
+    const values: Record<string, unknown> = {};
+    for (const field of fields) {
+      const value = entry[field];
+      const ok = field === "pinned" || field === "archived" || field === "fast" ? typeof value === "boolean"
+        : field === "additionalDirectories" ? Array.isArray(value) && value.every(dir => typeof dir === "string")
+        : field === "title" || field === "effort" || field === "permissionMode" ? typeof value === "string"
+        : nullableString(value);
+      if (!ok) return null;
+      values[field] = field === "additionalDirectories" ? (value as string[]).map(dir => this.scope.folder(dir)) : value;
+    }
+    if (fields.includes("agentId") && values.agentId !== null && !AGENT_NAMES[values.agentId as keyof typeof AGENT_NAMES]) return null;
+    const expect = entry.expect && typeof entry.expect === "object" ? entry.expect as Record<string, unknown> : undefined;
+    if (expect && ((expect.agentId !== undefined && !nullableString(expect.agentId)) || (expect.model !== undefined && !nullableString(expect.model)))) return null;
+    return { id: entry.id, edit: { writer: entry.writer, sequence: entry.sequence as number, fields, updatedAt: entry.updatedAt, values: values as ChatFieldEdit["values"],
+      ...(expect ? { expect: { ...(expect.agentId !== undefined ? { agentId: expect.agentId as string | null } : {}),
+        ...(expect.model !== undefined ? { model: expect.model as string | null } : {}) } } : {}) } };
   }
 
   private chat(raw: unknown) {

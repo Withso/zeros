@@ -58,6 +58,7 @@ export function rowToThread(r: ChatRowWire): ChatThread {
     id: r.id,
     composerMode: r.composerMode === "design" ? "design" : "code",
     composerModeRevision: Number.isSafeInteger(r.composerModeRevision) && r.composerModeRevision! >= 0 ? r.composerModeRevision : 0,
+    ...(Number.isSafeInteger(r.revision) && r.revision! >= 0 ? { revision: r.revision } : {}),
     folder: r.folder,
     agentId: r.agentId,
     agentName: r.agentName,

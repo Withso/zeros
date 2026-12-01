@@ -27,6 +27,8 @@ export interface ChatRow {
   archived: boolean;
   sourceChatId: string | null;
   kind: string | null;
+  /** Worker-owned: raised by every change to this row (SessionStore.change). 0 for a row saved before it existed. */
+  revision?: number;
 }
 
 export function coerceChat(value: unknown): ChatRow | null {
@@ -50,6 +52,7 @@ export function coerceChat(value: unknown): ChatRow | null {
     providerMetadata: providerBinding ? coerceProviderMetadata(row.providerMetadata) : null,
     pinned: row.pinned === true, archived: row.archived === true,
     sourceChatId: nullable(row.sourceChatId), kind: nullable(row.kind),
+    ...(Number.isSafeInteger(row.revision) && (row.revision as number) >= 0 ? { revision: row.revision as number } : {}),
   };
 }
 

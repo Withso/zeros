@@ -107,6 +107,12 @@ export interface SessionData {
   continuation?: number;
   /** chat-edit-v1: the newest control-plane edit applied to this chat. */
   appliedChatEdit?: string;
+  /** The newest `chats.edit` sequence applied from each desktop writer, most recently used last, so a retry
+   * of one already applied changes nothing however many edits came between. */
+  appliedEdits?: [writer: string, sequence: number][];
+  /** The chat row's revision, kept outside the row so a worker that predates it, which rewrites the row without
+   * it, cannot move it backwards. */
+  chatRevision?: number;
 }
 export interface SessionChange {
   chatId: string;
@@ -125,6 +131,19 @@ export interface SessionChange {
 export interface ChatFeed { epoch: string; sequence: number }
 /** Chat changes remembered for `chatChangesSince`; an older number reads the whole list. */
 const CHAT_CHANGE_LOG = 512;
+/** Desktop writers (one per app launch) remembered per chat for `editChat`'s repeat check. A retry is repeated
+ * only after more than this many other launches have edited the same chat since. */
+const APPLIED_EDIT_WRITERS = 32;
+/** Fields a desktop may set with `editChat`; the provider selection only as a whole. */
+export const CHAT_EDIT_FIELDS = ["title", "pinned", "archived", "agentId", "agentName", "model", "effort", "fast", "permissionMode",
+  "lastModeId", "prePlanModeId", "additionalDirectories", "sourceChatId"] as const;
+export const CHAT_SELECTION_FIELDS = ["agentId", "agentName", "model", "effort", "fast"] as const;
+export type ChatEditField = typeof CHAT_EDIT_FIELDS[number];
+/** `expect`: the provider and model the edit was made against; a selection edit on any other is refused. */
+export interface ChatFieldEdit { writer: string; sequence: number; fields: ChatEditField[]; updatedAt: number;
+  values: Partial<Pick<ChatRow, ChatEditField>>; expect?: { agentId?: string | null; model?: string | null } }
+/** `refused`: named fields left as they were (the provider or model changed, or the chat is established). */
+export type ChatEditOutcome = { status: "applied" | "already"; revision: number; refused?: ChatEditField[] } | { status: "deleted" | "unknown" | "invalid" };
 /** Changed row IDs remembered across every chat for `messageChangesSince`; the oldest go first, and a number
  * before an evicted change reads the whole window. One change touching more rows than CHAT_MESSAGE_CHANGE_ROWS
  * is not remembered at all. */
@@ -404,6 +423,10 @@ export class SessionStore {
           (value.historyBeforeEpoch !== undefined && !CloudV2PromptCounterSchema.safeParse(value.historyBeforeEpoch).success) ||
           (value.continuation !== undefined && (!Number.isSafeInteger(value.continuation) || value.continuation < 0)) ||
           (value.appliedChatEdit !== undefined && !CloudV2PromptCounterSchema.safeParse(value.appliedChatEdit).success) ||
+          (value.appliedEdits !== undefined && (!Array.isArray(value.appliedEdits) || value.appliedEdits.length > APPLIED_EDIT_WRITERS ||
+            value.appliedEdits.some(entry => !Array.isArray(entry) || typeof entry[0] !== "string" || !entry[0] || entry[0].length > 128 ||
+              !Number.isSafeInteger(entry[1]) || entry[1] < 0))) ||
+          (value.chatRevision !== undefined && (!Number.isSafeInteger(value.chatRevision) || value.chatRevision < 0)) ||
           (value.resets !== undefined && (!Array.isArray(value.resets) || value.resets.length > 5 || value.resets.some(reset =>
             !reset || typeof reset.resetId !== "string" || !Array.isArray(reset.paths) || !Array.isArray(reset.rows) || !Array.isArray(reset.turns)))) ||
           value.inbox.some(entry => !entry || entry.outbox !== undefined && !outboxInputSchema.safeParse(entry.outbox).success) ||
@@ -421,6 +444,7 @@ export class SessionStore {
       }
       if (recovery === "changed") await store.save(value);
       if (Number.isSafeInteger(value.ordinal) && value.ordinal! > store.nextOrdinal) store.nextOrdinal = value.ordinal!;
+      if (value.chat) value.chat.revision = Math.max(Number.isSafeInteger(value.chat.revision) && value.chat.revision! >= 0 ? value.chat.revision! : 0, value.chatRevision ?? 0);
       store.sessions.set(value.chatId, value);
     }
     if (!store.sessions.size && foreignWorkspace) throw new Error("Session store belongs to a different workspace.");
@@ -832,6 +856,43 @@ export class SessionStore {
 
   hasPendingInput(chatId: string): boolean { return pendingInput(this.sessions.get(chatId)); }
 
+  /** A desktop's edit of named fields: applied as sent whatever either clock says, so two devices' edits to
+   * different fields both stand and the later one to the same field wins. A sequence its writer already had
+   * applied changes nothing. Selection fields are refused, and the rest applied, when the chat's provider or
+   * model is no longer the one the edit was made against, or another provider is chosen for an established chat. */
+  async editChat(chatId: string, edit: ChatFieldEdit): Promise<ChatEditOutcome> {
+    const session = this.sessions.get(chatId);
+    if (!session) return { status: "unknown" };
+    if (!session.chat) return { status: "deleted" };
+    return this.change(chatId, (draft): ChatEditOutcome => {
+      const chat = draft.chat!, revision = chat.revision ?? 0;
+      const writers = draft.appliedEdits ?? [];
+      const applied = writers.find(([writer]) => writer === edit.writer);
+      if (applied && applied[1] >= edit.sequence) return { status: "already", revision };
+      const selection = edit.fields.filter(field => (CHAT_SELECTION_FIELDS as readonly string[]).includes(field));
+      const stale = selection.length > 0 && (
+        (edit.expect?.agentId !== undefined && chat.agentId !== edit.expect.agentId) ||
+        (edit.expect?.model !== undefined && !edit.fields.includes("model") && chat.model !== edit.expect.model) ||
+        (edit.fields.includes("agentId") && edit.values.agentId !== chat.agentId && established(draft)));
+      const fields = stale ? edit.fields.filter(field => !selection.includes(field)) : edit.fields;
+      const before = JSON.stringify(chat);
+      for (const field of fields) (chat as unknown as Record<string, unknown>)[field] = edit.values[field];
+      if (fields.includes("title")) chat.title = chat.title.trim();
+      const changed = JSON.stringify(chat) !== before;
+      chat.updatedAt = Math.max(changed ? chat.updatedAt + 1 : chat.updatedAt, edit.updatedAt);
+      draft.appliedEdits = [...writers.filter(([writer]) => writer !== edit.writer), [edit.writer, edit.sequence] as [string, number]]
+        .slice(-APPLIED_EDIT_WRITERS);
+      // change() numbers the row once this returns; report the number it will carry.
+      return { status: "applied", revision: JSON.stringify(chat) === before ? revision : this.nextRevision(draft, revision),
+        ...(stale ? { refused: selection } : {}) };
+    }).catch((error): ChatEditOutcome => {
+      if (error instanceof Error && error.message === "Cloud conversation was deleted.") return { status: "deleted" };
+      throw error;
+    });
+  }
+
+  private nextRevision(draft: Pick<SessionData, "chatRevision">, revision: number): number { return Math.max(revision, draft.chatRevision ?? 0) + 1; }
+
   /** A control-plane rename or archive: title and archived only, never
    * updatedAt, and each version at most once. Unknown or deleted chats are
    * left for a later offer. */
@@ -1228,6 +1289,14 @@ export class SessionStore {
       });
       const edited = edit(draft);
       const result = edited instanceof Promise ? await edited : edited;
+      if (draft.chat) {
+        // Every write of the row passes here, so none can change it without a new number.
+        const prior = previous?.chat ?? undefined, { revision: _next, ...next } = draft.chat;
+        const { revision: _prior, ...before } = prior ?? { revision: 0 };
+        const current = Math.max(prior?.revision ?? 0, previous?.chatRevision ?? 0);
+        if (prior && JSON.stringify(next) === JSON.stringify(before)) draft.chat.revision = prior.revision ?? 0;
+        else draft.chat.revision = draft.chatRevision = current + 1;
+      }
       if (JSON.stringify(draft) === JSON.stringify(previous)) return structuredClone(result);
       const filename = this.filename(chatId);
       if (unreadable) {

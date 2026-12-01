@@ -97,7 +97,9 @@ export class HistoryMirror {
   /** What the control plane stores for a chat after its final replacement frame: chat row, history state and rows. */
   private digestOf(chat: ChatRow, historyState: CloudV2HistoryState | undefined, rows: Iterable<CloudV2MessageRow>): string {
     const hash = createHash("sha256");
-    hash.update(`chat\0${JSON.stringify(this.sanitize(chat))}\n`).update(`state\0${JSON.stringify(historyState ?? null)}\n`);
+    // The row's revision is left out: it changes only with the row, and stored digests from before it existed must still match.
+    const { revision: _revision, ...row } = this.sanitize(chat);
+    hash.update(`chat\0${JSON.stringify(row)}\n`).update(`state\0${JSON.stringify(historyState ?? null)}\n`);
     for (const source of rows) {
       const row = this.sanitize(source);
       hash.update(`${row.msgId}\0${row.kind}\0${row.createdAt}\0${createHash("sha256").update(row.payload).digest("hex")}\n`);

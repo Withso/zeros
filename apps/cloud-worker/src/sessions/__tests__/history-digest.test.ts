@@ -67,6 +67,13 @@ describe("history-digest-v1 (worker half)", () => {
     expect(f.relay.frames.filter(frame => frame.t === "history")).toEqual([]);
   });
 
+  it("leaves a chat row's revision out of its digest, so digests stamped before revisions existed still match", async () => {
+    const f = await setup({ chats: 1 });
+    const digest = (chat: object) => (f.mirror as unknown as { digestOf(chat: object, state: undefined, rows: []): string }).digestOf(chat, undefined, []);
+    const { revision: _revision, ...chat } = f.store.metadata("chat-0")!.chat!;
+    expect(digest({ ...chat, revision: 7 })).toBe(digest(chat));
+  });
+
   it("stamps the digest only on the final frame of a multi-frame replacement", async () => {
     const f = await setup({ chats: 1, rows: CLOUD_V2_MAX_HISTORY_ROWS + 5 });
     f.mirror.connect(); await f.mirror.flush();

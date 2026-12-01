@@ -33,6 +33,7 @@ import {
   bridgeChatClearProviderIdentity,
   bridgeChatSwitchAgent,
   bridgeChatBulkUpsert,
+  bridgeChatEdit,
   bridgeChatCreateChild,
   bridgeMessageWindow,
   bridgeMessageWindowSnapshot,
@@ -558,6 +559,8 @@ export interface ChatRowWire {
   id: string;
   composerMode?: "code" | "design";
   composerModeRevision?: number;
+  /** Cloud workers only: the row's change number. */
+  revision?: number;
   folder: string;
   agentId: string | null;
   agentName: string | null;
@@ -622,6 +625,13 @@ export async function dbCreateChildChat(
   parentChatId: string,
 ): Promise<{ parentChatId: string; rootChatId: string }> {
   return bridgeChatCreateChild(requireBridge("add a child session"), chat, parentChatId);
+}
+
+export async function dbEditChats(
+  folder: string,
+  chats: Parameters<typeof bridgeChatEdit>[2],
+): Promise<Awaited<ReturnType<typeof bridgeChatEdit>>> {
+  return bridgeChatEdit(requireBridge("save chats"), folder, chats);
 }
 
 export async function dbReplaceAllChats(chats: ChatRowWire[]): Promise<void> {

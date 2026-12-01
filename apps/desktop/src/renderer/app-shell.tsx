@@ -28,6 +28,7 @@ import {
 import { resolveBootActiveChatId } from "./state/boot-active-chat";
 import { rowToThread, threadToRow } from "./state/chat-row-wire";
 import { ChatEngineMirror } from "./state/chat-engine-mirror";
+import { chatEditEntry, chatEditOutcome, type ChatEditOutcome } from "./state/cloud-chat-field-edits";
 import { useAddChildSessionHotkey } from "./shell/use-add-child-session-hotkey";
 import { chatSyncMetrics } from "./state/chat-sync-metrics";
 import { hydrateAiApiKey } from "./shared/lib/openai";
@@ -47,7 +48,7 @@ import { AgentSessionsProvider } from "./features/agent/sessions-provider";
 import { startChatUnreadTracking } from "./features/agent/chat-unread";
 import { requestAiChatTitle } from "./features/agent/chat-title";
 import { startChatTitleBackfill } from "./features/agent/chat-title-backfill";
-import { bridgeChatTitleSeedsByOwner } from "./platform/bridge/workspace-bridge";
+import { bridgeChatTitleSeedsByOwner, WorkspaceOpError, type ChatSnapshotWire } from "./platform/bridge/workspace-bridge";
 import { useAgentSessions } from "./features/agent/sessions-hooks";
 import {
   getAgentsSnapshot,
@@ -129,6 +130,7 @@ import { nativeListen } from "./platform/runtime";
 import { rememberProject } from "./platform/recent-projects";
 import {
   dbReplaceAllChats,
+  dbEditChats,
   dbClearChatProviderIdentity,
   dbDeleteChat,
 } from "./features/agent/agent-history-client";
@@ -395,6 +397,36 @@ function ChatsPersistence() {
         } could not be confirmed; chat metadata was still saved.`,
       );
     },
+    edit: async (requests) => {
+      const outcomes: ChatEditOutcome[] = new Array(requests.length);
+      const byWorkspace = new Map<string, number[]>();
+      requests.forEach((request, index) => byWorkspace.set(request.values.folder, [...(byWorkspace.get(request.values.folder) ?? []), index]));
+      // Each workspace settles on its own: one asleep or older worker never holds back another's edits.
+      await Promise.all([...byWorkspace].map(async ([folder, indexes]) => {
+        try {
+          // As with whole rows: a renderer that dropped a known binding clears it first, compared by resume ID.
+          await Promise.all(indexes.flatMap((index) => {
+            const clear = providerIdentityClearForTransition(requests[index]!.previous, requests[index]!.row);
+            return clear ? [dbClearChatProviderIdentity(clear).catch(() => false)] : [];
+          }));
+          const results = await dbEditChats(folder, indexes.map((index) => chatEditEntry(requests[index]!)));
+          const target = parseCloudWorkspaceKey(folder);
+          indexes.forEach((index, position) => {
+            const request = requests[index]!, outcome = outcomes[index] = chatEditOutcome(results[position]!);
+            if (target && outcome.status === "applied" && request.fields.includes("title") && request.values.kind !== "terminal" &&
+                !request.values.archived && isNamedChatTitle(request.values.title) && !isNamedChatTitle(request.previous.title))
+              refreshCloudWorkspaceTitleSoon(target);
+          });
+        } catch (error) {
+          const status = error instanceof WorkspaceOpError && error.code === "CLOUD_V2_UNSUPPORTED" ? "unsupported" : "failed";
+          if (status === "failed") console.warn("[Zeros] Cloud chat edits failed; retrying:", error);
+          for (const index of indexes) outcomes[index] = { status };
+        }
+      }));
+      return outcomes;
+    },
+    refresh: () => refreshChatsRef.current(),
+    newId: () => crypto.randomUUID(),
     deleteChat: dbDeleteChat,
     hasPendingEdit: hasPendingCloudChatEdit,
     canSyncCloud: canBackgroundSyncCloudWorkspace,
@@ -402,6 +434,8 @@ function ChatsPersistence() {
     warn: (message, error) => console.warn(message, error),
   }), []);
   const pushRowsToEngine = React.useCallback((candidates: ChatThread[]) => mirror.push(candidates), [mirror]);
+  // Re-applies the last snapshot when an answered edit changed what the renderer should show.
+  const refreshChatsRef = useRef<() => void>(() => {});
 
   // A close the control plane refused as busy keeps today's path: hand the
   // closed row back to this mirror, which carries it to the worker as before.
@@ -415,11 +449,7 @@ function ChatsPersistence() {
   useEffect(() => {
     mirror.reset();
     if (!bridge) return;
-    return subscribeChatSnapshots({
-      bridge,
-      onLocalReadinessChange: () => mirror.localReadinessLost(),
-      onError: error => console.warn("[Zeros] Chat reconciliation failed:", error),
-      onSnapshot: snapshot => {
+    const applySnapshot = (snapshot: ChatSnapshotWire) => {
         if (cacheGeneration !== accountPresentationGeneration()) return;
         const before = useWorkspaceStore.getState();
         const reconciled = mirror.reconcile(before.chats, snapshot);
@@ -453,6 +483,8 @@ function ChatsPersistence() {
                 }),
           });
         }
+        // What the store now holds, after its own normalization, is what later edits are compared with.
+        mirror.hydrated(useWorkspaceStore.getState().chats);
         pushRowsToEngine(reconciled.rowsToPush);
         // Housekeeping: drop device-local scroll offsets for chats that no
         // longer exist in the authoritative list (deleted; archived rows are
@@ -468,8 +500,15 @@ function ChatsPersistence() {
           retainTranscriptSummaries((chatId) => known.has(chatId));
           retainKnownEmptyLocalChats((chatId) => known.has(chatId));
         }
-      },
+    };
+    refreshChatsRef.current = () => { if (mirror.lastSnapshot) applySnapshot(mirror.lastSnapshot); };
+    const stop = subscribeChatSnapshots({
+      bridge,
+      onLocalReadinessChange: () => mirror.localReadinessLost(),
+      onError: error => console.warn("[Zeros] Chat reconciliation failed:", error),
+      onSnapshot: applySnapshot,
     });
+    return () => { refreshChatsRef.current = () => {}; stop(); };
   }, [bridge, dispatch, mirror, pushRowsToEngine, cacheGeneration]);
 
   // Persist on change. The tombstone needs a non-empty → empty transition that

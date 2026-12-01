@@ -394,6 +394,8 @@ export type ChatThread = {
   /** Engine-confirmed authoring intent; independent of provider permissions. */
   composerMode?: "code" | "design";
   composerModeRevision?: number;
+  /** A cloud worker's number for this row, raised by every change to it; absent for Local and older workers. */
+  revision?: number;
   /** Absolute path of the project this chat belongs to, or "" for the
    *  ambient "No project" folder when Zeros hasn't been rooted yet.
    *  Doubles as the cwd for the agent session, git panel, terminal, env. */

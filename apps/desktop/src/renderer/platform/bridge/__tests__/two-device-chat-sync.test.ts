@@ -8,7 +8,8 @@ import { CLIENT_A, CLIENT_B, FakeRelay, browserFrame, config } from "../../../..
 import { RuntimeClient } from "../ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "../workspace-runtime-client";
 import { cloudScopedId, cloudWorkspaceKey } from "../cloud-workspace-key";
-import { bridgeChatBulkUpsert } from "../workspace-bridge";
+import { bridgeChatBulkUpsert, bridgeChatEdit } from "../workspace-bridge";
+import { chatEditEntry, chatEditOutcome } from "../../../state/cloud-chat-field-edits";
 import { subscribeChatSnapshots } from "../../../state/chat-snapshot-subscription";
 import { ChatEngineMirror } from "../../../state/chat-engine-mirror";
 import { ChatSyncMetrics } from "../../../state/chat-sync-metrics";
@@ -73,7 +74,7 @@ function peerClient(relay: TwoClientRelay, clientId: string, pushes: { count: nu
     async request(message: Frame) {
       const { type, ...fields } = message;
       const frame = browserFrame(type, fields);
-      if (message.op === "chats.bulkUpsert") pushes.count++;
+      if (message.op === "chats.bulkUpsert" || message.op === "chats.edit") pushes.count++;
       const reply = new Promise<Frame>(resolve => {
         const stop = relay.listen(clientId, incoming => {
           if (incoming.requestId === frame.id) { stop(); resolve(incoming); }
@@ -109,8 +110,18 @@ async function twoDevices(readHistory = false) {
       ...(readHistory ? { readHistory: async () => ({ chats: [], chatDeletions: [] }), historyRoot: () => root } : {}) });
     cleanups.push(() => client.dispose());
     let chats: ChatThread[] = [];
+    let held: (() => void)[] | null = null;
+    const applySnapshot = (snapshot: Parameters<ChatEngineMirror["reconcile"]>[1]) => {
+      const reconciled = mirror.reconcile(chats, snapshot);
+      setChats(reconciled.chats);
+      mirror.hydrated(chats);
+      mirror.push(reconciled.rowsToPush);
+    };
     const mirror = new ChatEngineMirror({
       persist: rows => bridgeChatBulkUpsert(client, rows.map(threadToRow)),
+      edit: async requests => (await bridgeChatEdit(client, folder, requests.map(chatEditEntry))).map(chatEditOutcome),
+      newId: () => crypto.randomUUID(),
+      refresh: () => { if (mirror.lastSnapshot) applySnapshot(mirror.lastSnapshot); },
       deleteChat: async () => {},
       hasPendingEdit: () => false,
       canSyncCloud: () => true,
@@ -132,16 +143,17 @@ async function twoDevices(readHistory = false) {
           bridge: client, metrics: new ChatSyncMetrics(() => {}),
           onLocalReadinessChange: () => mirror.localReadinessLost(), onError: () => {},
           onSnapshot: snapshot => {
-            const reconciled = mirror.reconcile(chats, snapshot);
-            setChats(reconciled.chats);
-            mirror.push(reconciled.rowsToPush);
+            // A held renderer consumes snapshots late, as a busy React tree does; its bridge already has them.
+            if (held) held.push(() => applySnapshot(snapshot)); else applySnapshot(snapshot);
           },
         });
         cleanups.push(stop);
       },
-      edit(id: string, updates: Partial<ChatThread>) {
-        setChats(chats.map(chat => chat.id === id ? { ...chat, ...updates, updatedAt: nextChatUpdatedAt(chat) } : chat));
+      edit(id: string, updates: Partial<ChatThread>, updatedAt?: number) {
+        setChats(chats.map(chat => chat.id === id ? { ...chat, ...updates, updatedAt: updatedAt ?? nextChatUpdatedAt(chat) } : chat));
       },
+      hold() { held = []; },
+      release() { const pending = held ?? []; held = null; for (const apply of pending) apply(); },
     };
   }
   return { relay, worker, root, folder, chatId: cloudScopedId(scope, "chat"), a: device(CLIENT_A), b: device(CLIENT_B) };
@@ -175,6 +187,8 @@ it.each([["the whole-list path", false], ["the production history path", true]])
   const [left, right] = [a.chat(chatId)!, b.chat(chatId)!];
   expect(left.title).toBe(right.title);
   expect(["Mac A title", "Mac B title"]).toContain(left.title);
+  // Only Mac A changed effort, so whichever title won, its effort stands on both.
+  expect([left.effort, right.effort]).toEqual(["max", "max"]);
   const pushes = { a: a.pushes.count - before.a, b: b.pushes.count - before.b };
   const writes = relay.chatWrites("chat") - before.writes;
   // Each edit is pushed once (and may be rewritten once by a lost race); the
@@ -182,4 +196,26 @@ it.each([["the whole-list path", false], ["the production history path", true]])
   expect(pushes.a).toBeLessThanOrEqual(3);
   expect(pushes.b).toBeLessThanOrEqual(3);
   expect(writes).toBeLessThanOrEqual(3);
+}, 20_000);
+
+it("keeps a fast-clock rename and a behind renderer's effort change made after it (finding 2)", async () => {
+  const { relay, root, chatId, a, b } = await twoDevices(true);
+  await relay.request(CLIENT_A, browserFrame("WORKSPACE_REQUEST", { op: "chats.upsert", params: {
+    chat: { id: "chat", folder: root, agentId: "codex", title: "Start", effort: "low", createdAt: 100, updatedAt: 100 },
+  } }));
+  await a.connect(); await b.connect();
+  await vi.waitFor(() => { expect(a.chat(chatId)?.title).toBe("Start"); expect(b.chat(chatId)?.title).toBe("Start"); }, { timeout: 5_000 });
+  b.hold();
+  // Mac A's clock is ten minutes ahead.
+  a.edit(chatId, { title: "Renamed on A" }, Date.now() + 600_000);
+  // Mac A shows the worker's row for the rename: only a worker row carries a revision past the first.
+  const created = a.chat(chatId)!.revision!;
+  await vi.waitFor(() => expect(a.chat(chatId)).toMatchObject({ title: "Renamed on A", revision: created + 1 }), { timeout: 5_000 });
+  await delay(4 * LATENCY_MS);
+  // Mac B has not shown the rename yet and changes effort with its own, slower clock.
+  b.edit(chatId, { effort: "max" }, b.chat(chatId)!.updatedAt + 1);
+  b.release();
+  await vi.waitFor(() => {
+    for (const device of [a, b]) expect(device.chat(chatId)).toMatchObject({ title: "Renamed on A", effort: "max", revision: created + 2 });
+  }, { timeout: 5_000, interval: 50 });
 }, 20_000);
