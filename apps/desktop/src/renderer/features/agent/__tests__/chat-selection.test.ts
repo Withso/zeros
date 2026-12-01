@@ -1,4 +1,7 @@
+// @vitest-environment jsdom
+
 import { describe, expect, it } from "vitest";
+import { chatSelectionMarkdown } from "../chat-selection-markdown";
 import {
   chatAttachmentName,
   formatReply,
@@ -9,6 +12,7 @@ import {
   POPUP_EDGE,
   POPUP_GAP,
   previewText,
+  readChatSelection,
   replyMessage,
   replySendBlocker,
 } from "../chat-selection";
@@ -17,6 +21,65 @@ const bounds = { top: 100, bottom: 700, left: 200, right: 1000 };
 const rect = (top: number, bottom: number, left = 300, right = 700) => ({ top, bottom, left, right });
 
 describe("selection text", () => {
+  it("preserves headings, blockquotes and thematic breaks in a selection", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<h1>One</h1><h2>Two</h2><blockquote><p>First</p><p>Second</p></blockquote><hr><p>After</p>";
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    expect(chatSelectionMarkdown(range)).toBe("# One\n\n## Two\n\n> First\n>\n> Second\n\n---\n\nAfter");
+
+    range.selectNodeContents(root.querySelector("blockquote > p:last-child")!);
+    expect(chatSelectionMarkdown(range)).toBe("> Second");
+    range.selectNodeContents(root.querySelector("h2")!);
+    expect(chatSelectionMarkdown(range)).toBe("## Two");
+  });
+
+  it("keeps prose punctuation, separates paragraphs and preserves local link pills", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<p>my_var_name [1] and a &lt; b</p>\n<p>See <button data-local-link-pill="chat" data-local-link-href="zeros://chat/a"><span aria-hidden="true">icon</span><span data-local-link-label>Chat A</span></button> and <button data-local-link-pill="workspace"><span data-local-link-label>Workspace B</span></button> for details.<button>Copy</button></p>';
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    expect(chatSelectionMarkdown(range)).toBe("my_var_name [1] and a < b\n\nSee [Chat A](zeros://chat/a) and Workspace B for details.");
+
+    range.selectNodeContents(root.querySelector("[data-local-link-label]")!);
+    expect(chatSelectionMarkdown(range)).toBe("[Chat A](zeros://chat/a)");
+  });
+
+  it("quotes the selected content within a single table cell", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<table><tbody><tr><td>Before <strong>Ada</strong> after</td><td>Ready</td></tr></tbody></table>';
+    const range = document.createRange();
+    const cell = root.querySelector("td")!;
+    range.setStart(cell.firstChild!, 7);
+    range.setEnd(cell.lastChild!, 6);
+    expect(chatSelectionMarkdown(range)).toBe("**Ada** after");
+  });
+
+  it("preserves the rendered code block language for a selection inside the code", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<div class="zeros-md-codeblock language-tsx"><pre><code>const x = &lt;div /&gt;;</code></pre></div>';
+    const range = document.createRange();
+    range.selectNodeContents(root.querySelector("code")!);
+    expect(chatSelectionMarkdown(range)).toBe("```tsx\nconst x = <div />;\n```");
+  });
+  it("captures Markdown from the exact selected part of a formatted transcript", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<p>Outside <a href="https://example.test/help">help</a></p><ul><li>First</li><li>Second</li></ul><table><thead><tr><th>Name</th><th>Status</th></tr></thead><tbody><tr><td>Ada</td><td>Ready</td></tr></tbody></table><pre><code>one();\n  two();</code></pre><p>Outside</p>';
+    document.body.append(root);
+    const selection = document.getSelection()!;
+    try {
+      const range = document.createRange();
+      range.setStart(root.querySelector("a")!.firstChild!, 0);
+      range.setEnd(root.querySelector("code")!.firstChild!, 15);
+      selection.addRange(range);
+      expect(readChatSelection(root)).toMatchObject({
+        markdown: "[help](https://example.test/help)\n\n- First\n- Second\n\n| Name | Status |\n| --- | --- |\n| Ada | Ready |\n\n```\none();\n  two();\n```",
+      });
+    } finally {
+      selection.removeAllRanges();
+      root.remove();
+    }
+  });
   it("reads as the user sees it", () => {
     expect(normalizeSelectionText("\n\nTwo things  \r\n\n\n\n- one​\n- two \n\n")).toBe("Two things\n\n- one\n- two");
   });

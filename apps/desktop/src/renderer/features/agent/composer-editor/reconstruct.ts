@@ -22,6 +22,7 @@ import type {
 import type { ComposerAttachment } from "../composer-attachments";
 import type { ComposerInitialContent } from "./use-composer-editor";
 import { groupMessageSegments } from "./attachment-group";
+import type { EditableMessageSegment } from "./segments";
 
 /** Ids minted here mark a chip REBUILT from an already-sent message, not a
  *  fresh attach. The context-graph staging paths key off this prefix: the
@@ -77,10 +78,10 @@ function reconstructAttachment(
  *  the flat attachment list for pre-editor messages. */
 export function messageToEditorContent(opts: {
   text: string;
-  segments?: MessageContentSegment[];
+  segments?: EditableMessageSegment[];
   attachments?: AgentTextMessageAttachment[];
 }): ComposerInitialContent {
-  const segments: MessageContentSegment[] =
+  const segments: EditableMessageSegment[] =
     opts.segments && opts.segments.length > 0
       ? opts.segments
       : [
@@ -104,7 +105,9 @@ export function messageToEditorContent(opts: {
   const attachments: ComposerAttachment[] = [];
   for (const s of groupMessageSegments(segments)) {
     if (s.type === "text") {
-      if (s.text) content.push({ type: "text", text: s.text });
+      const skill = s.editorSkill;
+      if (skill && s.text === `/${skill.name}`) content.push({ type: "skill", attrs: skill });
+      else if (s.text) content.push({ type: "text", text: s.text });
     } else if (s.type === "mention") {
       const token =
         s.kind === "selection"

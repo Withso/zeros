@@ -174,6 +174,8 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
       element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
       element.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", code: "Enter", keyCode: 229, isComposing: true }));
       element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      element.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", code: "Enter" }));
+      element.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "Enter", code: "Enter" }));
     });
     await expect(editor).toHaveText("Please run /ini");
     await expect(menu).toBeVisible();

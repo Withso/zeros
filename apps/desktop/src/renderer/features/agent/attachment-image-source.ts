@@ -10,6 +10,8 @@
 // ──────────────────────────────────────────────────────────
 
 import { useEffect, useState } from "react";
+import { parseCloudWorkspaceKey } from "../../platform/bridge/cloud-workspace-key";
+import { canReadCloudWorkspace, cloudWorkspaceDocument, subscribeCloudWorkspaces } from "../../state/cloud-workspace-catalog";
 
 import {
   isAgentAttachmentDiskPath,
@@ -47,8 +49,9 @@ export class AttachmentImageSourceCache {
     cwd: string,
     diskPath: string,
     attachmentId?: string,
+    readinessKey = "",
   ): AttachmentImageLease {
-    const key = `${cwd}\u0000${attachmentId ?? diskPath}`;
+    const key = `${cwd}\u0000${attachmentId ?? diskPath}\u0000${readinessKey}`;
     let entry = this.entries.get(key);
     if (!entry) {
       const created: CacheEntry = {
@@ -62,8 +65,8 @@ export class AttachmentImageSourceCache {
         .then((source) => {
           created.settled = true;
           created.value = source;
-          if (created.refs === 0 && this.entries.get(key) === created) {
-            this.entries.delete(key);
+          if (created.refs === 0) {
+            if (this.entries.get(key) === created) this.entries.delete(key);
             if (source) this.revoke(source);
           }
           return source;
@@ -133,34 +136,56 @@ export function useAttachmentImageSource(args: {
   enabled?: boolean;
 }): string | null {
   const { cwd, diskPath, attachmentId, legacyUri, enabled = true } = args;
-  const [source, setSource] = useState<string | null>(
-    enabled ? (legacyUri ?? null) : null,
-  );
+  const readKey = enabled && cwd && diskPath && !legacyUri
+    ? JSON.stringify([cwd, diskPath, attachmentId]) : null;
+  const [image, setImage] = useState<{ key: string; source: string } | null>(null);
 
   useEffect(() => {
-    if (!enabled) {
-      setSource(null);
-      return;
-    }
-    if (legacyUri) {
-      setSource(legacyUri);
-      return;
-    }
-    if (!cwd || !diskPath) {
-      setSource(null);
-      return;
-    }
-    const lease = attachmentImageSources.acquire(cwd, diskPath, attachmentId);
+    if (!readKey || !cwd || !diskPath) return;
+    const target = parseCloudWorkspaceKey(cwd);
+    const readyGeneration = () => {
+      const doc = target && cloudWorkspaceDocument(target);
+      return doc && canReadCloudWorkspace(doc) && (doc.status === "ready" || doc.status === "busy")
+        ? `ready:${doc.generation.number}` : "";
+    };
     let live = true;
-    setSource(null);
-    void lease.source.then((next) => {
-      if (live) setSource(next);
-    });
+    let lease: AttachmentImageLease | undefined;
+    let lastRead = "";
+    let readiness = readyGeneration();
+    let wake = 0;
+    let failed = false;
+    const read = () => {
+      const key = readiness ? `${readiness}:${wake}` : "";
+      lastRead = key;
+      failed = false;
+      lease?.release();
+      lease = attachmentImageSources.acquire(cwd, diskPath, attachmentId, key);
+      void lease.source.then(next => {
+        if (!live) return;
+        if (next) setImage({ key: readKey, source: next });
+        else {
+          failed = true;
+          retry();
+        }
+      });
+    };
+    const retry = () => {
+      if (failed && readiness && lastRead !== `${readiness}:${wake}`) read();
+    };
+    const unsubscribe = target ? subscribeCloudWorkspaces(() => {
+      const next = readyGeneration();
+      if (next && next !== readiness) wake++;
+      readiness = next;
+      retry();
+    }) : undefined;
+    setImage(null);
+    read();
     return () => {
       live = false;
-      lease.release();
+      unsubscribe?.();
+      lease?.release();
     };
-  }, [cwd, diskPath, attachmentId, legacyUri, enabled]);
+  }, [cwd, diskPath, attachmentId, readKey]);
 
-  return source;
+  return enabled ? legacyUri ?? (image?.key === readKey ? image.source : null) : null;
 }

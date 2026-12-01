@@ -74,6 +74,7 @@ import {
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { useWorkspaceDispatch, type ChatThread } from "../../state/store";
+import { useImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { useNativeRuntime } from "../../platform/runtime";
 import { OpenInSubmenu } from "./conversation-header";
 import { AgentIcon } from "../../features/agent/agent-icon";
@@ -737,6 +738,7 @@ function TabRow({
       ? isCloudChatOfWorkspace(linkWorkspace, chat.id)
       : folderIsWithinRoot(chat.folder, linkWorkspace.path));
   const [renaming, setRenaming] = useState(false);
+  const { shouldIgnoreKeyDown, isComposing: _isComposing, ...imeEvents } = useImeEnterGuard();
   const [draft, setDraft] = useState(chat.title || "");
   const inputRef = useRef<HTMLInputElement | null>(null);
   // While the chat's agent is mid-turn, swap the static AgentIcon for the
@@ -954,11 +956,13 @@ function TabRow({
               ref={inputRef}
               type="text"
               value={draft}
+              {...imeEvents}
               onChange={(e) => setDraft(e.target.value)}
               onBlur={commitRename}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => {
                 e.stopPropagation();
+                if (shouldIgnoreKeyDown(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   commitRename();

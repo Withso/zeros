@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SendQueue } from "../send-queue";
+import { queuedMessagesInSendOrder, SendQueue } from "../send-queue";
+import { withoutQueueSkillMetadata } from "../composer-editor/segments";
 import { CloudSendPreparation } from "../cloud-send-preparation";
 import * as lifecycle from "../session-reload-lifecycle";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
@@ -12,6 +13,7 @@ import { queuedTranscriptPresentation } from "./helpers/queued-transcript-presen
 import { definitiveCloudStopFailure } from "../cloud-turn-presentation";
 import { restoreDeferredLocalPrompt, takeQueuedPromptDispatch, type QueuedPromptDispatch } from "../local-prompt-admission";
 import type { LocalQueueJournal } from "../local-queue-journal";
+import type { AgentMessage } from "@zeros/protocol/agent-messages";
 // Loaded lazily so this suite still runs (and fails on its assertions) on a
 // tree without the journal, which is how its zstack replay proves the bug.
 const journalModule = await import("../local-queue-journal").catch(() => undefined);
@@ -37,6 +39,7 @@ const names = new Set([
   "pauseQueue",
   "resumeQueue",
   "markQueuedDelivery",
+  "prioritizeQueued",
   "cancel",
   "steerQueued",
   "drainNextQueued",
@@ -51,6 +54,7 @@ const names = new Set([
   "saveLocalQueue",
   "restoreLocalQueue",
   "discardLocalQueue",
+  "persistAuthPrompt",
 ]);
 const callbacks: string[] = [];
 function collect(node: ts.Node): void {
@@ -141,7 +145,8 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     getAgentsSnapshot: () => [],
     pendingAuthenticationPrompts: () => [],
     prepareForSend: vi.fn(() => null),
-    persistAuthPrompt: vi.fn(),
+    authPersistenceRef: { current: new Map() },
+    persistAuthenticationPrompt: vi.fn(async () => {}),
     drainOrDropQueue: vi.fn(),
     releaseQueueRef: { current: (chatId: string) => context.actions.drainNextQueued(chatId) },
     retryCloudQueuedPrompt: vi.fn(),
@@ -160,6 +165,8 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
     useCallback: (fn: unknown) => fn,
     getStore: () => store,
     sendQueueRef: { current: queue },
+    queuedMessagesInSendOrder,
+    withoutQueueSkillMetadata,
     queueHeldRef: { current: new Set() },
     cancelGenerationsRef: { current: new Map() },
     cloudSendPreparationRef: { current: new CloudSendPreparation() },
@@ -237,6 +244,20 @@ function setup(agentId = "claude", status = "streaming", journal: LocalQueueJour
 
 afterEach(() => vi.useRealTimers());
 
+it("excludes queued skill metadata from the Local failure recovery write", async () => {
+  const h = setup();
+  const message = {
+    id: "B", kind: "text", role: "user", text: "/review",
+    recoveryFailure: { kind: "auth-required", message: "Sign in" },
+    segments: [{ type: "text", text: "/review", editorSkill: { path: "/repo/skills/review/SKILL.md" } }],
+  };
+  h.actions.persistAuthPrompt("chat", message);
+  await vi.waitFor(() => expect(h.context.persistAuthenticationPrompt).toHaveBeenCalledWith(
+    h.context.bridge, "chat", { ...message, segments: [{ type: "text", text: "/review" }] },
+  ));
+  expect(message.segments[0]).toHaveProperty("editorSkill");
+});
+
 it.each([true, false])("overrides an exact-execution restart deferral on Send now with visible tasks: %s", async (visible) => {
   const h = setup("claude", "ready");
   if (visible) h.store.sessions.chat.backgroundTasks = [{ taskId: "task", status: "running" }];
@@ -301,6 +322,23 @@ describe.each(["claude", "codex", "cursor"])("%s follow-up submission", agentId 
     ] });
     h.requests[0].resolve({ type: "AGENT_STEERED", outcome: "delivered", turnId: "A" });
     await vi.waitFor(() => expect(h.queue.get("chat")).toHaveLength(3));
+  });
+
+  it("keeps skill metadata in the editable queue but excludes it from the steer request", async () => {
+    const h = setup(agentId);
+    const segments = [{
+      type: "text",
+      text: "/review",
+      editorSkill: { name: "review", path: "/repo/skills/review/SKILL.md" },
+    }];
+    h.queue.get("chat")![0].args[5] = segments;
+    const steer = h.actions.steerQueued("chat", "B", true);
+    await vi.waitFor(() => expect(h.requests).toHaveLength(1));
+    expect(h.requests[0].message).toMatchObject({ type: "AGENT_STEER", bubble: { segments: [{ type: "text", text: "/review" }] } });
+    expect(JSON.stringify(h.requests[0].message)).not.toContain("editorSkill");
+    expect(h.queue.get("chat")![0].args[5]).toEqual(segments);
+    h.requests[0].resolve({ type: "AGENT_STEERED", outcome: "delivered", turnId: "A" });
+    await steer;
   });
 });
 
@@ -868,13 +906,16 @@ describe.each(["claude", "codex", "cursor"])(
     });
 
     it("sends selected C next when the native provider returns it as a follow-up", async () => {
-    const h = setup(agentId);
-    const pending = h.actions.steerQueued("chat", "C");
-    h.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "queued" });
-    await pending;
-    await h.finish(); await h.finish(); await h.finish();
-    expect(h.sent.map((args) => args[1])).toEqual(["C", "B", "D"]);
-  });
+      const h = setup(agentId);
+      const pending = h.actions.steerQueued("chat", "C");
+      h.requests[0]!.resolve({ type: "AGENT_STEERED", outcome: "queued" });
+      await pending;
+      const messages: AgentMessage[] = h.store.sessions.chat.messages;
+      expect(messages.filter(message => message.kind === "text" && message.queued).map(message => message.id))
+        .toEqual(["C", "B", "D"]);
+      await h.finish(); await h.finish(); await h.finish();
+      expect(h.sent.map((args) => args[1])).toEqual(["C", "B", "D"]);
+    });
 
   it("can send a preserved message when Stop cancelled session admission", async () => {
       const h = setup(agentId, "idle");

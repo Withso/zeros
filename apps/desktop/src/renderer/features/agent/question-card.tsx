@@ -40,6 +40,7 @@ import { cn } from "@/renderer/shared/ui/cn";
 import { Button } from "@/renderer/shared/ui/primitives/button";
 import { IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
+import { createImeEnterGuard } from "../../shared/lib/use-ime-enter-guard";
 import { isInFocusedPane } from "./pane-focus";
 import { cachedBrowserFavicon } from "../browser/browser-session-activity-store";
 import type {
@@ -183,6 +184,8 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
     return init;
   });
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const imeRef = useRef<ReturnType<typeof createImeEnterGuard> | null>(null);
+  const ime = imeRef.current ??= createImeEnterGuard();
 
   const q = questions[Math.min(index, questions.length - 1)];
   const qs = answers[q.id] ?? blankState(q);
@@ -337,6 +340,7 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         el !== document.documentElement &&
         !rootRef.current?.contains(el);
       if (aimedElsewhere) return;
+      if (ime.shouldIgnoreKeyDown(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         dismiss();
@@ -380,7 +384,7 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [chooseOther, dismiss, submit, toggleOption, request.blocking]);
+  }, [chooseOther, dismiss, ime, submit, toggleOption, request.blocking]);
 
   return (
     <div ref={rootRef} className="flex w-full min-w-0 flex-col gap-1.5">
@@ -503,6 +507,9 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
                   ref={inputRef}
                   rows={2}
                   value={qs.freeText}
+                  onCompositionStart={ime.onCompositionStart}
+                  onCompositionEnd={ime.onCompositionEnd}
+                  onKeyUp={event => ime.onKeyUp(event.nativeEvent)}
                   onChange={(e) => patch(q.id, { freeText: e.target.value })}
                   {...(q.secret ? { spellCheck: false } : {})}
                   // A bg1 well with a border1 edge; focusing changes nothing.

@@ -5,7 +5,8 @@ import { backfillLocalPromptTranscript, LocalPromptRecoveryError, requestLocalPr
 // in sessions-store.ts, whose selectors keep one chat's stream from
 // re-rendering another's components.
 
-import { SendQueue } from "./send-queue";
+import { queuedMessagesInSendOrder, SendQueue } from "./send-queue";
+import { withoutQueueSkillMetadata } from "./composer-editor/segments";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
@@ -1275,7 +1276,7 @@ export function AgentSessionsProvider({
         authPersistenceRef.current.get(chatId) ?? Promise.resolve();
       const saving = previous
         .catch(() => {})
-        .then(() => persistAuthenticationPrompt(bridge, chatId, message));
+        .then(() => persistAuthenticationPrompt(bridge, chatId, withoutQueueSkillMetadata(message)));
       authPersistenceRef.current.set(chatId, saving);
       void saving
         .catch(() =>
@@ -3219,6 +3220,7 @@ export function AgentSessionsProvider({
               if (localRoute) {
                 promptBackgroundIdleRef.current.set(chatId, backgroundIdle);
               }
+              const wireBubble = withoutQueueSkillMetadata(replay?.text ? { ...bubble, displayText: userMessage.text } : bubble);
               const request = {
                 type: "AGENT_PROMPT" as const,
                 agentId: current.agentId!,
@@ -3234,7 +3236,7 @@ export function AgentSessionsProvider({
                 // Durable correlation for PostHog/logs across renderer reload.
                 promptId,
                 ...(localBackgroundOverride && localRoute ? { localBackgroundOverride: true as const } : {}),
-                ...(replay?.text ? { bubble: { ...bubble, displayText: userMessage.text } } : bubble ? { bubble } : {}),
+                ...(wireBubble ? { bubble: wireBubble } : {}),
               };
               return isCloudWorkspace(current.cwd)
                 ? bridge.request<AgentPromptCompleteMessage | AgentPromptFailedMessage>(
@@ -5206,6 +5208,19 @@ export function AgentSessionsProvider({
     [drainNextQueued, evictUnretainedTranscripts],
   );
 
+  const prioritizeQueued = useCallback((chatId: string, messageId: string) => {
+    const queue = sendQueueRef.current;
+    queue.prioritize(chatId, messageId);
+    const slot = getStore().sessions[chatId];
+    if (!slot) return;
+    const messages = queuedMessagesInSendOrder(slot.messages, queue.get(chatId) ?? []);
+    if (messages !== slot.messages) getStore().patchSession(chatId, {
+      messages,
+      ...(isCloudWorkspace(slot.cwd) ? { transcriptState: slot.transcriptState,
+        transcriptPresentation: slot.transcriptPresentation, transcriptDirty: slot.transcriptDirty } : {}),
+    });
+  }, [getStore]);
+
   const steerQueued = useCallback<SessionsActions["steerQueued"]>(
     async (chatId, messageId, explicit) => {
       if (!bridge) return false;
@@ -5275,14 +5290,13 @@ export function AgentSessionsProvider({
         hasLocalSend: sendingChatsRef.current.has(chatId),
       });
       if (slot.status !== "streaming")
-        sendQueueRef.current.prioritize(chatId, messageId);
+        prioritizeQueued(chatId, messageId);
       if (
         !entry.steerRequest &&
         (sendNowAction === "flush" ||
           (sendQueueRef.current.isPaused(chatId) &&
             slot.status !== "streaming"))
       ) {
-        sendQueueRef.current.prioritize(chatId, messageId);
         resumeQueue(chatId);
         if (
           !sendingChatsRef.current.has(chatId) &&
@@ -5383,6 +5397,7 @@ export function AgentSessionsProvider({
           }
         }
         entry.steerRequest = route;
+        const wireBubble = withoutQueueSkillMetadata(bubble);
         const resp = await bridge.request<
           AgentSteeredMessage | AgentErrorMessage
         >(
@@ -5394,7 +5409,7 @@ export function AgentSessionsProvider({
             prompt,
             userMessageId: messageId,
             attemptId: route.attemptId,
-            ...(bubble ? { bubble } : {}),
+            ...(wireBubble ? { bubble: wireBubble } : {}),
           },
           // This receipt waits for native consumption, which can take longer
           // than a control RPC while a tool is running. Keep the request alive
@@ -5417,7 +5432,7 @@ export function AgentSessionsProvider({
           // Native steering was declined: honor Send now at the next turn
           // boundary. A Stop during delivery retains the original FIFO order.
           if (!cancelledSince(cancelGenerationsRef.current, chatId, generation)) {
-            sendQueueRef.current.prioritize(chatId, messageId);
+            prioritizeQueued(chatId, messageId);
           }
           return true;
         }
@@ -5464,7 +5479,7 @@ export function AgentSessionsProvider({
       if (fresh && ph && ph.kind === "text") {
         getStore().patchSession(chatId, {
           messages: fresh.messages.map(message => message === ph ? {
-              ...ph,
+              ...withoutQueueSkillMetadata(ph),
               queued: false,
               queuedDelivery: undefined,
               queuedPresentation: undefined,
@@ -5485,6 +5500,7 @@ export function AgentSessionsProvider({
       refreshQueuedAttachments,
       flushQueuedPrompt,
       prepareForSend,
+      prioritizeQueued,
     ],
   );
 
