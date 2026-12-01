@@ -1,5 +1,5 @@
-// Every agent receives confirmed workspace file references. Legacy inline drafts
-// are materialized once; transcripts and subsequent edits retain metadata only.
+// Transcripts retain confirmed workspace references even when a bounded Design
+// source snapshot rides along in the provider message.
 import {
   readImageAttachment,
   readTextAttachment,
@@ -69,6 +69,7 @@ export async function encodeAttachments(
   const bubbleAttachmentById = new Map<string, AgentTextMessageAttachment>();
   const skipped: { name: string; reason: string }[] = [];
 
+  let inlineBudget = 32 * 1024;
   for (const a of attachments) {
     if (a.unavailable)
       throw new Error(
@@ -126,13 +127,25 @@ export async function encodeAttachments(
       supplyLegacyAttachmentBytes(a);
       written = await ensureFileAttachment(ctx.cwd, a);
     }
+    let snapshot: string | undefined;
+    const inlineLimit = Math.min(16 * 1024, inlineBudget);
+    if (a.kind === "text" && a.designFrame && a.contextAttachmentId.startsWith("att-design-context-") && written.bytes <= inlineLimit) {
+      const body = a.sourceFile ? await a.sourceFile.text() : a.text ?? await readTextAttachment({
+        cwd: ctx.cwd, attachmentId: a.contextAttachmentId, diskPath: written.relativePath,
+      }).catch(() => null);
+      const size = body ? new TextEncoder().encode(body).length : 0;
+      if (body && size <= inlineLimit) {
+        snapshot = body;
+        inlineBudget -= size;
+      }
+    }
     a.delivery = "reference";
     a.data = "";
     delete a.text;
     a.size = written.bytes;
     blocks.push({
       type: "text",
-      text: fileAttachmentReference(a.name, written),
+      text: fileAttachmentReference(a.name, written, snapshot),
     });
     const bubble: AgentTextMessageAttachment = {
       ...(a.designFrame ? { designFrame: a.designFrame } : {}),
