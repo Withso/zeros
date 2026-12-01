@@ -56,7 +56,7 @@ database("durable prompt request cost", () => {
         authorizeSource: github.authorizeSource, continueSource } as CloudV2RouteDeps));
       api.route("/", createCloudV2WorkerRoutes({ store, promptOutbox: true, runtimeSha256: "a".repeat(64),
         authorizeSource: github.authorizeSource, continueSource: github.continueSource,
-        ...(signals ? { waitForPrompts: (id: string, ms: number, signal: AbortSignal) => signals.wait(id, ms, signal) } : {}) } as CloudV2WorkerRouteDeps));
+        ...(signals ? { waitForPrompts: signals.wait.bind(signals) } : {}) } as CloudV2WorkerRouteDeps));
       return api;
     };
     const submit = (api = app()) => api.request(`/v1/cloud-v2/workspaces/${workspace.id}/prompts`, {

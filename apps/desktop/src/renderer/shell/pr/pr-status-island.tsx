@@ -36,6 +36,7 @@ import {
   gitErrorDescription,
   gitPull,
   gitPush,
+  isGitErrorShape,
   workspaceContinueOnNewBranch,
   type PR,
   type ChangeCounts,
@@ -335,6 +336,12 @@ export function PrStatusIsland({
   // Park git-mutating actions while an agent turn is in flight (see
   // isActionGatedWhileAgentWorking for the policy).
   const agentWorking = useWorkspaceAgentWorking(workspace);
+  const pushRetryKey = active && !agentWorking ? `${dataKey}@${workspace.branch}` : null;
+  const activePushRetryKey = useRef<string | null>(null);
+  useEffect(() => {
+    activePushRetryKey.current = pushRetryKey;
+    return () => { activePushRetryKey.current = null; };
+  }, [pushRetryKey]);
 
   // Fetch local and GitHub state when the workspace, PR, refresh signal or
   // external-refresh boundary changes; local reads coalesce with the Changes
@@ -635,6 +642,21 @@ export function PrStatusIsland({
           }
         }
       } catch (err) {
+        if (action.behavior === "push" && isGitErrorShape(err) && err.code === "FIRST_PUSH_PROBE_UNAVAILABLE") {
+          const canRetry = () => pushRetryKey !== null && activePushRetryKey.current === pushRetryKey &&
+            cloudGithubPrScope(workspace.id) === scope;
+          if (canRetry()) {
+            toast.error(err.message, {
+              action: {
+                label: "Retry",
+                onClick: async () => {
+                  if (canRetry()) await runDirect(action);
+                },
+              },
+            });
+          } else toast.error(err.message);
+          return;
+        }
         const title =
           action.behavior === "merge"
             ? "Couldn't merge PR"
@@ -662,6 +684,8 @@ export function PrStatusIsland({
       prNumber,
       applyOptimistic,
       actionErrorToast,
+      pushRetryKey,
+      scope,
     ],
   );
 

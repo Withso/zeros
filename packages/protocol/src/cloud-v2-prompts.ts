@@ -5,6 +5,7 @@ import { CloudRecoveryHintSchema } from "./cloud-recovery-quiesce";
 export const CLOUD_V2_MAX_PROMPT_BYTES = 8 * 1024 * 1024;
 export const CLOUD_V2_PROMPT_POLL_MS = 25_000;
 export const CLOUD_V2_PROMPT_PUSH_POLL_MS = 60_000;
+export const CLOUD_PROMPT_ACTIVITY_FEATURE = "prompt-activity-v1";
 /** Byte-bearing HTTP attachment courier. The VM materializes it as an ordinary
  * file reference before provider dispatch; it is never a provider resource. */
 export function cloudPromptAttachmentFile(uri: string): { id: string; name: string; path: string } {
@@ -76,6 +77,7 @@ export const CloudV2SessionNameSchema = z.string().max(1024)
 /** `sessionName` is sent only to workers advertising session-name-v1. */
 export const CloudV2PromptDeliverySchema = z.object({ receipt: CloudV2PromptReceiptSchema, payload: CloudV2PromptSchema, deliveryId: z.string().uuid(),
   sessionName: CloudV2SessionNameSchema.optional(),
+  personActivity: z.literal(false).optional(),
   /** Team sharing slice B, activated workspaces only: who sent it (the actor is chosen later, at begin). */
   senderUserId: z.string().uuid().optional() }).strict();
 export type CloudV2PromptDelivery = z.infer<typeof CloudV2PromptDeliverySchema>;

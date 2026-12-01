@@ -241,7 +241,7 @@ export class CloudV2PromptOutbox {
         execution_intent_id=CASE WHEN state='stopped' AND execution_mode='active' THEN gen_random_uuid() ELSE execution_intent_id END,
         execution_intent_authority=CASE WHEN state='stopped' AND execution_mode='active' THEN $23::jsonb ELSE execution_intent_authority END,
         archived_at=NULL, active_at=clock_timestamp(),
-        machine_person_activity_at=CASE WHEN $15::text IS NULL AND $19::text IS DISTINCT FROM 'workspace_token'
+        machine_person_activity_at=CASE WHEN $15::text IS NULL AND $19::text IS NULL
           THEN clock_timestamp() ELSE machine_person_activity_at END,
         attempts=CASE WHEN state='stopped' THEN 0 ELSE attempts END,
         next_attempt_at=CASE WHEN state='stopped' THEN NULL ELSE next_attempt_at END,
@@ -376,9 +376,11 @@ export class CloudV2PromptOutbox {
           delivery_id=CASE WHEN p.worker_boot_id=$3 AND p.delivery_id IS NOT NULL THEN p.delivery_id ELSE gen_random_uuid() END,
           worker_boot_id=$3,lease_until=clock_timestamp()+make_interval(secs=>$6::double precision/1000),updated_at=clock_timestamp()
           FROM bounded b WHERE p.workspace_id=$1 AND p.user_message_id=b.user_message_id AND b.bytes<=$4
-          RETURNING p.receipt,p.payload,p.delivery_id,p.created_at,p.chat_id,p.sequence,p.session_name,p.creator_user_id)
+          RETURNING p.receipt,p.payload,p.delivery_id,p.created_at,p.chat_id,p.sequence,p.session_name,p.creator_user_id,
+            (p.created_by_session_id IS NULL AND p.sender_credential_kind IS NULL) AS person_activity)
         SELECT coalesce((SELECT jsonb_agg(jsonb_build_object('receipt',receipt,'payload',payload,'deliveryId',delivery_id)
           || CASE WHEN session_name IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sessionName',session_name) END
+          || CASE WHEN person_activity THEN '{}'::jsonb ELSE jsonb_build_object('personActivity',false) END
           || CASE WHEN $7 THEN jsonb_build_object('senderUserId',creator_user_id) ELSE '{}'::jsonb END
           ORDER BY created_at,chat_id,sequence) FROM delivered),'[]'::jsonb) AS prompts,
           coalesce((SELECT jsonb_agg(jsonb_build_object('chatId',chat_id,'epoch',epoch) ORDER BY chat_id)

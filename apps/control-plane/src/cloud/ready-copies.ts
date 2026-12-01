@@ -455,11 +455,13 @@ export class CloudV2ReadyCopies {
     await this.tx(tx => tx.query("UPDATE cloud_v2_ready_copies SET stale=true, updated_at=clock_timestamp() WHERE id=$1 AND state='ready'", [id]));
   }
 
-  /** A new Cloud Computer base: every ready copy is rebuilt from it. */
-  async markStale(organizationId: string): Promise<number> {
+  /** A base change rebuilds all copies. A first push only affects projects using that source. */
+  async markStale(organizationId: string, source?: { repository: string }): Promise<number> {
     const { rowCount } = await this.tx(tx => tx.query(
       `UPDATE cloud_v2_ready_copies SET stale=true, updated_at=clock_timestamp() WHERE id IN (SELECT id FROM cloud_v2_ready_copies
-        WHERE org_id=$1 AND state='ready' AND NOT stale ORDER BY id FOR UPDATE)`, [organizationId]));
+        WHERE org_id=$1 AND state='ready' AND NOT stale AND ($2::text IS NULL OR EXISTS (
+          SELECT 1 FROM cloud_project_repositories r WHERE r.project_id=cloud_v2_ready_copies.project_id AND r.repository=lower($2)
+        )) ORDER BY id FOR UPDATE)`, [organizationId, source?.repository ?? null]));
     return rowCount ?? 0;
   }
 

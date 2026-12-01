@@ -74,7 +74,7 @@ export type CloudV2RelayDeps = {
   /** A refused dial of a running route may mean Boat archived the VM (cloud/provider-stop.ts). */
   providerStop?: (route: WorkerRoute) => void;
   workerActivity?(binding: CloudV2WorkerBinding, idle: boolean): Promise<ActivityReply | null>;
-  firstCommitPublished?(workspace: CloudV2Workspace): Promise<void>;
+  firstCommitPublished?(workspace: CloudV2Workspace, repository: string): Promise<void>;
   mintWorkerToken(workspaceId: string, bootId: string): string;
   wake(workspace: CloudV2Workspace): Promise<void>;
   answerOffline(workspace: CloudV2Workspace, frame: unknown): Promise<unknown | null>;
@@ -569,9 +569,12 @@ export class CloudV2Relay {
       if (room.worker !== ws || room.revoked) return;
       const requestId = (frame.frame as { requestId?: unknown } | null)?.requestId;
       if (typeof requestId === "string") room.delivered.get(frame.clientId)?.delete(requestId);
-      const response = frame.frame as { type?: string; op?: string; result?: { publishedFirstCommit?: boolean } } | null;
-      if (response?.type === "WORKSPACE_RESPONSE" && response.op === "git.push" && response.result?.publishedFirstCommit === true)
-        void this.deps.firstCommitPublished?.(room.workspace).catch(() => this.deps.logger?.warn("[cloud-v2] could not mark ready copies stale after first push"));
+      const response = frame.frame as { type?: string; op?: string; result?: { publishedFirstCommit?: boolean; firstCommitRepository?: unknown } } | null;
+      if (response?.type === "WORKSPACE_RESPONSE" && response.op === "git.push" && response.result?.publishedFirstCommit === true) {
+        const repository = response.result.firstCommitRepository;
+        void this.deps.firstCommitPublished?.(room.workspace, typeof repository === "string" ? repository : room.workspace.repository)
+          .catch(() => this.deps.logger?.warn("[cloud-v2] could not mark ready copies stale after first push"));
+      }
       if (frame.clientId === "*") for (const { ws: client } of room.clients.values()) send(client, frame.frame);
       else send(room.clients.get(frame.clientId)?.ws ?? null, frame.frame);
     };

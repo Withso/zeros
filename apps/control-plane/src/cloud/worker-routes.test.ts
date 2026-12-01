@@ -8,6 +8,7 @@ import type { CloudV2Store, CloudV2Workspace } from "./store.js";
 import { CloudV2ControlFrameSchema as legacyWorkerFrame } from "./__fixtures__/worker-contract-before-identity.js";
 import { CloudV2PromptSchema, type CloudV2PromptPullReply } from "./prompt-contract.js";
 import { CloudRecoveryReplySchema } from "./recovery-quiesce-contract.js";
+import { CloudV2PromptSignals } from "./prompt-signals.js";
 
 function fixture(prompts = false) {
   const bootId = randomUUID(), token = newCloudV2Token("worker").token;
@@ -179,10 +180,59 @@ it("accepts a minute-long pull only for the authenticated push-signals worker an
   vi.mocked(f.deps.waitForPrompts!).mockImplementation((...args) => { registered(); return original(...args); });
   const request = f.request("prompts/pull", { waitMs: 60_000 }, { "x-zeros-worker-features": "push-signals-v1" });
   await Promise.race([waiting, request.then(response => { throw new Error(`Long poll refused before waiting: ${response.status}`); })]);
-  expect(f.deps.waitForPrompts).toHaveBeenCalledWith(expect.any(String), 60_000, expect.any(AbortSignal));
+  expect(f.deps.waitForPrompts).toHaveBeenCalledWith(expect.any(String), 60_000, expect.any(AbortSignal), { id: f.bootId, requestOrder: expect.any(Number) });
   f.revoke(); f.notify();
   expect((await request).status).toBe(401);
   expect(f.cancelWait).toHaveBeenCalledOnce();
+});
+it("releases the previous boot's minute-long pull when the new boot starts polling", async () => {
+  const f = fixture(true), nextBoot = randomUUID();
+  const workspace = (await f.deps.store.workerSession(f.token, f.bootId))!;
+  let currentBoot = f.bootId;
+  vi.mocked(f.deps.store.workerSession).mockImplementation(async (token, boot) => token === f.token && boot === currentBoot ? workspace : null);
+  const signals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
+  vi.mocked(f.deps.waitForPrompts!).mockImplementation((...args) => signals.wait(...args));
+  const poll = (boot: string) => f.request("prompts/pull", { waitMs: 60_000 }, {
+    "x-zeros-worker-boot": boot, "x-zeros-worker-features": "push-signals-v1",
+  });
+  const first = poll(f.bootId);
+  try {
+    await vi.waitFor(() => expect(f.pull).toHaveBeenCalledTimes(1));
+    currentBoot = nextBoot;
+    const next = poll(nextBoot);
+    await Promise.race([vi.waitFor(() => expect(f.pull).toHaveBeenCalledTimes(2)),
+      next.then(response => { throw new Error(`Replacement pull ended before waiting: ${response.status}`); })]);
+    expect((await first).status).toBe(401);
+    signals.wake(workspace.id);
+    expect((await next).status).toBe(200);
+  } finally { signals.wakeAll(); }
+});
+
+it("keeps the new boot's poll when an earlier authentication query returns late", async () => {
+  const f = fixture(true), nextBoot = randomUUID();
+  const workspace = (await f.deps.store.workerSession(f.token, f.bootId))!;
+  let finishOldAuth!: (session: typeof workspace) => void;
+  const oldAuth = new Promise<typeof workspace>(resolve => { finishOldAuth = resolve; });
+  const workerSession = vi.mocked(f.deps.store.workerSession);
+  workerSession.mockClear().mockImplementation(async (_token, boot) => boot === nextBoot ? workspace : oldAuth);
+  const signals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
+  vi.mocked(f.deps.waitForPrompts!).mockImplementation((...args) => signals.wait(...args));
+  const poll = (boot: string) => f.request("prompts/pull", { waitMs: 60_000 }, {
+    "x-zeros-worker-boot": boot, "x-zeros-worker-features": "push-signals-v1",
+  });
+  const first = poll(f.bootId);
+  try {
+    await vi.waitFor(() => expect(workerSession).toHaveBeenCalledWith(f.token, f.bootId));
+    const next = poll(nextBoot);
+    await vi.waitFor(() => expect(f.pull).toHaveBeenCalledTimes(1));
+    finishOldAuth(workspace);
+    const ended = await Promise.race([first.then(reply => ({ boot: f.bootId, status: reply.status })),
+      next.then(reply => ({ boot: nextBoot, status: reply.status }))]);
+    expect(ended).toEqual({ boot: f.bootId, status: 429 });
+    expect(f.pull).toHaveBeenCalledTimes(1);
+    signals.wake(workspace.id);
+    expect((await next).status).toBe(200);
+  } finally { signals.wakeAll(); }
 });
 it("selects the authenticated workspace's runtime before mutating its boot or publishing config", async () => {
   const f = fixture(), candidate = "b".repeat(64);

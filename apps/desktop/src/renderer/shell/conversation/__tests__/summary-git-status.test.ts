@@ -1,4 +1,6 @@
-import React from "react";
+// @vitest-environment jsdom
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Workspace } from "../../../platform/git";
@@ -23,9 +25,12 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-vi.mock("../../../platform/runtime", () => ({ useNativeRuntime: () => ({ ready: true }) }));
-vi.mock("../../../platform/git", () => ({ gitPush: state.push, gitStatus: state.status, gitPull: vi.fn(),
-  ghPrMarkReady: vi.fn(), gitErrorDescription: (error: Error) => error.message }));
+vi.mock("../../../platform/runtime", () => ({ useNativeRuntime: () => ({ ready: true }), isElectron: () => false }));
+vi.mock("../../../platform/git", () => ({
+  gitPush: state.push, gitStatus: state.status, gitPull: vi.fn(),
+  ghPrMarkReady: vi.fn(), gitErrorDescription: (error: Error) => error.message,
+  isGitErrorShape: (error: { code?: string }) => typeof error.code === "string",
+}));
 vi.mock("../../../shared/ui/primitives", async importOriginal => {
   const actual = await importOriginal<typeof import("../../../shared/ui/primitives")>();
   return { ...actual, Button: ({ onClick, ...props }: React.ComponentProps<typeof actual.Button>) => {
@@ -64,6 +69,33 @@ vi.mock("../../pr/create-pr-button", () => ({
 }));
 
 import { SummaryGitStatus } from "../summary-git-status";
+
+it.each([false, true])("guards direct push Retry when the workspace changes: %s", async switched => {
+  const workspace = { id: "local", path: "/local/worktree", repoRoot: "/local/repo",
+    branch: "feature", baseBranch: "trunk", prNumber: null } as Workspace;
+  state.facts = { all: 1, uncommitted: 0, conflicted: 0, operation: null, ahead: 1, behind: 0,
+    upstream: "origin/feature", branch: "feature" };
+  const message = "Couldn't check the repository. Try again.";
+  state.push.mockReset().mockRejectedValueOnce(Object.assign(new Error(message), { code: "FIRST_PUSH_PROBE_UNAVAILABLE" }))
+    .mockResolvedValue({ remoteRef: "origin/feature", ahead: 0, behind: 0 });
+  const root = createRoot(document.createElement("div"));
+  const render = (current: Workspace) => act(async () => root.render(React.createElement(SummaryGitStatus, {
+    workspace: current, originUrl: null, active: true, onNavigate: vi.fn(),
+  })));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await render(workspace);
+    await act(async () => state.actions.get("Push")!());
+    expect(state.toast).toHaveBeenCalledExactlyOnceWith(message, { action: { label: "Retry", onClick: expect.any(Function) } });
+    const retry = state.toast.mock.calls[0]![1].action.onClick;
+    if (switched) await render({ ...workspace, id: "other", path: "/other/worktree" });
+    await act(async () => retry());
+    expect(state.push.mock.calls).toEqual(Array.from({ length: switched ? 1 : 2 }, () => [{ workspaceId: workspace.id }]));
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
 
 it.each(["Push", "Commit and push"])("keeps the %s summary action from pushing a branch to an empty remote", async label => {
   const workspace = { id: "local", path: "/local/worktree", repoRoot: "/local/repo",

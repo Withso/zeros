@@ -1,6 +1,6 @@
 import { ENVIRONMENT_RELOAD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CLOUD_RECOVERY_QUIESCE_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_DIGEST_FEATURE, CREATOR_AGENT_LOGINS_FEATURE, CREATOR_AGENT_MODELS_FEATURE, CREATOR_COMMIT_IDENTITY_FEATURE, MESSAGE_AUTHORITY_FEATURE, PUSH_SIGNALS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, WORKSPACE_SUBMODULES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
-import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
+import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 
 /** Advertised on hello and on the relay's inbound dial. The control plane gates
  * each configuration on the list it saw, so the two must be identical. */
@@ -37,4 +37,4 @@ export const CLOUD_WORKER_FEATURES = ["prompt-outbox-v1", "mcp-v1", "workspace-s
   /** A workspace of several repositories: a checkout, services and setup per repository, and a repository on each token request. */
   WORKSPACE_REPOSITORIES_FEATURE,
   /** Fetches config.workspace.submodules into a new checkout, and asks for a submodule's (read-only) token by name. */
-  WORKSPACE_SUBMODULES_FEATURE, ENVIRONMENT_RELOAD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE].join(",");
+  WORKSPACE_SUBMODULES_FEATURE, ENVIRONMENT_RELOAD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE].join(",");

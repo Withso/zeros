@@ -538,7 +538,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     config: workerConfig,
     workerRoute,
     waitReady: (workspace, signal, ms) => readySignals.wait(workspace.id, Date.parse(workspace.updatedAt), workspace.state !== "running", signal, ms),
-    ...(readyCopies ? { firstCommitPublished: async (workspace: CloudV2Workspace) => { await readyCopies.markStale(workspace.organizationId); } } : {}),
+    ...(readyCopies ? { firstCommitPublished: async (workspace: CloudV2Workspace, repository: string) => {
+      await readyCopies.markStale(workspace.organizationId, { repository });
+    } } : {}),
     workerActivity: async (binding, idle) => {
       const current = await store.relayActivity(binding, idle);
       if (!current) return null;
@@ -551,7 +553,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     logger: console,
   }) : null;
   const relay = roles.relay ? connections : null;
-  const promptSignals = new CloudV2PromptSignals();
+  const promptSignals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
   const environmentSignals = new CloudV2PromptSignals();
   // Every instance answers worker pulls from its own barrier, so each one runs it (one transaction per 10 s).
   const authorityBarrier = new AuthorityBarrier(pool, Date.now, console);
@@ -587,7 +589,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return mcp.oauth.authorizationForRepository(workspace.organizationId, workspace.creatorUserId, workspace.repository, id, force,
         await github.identities.primary(workspace));
     } } : {}),
-    promptOutbox: v2.promptOutbox === true, waitForPrompts: (id, ms, signal) => promptSignals.wait(id, ms, signal) };
+    promptOutbox: v2.promptOutbox === true, waitForPrompts: promptSignals.wait.bind(promptSignals) };
   const promptChanges = v2.promptOutbox ? postgresNotificationSubscription(listenerPool, {
     channels: ["zeros_cloud_v2_prompts"],
     onReady: () => { promptSignals.wakeAll(); connections?.promptNotifications(true); },

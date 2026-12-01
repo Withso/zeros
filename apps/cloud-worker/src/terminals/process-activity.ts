@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 const CONCURRENT_READS = 64;
 export const TERMINAL_PROCESS_TAG = "ZEROS_TERMINAL_PROCESS";
 const TAG_PREFIX = `${TERMINAL_PROCESS_TAG}=`;
+const DAEMON_CANDIDATES = new Set(["java", "git", "git-credential-"]);
 
 export interface TerminalProcessScope { pid: number; tag: string; closed: boolean }
 interface Process { pid: number; parent: number; session: number; tty: number; foreground: number; comm: string; identity: string }
@@ -16,6 +17,16 @@ async function readProcess(name: string): Promise<Process | undefined> {
   const comm = stat.slice(stat.indexOf("(") + 1, close);
   return { pid: Number(name), parent: Number(fields[1]), session: Number(fields[3]), tty: Number(fields[4]),
     foreground: Number(fields[5]), comm, identity: `${fields[19]}:${comm}` };
+}
+
+async function idleDaemon({ pid, comm }: Process): Promise<boolean> {
+  const [command, ...args] = (await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "")).split("\0");
+  if (comm === "git" || comm === "git-credential-")
+    return command?.split("/").at(-1) === "git-credential-cache--daemon" || args[0] === "credential-cache--daemon";
+  const jar = args[args.indexOf("-jar") + 1];
+  return args.includes("org.gradle.launcher.daemon.bootstrap.GradleDaemon") ||
+    args.includes("com.google.devtools.build.lib.bazel.BazelServer") ||
+    args.includes("-jar") && jar?.split("/").at(-1) === "A-server.jar" && args.some(arg => arg.startsWith("--max_idle_secs"));
 }
 
 export class TerminalProcessActivity {
@@ -46,22 +57,25 @@ export class TerminalProcessActivity {
     for (const [pid, tag] of owners) {
       for (const child of children.get(pid) ?? []) if (!owners.has(child)) owners.set(child, tag);
     }
-    const working = new Set<string>(), foreground = new Set<number>(), detached: Process[] = [];
+    const working = new Set<string>(), foreground = new Set<number>(), candidates: Process[] = [];
     for (const process of processes.values()) {
       if (live.has(process.pid) && process.comm === "bash") {
         if (process.foreground === process.pid) foreground.add(process.pid);
         continue;
       }
+      if (process.comm === "ssh-agent") continue;
       const tag = owners.get(process.pid);
-      if (tag) working.add(tag);
-      else if (process.tty === 0 || closed.has(process.session)) detached.push(process);
+      if (tag && !DAEMON_CANDIDATES.has(process.comm)) working.add(tag);
+      else if (tag || process.tty === 0 || closed.has(process.session)) candidates.push(process);
     }
     // nohup and setsid keep the shell's launch environment even after losing
     // their tty and parent. Cache only the membership tag, never other values.
-    for (let start = 0; start < detached.length && working.size < shells.length; start += CONCURRENT_READS) {
-      await Promise.all(detached.slice(start, start + CONCURRENT_READS).map(async process => {
-        const owner = await this.readOwner(process, tags);
-        if (owner && (owner.pid !== process.pid || process.comm !== "bash")) working.add(owner.tag);
+    for (let start = 0; start < candidates.length && working.size < shells.length; start += CONCURRENT_READS) {
+      await Promise.all(candidates.slice(start, start + CONCURRENT_READS).map(async process => {
+        const attached = owners.get(process.pid);
+        const owner = attached ? undefined : await this.readOwner(process, tags);
+        const tag = attached ?? (owner && (owner.pid !== process.pid || process.comm !== "bash") ? owner.tag : undefined);
+        if (tag && !working.has(tag) && (!DAEMON_CANDIDATES.has(process.comm) || !await idleDaemon(process))) working.add(tag);
       }));
     }
     return { working, foreground };

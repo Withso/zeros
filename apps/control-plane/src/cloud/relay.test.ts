@@ -1477,13 +1477,17 @@ describe("cloud v2 relay", () => {
     const a = await app();
     const open = await openFrame;
     for (const [requestId, result] of [["regular", { remoteRef: "origin/workspace" }],
-      ["first", { remoteRef: "origin/trunk", publishedFirstCommit: true }]] as const) {
+      ["first", { remoteRef: "origin/trunk", publishedFirstCommit: true, firstCommitRepository: "example/secondary" }],
+      ["legacy", { remoteRef: "origin/trunk", publishedFirstCommit: true }]] as const) {
       const reply = nextMessage(a);
       const frame = { type: "WORKSPACE_RESPONSE", requestId, op: "git.push", result };
       w.send(JSON.stringify({ t: "frame", clientId: open.clientId, frame }));
       expect(await reply).toEqual(frame);
     }
-    expect(deps.firstCommitPublished).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ organizationId: workspace("running").organizationId }));
+    const source = workspace("running");
+    expect(deps.firstCommitPublished).toHaveBeenCalledTimes(2);
+    expect(deps.firstCommitPublished).toHaveBeenNthCalledWith(1, expect.objectContaining({ organizationId: source.organizationId }), "example/secondary");
+    expect(deps.firstCommitPublished).toHaveBeenNthCalledWith(2, expect.objectContaining({ organizationId: source.organizationId }), source.repository);
   });
 
   it("revalidates an already-open app socket before forwarding once the authority window passes after membership removal", async () => {

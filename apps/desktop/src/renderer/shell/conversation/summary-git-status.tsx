@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useLayoutEffect, useRef } from "react";
 import { useNativeRuntime } from "../../platform/runtime";
 import {
   gitPush,
@@ -6,6 +6,7 @@ import {
   gitPull,
   ghPrMarkReady,
   gitErrorDescription,
+  isGitErrorShape,
   type Workspace,
 } from "../../platform/git";
 import { Button, Tooltip } from "../../shared/ui/primitives";
@@ -70,6 +71,9 @@ export function SummaryGitStatus({
   const remote = useGitRemote(workspace.repoRoot);
   const { remoteUrl } = useRepositoryRemote(workspace.repoRoot, originUrl, active && nativeReady);
   const facts = git.data;
+  const branch = facts?.branch ?? workspace.branch;
+  const pushScope = JSON.stringify([workspace.organizationId, workspace.id, workspace.path, workspace.repoRoot, remote, branch]);
+  const pushRetry = useRef<{ scope: string; run: () => Promise<void> } | null>(null);
   const rows = summaryGitRows({
     facts,
     prNumber: workspace.prNumber,
@@ -111,7 +115,7 @@ export function SummaryGitStatus({
     // differently configured upstream needs an explicit, inspected integration.
     const foreignUpstream =
       facts.upstream &&
-      facts.upstream !== `${remote}/${facts.branch ?? workspace.branch}`;
+      facts.upstream !== `${remote}/${branch}`;
     const direct =
       row.action === "ready-for-review" ||
       ((row.action === "push" || row.action === "pull") && !foreignUpstream);
@@ -180,6 +184,17 @@ export function SummaryGitStatus({
         });
       }
     } catch (error) {
+      if (row.action === "push" && isGitErrorShape(error) && error.code === "FIRST_PUSH_PROBE_UNAVAILABLE") {
+        if (pushRetry.current?.scope === pushScope) {
+          toast.error(error.message, {
+            action: { label: "Retry", onClick: async () => {
+              const current = pushRetry.current;
+              if (current?.scope === pushScope) await current.run();
+            } },
+          });
+        } else toast.error(error.message);
+        return;
+      }
       toast.error(
         row.action === "push"
           ? "Couldn't push"
@@ -192,6 +207,13 @@ export function SummaryGitStatus({
       finish();
     }
   };
+
+  useLayoutEffect(() => {
+    const row = rows.find(item => item.action === "push");
+    const sameUpstream = !facts?.upstream || facts.upstream === `${remote}/${branch}`;
+    pushRetry.current = active && row && sameUpstream ? { scope: pushScope, run: () => run(row) } : null;
+    return () => { pushRetry.current = null; };
+  });
 
   return (
     <section
