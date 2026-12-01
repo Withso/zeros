@@ -273,6 +273,23 @@ export async function runPrActionsSmoke({ page, check }) {
     check(`Create PR sends Design source and screenshot and consumes the ${label}`, true);
   }
 
+  await page.goto(`${base}?composer=1&draftRace=frame&organization=1`);
+  await expect(composer()).toHaveText(raceDraft);
+  await expect(removeFrame).toBeVisible();
+  await page.getByRole("button", { name: "More PR options" }).click();
+  await page.getByRole("menuitem", { name: "Create draft PR", exact: true }).click();
+  await page.evaluate(() => window.prActionsFixture.releaseDraftPreparation());
+  await expect.poll(() => requests("AGENT_PROMPT")).toHaveLength(1);
+  const [draftDesignPr] = await requests("AGENT_PROMPT");
+  expect(draftDesignPr.bubble?.autoAction).toBe("create-draft-pr");
+  expect(draftDesignPr.prompt[0].text).toContain(raceDraft);
+  expect(includesDesignFile(draftDesignPr.prompt, "design-frame.html.md")).toBe(true);
+  expect(includesDesignFile(draftDesignPr.prompt, "design-frame.html.png")).toBe(true);
+  await expect(composer()).toHaveText("");
+  await expect(removeFrame).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => window.prActionsFixture.hasParkedDraft())).toBe(false);
+  check("Create draft PR sends Design source and screenshot and consumes the Local draft", true);
+
   await page.goto(`${base}?composer=1&draftRace=frame`);
   await expect(removeFrame).toBeVisible();
   await createButton().click();

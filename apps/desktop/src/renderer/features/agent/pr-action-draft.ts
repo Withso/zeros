@@ -64,7 +64,7 @@ export function capturePrActionDraft(chat: Pick<ChatThread, "id" | "folder" | "c
   if (!snapshot) return null;
   const parkedFrame = hasDesignFrameAttachmentSelection(original?.designFrame) ? original.designFrame : null;
   let designFrame: DesignFrameAttachmentSelection | null = null;
-  if (autoAction === "create-pr" && !isCloudWorkspace(chat.folder)) {
+  if ((autoAction === "create-pr" || autoAction === "create-draft-pr") && !isCloudWorkspace(chat.folder)) {
     if (owner?.captureFrame) {
       designFrame = owner.captureFrame();
     } else if (!owner && parkedFrame) {
