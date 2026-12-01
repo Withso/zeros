@@ -1,54 +1,67 @@
 // @vitest-environment jsdom
+import { act, createElement, useState, type ReactElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/renderer/shared/ui/primitives/dropdown-menu";
+import { ParentMenu } from "@/renderer/shell/conversation/session-switcher";
+import { buildSessionTree } from "@/renderer/state/session-tree";
+import type { ChatThread } from "@/renderer/state/store";
 import inspect from "../dev-acceptance/renderer-probe.cjs";
 
+let root: Root | undefined;
 beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(HTMLElement.prototype, "getClientRects")
     .mockReturnValue([new DOMRect(0, 0, 1, 1)] as unknown as DOMRectList);
 });
 afterEach(() => {
+  act(() => root?.unmount());
+  root = undefined;
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
-function connectMenu(trigger: HTMLElement, menu: HTMLElement) {
-  menu.hidden = true;
-  trigger.setAttribute("aria-expanded", "false");
-  trigger.setAttribute("aria-controls", menu.id);
-  trigger.addEventListener("keydown", event => {
-    if (event.key !== "ArrowDown") return;
-    trigger.setAttribute("aria-expanded", "true");
-    menu.hidden = false;
-  });
-  menu.addEventListener("click", () => {
-    trigger.setAttribute("aria-expanded", "false");
-    menu.hidden = true;
-  });
+function render(element: ReactElement) {
+  const host = document.body.appendChild(document.createElement("div"));
+  root = createRoot(host);
+  act(() => root!.render(element));
+}
+
+function probe(action: string, value: unknown = null) {
+  let result: unknown;
+  act(() => { result = inspect(action, value); });
+  return result;
 }
 
 it("creates a parent session and opens that exact peer session from the collapsed breadcrumb menu", () => {
-  document.body.innerHTML = `
-    <nav data-session-switcher><button data-session-crumb="first" id="parent">First</button></nav>
-    <div id="session-menu" role="menu">
-      <div role="menuitem" data-session-row="peer">Peer session</div>
-      <div role="menuitem" data-session-new-parent>New parent session</div>
-    </div>
-    <div data-agent-message><p>Marker</p></div>`;
-  const crumb = document.querySelector<HTMLButtonElement>("#parent")!;
-  const list = document.querySelector<HTMLDivElement>("#session-menu")!;
-  connectMenu(crumb, list);
-  list.querySelector("[data-session-new-parent]")!.addEventListener("click", () => { crumb.dataset.sessionCrumb = "new"; });
-  list.querySelector("[data-session-row]")!.addEventListener("click", () => { crumb.dataset.sessionCrumb = "peer"; });
+  const folder = "/fixture";
+  const chats = ["first", "peer", "new"].map((id, createdAt) => ({ id, title: id, folder, createdAt }) as ChatThread);
+  const tree = buildSessionTree(chats, folder);
+  function SessionFixture() {
+    const [activeId, select] = useState("first");
+    return createElement("nav", { "data-session-switcher": "" },
+      createElement(DropdownMenu, null,
+        createElement(DropdownMenuTrigger, { asChild: true },
+          createElement("button", { "data-session-crumb": activeId }, activeId)),
+        createElement(DropdownMenuContent, null,
+          createElement(ParentMenu, { tree, folder, activeId, onSelect: select, onNewParent: () => select("new") }))),
+      createElement("div", { "data-agent-message": "" }, createElement("p", null, "Marker")));
+  }
+  render(createElement(SessionFixture));
 
-  expect(inspect("active-chat", null)).toBe("first");
-  expect(inspect("new-chat", null)).toBe(false);
-  expect(inspect("new-chat", null)).toBe(true);
-  expect(inspect("active-chat", null)).toBe("new");
-  expect(inspect("reply", { chatId: "peer", marker: "Marker" })).toBe(false);
-  expect(inspect("open-chat", "peer")).toBe(false);
-  expect(inspect("open-chat", "peer")).toBe(false);
-  expect(inspect("open-chat", "peer")).toBe(true);
-  expect(inspect("reply", { chatId: "peer", marker: "Marker" })).toBe(true);
+  expect(probe("active-chat")).toBe("first");
+  expect(probe("new-chat")).toBe(false);
+  expect(document.querySelector("[data-session-switcher] [role=menu]")).toBeNull();
+  expect(document.querySelector("[role=menu] [data-session-new-parent]")).not.toBeNull();
+  expect(probe("new-chat")).toBe(true);
+  expect(probe("active-chat")).toBe("new");
+  expect(probe("reply", { chatId: "peer", marker: "Marker" })).toBe(false);
+  expect(probe("open-chat", "peer")).toBe(false);
+  expect(probe("open-chat", "peer")).toBe(false);
+  expect(probe("open-chat", "peer")).toBe(true);
+  expect(probe("reply", { chatId: "peer", marker: "Marker" })).toBe(true);
 });
 
 it("requires a remote-backed Home workspace to test cross-device history", () => {
@@ -63,18 +76,16 @@ it("requires a remote-backed Home workspace to test cross-device history", () =>
 });
 
 it("confirms the exact cloud owner through the organization switcher before advancing", () => {
-  document.body.innerHTML = `
-    <button aria-label="Switch organization" id="owner">Personal</button>
-    <div id="owners" role="menu">
-      <div role="menuitem">Fixture</div>
-      <div role="menuitem">Fixture Demo</div>
-    </div>`;
-  const trigger = document.querySelector<HTMLButtonElement>("#owner")!;
-  const menu = document.querySelector<HTMLDivElement>("#owners")!;
-  connectMenu(trigger, menu);
-  menu.children[0]!.addEventListener("click", () => { trigger.textContent = "Fixture"; });
+  function OwnerFixture() {
+    const [owner, select] = useState("Personal");
+    return createElement(DropdownMenu, null,
+      createElement(DropdownMenuTrigger, { "aria-label": "Switch organization" }, owner),
+      createElement(DropdownMenuContent, null, ...["Fixture", "Fixture Demo"].map(name =>
+        createElement(DropdownMenuItem, { key: name, onSelect: () => select(name) }, name))));
+  }
+  render(createElement(OwnerFixture));
 
-  expect(inspect("select-organization", "Fixture")).toBe(false);
-  expect(inspect("select-organization", "Fixture")).toBe(false);
-  expect(inspect("select-organization", "Fixture")).toBe(true);
+  expect(probe("select-organization", "Fixture")).toBe(false);
+  expect(probe("select-organization", "Fixture")).toBe(false);
+  expect(probe("select-organization", "Fixture")).toBe(true);
 });
