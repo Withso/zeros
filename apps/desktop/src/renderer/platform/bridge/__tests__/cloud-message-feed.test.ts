@@ -207,3 +207,22 @@ it("keeps another chat's cached transcript through a folder-summary read and dro
   await w.window("c").catch(() => {});
   expect(w.ops).not.toEqual([]);
 });
+
+it("drops a deleted chat's cached transcript when a numbered catch-up, not its own notice, reports the deletion", async () => {
+  const w = await realWorker();
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D" });
+  await w.store.importMessages("c", [text("c1", "user", "Hi")]);
+  await w.store.importMessages("d", [text("d1", "user", "Hi")]);
+  await w.client.chatSnapshot("retained");
+  await w.window("c"); await w.window("d");
+  // C's deletion notice is lost; the next numbered change (D's rename) reveals the gap.
+  await w.store.delete("c");
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D2", updatedAt: Date.now() });
+  w.notify({ kinds: ["chats"], chats: [w.store.metadata("d")!.chat], chatFeed: w.store.chatFeed() });
+  await vi.waitFor(async () => expect(((await w.client.chatSnapshot("retained")).chatDeletions as string[]).some(id => id.endsWith(":c"))).toBe(true));
+  w.ops.splice(0);
+  await w.window("d");
+  expect(w.ops).toEqual([]);
+  await w.window("c").catch(() => {});
+  expect(w.ops).not.toEqual([]);
+});

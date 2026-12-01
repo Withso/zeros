@@ -979,6 +979,19 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     );
   }
 
+  /** Replaces a worker's chat list. A chat it no longer lists (a tombstone, or a row a repair dropped) takes its
+   * cached transcript windows and searches with it, however the list learned of it: a notice, a numbered catch-up
+   * or a whole-list read. */
+  private setChatSnapshot(entry: PeerEntry, next: WireRecord): void {
+    const ids = (snapshot: WireRecord) => new Set(((snapshot.chats as WireRecord[] | undefined) ?? []).map(row => String(row.id)));
+    const before = ids(entry.snapshot), after = ids(next);
+    const gone = [...before].filter(id => !after.has(id));
+    for (const id of (next.chatDeletions as unknown[] | undefined) ?? [])
+      if (!((entry.snapshot.chatDeletions as unknown[] | undefined) ?? []).includes(id)) gone.push(String(id));
+    entry.snapshot = next;
+    if (gone.length) this.invalidateHistory(entry.scope, { kinds: ["messages"], chatIds: [...new Set(gone)] });
+  }
+
   /** A worker change notification can carry the changed rows exactly as
    * chats.list returns them. Patch the confirmed copy at once so the list does
    * not wait for a re-read; reads still in flight keep their other rows and get
@@ -1003,7 +1016,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (mapped.chats.some(row => typeof row.id !== "string")) return null;
     if (feed) {
       const appliedAt = performance.now();
-      entry.snapshot = overlayChatDeltas(entry.snapshot, [mapped]);
+      this.setChatSnapshot(entry, overlayChatDeltas(entry.snapshot, [mapped]));
       entry.snapshotReadAt = appliedAt;
       // Before this admission's own first read, an early push is kept for that read, not a reason to prefer the
       // copy it inherited over a newer mirror.
@@ -1025,7 +1038,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (deltas.length > MAX_CHAT_DELTAS) for (const dropped of deltas.splice(0, deltas.length - MAX_CHAT_DELTAS))
       entry.droppedChatDeltaAfter = Math.max(entry.droppedChatDeltaAfter ?? -1, dropped.after);
     const appliedAt = performance.now();
-    entry.snapshot = overlayChatDeltas(entry.snapshot, [mapped]);
+    this.setChatSnapshot(entry, overlayChatDeltas(entry.snapshot, [mapped]));
     entry.snapshotReadAt = appliedAt;
     if (entry.ownRead) this.acceptChats(entry);
     return appliedAt;
@@ -1111,7 +1124,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
             const patch: ChatDelta = { after: entry.snapshotRevision, chats: result.chats.map(record),
               chatDeletions: Array.isArray(result.chatDeletions) ? result.chatDeletions : [] };
             const next = overlayChatDeltas(entry.snapshot, [patch, ...newer]);
-            if (JSON.stringify(next) !== JSON.stringify(entry.snapshot)) entry.snapshot = next;
+            if (JSON.stringify(next) !== JSON.stringify(entry.snapshot)) this.setChatSnapshot(entry, next);
             entry.chatFeed = replied;
             entry.chatFeedAhead = newer;
             entry.chatFeedDropped = undefined;
@@ -1374,7 +1387,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       snapshot = overlayChatDeltas(snapshot, newer);
       entry.appliedSnapshotRevision = Math.max(revision, entry.appliedSnapshotRevision ?? 0);
       entry.chatDeltas = (entry.chatDeltas ?? []).filter(delta => delta.after >= revision);
-      if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) entry.snapshot = snapshot;
+      if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) this.setChatSnapshot(entry, snapshot);
       entry.hasChatSnapshot = true;
       this.acceptChats(entry, true);
       entry.snapshotReadAt = readAt;
@@ -1401,7 +1414,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       const later = (entry.chatDeltas ?? []).filter(delta => delta.after >= revision);
       entry.chatDeltas = later;
       snapshot = overlayChatDeltas(snapshot, later);
-      if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) entry.snapshot = snapshot;
+      if (JSON.stringify(entry.snapshot) !== JSON.stringify(snapshot)) this.setChatSnapshot(entry, snapshot);
       entry.hasChatSnapshot = true;
       this.acceptChats(entry, true);
       entry.snapshotReadAt = readAt;
