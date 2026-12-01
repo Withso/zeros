@@ -1,0 +1,132 @@
+import { access, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, expect, it, vi } from "vitest";
+import { CloudWorker } from "../worker";
+import type { Driver } from "../drivers/driver";
+import { ClaudeDriver } from "../drivers/claude/driver";
+import { harness, result } from "../drivers/claude/__tests__/fake-query";
+import { CodexDriver } from "../drivers/codex/driver";
+import { CursorDriver } from "../drivers/cursor/driver";
+import { fixtureHost } from "../drivers/cursor/__tests__/fixture-host";
+import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
+import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
+
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+
+async function fixture(agentId: "claude" | "codex" | "cursor", create: () => Driver, text: string) {
+  const { scope, state } = await repositoryFixture();
+  const relay = new FakeRelay();
+  const worker = new CloudWorker({ directory: state, transport: relay, prepareCheckout: async () => {}, drivers: { [agentId]: create } });
+  const intervals = vi.spyOn(globalThis, "setInterval");
+  worker.start();
+  await relay.receive({ ...config, workspace: scope.workspace, agents: { ...config.agents, claude: { apiKey: "offline-provider-fixture" }, cursor: { apiKey: "offline-provider-fixture" } } });
+  await relay.receive({ t: "open", clientId: CLIENT_A });
+  await relay.request(CLIENT_A, browserFrame("AGENT_NEW_SESSION", { agentId, cwd: scope.key, chatId: "chat" }));
+  const created = relay.bridge("AGENT_SESSION_CREATED")[0]?.frame;
+  if (created?.type !== "AGENT_SESSION_CREATED") throw new Error("Missing session");
+  const request = (type: string, fields = {}) => relay.request(CLIENT_A, browserFrame(type, { agentId, sessionId: created.session.sessionId, ...fields }));
+  await request("AGENT_PROMPT", { prompt: [{ type: "text", text }] });
+  const reports = () => relay.frames.filter(frame => frame.t === "idle");
+  return { root: scope.root, relay, request, worker,
+    completed: () => expect.poll(() => relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1),
+    idle: () => reports().at(-1)?.idle,
+    heartbeat: async (idle: boolean) => {
+      const pulse = intervals.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
+      const before = reports().length;
+      pulse();
+      await expect.poll(() => reports().slice(before)[0]).toEqual({ t: "idle", idle });
+    } };
+}
+
+const codex = () => new CodexDriver({ command: process.execPath, environment: {}, args: [
+  fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] });
+
+it.each([["subagent", "retired"], ["terminal", "retired"], ["terminal", "disconnect"], ["terminal", "cancel"]])(
+  "tracks Codex %s through parent settlement and provider %s", async (work, end) => {
+    const f = await fixture("codex", codex, `fixture-${work}`);
+    try {
+      await f.completed();
+      await f.heartbeat(false);
+      if (end === "cancel") await f.request("AGENT_CANCEL");
+      else await writeFile(join(f.root, `fixture-${end}`), "");
+      await expect.poll(f.idle, { timeout: 10_000 }).toBe(true);
+    } finally { await f.worker.dispose(); }
+  }, 15_000);
+
+it("cannot resurrect a Codex terminal from an inventory reply after Stop", async () => {
+  const f = await fixture("codex", codex, "fixture-held-terminal");
+  try {
+    await expect.poll(() => access(join(f.root, "fixture-list-started")).then(() => true, () => false)).toBe(true);
+    const stopping = f.request("AGENT_CANCEL");
+    await writeFile(join(f.root, "fixture-release-list"), "");
+    await stopping;
+    await expect.poll(f.idle).toBe(true);
+    await f.request("AGENT_PROMPT", { prompt: [{ type: "text", text: "settings-configuration" }] });
+    await expect.poll(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBeGreaterThan(1);
+  } finally { await f.worker.dispose(); }
+});
+
+it.each(["foreground interrupt", "conversation Stop"])(
+  "%s has the right scope for a Codex follow-up with an older terminal", async scope => {
+  const driver = codex();
+  const f = await fixture("codex", () => driver, "fixture-terminal");
+  try {
+    await f.completed();
+    await f.heartbeat(false);
+    await f.request("AGENT_PROMPT", { prompt: [{ type: "text", text: "fixture-follow-up" }] });
+    await expect.poll(() => access(join(f.root, "fixture-follow-up-started")).then(() => true, () => false)).toBe(true);
+    if (scope === "foreground interrupt") await driver.interrupt();
+    else await f.request("AGENT_CANCEL");
+    await expect.poll(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(2);
+    expect(f.relay.bridge("AGENT_PROMPT_COMPLETE").at(-1)?.frame).toMatchObject({ stopReason: "cancelled" });
+    if (scope === "conversation Stop") {
+      await expect.poll(f.idle).toBe(true);
+    } else {
+      await f.heartbeat(false);
+      await writeFile(join(f.root, "fixture-retired"), "");
+      await expect.poll(f.idle, { timeout: 10_000 }).toBe(true);
+    }
+  } finally { await f.worker.dispose(); }
+}, 15_000);
+
+it.each([["local_agent", "completed"], ["local_bash", "completed"], ["local_bash", "cancel"], ["local_agent", "disconnect"]])(
+  "tracks Claude %s through parent settlement and %s", async (taskType, end) => {
+    const sdk = harness();
+    const f = await fixture("claude", () => new ClaudeDriver({ query: sdk.query, executable: "/fixture/claude", environment: {} }), "run task");
+    try {
+      await expect.poll(() => sdk.queries.length).toBe(1);
+      const query = sdk.queries[0], input = await query.read();
+      const session_id = query.args.options.sessionId;
+      query.push({ type: "system", subtype: "task_started", session_id, task_id: "owned", task_type: taskType, is_backgrounded: true, description: "Run task" });
+      query.push(result(input.uuid, { session_id }));
+      await f.completed();
+      await f.heartbeat(false);
+      if (end === "cancel") await f.request("AGENT_CANCEL");
+      else if (end === "disconnect") query.end();
+      else query.push({ type: "system", subtype: "task_notification", session_id, task_id: "owned", status: "completed", summary: "Done" });
+      await expect.poll(f.idle).toBe(true);
+    } finally { await f.worker.dispose(); }
+  });
+
+it("counts Cursor work during its observable run and releases a start-only background task at settlement", async () => {
+  const host = await fixtureHost();
+  const task = { type: "task", args: { agentId: "child", description: "Inspect" } };
+  const native = { hang: true, frames: [
+    { kind: "delta", value: { type: "tool-call-started", callId: "task", toolCall: task } },
+    { kind: "delta", value: { type: "tool-call-completed", callId: "task", toolCall: {
+      ...task, result: { status: "success", value: { agentId: "child", isBackground: true } } } } },
+  ] };
+  const f = await fixture("cursor", () => new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH } }), JSON.stringify(native));
+  try {
+    await expect.poll(() => f.relay.bridge("AGENT_SESSION_UPDATE").some(({ frame }) => {
+      if (frame.type !== "AGENT_SESSION_UPDATE") return false;
+      const update = frame.notification.update;
+      return update.sessionUpdate === "tool_call_update" && update.nativeToolCallId === "task" && update.status === "in_progress";
+    }), { timeout: 10_000 }).toBe(true);
+    expect(f.idle()).toBe(false);
+    await f.request("AGENT_STEER", { prompt: [{ type: "text", text: "finish run" }] });
+    await f.completed();
+    await expect.poll(f.idle).toBe(true);
+  } finally { await f.worker.dispose(); await host.dispose(); }
+}, 15_000);

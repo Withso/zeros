@@ -17,6 +17,7 @@ import { driverTiming } from "../../agent-timings";
 import { JsonRpcProcess, RpcError } from "../shared/json-rpc-process";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
 import { CodexEventMapper } from "./event-mapper";
+import { CodexBackgroundWork } from "./background-work";
 
 export const CODEX_VERSION = "0.166.0";
 
@@ -59,6 +60,9 @@ const record = (value: unknown): Record<string, unknown> =>
 export class CodexDriver implements Driver {
   private readonly listeners = new Set<(event: SessionNotification) => void>();
   private rpc?: JsonRpcProcess;
+  private inventory?: CodexBackgroundWork;
+  get backgroundWork(): boolean { return this.inventory?.busy ?? false; }
+  get closed(): boolean { return this.state === "closed"; }
   private mapper?: CodexEventMapper;
   private input?: DriverOpen;
   private nativeSessionId?: string;
@@ -119,7 +123,7 @@ export class CodexDriver implements Driver {
       requestTimeoutMs: this.options.requestTimeoutMs ?? 30_000,
       onNotification: (method, params) => this.notification(method, params),
       onRequest: (method, params, id) => this.nativeRequest(method, params, id),
-      onClose: (error) => { this.state = "closed"; this.mapper?.endAgentActivity(); this.settle(error); },
+      onClose: (error) => { this.state = "closed"; this.inventory?.close(); this.mapper?.endAgentActivity(); this.settle(error); },
       redact: (message) => this.redact(message),
     });
     try {
@@ -148,6 +152,7 @@ export class CodexDriver implements Driver {
       if (input.nativeSessionId && input.nativeSessionId !== response.thread.id)
         throw new Error("Codex resumed a different native session.");
       this.nativeSessionId = response.thread.id;
+      if (input.onBackgroundWorkChange) this.inventory = new CodexBackgroundWork(this.rpc, response.thread.id, input.onBackgroundWorkChange);
       this.model = response.model ?? input.model;
       this.fastModels = await fastModels;
       if (this.state !== "opening") throw new Error("Codex session closed during startup.");
@@ -175,7 +180,10 @@ export class CodexDriver implements Driver {
       fastTier: this.selectedFastTier(this.model), stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
     this.active = turn;
     this.dispatchTurn(turn, true);
-    return promise;
+    const response = await promise;
+    // Publish native ownership before the worker settles the credential-bound turn.
+    if (response.stopReason !== "cancelled") await this.inventory?.afterTurn();
+    return response;
   }
 
   private dispatchTurn(turn: Turn, allowRetry: boolean): void {
@@ -291,6 +299,12 @@ export class CodexDriver implements Driver {
     return turn.settingsPending;
   }
 
+  async stopRoute(): Promise<void> {
+    const ownsBackground = this.backgroundWork || this.inventory?.checking;
+    await this.interrupt();
+    if (ownsBackground) await this.dispose();
+  }
+
   async interrupt(): Promise<void> {
     const turn = this.active;
     if (!turn) return;
@@ -332,6 +346,7 @@ export class CodexDriver implements Driver {
 
   async dispose(): Promise<void> {
     this.state = "closed"; this.lifetime.abort();
+    this.inventory?.close();
     this.fileEditPathsByItemId.clear();
     this.mapper?.endAgentActivity();
     this.settle(new Error("Codex driver was disposed."));

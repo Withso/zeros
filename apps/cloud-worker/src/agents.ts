@@ -439,7 +439,8 @@ export class Agents {
     route.stopping++; route.stopInFlight = (route.stopInFlight ?? 0) + 1;
     if (active) active.cancelRequested = true;
     const tools = this.stopWorkspaceTools(route);
-    const stopped = Promise.all([route.interactions?.dismiss(INPUT_CANCELLED), route.driver?.interrupt(), tools]);
+    const stopped = Promise.all([route.interactions?.dismiss(INPUT_CANCELLED),
+      route.driver?.stopRoute ? route.driver.stopRoute() : route.driver?.interrupt(), tools]);
     void stopped.catch(() => {});
     try {
       await this.store.stopOutbox(chatId, epoch);
@@ -490,7 +491,7 @@ export class Agents {
         case "AGENT_STEER": return await this.steer(client, message);
         case "AGENT_CANCEL": {
           const route = this.route(message);
-          route.cancelling ??= this.cancel(route);
+          route.cancelling ??= this.cancel(route, INPUT_CANCELLED, true);
           try {
             const state = await route.cancelling;
             await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: message.id,
@@ -833,7 +834,7 @@ export class Agents {
     // server definition. Reopen between turns after that pushed revision.
     const shared = [login, this.config.mcpServers ?? [], this.config.mcpServers?.length ? this.config.loginRevision : undefined, this.config.agentInteractions, this.config.codeReview];
     const key = JSON.stringify(context ? [...shared, context.id] : shared);
-    if (route.driver && route.login === key) return;
+    if (route.driver && route.login === key && !route.driver.closed) return;
     if (!login) throw new WorkspaceError("auth-required", "Connect this agent before sending a message.");
     const factory = this.factories[route.agentId];
     if (!factory) throw new WorkspaceError("agent-unavailable", "This agent is not installed in the worker.");
@@ -997,6 +998,11 @@ export class Agents {
         this.providerLogs.set(route, onLog);
         const native = await driver.open({ sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast,
           onLog,
+          onBackgroundWorkChange: () => {
+            if (route.closed || route.driver !== driver) return;
+            this.activity();
+            if (!route.active) this.pump(route);
+          },
           ...(this.application ? { application: context?.lease.environment ? this.personalApplication(context.lease.environment, context.env) : this.application } : {}),
           ...(context ? { zerosEnvironment: this.actingVariables(route.chatId, context), gitEnvironment: this.commitIdentity?.(context.lease.contextId, context.lease.gitIdentity) ?? gitIdentityEnvironment(context.lease.gitIdentity) }
             : this.zeros ? { zerosEnvironment: this.zeros.variables(route.chatId) } : {}),
@@ -1478,10 +1484,10 @@ export class Agents {
     }
   }
 
-  private async cancel(route: Runtime, reason = INPUT_CANCELLED): Promise<"succeeded" | "failed" | "cancelled"> {
+  private async cancel(route: Runtime, reason: string, stopBackground = false): Promise<"succeeded" | "failed" | "cancelled"> {
     const pumping = route.pumping;
     const running = !!route.nativeRunning || this.hasBackground(route);
-    await this.stop(route, reason);
+    await this.stop(route, reason, stopBackground);
     // Preparation is fenced by stopping/paused; no native turn was admitted.
     // A live turn, however, must retire and persist before its Stop is confirmed.
     if (running) { await pumping; await route.events; }
@@ -1490,7 +1496,7 @@ export class Agents {
       : receipt?.state === "failed" || receipt?.state === "interrupted" ? "failed" : "cancelled";
   }
 
-  private async stop(route: Runtime, reason = INPUT_CANCELLED): Promise<void> {
+  private async stop(route: Runtime, reason = INPUT_CANCELLED, stopBackground = false): Promise<void> {
     this.cancelWaitingOpens(route.chatId);
     route.stopping++; route.stopInFlight = (route.stopInFlight ?? 0) + 1;
     if (route.active) route.active.cancelRequested = true;
@@ -1498,7 +1504,7 @@ export class Agents {
     // Claim the dismissal first, then interrupt before any provider callback
     // can continue while the control-plane Stop receipt is in flight.
     const dismissed = route.interactions?.dismiss(reason);
-    const interrupted = route.driver?.interrupt();
+    const interrupted = stopBackground && route.driver?.stopRoute ? route.driver.stopRoute() : route.driver?.interrupt();
     void interrupted?.catch(() => {});
     try {
       await dismissed;
@@ -1584,7 +1590,7 @@ export class Agents {
 
   private waitingForInput(route: Runtime): boolean { return !!route.interactions?.blocking || !!route.idleInputStop && !!route.active; }
   private hasIndependentWork(route: Runtime): boolean {
-    if (route.background?.tasks.length) return true;
+    if (route.driver?.backgroundWork || route.background?.tasks.length) return true;
     const blocked = new Set([...(route.interactions?.toolIds ?? []), ...(route.blockedInputTools ?? [])]);
     const tools = route.tools ?? new Map();
     // Ancestor agent tools wait for their child too. Sibling tools and native
@@ -1598,11 +1604,13 @@ export class Agents {
     return [...tools].some(([id, tool]) => tool.active && !blocked.has(id) && (!tool.nativeId || !blocked.has(tool.nativeId)));
   }
 
-  private hasBackground(route: Runtime): boolean { return !!route.background && (route.background.tasks.length > 0 || (!!route.background.activity && route.background.activity.state !== "idle")); }
+  private hasBackground(route: Runtime): boolean {
+    return !!route.driver?.backgroundWork || !!route.background && (route.background.tasks.length > 0 || (!!route.background.activity && route.background.activity.state !== "idle"));
+  }
 
   private canReuseTurnContext(route: Runtime, entry?: InboxEntry): boolean {
     const context = route.context;
-    if (!this.acting || !context || context.ended || !this.contexts?.live(context.id) || !route.driver || route.driver.promptRequiresRestart ||
+    if (!this.acting || !context || context.ended || !this.contexts?.live(context.id) || !route.driver || route.driver.closed || route.driver.promptRequiresRestart ||
         route.workflowRunning || route.background?.activity && route.background.activity.state !== "idle") return false;
     return !entry || !!entry.outbox && !entry.planReview && entry.senderUserId === context.lease.userId &&
       entry.outbox.model === route.model && entry.outbox.effort === route.effort &&

@@ -1,0 +1,82 @@
+import type { JsonRpcProcess } from "../shared/json-rpc-process";
+
+type Thread = { id: string; status?: { type: string; activeFlags?: string[] } };
+type Page<T> = { data: T[]; nextCursor?: string | null };
+const subagentSources = ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"];
+const pollMs = 5000;
+
+/** App-server has no terminal-exit notification. Read only the owning thread and
+ * its loaded descendants, and continue polling only while native work survives. */
+export class CodexBackgroundWork {
+  busy = false;
+  get checking(): boolean { return this.flight !== undefined; }
+  private closed = false;
+  private failures = 0;
+  private timer?: NodeJS.Timeout;
+  private flight?: Promise<void>;
+
+  constructor(private readonly rpc: JsonRpcProcess, private readonly root: string, private readonly changed: () => void) {}
+
+  async afterTurn(): Promise<void> {
+    // An older poll can predate a terminal or child spawned by this turn.
+    await this.flight;
+    await this.refresh();
+  }
+
+  private refresh(): Promise<void> {
+    clearTimeout(this.timer);
+    if (this.closed) return Promise.resolve();
+    if (this.flight) return this.flight;
+    this.flight = this.read().then(busy => {
+      this.failures = 0;
+      this.setBusy(busy);
+    }, () => {
+      if (++this.failures >= 3) this.setBusy(false);
+    }).finally(() => {
+      this.flight = undefined;
+      if (!this.closed && this.busy) this.timer = setTimeout(() => void this.refresh(), pollMs).unref();
+    });
+    return this.flight;
+  }
+
+  close(): void {
+    clearTimeout(this.timer);
+    this.closed = true;
+    this.setBusy(false);
+  }
+
+  private setBusy(busy: boolean): void {
+    if (this.busy === busy || this.closed && busy) return;
+    this.busy = busy;
+    this.changed();
+  }
+
+  private async read(): Promise<boolean> {
+    const deadline = performance.now() + 2000;
+    const readPage = <T>(method: string, params: unknown) => {
+      const timeoutMs = deadline - performance.now();
+      if (timeoutMs <= 0 || this.closed) throw new Error("Codex background inventory expired.");
+      return this.rpc.request<Page<T>>(method, params, { fatalTimeout: false, timeoutMs });
+    };
+    const terminals = async (threadId: string) => {
+      const page = await readPage<{ processId: string }>("thread/backgroundTerminals/list", { threadId, limit: 1 });
+      return page.data.some(row => !!row.processId);
+    };
+    if (await terminals(this.root)) return true;
+    const cursors = new Set<string>();
+    let cursor: string | null = null;
+    do {
+      const page: Page<Thread> = await readPage<Thread>("thread/list", { ancestorThreadId: this.root, sourceKinds: subagentSources, limit: 100, cursor });
+      const children = page.data.filter(child => child.id && child.id !== this.root && child.status && child.status.type !== "notLoaded");
+      if (children.some(child => child.status?.type === "active" && !child.status.activeFlags?.length)) return true;
+      // An idle child can still own a background terminal after its turn ends.
+      const results = await Promise.allSettled(children.map(child => terminals(child.id)));
+      if (results.some(result => result.status === "fulfilled" && result.value)) return true;
+      if (results.some(result => result.status === "rejected")) throw new Error("Codex descendant inventory was incomplete.");
+      cursor = page.nextCursor ?? null;
+      if (!cursor || cursors.has(cursor)) break;
+      cursors.add(cursor);
+    } while (!this.closed);
+    return false;
+  }
+}

@@ -21,6 +21,7 @@ interface DriverSession {
   /** Team sharing: this turn's person as Git author and committer, over the worker's shared Git environment. */
   gitEnvironment?: Readonly<Record<string, string>>;
   onTiming?: (stage: DriverTimingStage) => void;
+  onBackgroundWorkChange?: () => void;
   onLog?: (message: string) => void;
   mcpServers?: DriverMcpServers;
   modeId?: string;
@@ -79,6 +80,9 @@ export interface Driver {
   updateConfig?(config: { model?: string; effort?: string; fast: boolean }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */
   readonly promptRequiresRestart?: boolean;
+  readonly closed?: boolean;
+  readonly backgroundWork?: boolean;
+  stopRoute?(): Promise<void>;
   interrupt(): Promise<void>;
   onEvent(emit: (event: SessionNotification) => void): () => void;
   dispose(): Promise<void>;

@@ -1,4 +1,5 @@
 import { createInterface } from "node:readline";
+import { existsSync, writeFileSync } from "node:fs";
 
 // Offline native-wire peer. It never loads Codex or connects to a model.
 const input = createInterface({ input: process.stdin });
@@ -14,6 +15,7 @@ let turnId;
 let nextTurn = 0;
 const userInputs = new Map();
 let mode;
+let fixtureBackgroundTerminal = false;
 let nextRequest = 1000;
 const pending = new Map();
 const ask = (method, params, id = ++nextRequest) => new Promise((resolve) => {
@@ -32,6 +34,23 @@ input.on("line", async (line) => {
   }
   const params = frame.params ?? {};
   switch (frame.method) {
+    case "thread/list": {
+      if (existsSync("fixture-disconnect")) process.exit(0);
+      const active = !existsSync("fixture-retired");
+      const child = mode === "fixture-subagent" && params.ancestorThreadId === threadId;
+      reply(frame.id, { data: child ? [{ id: "child", status: { type: active ? "active" : "idle", activeFlags: [] } }] : [], nextCursor: null });
+      return;
+    }
+    case "thread/backgroundTerminals/list": {
+      if (existsSync("fixture-disconnect")) process.exit(0);
+      if (mode === "fixture-held-terminal" && !existsSync("fixture-retired")) {
+        writeFileSync("fixture-list-started", "");
+        while (!existsSync("fixture-release-list")) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      const active = params.threadId === threadId && fixtureBackgroundTerminal && !existsSync("fixture-retired");
+      reply(frame.id, { data: active ? [{ processId: "proc", command: "watch", itemId: "cmd" }] : [], nextCursor: null });
+      return;
+    }
     case "initialize":
       reply(frame.id, { userAgent: "offline-fixture" });
       return;
@@ -89,6 +108,14 @@ input.on("line", async (line) => {
       if (mode === "slow-ack") await new Promise((resolve) => setTimeout(resolve, 75));
       reply(frame.id, { turn: { id: turnId, status: "inProgress" } });
       notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
+      if (["fixture-terminal", "fixture-subagent", "fixture-held-terminal"].includes(mode)) {
+        fixtureBackgroundTerminal ||= mode !== "fixture-subagent";
+        complete(); return;
+      }
+      if (mode === "fixture-follow-up") {
+        writeFileSync("fixture-follow-up-started", "");
+        return;
+      }
       if (mode.startsWith("retry-exhausted")) {
         if (nextTurn === 2 && !["retry-exhausted-twice", "retry-exhausted-after-output"].includes(mode)) {
           text("connected");

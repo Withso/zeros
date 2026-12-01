@@ -62,6 +62,14 @@ database("execution leases and idle stop", () => {
     // Old and new workers use the same aggregate busy report for surviving work.
     expect((await f.worker("activity", { idle: false })).status).toBe(200);
     expect(await idle()).toBe(false);
+
+    // The worker sends one final busy pulse when provider work retires.
+    expect((await f.worker("activity", { idle: false })).status).toBe(200);
+    expect((await f.worker("activity", { idle: true })).status).toBe(200);
+    const { active_at: completed } = (await pool.query("SELECT active_at FROM cloud_v2_workspaces WHERE id=$1", [f.workspace.id])).rows[0];
+    const idleAt = async (now: number) => (await f.cp.store.idleSince(new Date(now - 15 * 60_000))).some(row => row.id === f.workspace.id);
+    expect(await idleAt(+completed + 15 * 60_000 - 1)).toBe(false);
+    expect(await idleAt(+completed + 15 * 60_000 + 2)).toBe(true);
   });
 
   it("rechecks real person input received after idle discovery", async () => {
