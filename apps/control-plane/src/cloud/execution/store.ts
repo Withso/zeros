@@ -416,7 +416,8 @@ export class CloudExecutionContexts {
           return this.begun(context, row.state, mode, row.user_message_id);
         }
         if (row.state !== "inboxed") throw new HttpError(409, "prompt_inbox_required", "Persist the message before dispatch");
-        let active = chat.active_context_id ? await this.context(tx, chat.active_context_id, workspace.id) : null;
+        // Serialize reuse with authority polls before evaluating the queue and the context.
+        let active = chat.active_context_id ? await this.context(tx, chat.active_context_id, workspace.id, input.reuseContextId === chat.active_context_id) : null;
         if (active?.state === "retired") {
           const parent = await this.prompt(tx, workspace.id, active.user_message_id!);
           if (pending(parent.state)) throw actorBusy("turn_retiring", workspace.id);
@@ -445,10 +446,6 @@ export class CloudExecutionContexts {
         [workspace.id, row.chat_id, row.sequence, foreground])).rowCount;
         if (older) throw actorBusy("older_queued", workspace.id);
         if (foreground || reuse) {
-          if (reuse) {
-            active = await this.context(tx, active!.id, workspace.id, true);
-            if (active.sender_ended_at || active.material === null) throw actorChanged();
-          }
           await this.assertContext(tx, active!, proof, reuse ? active! : undefined);
           await this.deps.logins.select(workspace.org_id, row.creator_user_id, active!.agent!, active!.selection!, tx);
           if (foreground) active = await this.issueLease(tx, active!, proof);
@@ -857,7 +854,8 @@ export class CloudExecutionContexts {
       }
       return withSystemTx(this.pool, async tx => {
         const workspace = await this.worker(tx, identity, true, true);
-        if (sharedFollowUps) await revokeStaleBackgroundTurns(tx, workspace.worker_token_hash, identity.bootId, ids);
+        if (initial.contexts.some(context => context.kind === "turn"))
+          await revokeStaleBackgroundTurns(tx, workspace.worker_token_hash, identity.bootId, ids, sharedFollowUps);
         const leases: Array<{ contextId: string; expiresAt: number } | { contextId: string; refused: CloudV2ContextReason }> = [];
         // Authority triggers take context locks in UUID order too.
         for (const id of [...ids].sort()) {

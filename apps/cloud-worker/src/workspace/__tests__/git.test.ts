@@ -352,7 +352,7 @@ it("pushes to a large tracked repository even when listing its remote refs would
   await git("remote", "add", "origin", "https://github.com/fixture/large.git");
   await git("update-ref", "refs/remotes/origin/main", "HEAD");
   const branch = await git("branch", "--show-current");
-  const command = commandRunner(root);
+  const command = commandRunner(root, { GIT_CONFIG_GLOBAL: "/dev/null" });
   const run = vi.fn<typeof command>(async (program, args, options) => {
     if (args[0] === "ls-remote") throw gitCommandError("", { killed: true });
     if (args[0] === "push") return { stdout: "", code: 0 };
@@ -362,6 +362,55 @@ it("pushes to a large tracked repository even when listing its remote refs would
   await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
   expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
   expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
+});
+
+it("reuses evidence for a distinct rewritten push target only while its tracking ref and destination match", async () => {
+  const { directory, root, scope, git } = await repositoryFixture();
+  const fetchUrl = join(directory, "fetch.git"), pushUrl = join(directory, "push.git");
+  await git("init", "--bare", fetchUrl);
+  await git("init", "--bare", pushUrl);
+  await git("remote", "add", "origin", fetchUrl);
+  await git("push", "origin", "main");
+  await git("config", `url.${pushUrl}.pushInsteadOf`, fetchUrl);
+  const command = commandRunner(root);
+  let rejectPush = false;
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (rejectPush && args[0] === "push") throw new Error("push rejected");
+    return command(program, args, options);
+  });
+  const service = () => new GitService(scope, { run });
+  await git("push", "--dry-run", "origin", "main");
+  expect(await git("config", "--local", "--list")).not.toContain("zerospublished");
+  await expect(service().handle("git.push", {})).rejects.toThrow("Push the first commit");
+  await git("push", pushUrl, "main");
+  rejectPush = true;
+  await expect(service().handle("git.push", {})).rejects.toThrow("push rejected");
+  expect(await git("config", "--local", "--list")).not.toContain("zerospublished");
+  rejectPush = false;
+  await service().handle("git.push", {});
+  run.mockClear();
+  await service().handle("git.push", {});
+  expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
+  const branch = await git("branch", "--show-current");
+  await git("update-ref", "-d", `refs/remotes/origin/${branch}`);
+  run.mockClear();
+  await service().handle("git.push", {});
+  expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(true);
+  // A custom fetch refspec leaves the conventional tracking ref at an unrelated commit.
+  await git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/fetch-only/*");
+  await git("commit", "--allow-empty", "-m", "unrelated tracking point");
+  await git("update-ref", `refs/remotes/origin/${branch}`, "HEAD");
+  await git("commit", "--allow-empty", "-m", "publish a different object");
+  await service().handle("git.push", {});
+  run.mockClear();
+  await service().handle("git.push", {});
+  expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(true);
+  const empty = join(directory, "empty.git");
+  await git("init", "--bare", empty);
+  await git("remote", "set-url", "--push", "origin", empty);
+  await expect(service().handle("git.push", {})).rejects.toThrow("Push the first commit");
+  await git("remote", "set-url", "--add", "--push", "origin", pushUrl);
+  await expect(service().handle("git.push", {})).rejects.toThrow("Seed each empty push destination");
 });
 
 it.each(["the push URL differs", "the last tracking ref was pruned"])("rechecks a non-GitHub destination when %s", async firstPushEvidence => {
