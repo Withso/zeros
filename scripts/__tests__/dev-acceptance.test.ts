@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { acceptDev, Unverified } from "../dev-acceptance/run.mjs";
 import { joinWithInvite } from "../dev-acceptance/native.mjs";
+import { confirmReadCycle } from "../dev-acceptance/renderer-p0.cjs";
 import { observeTurn } from "../dev-acceptance/renderer-runtime.cjs";
 
 const revision = { branch: "zeros/ab12cd34", commit: "a".repeat(40) };
@@ -196,6 +197,30 @@ it("passes the issued bare token verbatim to B's existing Join dialog", async ()
   expect(member.mock.calls).toEqual([["open-invite-dialog"], ["fill", { field: "invite", text: token }], ["click", "Join"]]);
 });
 
+it("requires a fresh applied read cycle for the exact workspace", async () => {
+  const folder = "cloud://fixture-owner/fixture-workspace";
+  const entry = { workspace: folder };
+  const pullSettled = vi.fn();
+  const metrics = { pullSettled };
+  let publish!: () => void;
+  const publishing = new Promise<void>(resolve => { publish = resolve; });
+  const bridge = { readChats: vi.fn(async () => {}), changed: vi.fn(publish) };
+  const finished = vi.fn();
+  const reading = confirmReadCycle(bridge, entry, folder, metrics).then(finished);
+  await publishing;
+  expect(bridge.readChats).toHaveBeenCalledWith(entry);
+  expect(bridge.changed).toHaveBeenCalledWith(folder, ["chats"]);
+  const now = performance.now();
+  metrics.pullSettled(now, "superseded", new Map([[folder, now]]));
+  metrics.pullSettled(now, "applied", new Map([["other-workspace", now]]));
+  await Promise.resolve();
+  expect(finished).not.toHaveBeenCalled();
+  metrics.pullSettled(now, "applied", new Map([[folder, now]]));
+  await reading;
+  expect(finished).toHaveBeenCalledWith(true);
+  expect(metrics.pullSettled).toBe(pullSettled);
+});
+
 it.each([
   { convergenceMs: 5001 }, { pushes: { a: 4, b: 2 } }, { pushes: { a: 1, b: 4 } },
   { after: 14 }, { stable: false }, { timedOut: true },
@@ -210,7 +235,8 @@ it.each([
 });
 
 it.each([
-  { before: 0, after: 1 }, { after: 9 }, { pushes: { a: 1, b: undefined }, convergenceMs: null, timedOut: true },
+  { before: 0, after: 1 }, { after: 9 }, { stable: null },
+  { pushes: { a: 1, b: undefined }, convergenceMs: null, timedOut: true },
 ])("leaves P0 unverified when its baseline or device observation is incomplete (%j)", async incomplete => {
   const s = fullScenario();
   s.desktop.measureP0.mockResolvedValueOnce({

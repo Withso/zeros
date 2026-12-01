@@ -1,6 +1,27 @@
 "use strict";
 
-async function p0Probe(action, value) {
+async function confirmReadCycle(bridge, entry, folder, metrics) {
+  await bridge.readChats(entry);
+  const pullSettled = metrics.pullSettled;
+  const requestedAt = performance.now();
+  let timer;
+  try {
+    return await new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), 3_000);
+      metrics.pullSettled = function (startedAt, outcome, freshAt) {
+        pullSettled.call(this, startedAt, outcome, freshAt);
+        if (startedAt >= requestedAt && outcome === "applied" && freshAt?.has(folder)) resolve(true);
+      };
+      // Publish the completed read through the real chat snapshot subscription.
+      bridge.changed(folder, ["chats"]);
+    });
+  } finally {
+    clearTimeout(timer);
+    metrics.pullSettled = pullSettled;
+  }
+}
+
+async function p0Probe(action, value, readCycle) {
   const probeKey = Symbol.for("zeros.dev.acceptance.p0");
   if (action === "p0-stop") {
     globalThis[probeKey]?.stop();
@@ -38,6 +59,13 @@ async function p0Probe(action, value) {
     return true;
   }
   const observing = current?.chatId === chat.id && current.valid && current.getClient() === current.client;
+  if (action === "p0-reread" && observing) {
+    const bridge = getActiveBridge();
+    const entry = bridge?.passivePeer(scoped);
+    if (entry?.client !== current.client) return null;
+    const { chatSyncMetrics } = await import("/apps/desktop/src/renderer/state/chat-sync-metrics.ts");
+    return readCycle(bridge, entry, folder, chatSyncMetrics);
+  }
   if (action === "p0-snapshot")
     return { title: chat.title, effort: chat.effort, updatedAt: chat.updatedAt, nativeChatId: scoped.id,
       pushes: observing ? current.pushes : null };
@@ -51,4 +79,4 @@ async function p0Probe(action, value) {
   return true;
 }
 
-module.exports = p0Probe;
+module.exports = { p0Probe, confirmReadCycle };

@@ -17,7 +17,7 @@ function nativeRequest(socketPath, action, value) {
   return new Promise(resolve => {
     const socket = connect(socketPath);
     let result = "";
-    socket.setTimeout(longActions.has(action) ? 145_000 : 5000, () => socket.destroy());
+    socket.setTimeout(longActions.has(action) ? 145_000 : action === "p0-reread" ? 10_000 : 5_000, () => socket.destroy());
     socket.on("connect", () => socket.write(`${JSON.stringify({ action, value })}\n`));
     socket.on("data", buffer => {
       result += buffer.toString("utf8");
@@ -158,14 +158,17 @@ export async function launchDesktops(target, fixture, signal) {
       }, Math.max(0, budget.convergenceMs - (performance.now() - start)), () => timeout)
         .catch(error => { if (error !== timeout) throw error; return null; });
       const convergenceMs = converged ? Math.ceil(performance.now() - start) : null;
+      const reread = converged && (await Promise.all(apps.map(app => app("p0-reread", scope)))).every(value => value === true);
       await delay(p0HistoryGatherMs + budget.settlingMs, undefined, { signal: runSignal });
       const after = await readWrites(writeScope);
       const [a, b] = await states();
       return { convergenceMs, before, after, timedOut: !converged,
         pushes: { a: a?.pushes, b: b?.pushes },
         stable: converged && Number.isSafeInteger(a?.pushes) && Number.isSafeInteger(b?.pushes) &&
-          converged.every(state => Number.isSafeInteger(state.pushes)) ? same(a, converged[0]) && same(b, converged[1]) &&
-          a.pushes === converged[0].pushes && b.pushes === converged[1].pushes : null };
+          converged.every(state => Number.isSafeInteger(state.pushes))
+          ? same(a, converged[0]) && same(b, converged[1]) &&
+            a.pushes === converged[0].pushes && b.pushes === converged[1].pushes && (reread || null)
+          : null };
     } finally {
       await Promise.all(apps.map(app => app("p0-stop")));
     }

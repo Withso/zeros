@@ -7,7 +7,7 @@ const { app, BrowserWindow, shell } = require("electron");
 const inspect = require("./renderer-probe.cjs");
 const { observeTurn, probe } = require("./renderer-runtime.cjs");
 const fixtureAction = require("./renderer-fixture.cjs");
-const p0Probe = require("./renderer-p0.cjs");
+const { p0Probe, confirmReadCycle } = require("./renderer-p0.cjs");
 
 const root = process.env.ZEROS_DEV_ACCEPTANCE_DIR;
 const target = process.env.ZEROS_DEV_ACCEPTANCE_TARGET;
@@ -81,9 +81,10 @@ async function command({ action, value }) {
       return contents.executeJavaScript(`(${probe})(${JSON.stringify(action)}, ${JSON.stringify(value ?? null)}, ${observeTurn})`);
     case "p0-arm":
     case "p0-edit":
+    case "p0-reread":
     case "p0-snapshot":
     case "p0-stop":
-      return contents.executeJavaScript(`(${p0Probe})(${JSON.stringify(action)}, ${JSON.stringify(value ?? null)})`);
+      return contents.executeJavaScript(`(${p0Probe})(${JSON.stringify(action)}, ${JSON.stringify(value ?? null)}, ${confirmReadCycle})`);
     case "file-edit":
     case "terminal":
     case "commit":
