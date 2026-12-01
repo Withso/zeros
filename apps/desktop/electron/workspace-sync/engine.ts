@@ -207,6 +207,8 @@ export class SyncEngine {
     const marker = join(meta, "root.json"), state = join(meta, "state.json");
     if (!(await lstat(marker).catch(missingEntry))?.isFile() || !(await lstat(state).catch(missingEntry))?.isFile()) return;
     const rootRecord = await readFile(marker, "utf8");
+    // Re-enabling sync needs the marker when a checkout or local entries remain.
+    if ((await readdir(this.root)).some(name => !IGNORED_IN_EMPTY.has(name))) return;
     if (!await this.ownedDirectory(META) || !isCurrent()) return;
     await unlink(state);
     try {

@@ -185,7 +185,9 @@ export function CloudWorkspaceDetails({ folder, name, title, workspace, checkout
     shown && running && !readOnly && !reader && availability.connection === "connected");
   const checkedOutBranch = checkedOut?.data;
   const resourcesActive = surfaceActive && running && availability.connection === "connected";
-  const resources = useCloudWorkspaceResources(target && allowed && !reader ? target : null, resourcesActive);
+  const resources = useCloudWorkspaceResources(
+    target && allowed && !reader && running ? target : null, resourcesActive, workspace?.generation?.number,
+  );
   const macs = useWorkspaceMacs(target && allowed && !reader ? target.workspaceId : null, shown,
     workspace ? { repository: workspace.repository.name, workspace: workspaceNumberName(workspace) ?? workspace.name } : undefined);
   if (!target || !allowed) return <WorkspaceIdentityLabel name={name} title={title} placement="cloud" />;

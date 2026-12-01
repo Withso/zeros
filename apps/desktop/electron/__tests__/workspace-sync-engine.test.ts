@@ -117,14 +117,28 @@ describe("sync engine", () => {
     } finally { await kept.close(); }
   });
 
-  it("prunes only the empty directories created by sync, including its empty metadata", async () => {
+  it("prunes sync-created directories and leaves a retained root eligible for re-enable", async () => {
     const s = await sandbox(), engine = await open(s.root);
     await mkdir(join(s.root, "local"));
     await engine.pull(cloud({ "local/nested/copy.txt": "cloud", "synced/a.txt": "cloud", "synced/b/deep.txt": "cloud" }).source);
     const reopened = await open(s.root, { archivedCleanup: true });
     expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 3, kept: 0 });
-    expect(await readdir(s.root)).toEqual(["local"]);
+    const restored = await open(s.root);
+    expect(restored.root).toBe(s.root);
+    expect(restored.position.files).toBe(0);
+    expect((await readdir(s.root)).sort()).toEqual([".zeros-sync", "local"]);
     expect(await readdir(join(s.root, "local"))).toEqual([]);
+  });
+
+  it.each([".git", "local.txt"])("keeps the root eligible with a retained %s entry", async entry => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "copy.txt": "cloud" }).source);
+    if (entry === ".git") await mkdir(join(s.root, entry));
+    else await writeFile(join(s.root, entry), "local");
+    const archived = await open(s.root, { archivedCleanup: true });
+    expect(await archived.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    expect((await open(s.root)).position.files).toBe(0);
+    expect(await readdir(s.root)).toContain(entry);
   });
 
   it("counts tracked files with unsafe or missing parents as kept", async () => {

@@ -18,12 +18,16 @@ export async function readCloudWorkspaceResources(target: CloudWorkspaceTarget, 
   return parsed.success ? parsed.data : null;
 }
 
-// Key samples by workspace so a late reply cannot paint another workspace's popup.
-export function useCloudWorkspaceResources(target: CloudWorkspaceTarget | null, active: boolean): CloudWorkspaceResources | null {
+// Keep the last sample across a connection gap to the same running VM.
+export function useCloudWorkspaceResources(target: CloudWorkspaceTarget | null, active: boolean, generation?: number): CloudWorkspaceResources | null {
   const key = target ? cloudWorkspaceKey(target) : null;
-  const [sample, setSample] = useState<{ key: string; value: CloudWorkspaceResources } | null>(null);
+  const [sample, setSample] = useState<{ key: string; generation?: number; value: CloudWorkspaceResources } | null>(null);
   useEffect(() => {
-    if (!active || !target || !key) return;
+    if (!key) {
+      setSample(null);
+      return;
+    }
+    if (!active || !target) return;
     let cancelled = false, inFlight = false;
     const bridge = getActiveBridge();
     // Watch-capable workers push samples; poll only if the pushes stop.
@@ -32,7 +36,7 @@ export function useCloudWorkspaceResources(target: CloudWorkspaceTarget | null, 
       if (inFlight) return;
       inFlight = true;
       void readCloudWorkspaceResources(target, watching ? true : undefined).then(value => {
-        if (!cancelled && value) setSample({ key, value });
+        if (!cancelled && value) setSample({ key, generation, value });
       }, () => {}).finally(() => { inFlight = false; });
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -41,7 +45,7 @@ export function useCloudWorkspaceResources(target: CloudWorkspaceTarget | null, 
       const pushed = message as { workspaceId?: unknown; result?: unknown };
       if (cancelled || pushed.workspaceId !== key) return;
       const parsed = CloudWorkspaceResourcesSchema.safeParse(pushed.result);
-      if (parsed.success) { setSample({ key, value: parsed.data }); arm(); }
+      if (parsed.success) { setSample({ key, generation, value: parsed.data }); arm(); }
     }) : () => {};
     ask(); arm();
     return () => {
@@ -50,6 +54,6 @@ export function useCloudWorkspaceResources(target: CloudWorkspaceTarget | null, 
     };
     // The target object may be rebuilt each render; its key is its identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, key]);
-  return sample && sample.key === key ? sample.value : null;
+  }, [active, generation, key]);
+  return sample && sample.key === key && sample.generation === generation ? sample.value : null;
 }

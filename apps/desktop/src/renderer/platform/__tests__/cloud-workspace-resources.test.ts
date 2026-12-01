@@ -24,8 +24,8 @@ import { readCloudWorkspaceResources, useCloudWorkspaceResources } from "../clou
 const a = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const b = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "33333333-3333-4333-8333-333333333333" };
 const key = (target: typeof a) => `cloud://${target.organizationId}/${target.workspaceId}`;
-const sample = (usedPercent: number) => ({ cpu: { cores: 4, usedPercent }, memory: { totalBytes: 8 * 2 ** 30, usedPercent: 50 },
-  disk: { totalBytes: 64 * 2 ** 30, usedPercent: 10 }, sampledAt: 1 });
+const sample = (usedPercent: number, diskUsed = 10) => ({ cpu: { cores: 4, usedPercent }, memory: { totalBytes: 8 * 2 ** 30, usedPercent: 50 },
+  disk: { totalBytes: 64 * 2 ** 30, usedPercent: diskUsed }, sampledAt: 1 });
 const roots: Array<{ unmount(): void }> = [];
 beforeEach(() => {
   vi.useFakeTimers(); bridge.supports = new Set([`workspace-resources-v1 ${key(a)}`, `workspace-resources-v1 ${key(b)}`]); bridge.requests = [];
@@ -102,5 +102,33 @@ describe("cloud workspace resources", () => {
     expect(seen).toEqual(sample(7));
     await act(async () => { release(); await Promise.resolve(); });
     expect(seen).toEqual(sample(7));
+  });
+
+  it("retains a same-generation sample on reconnect but drops it after stop or replacement", async () => {
+    let seen: unknown;
+    function Probe({ target, active, generation }: { target: typeof a | null; active: boolean; generation: number }) {
+      seen = useCloudWorkspaceResources(target, active, generation);
+      return null;
+    }
+    const root = createRoot(document.createElement("div")); roots.push(root);
+    const show = (target: typeof a | null, active: boolean, generation = 1) =>
+      act(async () => root.render(createElement(Probe, { target, active, generation })));
+    const full = sample(12, 95);
+    bridge.reply = async () => ({ type: "WORKSPACE_RESPONSE", op: "workspace.resources", result: full });
+    await show(a, true);
+    expect(seen).toEqual(full);
+    bridge.reply = () => new Promise(() => {});
+    await show(a, false);
+    await show(a, true);
+    expect(seen).toEqual(full);
+    await show(a, true, 2);
+    expect(seen).toBeNull();
+    bridge.reply = async () => ({ type: "WORKSPACE_RESPONSE", op: "workspace.resources", result: full });
+    await show(a, true, 1);
+    expect(seen).toEqual(full);
+    bridge.reply = () => new Promise(() => {});
+    await show(null, false);
+    await show(a, true);
+    expect(seen).toBeNull();
   });
 });
