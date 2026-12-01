@@ -3,19 +3,13 @@ export const p0Budget = Object.freeze({ convergenceMs: 5_000, pushesPerDesktop: 
 // The worker batches row-only changes for up to two seconds before writing.
 export const p0HistoryGatherMs = 2_000;
 
-export async function checkP0({ desktop, gateway, context, workspace, report, Unverified }) {
+export async function checkP0({ desktop, workspace, report, Unverified }) {
   const receipt = { thresholds: p0Budget, measured: { convergenceMs: null, pushes: null, writes: null, stable: null } };
   report.receipts = { ...report.receipts, p0: receipt };
-  const observed = await desktop.measureP0(workspace, p0Budget, async chat => {
-    // This counter must count durable history writes to the exact chat inside this Dev lease.
-    const { organizationId, workspaceId, chatId } = chat;
-    try { return await gateway.chatWriteCount?.({ ...context, environment: "dev", organizationId, workspaceId, chatId }); }
-    catch { return undefined; }
-  });
+  const observed = await desktop.measureP0(workspace, p0Budget);
   const count = value => Number.isSafeInteger(value) && value >= 0;
-  const { convergenceMs, pushes, before, after, stable } = observed;
-  // A zero baseline cannot separate the initial creation write from the edits.
-  const writes = count(before) && before > 0 && count(after) && after >= before ? after - before : null;
+  const { convergenceMs, pushes, stable } = observed;
+  const writes = count(observed.writes) ? observed.writes : null;
   const measured = receipt.measured;
   if (count(convergenceMs)) measured.convergenceMs = convergenceMs;
   if (count(pushes?.a) || count(pushes?.b))

@@ -55,6 +55,7 @@ import { LiveRecoverySignals } from "./live-recovery-signals.js";
 import { LiveRecoveryStore } from "./live-recovery-store.js";
 import { cloudV2Runtime } from "./runtime.js";
 import type { CloudV2RouteDeps } from "./routes.js";
+import { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { CloudV2Store, cloudV2WorkspaceFromRow, setCloudV2RetentionDocuments, type CloudV2LifecycleWorkspace, type CloudV2WorkerSession, type CloudV2Workspace } from "./store.js";
 import { CloudV2WorkerSigner } from "./worker-auth.js";
 import { openPortToken, sealPortToken } from "./worker-port-token.js";
@@ -147,7 +148,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const previewScope = preview ? cloudV2PreviewResourceScope(preview) : undefined;
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
-  const store = new CloudV2Store(pool, keys);
+  const preview = config.development && "kind" in config.development ? config.development : undefined;
+  const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
+  const store = new CloudV2Store(pool, keys, devChatWrites?.probe);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
   const activeCreateRuntime = activeRuntimeQualification(config.deploymentChannel, v2.runtime, preview);
@@ -471,6 +474,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const asyncCreateFrom = Date.now() + (v2.asyncCreateDelayMs ?? (config.deploymentChannel === "development" ? 0 : CLOUD_V2_ASYNC_CREATE_DELAY_MS));
   const teamSharing = new CloudTeamSharing(pool,store,github,listenerPool,undefined,{ ownership: v2.teamOwnership === true });
   const routes: CloudV2RouteDeps = {
+    ...(devChatWrites ? { devChatWrites } : {}),
     retention: v2.retention === true,
     actingUserDefault: v2.actingUserDefault === true,
     activeCreateRuntime,

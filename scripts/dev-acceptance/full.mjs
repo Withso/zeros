@@ -32,7 +32,7 @@ export async function runFullScenario({ id, target, gateway, desktop, cloudWorks
       return { scope, models: seeded.models, workspace };
     }));
     await check("p0_counters", "p0_chat_budget_failed_or_unverified", desktop.measureP0 && (() =>
-      checkP0({ desktop, gateway, context, workspace: fixture.workspace, report, Unverified }))).catch(() => {});
+      checkP0({ desktop, workspace: fixture.workspace, report, Unverified }))).catch(() => {});
     const completed = [];
     for (const provider of providers) {
       if (provider === "cursor") {

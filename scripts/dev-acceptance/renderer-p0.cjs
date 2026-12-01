@@ -22,7 +22,26 @@ async function confirmReadCycle(bridge, entry, folder, metrics) {
   }
 }
 
-async function p0Probe(action, value, readCycle) {
+async function requestChatWrites(action, scope, expectedUrl, configuredUrl, getSession, fetchControlPlane) {
+  if (expectedUrl !== configuredUrl ||
+      !/^https:\/\/dev-api\.zeros\.build\/p\/zd-(?:[1-9][0-9]?|[a-z0-9]{8})\/[a-f0-9]{12}$/.test(configuredUrl)) return null;
+  const token = (await getSession())?.access_token;
+  if (!token) return null;
+  const response = await fetchControlPlane(`${configuredUrl}/v1/cloud-v2/dev-acceptance/chat-writes`, {
+    method: "POST", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(4_000),
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ action, ...scope }),
+  });
+  if (!response.ok) return null;
+  const result = await response.json();
+  if (action === "start")
+    return result?.writes === 0 && typeof result.observationId === "string" &&
+      /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(result.observationId)
+      ? result.observationId : null;
+  return Number.isSafeInteger(result?.writes) && result.writes >= 0 ? result.writes : null;
+}
+
+async function p0Probe(action, value, readCycle, chatWrites) {
   const probeKey = Symbol.for("zeros.dev.acceptance.p0");
   if (action === "p0-stop") {
     globalThis[probeKey]?.stop();
@@ -38,6 +57,15 @@ async function p0Probe(action, value, readCycle) {
   if (!scoped || cloudWorkspaceKey(scoped) !== folder) return null;
   const chat = useWorkspaceStore.getState().chats.find(row => row.folder === folder && row.id === value.chatId);
   if (!chat || getActiveWorkspaceFolder() !== folder) return null;
+  if (action === "p0-write-start" || action === "p0-write-read") {
+    const { CONTROL_PLANE_URL } = await import("/apps/desktop/src/renderer/features/team/control-plane.ts");
+    const { controlPlaneFetch } = await import("/apps/desktop/src/renderer/features/update/control-plane-fetch.ts");
+    const { getSession } = await import("/apps/desktop/src/renderer/features/auth/auth-store.ts");
+    return chatWrites(action === "p0-write-start" ? "start" : "read", {
+      organizationId: value.organizationId, workspaceId: value.workspaceId, chatId: scoped.id,
+      ...(action === "p0-write-read" && { observationId: value.observationId }),
+    }, value.controlPlaneUrl, CONTROL_PLANE_URL, getSession, controlPlaneFetch).catch(() => null);
+  }
   const current = globalThis[probeKey];
   if (action === "p0-arm") {
     current?.stop();
@@ -68,7 +96,7 @@ async function p0Probe(action, value, readCycle) {
     return readCycle(bridge, entry, folder, chatSyncMetrics);
   }
   if (action === "p0-snapshot")
-    return { title: chat.title, effort: chat.effort, updatedAt: chat.updatedAt, nativeChatId: scoped.id,
+    return { title: chat.title, effort: chat.effort, updatedAt: chat.updatedAt,
       pushes: observing ? current.pushes : null };
   if (action !== "p0-edit" || !observing || !/^Dev p0 [ab] [a-f0-9]{16}$/.test(value.title) ||
       (value.effort !== undefined && !["high", "max"].includes(value.effort)))
@@ -80,4 +108,4 @@ async function p0Probe(action, value, readCycle) {
   return true;
 }
 
-module.exports = { p0Probe, confirmReadCycle };
+module.exports = { p0Probe, confirmReadCycle, requestChatWrites };

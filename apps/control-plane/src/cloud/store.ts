@@ -17,6 +17,7 @@ import { withSystemStatement, withSystemTx, type Tx } from "../db.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import type { AuthedUser } from "../auth.js";
 import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
+import type { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { securityStreamAuthority } from "../security-events.js";
 import { HttpError } from "../authz.js";
 import { CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
@@ -645,7 +646,8 @@ export class CloudV2Store {
   readonly prompts: CloudV2PromptOutbox;
   readonly api: CloudApiReads;
   readonly chatEdits: CloudV2ChatEdits;
-  constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys) {
+  constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
+    private readonly devChatWrites?: Pick<DevChatWriteProbe, "record">) {
     this.prompts = new CloudV2PromptOutbox(pool);
     this.api = new CloudApiReads(pool);
     this.chatEdits = new CloudV2ChatEdits(pool);
@@ -1523,8 +1525,9 @@ export class CloudV2Store {
     {
       // Invalidation may preserve only this boot's immediately preceding
       // replacement. Other writers clear it without knowing this protocol.
-      const { rows } = await tx.query<{ id: string; worker_boot_id: string | null; worker_history_sequence: string; worker_history_digest: string | null; history_replacement: boolean }>(
+      const { rows } = await tx.query<{ id: string; worker_boot_id: string | null; worker_history_sequence: string; worker_history_digest: string | null; history_replacement: boolean; access_epoch: string }>(
         `SELECT id, worker_boot_id, worker_history_sequence::text, worker_history_digest,
+           access_epoch::text,
            EXISTS (SELECT 1 FROM cloud_v2_chats h WHERE h.workspace_id=w.id AND h.chat_id=$2
              AND h.history_replacement_boot_id=$3 AND h.history_replacement_sequence=$4::bigint-1) AS history_replacement,
            set_config('app.cloud_history_workspace',CASE WHEN $5::boolean THEN w.id::text ELSE '' END,true),
@@ -1566,6 +1569,8 @@ export class CloudV2Store {
         [row.id, batch.chatId, batch.digest ?? null, bootId, sequence, batch.replace === true]);
       }
       await tx.query("UPDATE cloud_v2_workspaces SET worker_history_sequence=$2, worker_history_digest=$3 WHERE id=$1", [row.id, sequence, digest]);
+      if (this.devChatWrites && input.chats?.length)
+        await this.devChatWrites.record(tx, row.id, bootId, row.access_epoch, input.chats.map(chat => chat.id));
     }
   }
 
