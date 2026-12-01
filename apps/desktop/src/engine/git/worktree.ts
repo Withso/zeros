@@ -143,6 +143,7 @@ import {
 import { listTurnsForWorkspace } from "../db/turns";
 import type {
   ArchiveOptions,
+  WorkspaceCleanupMode,
   ArchiveResult,
   CreatedWorkspace,
   CreateWorkspaceOptions,
@@ -2756,7 +2757,7 @@ async function archiveBranchPolicy(ws: Workspace, opts: ArchiveOptions): Promise
  *  so callers don't need to re-supply it. */
 export function archiveWorkspace(
   opts: ArchiveOptions,
-  beforeMutation?: () => Promise<void>,
+  cleanup?: (mode: WorkspaceCleanupMode) => Promise<void>,
   beforeCheckoutEviction?: (
     workspaceId: string,
     worktreePath: string,
@@ -2771,13 +2772,14 @@ export function archiveWorkspace(
       await archiveBranchPolicy(ws, opts);
     }
     // New starts are fenced by the lifecycle flight. Automatic archive must never stop existing work.
-    if (!opts.mergedPullRequest && !getWorkspaceLifecycle(ws.id)?.payload.mergedPullRequest) await beforeMutation?.();
+    if (!opts.mergedPullRequest && !getWorkspaceLifecycle(ws.id)?.payload.mergedPullRequest) await cleanup?.("stop-processes");
     const reaperMs = Date.now() - reaperStartedAt;
     return archiveWorkspaceInner(
       opts,
       { lifecycleStartedAt, reaperMs },
       beforeCheckoutEviction,
       repoTaskBoundaryFactory,
+      cleanup,
     );
   });
 }
@@ -3014,6 +3016,7 @@ async function archiveWorkspaceInner(
     worktreePath: string,
   ) => Promise<{ resume(): void; retire(): void }>,
   repoTaskBoundaryFactory?: RepoTaskBoundaryFactory,
+  cleanup?: (mode: WorkspaceCleanupMode) => Promise<void>,
 ): Promise<ArchiveResult> {
   const archiveStartedAt = timing?.lifecycleStartedAt ?? Date.now();
   const reaperMs = timing?.reaperMs ?? 0;
@@ -3429,7 +3432,14 @@ async function archiveWorkspaceInner(
       }
       const merged = journal.payload.mergedPullRequest as ArchiveOptions["mergedPullRequest"];
       if (merged) {
-        try { await archiveBranchPolicy(getWorkspace(ws.id), { ...opts, mergedPullRequest: merged }); }
+        try {
+          const policy = { ...opts, mergedPullRequest: merged };
+          await archiveBranchPolicy(getWorkspace(ws.id), policy);
+          if (cleanup) {
+            await cleanup("idle-only");
+            await archiveBranchPolicy(getWorkspace(ws.id), policy);
+          }
+        }
         catch (error) {
           // A hook, another tool, or a restarted engine changed the live checkout.
           clearWorkspaceLifecycle(ws.id);

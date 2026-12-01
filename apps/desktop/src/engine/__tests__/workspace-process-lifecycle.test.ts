@@ -12,8 +12,11 @@ import type { EngineMessage } from "../types";
 import { ZerosEngine } from "../index";
 import type { TransportClient } from "../transport/types";
 import * as gitState from "../git/state";
+import * as verification from "../design/verification-service";
 
 interface ReaperInternals {
+  organizationMcp: { remove(workspaceId: string): Promise<void> };
+  launchedMcp: { removeWhere(matches: (entry: { owner: string }) => boolean): Promise<void> };
   handleHostControlLine(line: string): void;
   router: {
     register(client: TransportClient): void;
@@ -24,6 +27,7 @@ interface ReaperInternals {
     workspaceProcessReaper: (
       workspaceId: string,
       worktreePath: string,
+      mode?: "idle-only" | "stop-processes",
     ) => Promise<void>;
     workspaceIdForCwd(cwdOrId: string | undefined): string | null;
     isWriteOp(op: string): boolean;
@@ -301,6 +305,46 @@ describe("workspace process reaper", () => {
     expect(state.workspace.workspaceArchiveInUse("ws_test", root)).toBe(true);
     sessions.mockReturnValue([]);
     expect(state.workspace.workspaceArchiveInUse("ws_test", root)).toBe(false);
+  });
+
+  it("ends idle agent sessions and prunes exited terminals without stopping processes on automatic archive", async () => {
+    const state = internals(new ZerosEngine({ root: "/tmp/zeros-archive-idle", port: 29_895 }));
+    const cwd = "/tmp/zeros-archive-idle/checkout";
+    vi.spyOn(state.workspace, "workspaceIdForCwd").mockReturnValue("ws_idle");
+    const kill = vi.spyOn(state.pty, "kill");
+    const stopSetup = vi.spyOn(state.setup, "stop");
+    const stopRun = vi.spyOn(state.runs, "stopAllForWorkspace");
+    const cancel = vi.spyOn(state, "cancelLiveAgentSessions").mockResolvedValue(true);
+    const end = vi.spyOn(state.agents, "endSession").mockResolvedValue(undefined);
+    const revoke = vi.spyOn(verification, "revokeDesignVerification");
+    const removeOrganizationMcp = vi.spyOn(state.organizationMcp, "remove");
+    const removeLaunchedMcp = vi.spyOn(state.launchedMcp, "removeWhere");
+    state.terminals.add({ sessionId: "exited", workspaceId: "ws_idle", cwd, createdAt: 1 });
+    state.sessionWorkspace.set("idle-agent", "ws_idle");
+    state.sessionAgent.set("idle-agent", "codex");
+    await state.workspace.workspaceProcessReaper("ws_idle", cwd, "idle-only");
+    expect(end).toHaveBeenCalledWith("codex", "idle-agent", { failClosed: true });
+    expect(state.terminals.get("exited")).toBeUndefined();
+    expect(revoke).toHaveBeenCalledWith("ws_idle");
+    expect(removeOrganizationMcp).toHaveBeenCalledWith("ws_idle");
+    const [ownsServer] = removeLaunchedMcp.mock.calls[0]!;
+    expect(ownsServer({ owner: "ws_idle" })).toBe(true);
+    expect(ownsServer({ owner: "ws_other" })).toBe(false);
+    for (const stop of [kill, stopSetup, stopRun, cancel]) expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("preserves an agent that reports background work while idle cleanup releases MCP", async () => {
+    const state = internals(new ZerosEngine({ root: "/tmp/zeros-archive-idle", port: 29_895 }));
+    const sessionId = "idle-agent";
+    state.sessionWorkspace.set(sessionId, "ws_idle");
+    state.sessionAgent.set(sessionId, "codex");
+    vi.spyOn(state.launchedMcp, "removeWhere").mockImplementation(async () => {
+      state.sessionLoadResponses.set(sessionId, { backgroundTasks: { tasks: [], activity: "background Bash" } });
+    });
+    const end = vi.spyOn(state.agents, "endSession").mockResolvedValue(undefined);
+    await expect(state.workspace.workspaceProcessReaper("ws_idle", "/tmp/zeros-archive-idle/checkout", "idle-only"))
+      .rejects.toMatchObject({ context: { archiveInUse: true } });
+    expect(end).not.toHaveBeenCalled();
   });
 
   it("kills only processes owned by the archived workspace and disposes agents fail-closed", async () => {

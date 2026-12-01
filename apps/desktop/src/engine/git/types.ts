@@ -313,6 +313,8 @@ export interface CreatedWorkspace {
   setupCommand?: string | null;
 }
 
+export type WorkspaceCleanupMode = "idle-only" | "stop-processes";
+
 export interface ArchiveOptions {
   keepBranch?: boolean;
   /** Engine census under the lifecycle flight, including starts still awaiting a PTY. */

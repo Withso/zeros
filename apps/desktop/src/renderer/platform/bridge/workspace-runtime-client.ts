@@ -1729,7 +1729,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           const response = await this.cloudRequest(target, { ...message, op: "workspace.get", params: { ...params, archiveCheck: true } } as Message, options);
           if (response.type !== "WORKSPACE_RESPONSE" || generation !== this.identity(target)) throw new Error("Cloud archive check failed.");
           const checked = record(record(record(response).result).archiveCheck);
-          if (merged && checked.eligible !== true) throw new Error("The workspace is not eligible for automatic archive.");
+          if (merged && checked.eligible !== true) {
+            if (checked.reason === "busy") throw Object.assign(new Error("Workspace processes are still active."), {
+              code: "VALIDATION_FAILED", context: { archiveInUse: true },
+            });
+            throw new Error("The workspace is not eligible for automatic archive.");
+          }
           if (typeof checked.confirmation === "string") throw Object.assign(new Error("The workspace has unpublished commits."), {
             code: "VALIDATION_FAILED", context: { unpushedHead: checked.confirmation },
           });

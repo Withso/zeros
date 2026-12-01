@@ -1,4 +1,5 @@
 import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
+import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, opMcpDeleteServer, opMcpSaveServer, type McpSettingsCommit } from "../settings/mcp-configuration";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
@@ -1692,10 +1693,10 @@ export class WorkspaceService {
    *  any busy child) recreates directories mid-removal and leaves a
    *  half-resurrected folder behind. */
   private workspaceProcessReaper:
-    | ((workspaceId: string, worktreePath: string) => Promise<void>)
+    | ((workspaceId: string, worktreePath: string, mode: WorkspaceCleanupMode) => Promise<void>)
     | null = null;
   setWorkspaceProcessReaper(
-    fn: (workspaceId: string, worktreePath: string) => Promise<void>,
+    fn: (workspaceId: string, worktreePath: string, mode: WorkspaceCleanupMode) => Promise<void>,
   ): void {
     this.workspaceProcessReaper = fn;
   }
@@ -5372,14 +5373,14 @@ export class WorkspaceService {
             ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string,
               ...(typeof merged.branch === "string" ? { branch: merged.branch } : {}) } } : {}),
           },
-          async () => {
+          async (mode) => {
             // This callback runs INSIDE the engine lifecycle single-flight, so a
             // timeout probe sees archive active even while process shutdown is
             // still waiting. Reap only after exact Git ownership is proved: a
             // stale row must never kill work in a replacement folder.
             const target = getWorkspaceById(workspaceId);
             if (target && (await workspaceOwnsManagedCheckout(workspaceId))) {
-              await this.workspaceProcessReaper?.(workspaceId, target.path);
+              await this.workspaceProcessReaper?.(workspaceId, target.path, mode);
             }
           },
           this.workspaceCheckoutWatchSuspender ?? undefined,
@@ -5447,7 +5448,7 @@ export class WorkspaceService {
             // Same single-flight + ownership rule as archive.
             const target = getWorkspaceById(workspaceId);
             if (target && (await workspaceOwnsManagedCheckout(workspaceId))) {
-              await this.workspaceProcessReaper?.(workspaceId, target.path);
+              await this.workspaceProcessReaper?.(workspaceId, target.path, "stop-processes");
             }
           },
           this.workspaceCheckoutWatchSuspender ?? undefined,

@@ -162,7 +162,7 @@ export class CloudWorker {
       throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "A repository is still loading.");
     const merged = params.mergedPullRequest as { head?: unknown; branch?: unknown } | undefined;
     const release = merged ? this.runtimeGate.holdArchive() : undefined;
-    if (merged && !release) return { eligible: false };
+    if (merged && !release) return { eligible: false, reason: "busy" as const };
     let heldForStop = false;
     try {
       const checkouts = await Promise.all(services.map(service => service!.archiveStatus()));
@@ -172,7 +172,8 @@ export class CloudWorker {
       this.archiveConfirmation = keepBranch ? { keepBranch: true } : undefined;
       if (confirmation && confirmation === params.confirmedUnpushedHead)
         this.archiveConfirmation = { keepBranch: false, expires: Date.now() + 60_000, heads: new Map(needsApproval.map(([i, head]) => [services[i]!, head])) };
-      const eligible = !merged || !this.busy && !this.terminals?.runtimeBusy && canArchiveMergedCheckouts(checkouts, merged);
+      if (merged && (this.busy || this.runtimeGate.archiveInUse())) return { eligible: false, reason: "busy" as const };
+      const eligible = !merged || canArchiveMergedCheckouts(checkouts, merged);
       if (release && eligible && !confirmation) {
         heldForStop = true;
         setTimeout(release, 30_000).unref(); // Lost renderer or rejected lifecycle request.

@@ -240,9 +240,9 @@ describe("worktree lifecycle (integration)", () => {
     const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: created.path });
     updateWorkspace(created.workspaceId, { prNumber: 41, prState: "merged" });
     const archiveInUse = vi.fn(() => false);
-    const reap = vi.fn(async () => {});
+    const cleanup = vi.fn(async () => {});
     const archive = () => archiveWorkspace({ workspaceId: created.workspaceId, stashUncommitted: true,
-      archiveInUse, mergedPullRequest: { number: 41, head: stdout.trim() } }, reap);
+      archiveInUse, mergedPullRequest: { number: 41, head: stdout.trim() } }, cleanup);
     await expect(archive()).rejects.toThrow();
     opSettingsWrite("repo-local", { git: { archive_on_merge: true } }, repoRoot);
     await writeFile(path.join(created.path, "untracked.txt"), "keep me");
@@ -256,9 +256,10 @@ describe("worktree lifecycle (integration)", () => {
     archiveInUse.mockReturnValueOnce(false).mockReturnValueOnce(false).mockReturnValue(true);
     await expect(archive()).rejects.toMatchObject({ context: { archiveInUse: true } });
     expect(getWorkspace(created.workspaceId).archivedAt).toBeNull();
+    expect(cleanup).not.toHaveBeenCalled();
     archiveInUse.mockReturnValue(false);
     await expect(archive()).resolves.toMatchObject({ workspace: { present: false } });
-    expect(reap).not.toHaveBeenCalled();
+    expect(cleanup.mock.calls).toEqual([["idle-only"]]);
   });
 
   it("requires confirmation to delete a branch with unpublished commits", async () => {
