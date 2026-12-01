@@ -852,21 +852,24 @@ describe("cloud v2 relay", () => {
     expect(JSON.stringify(windows)).not.toMatch(/chats\.list|a0|b0/);
   });
 
-  it("counts terminal input as typed and its admitted writes' wait and admission, without its content", async () => {
+  it("counts a person's and the terminal's own writes apart, in UTF-8 bytes, and only delivered ones as forwarded", async () => {
     const timing = vi.fn(); deps.timing = timing;
     const w = await worker();
     await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
     const received: unknown[] = [];
     w.on("message", data => received.push(JSON.parse(String(data))));
     const app = sockets[0]!;
-    for (const key of ["l", "s", "\r"]) app.send(JSON.stringify({ type: "PTY_WRITE", sessionId: "terminal", data: key, inputSource: "user", source: "browser", timestamp: 1 }));
+    for (const [data, inputSource] of [["l", "user"], ["語", "user"], ["\u001b[?1;2c", "auto"]])
+      app.send(JSON.stringify({ type: "PTY_WRITE", sessionId: "terminal", data, inputSource, source: "browser", timestamp: 1 }));
     await vi.waitFor(() => expect(received.filter(frame => (frame as { frame?: { type?: string } }).frame?.type === "PTY_WRITE").length).toBeGreaterThan(0));
     timing.mockClear();
     relay.close();
     const window = timing.mock.calls.map(([record]) => record).find(record => record.phase === "relay_window");
-    expect(window.counters).toMatchObject({ terminalInputs: 3, terminalInputBytes: 3, terminalLegacyWaitCount: expect.any(Number), terminalLegacyAdmitCount: expect.any(Number) });
-    expect(window.counters.terminalLegacyWaitCount).toBeLessThanOrEqual(3);
-    expect(JSON.stringify(window)).not.toMatch(/terminal"|\\r/);
+    expect(window.counters).toMatchObject({ terminalUserWrites: 2, terminalUserBytes: 4, terminalAutoWrites: 1, terminalAutoBytes: 7,
+      terminalLegacyForwarded: expect.any(Number), terminalLegacyAdmitCount: expect.any(Number) });
+    expect(window.counters.terminalLegacyForwarded).toBeLessThanOrEqual(3);
+    expect(window.counters.terminalQueued).toBeUndefined();
+    expect(JSON.stringify(window)).not.toMatch(/terminal"|語/);
   });
 
   it("ignores app transport heartbeats without permission or database reads", async () => {

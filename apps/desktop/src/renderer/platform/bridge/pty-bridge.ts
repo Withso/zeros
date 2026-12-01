@@ -231,6 +231,7 @@ export function subscribeBridgePtyExit(
 ): () => void {
   return bridge.on("PTY_EXIT", (msg) => {
     const m = msg as unknown as PtyExitLike;
+    terminalEchoMetrics.closed(m.sessionId);
     handler({
       sessionId: m.sessionId,
       exitCode: m.exitCode,

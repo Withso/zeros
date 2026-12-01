@@ -648,7 +648,7 @@ export class CloudV2Relay {
   }
 
   private async forwardCurrent(room: Room, worker: WebSocket, clientId: string, frame: unknown): Promise<void> {
-    const client = room.clients.get(clientId), epoch = room.accessEpoch;
+    const client = room.clients.get(clientId), epoch = room.accessEpoch, admitting = this.clock();
     if (!client || room.revoked || room.worker !== worker) return;
     if (room.acting && this.deps.execution) {
       try {
@@ -670,6 +670,7 @@ export class CloudV2Relay {
         }
       } catch (error) {
         const request = frame as { id?: string; type?: string; op?: string };
+        if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalRefused");
         if (error instanceof HttpError && request.id) send(client.ws, { id: randomUUID(), source: "engine", timestamp: Date.now(),
           type: request.type === "AGENT_PROMPT" || request.type === "AGENT_STEER" ? "AGENT_ERROR" : "WORKSPACE_ERROR",
           requestId: request.id, ...(request.op ? { op: request.op } : {}), code: error.code, message: error.message });
@@ -700,6 +701,12 @@ export class CloudV2Relay {
     if (write?.source === "browser" && typeof write.id === "string" && Number.isFinite(write.timestamp) &&
         write.sessionId && write.data && (write.inputSource === "user" || write.inputSource === undefined)) {
       this.markPersonActivity(room);
+    }
+    if (write) {
+      // Delivered to the worker: its admission (in a shared workspace, the per-write execution check) by mode.
+      const mode = room.acting && this.deps.execution ? "Acting" : "Legacy";
+      this.metrics.count(room.workspace.id, `terminal${mode}Forwarded`);
+      this.metrics.duration(room.workspace.id, `terminal${mode}Admit`, this.clock() - admitting);
     }
     send(worker, { t: "frame", clientId, frame });
   }
@@ -890,8 +897,13 @@ export class CloudV2Relay {
       let frame: unknown = INVALID_FRAME;
       try { frame = parse(data); } catch { /* Refused in order by fromApp. */ }
       const write = terminalWrite(frame);
-      // Terminal input as typed, before coalescing: compared with admitted writes and their transactions below.
-      if (write) { this.metrics.count(room.workspace.id, "terminalInputs"); this.metrics.count(room.workspace.id, "terminalInputBytes", write.data.length); }
+      // Terminal writes as sent, before coalescing, by who wrote them: a person, or the terminal itself answering a
+      // query (inputSource "auto"). A write can be one key or a paste; bytes are UTF-8.
+      if (write) {
+        const by = write.inputSource === "auto" ? "Auto" : "User";
+        this.metrics.count(room.workspace.id, `terminal${by}Writes`);
+        this.metrics.count(room.workspace.id, `terminal${by}Bytes`, Buffer.byteLength(write.data));
+      }
       // Each admitted write is a database transaction. Keystrokes typed while
       // one is in flight join the queued write for that terminal, so a burst
       // costs one admission instead of filling the frame bound.
@@ -915,12 +927,7 @@ export class CloudV2Relay {
         this.metrics.max(room.workspace.id, "clients", room.clients.size);
         this.metrics.duration(room.workspace.id, "queueWait", started - arrived);
         this.metrics.duration(room.workspace.id, "frame", this.clock() - started);
-        if (queued) {
-          // A terminal write's wait behind this client's earlier frames, and its admission, by execution mode.
-          const mode = room.acting && this.deps.execution ? "Acting" : "Legacy";
-          this.metrics.duration(room.workspace.id, `terminal${mode}Wait`, started - arrived);
-          this.metrics.duration(room.workspace.id, `terminal${mode}Admit`, this.clock() - started);
-        }
+        if (queued) this.metrics.duration(room.workspace.id, "terminalWait", started - arrived);
       }).catch(() => this.closeApp(ws, 1011, "relay_unavailable")).finally(() => { inboundFrames--; inboundBytes -= queued?.bytes ?? bytes; });
     });
     ws.on("close", (code, reason) => {
@@ -1065,6 +1072,7 @@ export class CloudV2Relay {
     const queue = room.queued.get(clientId) ?? [];
     if (queue.length >= MAX_QUEUED_FRAMES) { this.closeApp(ws, 1013, "workspace_starting"); return; }
     queue.push(frame); room.queued.set(clientId, queue);
+    if (terminalWrite(frame)) this.metrics.count(room.workspace.id, "terminalQueued");
     if (ws.protocol !== CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) {
       room.wakeAllowed = true;
       this.wake(room);
