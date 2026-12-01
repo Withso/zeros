@@ -362,6 +362,11 @@ interface TurnSnapshotContext {
   finishing?: Promise<void>;
 }
 
+interface PendingLocalPermission {
+  agentId: string;
+  request: RequestPermissionRequest;
+}
+
 /** Local renderer reloads preserve agent work; re-adoption uses this engine-owned record. */
 interface ActivePromptContext {
   sessionId: string;
@@ -385,6 +390,7 @@ interface ActivePromptContext {
   /** Watchdog publication ends re-adoption/concurrency eligibility and suppresses a second terminal event. */
   terminalPublished?: boolean;
   cancelSettleTimer?: ReturnType<typeof setTimeout>;
+  settledPlanRequests?: Map<string, PendingLocalPermission>;
 }
 
 /** Accept only catalog-shaped correlation ids. Reject paths, emails, spaces,
@@ -925,6 +931,8 @@ export class ZerosEngine {
   /** The renderer's shared applyUpdate reducer also owns persisted-row coalescing. */
   private readonly sessionMessages = new Map<string, AgentMessage[]>();
   private readonly dismissedLocalPlanRequests = new WeakSet<RequestPermissionRequest>();
+  private readonly answeredLocalPlanRequests = new WeakSet<RequestPermissionRequest>();
+  private readonly stoppingLocalPlans = new Set<string>();
   private readonly sessionUpdateBatcher = new LocalSessionUpdateBatcher((agentId, notification) => {
     const { update } = notification;
     const executionId = notification.executionId ?? notification.sessionId;
@@ -956,13 +964,7 @@ export class ZerosEngine {
   private readonly questionOwner = new Map<string, string>();
   /** Blocking interactions must be replayed to a replacement renderer. The
    * adapter resolver remains live while the desktop reloads. */
-  private readonly pendingPermissionRequests = new Map<
-    string,
-    {
-      agentId: string;
-      request: RequestPermissionRequest;
-    }
-  >();
+  private readonly pendingPermissionRequests = new Map<string, PendingLocalPermission>();
   private readonly pendingQuestionRequests = new Map<
     string,
     { agentId: string; request: QuestionRequest }
@@ -2118,6 +2120,12 @@ export class ZerosEngine {
         ) => {
           this.touchActivePrompt(sessionId);
           this.permissionOwner.delete(permissionId);
+          const pending = this.pendingPermissionRequests.get(permissionId);
+          const prompt = this.activePromptContexts.get(sessionId);
+          if (prompt && pending && isPlanReview(pending.request)) {
+            // SDK teardown can settle its gate before rejecting the prompt.
+            (prompt.settledPlanRequests ??= new Map()).set(permissionId, pending);
+          }
           // Twin of onQuestionSettled: this hook fires for EVERY way a resolver
           // dies (response, timeout, abort, rebuilt-SDK re-arm), so it is what
           // keeps the replay set honest. Without it a timed-out permission would
@@ -2219,6 +2227,9 @@ export class ZerosEngine {
           // Route while ownership/workspace tags still exist, then retire the
           // dead execution. Keeping an idle provider exit in these maps makes a
           // later chat reopen "re-adopt" a route the gateway can no longer run.
+          if (!this.stoppingLocalPlans.has(sessionId)) {
+            this.dismissPendingLocalPlans("dismissed when the agent exited", sessionId);
+          }
           this.routeSessionScoped(sessionId, exited);
           const promptStillSettling = this.activePromptContexts.has(sessionId);
           if (promptStillSettling) {
@@ -5224,6 +5235,10 @@ export class ZerosEngine {
             ) {
               const failure =
                 err instanceof AgentFailureError ? err.failure : undefined;
+              if (failure?.kind === "transport-closed" && !this.stoppingLocalPlans.has(msg.sessionId)) {
+                this.sessionUpdateBatcher.flush(msg.sessionId);
+                this.dismissPendingLocalPlans("dismissed when the agent exited", msg.sessionId);
+              }
               const startupCode = msg.agentId === "claude" ? claudeOrganizationStartupCode(failure?.advice) : undefined;
               const notification: SessionNotification = {
                 sessionId: msg.sessionId,
@@ -5335,9 +5350,16 @@ export class ZerosEngine {
           // that lands while the turn is still being prepared is honoured
           // instead of dispatched-then-forgotten.
           this.markCancelIntent(msg.sessionId);
-          this.dismissPendingLocalPlans("dismissed when the turn stopped", msg.sessionId);
+          const pending = [...this.pendingPermissionRequests].filter(([, entry]) => entry.request.sessionId === msg.sessionId);
           if (!isLocalOrchestrationReceiver(client)) this.localHumanStop(msg.sessionId);
-          await this.agents.cancel(msg.agentId, msg.sessionId);
+          this.stoppingLocalPlans.add(msg.sessionId);
+          try {
+            await this.agents.cancel(msg.agentId, msg.sessionId);
+            this.sessionUpdateBatcher.flush(msg.sessionId);
+            this.dismissPendingLocalPlans("dismissed when the turn stopped", msg.sessionId, pending);
+          } finally {
+            this.stoppingLocalPlans.delete(msg.sessionId);
+          }
           return;
         }
         case "AGENT_STOP_BACKGROUND_TASK": {
@@ -5654,8 +5676,11 @@ export class ZerosEngine {
             if (owner !== client.id) return;
           }
           this.permissionOwner.delete(msg.permissionId);
+          const pending = this.pendingPermissionRequests.get(msg.permissionId);
           this.pendingPermissionRequests.delete(msg.permissionId);
-          this.agents.answerPermission(msg.permissionId, msg.response);
+          if (this.agents.answerPermission(msg.permissionId, msg.response) && pending) {
+            this.answeredLocalPlanRequests.add(pending.request);
+          }
           return;
         }
         case "AGENT_QUESTION_RESPONSE": {
@@ -6975,14 +7000,23 @@ export class ZerosEngine {
 
   // ── Transcripts (engine persists on emit) ───────────────
 
-  private dismissPendingLocalPlans(reason: string, sessionId?: string): void {
+  private dismissPendingLocalPlans(
+    reason: string,
+    sessionId?: string,
+    pending: ReadonlyArray<[string, PendingLocalPermission]> = [
+      ...this.pendingPermissionRequests,
+      ...(sessionId ? this.activePromptContexts.get(sessionId)?.settledPlanRequests ?? [] : []),
+    ],
+  ): void {
     const chats = new Set<string>();
-    for (const [permissionId, { agentId, request }] of this.pendingPermissionRequests) {
+    for (const [permissionId, entry] of pending) {
+      const { agentId, request } = entry;
       const executionId = request.sessionId;
       if (sessionId !== undefined && executionId !== sessionId) continue;
       const chatId = this.sessionChat.get(executionId);
-      if (!chatId || this.sessionAgent.get(executionId) !== agentId ||
-          !isPlanReview(request) || this.dismissedLocalPlanRequests.has(request)) continue;
+      if (!chatId || (this.sessionAgent.get(executionId) !== agentId && !this.exitedAgentExecutions.has(executionId)) ||
+          !isPlanReview(request) || this.dismissedLocalPlanRequests.has(request) ||
+          this.answeredLocalPlanRequests.has(request)) continue;
 
       const tool = request.toolCall;
       const syntheticId = `dismissed-plan-${permissionId}`;
@@ -6991,10 +7025,13 @@ export class ZerosEngine {
         (message.toolCallId === tool.toolCallId || message.nativeToolCallId === tool.toolCallId) &&
         !(message.rawOutput as { zerosInputDismissal?: unknown } | undefined)?.zerosInputDismissal,
       );
+      if (existing?.kind === "tool" && (existing.status === "completed" || existing.status === "failed") &&
+          this.activePromptContexts.get(executionId)?.settledPlanRequests?.get(permissionId) === entry) continue;
       const plan = (tool.rawInput as { plan?: unknown } | undefined)?.plan;
       const update = {
         toolCallId: existing?.kind === "tool" ? existing.toolCallId : syntheticId,
         nativeToolCallId: tool.nativeToolCallId ?? tool.toolCallId,
+        ...(!existing && tool.parentToolId ? { parentToolId: tool.parentToolId } : {}),
         title: existing?.kind === "tool" ? existing.title : tool.title,
         kind: "switch_mode",
         status: "failed",
@@ -8453,6 +8490,7 @@ export class ZerosEngine {
         this.pendingPermissionRequests.delete(permissionId);
         this.localCardAnswerers.set(permissionId, answeredBy);
         const handled = this.agents.answerPermission(permissionId, response);
+        if (handled) this.answeredLocalPlanRequests.add(pending.request);
         if (!handled) this.localCardAnswerers.delete(permissionId);
         return handled;
       },

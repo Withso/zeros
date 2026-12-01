@@ -482,6 +482,14 @@ function AgentChatBody({
     trigger.focus();
     if (trigger.getAttribute("aria-expanded") !== "true") trigger.click();
   }, []);
+  const showComposerTools = useCallback(() => {
+    const composer = composerCardRef.current;
+    if (!composer || composer.closest("[inert], [hidden]") || getComputedStyle(composer).display === "none") return;
+    const trigger = composer.querySelector<HTMLButtonElement>("[data-composer-tools-trigger]");
+    if (!trigger || trigger.disabled) return;
+    trigger.focus();
+    if (trigger.getAttribute("aria-expanded") !== "true") trigger.click();
+  }, []);
   const startFreshSession = useCallback(() => {
     if (chatThread) dispatch({ type: "ADD_CHAT", chat: createForkedChat(chatThread) });
   }, [chatThread, dispatch]);
@@ -1280,7 +1288,11 @@ function AgentChatBody({
 
   const switchAgentModel = useCallback(
     function selectAgentModel(sel: AgentModelPick): boolean | Promise<boolean> {
-      if (!chatThread || !chatId || sendInFlightRef.current) return false;
+      if (!chatThread || !chatId) return false;
+      if (sendInFlightRef.current) {
+        toast.info("Chat is getting ready. Choose an agent or model again when it’s ready.");
+        return false;
+      }
       const { effort, fast } = sel.configuration ?? resolveModelConfiguration(sel.agentId, sel.model, null);
       if (!isHarnessChange(chatThread.agentId, sel.agentId)) {
         updateChatSettings({ model: sel.model, effort, fast });
@@ -1425,7 +1437,11 @@ function AgentChatBody({
           cloudChat && current.agentId === pick.agentId);
     };
     const activity = agentSessions.getCloseActivity(chatId);
-    if (!stillCurrent() || activity.running || activity.queuedCount > 0) return null;
+    if (!stillCurrent()) return null;
+    if (activity.running || activity.queuedCount > 0) {
+      toast.info("Chat started working while preparing the switch. Try again when it finishes.");
+      return null;
+    }
     let committed: HarnessSwitchCommit;
     try {
       committed = await commitHarnessSwitch({
@@ -1458,6 +1474,12 @@ function AgentChatBody({
       return null;
     }
     if (committed === "unsupported") toast.error("This cloud workspace does not support switching agents in this chat.");
+    if (committed === "stale" && stillCurrent()) {
+      const current = agentSessions.getCloseActivity(chatId);
+      if (current.running || current.queuedCount > 0) {
+        toast.info("Chat started working while preparing the switch. Try again when it finishes.");
+      }
+    }
     if (committed !== "switched") return null;
     if (snapshot.count === 0) return "";
     return handoffContextPrefix({
@@ -1519,15 +1541,13 @@ function AgentChatBody({
           }}
           onChange={(v) => {
             if (conversationStarted && v && chatThread.agentId) {
-              const state = useSessionsStore.getState();
-              const slot = chatId ? state.sessions[chatId] : undefined;
+              const slot = chatId ? useSessionsStore.getState().sessions[chatId] : undefined;
+              const activity = chatId ? agentSessions.getCloseActivity(chatId) : null;
               if (
                 agentFamily(chatThread.agentId) === "claude" &&
                 (!stagedPick || !isHarnessChange(chatThread.agentId, stagedPick.agentId)) &&
                 slot?.status === "ready" &&
-                chatId && !state.pendingLocalTurns[chatId] &&
-                !slot.cloudPromptPending && !slot.cloudStop && !slot.cloudOutbox?.pendingCount &&
-                agentActivity(slot) === null
+                activity && !activity.running && activity.queuedCount === 0
               ) {
                 if (stagedPick) setStagedPickState(null);
                 if (v === chatThread.model) applyModelInPlace(v);
@@ -1569,6 +1589,7 @@ function AgentChatBody({
     switchAgentModel,
     conversationStarted,
     cloudChat,
+    agentSessions,
     stagePick,
     stagedPick,
     applyModelPick,
@@ -1688,15 +1709,18 @@ function AgentChatBody({
     [chatThread, updateChatSettings, session],
   );
 
-  // Inline slash-command actions (Claude only). Picking /plan, /fast,
-  // /ultracode, /add-dir or /compact runs the action locally instead of
-  // inserting text; returns true when handled. Shared by the picker
-  // (onSlashCommand) and the bare-command submit path in handleSend.
+  // Shared by the slash picker and bare-command submit.
   const runInlineSlashCommand = useCallback(
     (name: string): boolean => {
       if (!chatThread) return false;
       if (slashCommandKind(chatThread.agentId, name) !== "inline") return false;
       switch (name) {
+        case "mcp":
+          showComposerTools();
+          return true;
+        case "model":
+          chooseModel();
+          return true;
         case "plan": {
           if (isPlanMode) exitPlanMode();
           else enterPlan();
@@ -1786,6 +1810,8 @@ function AgentChatBody({
       updateChatSettings,
       isPlanMode,
       goalsAvailable,
+      chooseModel,
+      showComposerTools,
     ],
   );
 

@@ -209,6 +209,7 @@ function ToolsPopover({
             type="button"
             size="standard"
             label="Tools"
+            data-composer-tools-trigger=""
             ref={trigger}
             onPointerEnter={warm}
             onFocus={warm}

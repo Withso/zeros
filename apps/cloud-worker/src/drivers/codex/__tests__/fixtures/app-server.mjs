@@ -67,6 +67,17 @@ input.on("line", async (line) => {
       if (mode === "slow-ack") await new Promise((resolve) => setTimeout(resolve, 75));
       reply(frame.id, { turn: { id: turnId, status: "inProgress" } });
       notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
+      if (mode.startsWith("retry-exhausted")) {
+        if (nextTurn === 2 && (mode === "retry-exhausted-once" || mode === "retry-exhausted-steered")) {
+          text("connected"); complete(); return;
+        }
+        if (mode === "retry-exhausted-after-output") text("already ran");
+        const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
+        notify("error", { threadId, turnId, error, willRetry: true });
+        if (mode === "retry-exhausted-steered") return;
+        notify("error", { threadId, turnId, error, willRetry: false });
+        return;
+      }
       if (mode.startsWith("fixture:")) {
         for (const frame of JSON.parse(mode.slice(8))) {
           const params = { ...frame.params, threadId, turnId };
@@ -166,6 +177,11 @@ input.on("line", async (line) => {
         return;
       }
       reply(frame.id, { turnId });
+      if (mode === "retry-exhausted-steered") {
+        const error = { message: "rate limit exceeded", codexErrorInfo: "usageLimitExceeded" };
+        notify("error", { threadId, turnId, error, willRetry: false });
+        return;
+      }
       text(params.input.map((part) => part.text ?? "").join(""));
       return;
     default:

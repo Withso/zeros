@@ -12,7 +12,7 @@
 
 import { shell } from "electron";
 import { execFile, spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CommandHandler } from "../router";
@@ -50,6 +50,29 @@ function checkFinderRevealPath(absolutePath: string): void {
     throw new Error("Finder requires a mounted volume.");
 }
 
+function checkFinderRevealSymlinks(absolutePath: string): void {
+  let folder = "/";
+  let parts = absolutePath.split("/");
+  let links = 0;
+  while (parts.length > 0) {
+    const part = parts.shift();
+    if (!part || part === ".") continue;
+    const next = path.resolve(folder, part);
+    checkFinderRevealPath(next);
+    const entry = lstatSync(next, { throwIfNoEntry: false });
+    if (!entry) throw new Error(`path does not exist: ${absolutePath}`);
+    if (entry.isSymbolicLink()) {
+      if (++links > 40) throw new Error("Finder cannot reveal a symbolic link loop.");
+      const target = readlinkSync(next);
+      checkFinderRevealPath(path.resolve(folder, target));
+      if (path.isAbsolute(target)) folder = "/";
+      parts = [...target.split("/"), ...parts];
+    } else {
+      folder = next;
+    }
+  }
+}
+
 /** Reveal an item, or explicitly open a regular workspace folder in Finder. */
 export const revealInFinder: CommandHandler = async (args) => {
   const rawPath = typeof args.path === "string" ? args.path : "";
@@ -63,9 +86,7 @@ export const revealInFinder: CommandHandler = async (args) => {
     if (!path.isAbsolute(p)) throw new Error("Finder requires an absolute path.");
     const normalized = path.normalize(p);
     checkFinderRevealPath(normalized);
-    if (!existsSync(p)) throw new Error(`path does not exist: ${p}`);
-    const resolved = realpathSync(p);
-    if (resolved !== normalized) checkFinderRevealPath(resolved);
+    checkFinderRevealSymlinks(normalized);
     shell.showItemInFolder(p);
     return;
   }

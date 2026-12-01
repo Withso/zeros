@@ -24,6 +24,9 @@ const otherTitles: Record<string, Readonly<Record<string, string>>> = {
     "spawn_?agent": "Codex's spawn_agent/spawnagent fallback.",
     delegate: "Other providers' delegation fallback.",
   },
+  "renderers/plan-body.ts": {
+    "Creating plan": "Cursor's createPlan title.",
+  },
 };
 
 describe("installed Claude tool-name contract (renderer)", () => {

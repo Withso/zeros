@@ -1,3 +1,4 @@
+import { metaForEvent } from "../renderers/event-meta";
 import { describe, expect, it } from "vitest";
 import type { AgentToolMessage } from "../use-agent-session";
 import {
@@ -31,6 +32,18 @@ function call(surface: unknown, code = "await tab.getAXState()") {
     },
   } as AgentToolMessage;
 }
+
+it.each([
+  ["SendMessage", { to: "reviewer", message: "Please rerun the tests." }, "reviewer"],
+  ["SendMessage", { to: "worker", message: "Please rerun the tests." }, "worker"],
+  ["Messaging agent 019f2e0c", { tool: "sendMessage", receiverThreadIds: ["019f2e0c"], prompt: "Please rerun the tests." }, "agent"],
+  ["Messaging agent 019f2e0c", { tool: "sendInput", recipient: "worker", prompt: "Please rerun the tests." }, "worker"],
+])("presents %s with a readable recipient and preview", (title, rawInput, recipient) => {
+  expect(metaForEvent({ ...call({}), title, toolKind: "other", rawInput })).toMatchObject({
+    label: `Message to ${recipient}`,
+    target: "Please rerun the tests.",
+  });
+});
 
 describe("native Codex tool presentation", () => {
   it("never borrows Zeros' live page for an independently selected CUA browser", () => {

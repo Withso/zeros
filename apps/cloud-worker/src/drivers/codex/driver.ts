@@ -30,6 +30,8 @@ interface CodexOptions {
 }
 
 interface Turn {
+  input: ReturnType<typeof nativeInput>;
+  retryTimer?: ReturnType<typeof setTimeout>;
   observed?: boolean;
   abort: AbortController;
   id?: string;
@@ -157,24 +159,28 @@ export class CodexDriver implements Driver {
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
     this.assertReady();
     if (this.active) throw new Error("Codex already has an active turn.");
-    const input = nativeInput(content);
     let resolve!: Turn["resolve"], reject!: Turn["reject"], acknowledge!: Turn["acknowledge"], finish!: Turn["finish"];
     const promise = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const ack = new Promise<void>((yes) => { acknowledge = yes; });
     const done = new Promise<void>((yes) => { finish = yes; });
-    const turn: Turn = { abort: new AbortController(), model: this.model, effort: this.effort, fast: this.fast, stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
+    const turn: Turn = { input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort, fast: this.fast, stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
     this.active = turn;
+    this.dispatchTurn(turn, true);
+    return promise;
+  }
+
+  private dispatchTurn(turn: Turn, allowRetry: boolean): void {
     this.fileEditPathsByItemId.clear();
-    this.mapper!.startTurn();
-    driverTiming(this.input, "turn_sent");
+    this.mapper!.startTurn({ allowRetryBeforeOutput: allowRetry, retrying: !allowRetry });
+    if (allowRetry) driverTiming(this.input, "turn_sent");
     void this.rpc!.request<{ turn: { id: string; status?: string } }>("turn/start", {
-      threadId: this.nativeSessionId, input, ...(turn.model ? { model: turn.model } : {}),
-      ...(this.effort ? { effort: this.effort } : {}),
-      serviceTierForTurn: this.fast ? "fast" : "default",
+      threadId: this.nativeSessionId, input: turn.input, ...(turn.model ? { model: turn.model } : {}),
+      ...(turn.effort ? { effort: turn.effort } : {}),
+      serviceTierForTurn: turn.fast ? "fast" : "default",
       // Match Local's complete default-mode settings. Omitting turn.effort
       // alone retains the previous thread override after a model change.
       ...(turn.model ? { collaborationMode: { mode: "default", settings: {
-        model: turn.model, reasoning_effort: this.effort ?? null, developer_instructions: null,
+        model: turn.model, reasoning_effort: turn.effort ?? null, developer_instructions: null,
       } } } : {}),
       approvalPolicy: codexModePolicy(this.modeId).approvalPolicy, sandboxPolicy: codexModePolicy(this.modeId).sandboxPolicy,
     }).then((response) => {
@@ -191,15 +197,16 @@ export class CodexDriver implements Driver {
         this.notification("turn/completed", { threadId: this.nativeSessionId, turn: response.turn });
       void this.syncActiveTurnSettings(turn);
     }).catch((error: unknown) => { if (this.active === turn) this.settle(this.error(error)); });
-    return promise;
   }
 
   async steer(content: ContentBlock[]): Promise<SteerOutcome> {
     const turn = this.active;
-    if (!turn || turn.stopping) return "queued";
+    if (!turn || turn.stopping || turn.retryTimer) return "queued";
     const input = nativeInput(content);
     await turn.ack;
-    if (this.active !== turn || turn.stopping || !turn.id) return "queued";
+    if (this.active !== turn || turn.stopping || turn.retryTimer || !turn.id) return "queued";
+    // A fresh turn would omit steering input that may already have been delivered.
+    this.mapper!.disallowTurnRetry();
     try {
       const response = await this.rpc!.request<{ turnId: string }>("turn/steer", { threadId: this.nativeSessionId, expectedTurnId: turn.id, input });
       return response.turnId === turn.id ? "delivered" : "interrupted";
@@ -277,6 +284,10 @@ export class CodexDriver implements Driver {
     const turn = this.active;
     if (!turn) return;
     turn.stopping = true; turn.abort.abort();
+    if (turn.retryTimer) {
+      this.settle(undefined, "cancelled");
+      return;
+    }
     turn.interrupt ??= this.stop(turn);
     return turn.interrupt;
   }
@@ -330,6 +341,7 @@ export class CodexDriver implements Driver {
         this.mapper!.handle(method, params);
       return;
     }
+    if (turn.retryTimer) return;
     if (!turn.id) {
       if (turn.buffered.length >= 4096) { this.settle(new Error("Codex sent too many events before acknowledgement.")); void this.dispose(); }
       else turn.buffered.push({ method, params });
@@ -344,6 +356,15 @@ export class CodexDriver implements Driver {
     this.mapper!.handle(method, params);
     if (this.mapper!.sawTurnTerminal) {
       const failure = this.mapper!.terminalFailure ?? this.mapper!.terminalError;
+      if (failure && !turn.stopping && this.mapper!.shouldRetryTurn) {
+        turn.retryTimer = setTimeout(() => {
+          turn.retryTimer = undefined;
+          turn.id = undefined;
+          turn.ack = new Promise((acknowledge) => { turn.acknowledge = acknowledge; });
+          this.dispatchTurn(turn, false);
+        }, 1000);
+        return;
+      }
       this.settle(failure ? this.error(failure) : undefined);
     }
   }
@@ -353,15 +374,16 @@ export class CodexDriver implements Driver {
     turn.observed = true; driverTiming(this.input, "first_provider_event");
   }
 
-  private settle(error?: Error): void {
+  private settle(error?: Error, stopReason = this.mapper?.stopReason): void {
     const turn = this.active;
     if (!turn) return;
     this.active = undefined; turn.abort.abort();
+    clearTimeout(turn.retryTimer);
     turn.buffered.length = 0;
     turn.acknowledge();
     turn.finish();
     if (error) turn.reject(error);
-    else turn.resolve({ stopReason: this.mapper!.stopReason, ...(this.mapper!.turnUsage ? { usage: this.mapper!.turnUsage } : {}), ...(turn.model ? { effectiveModel: turn.model } : {}) });
+    else turn.resolve({ stopReason: stopReason!, ...(this.mapper!.turnUsage ? { usage: this.mapper!.turnUsage } : {}), ...(turn.model ? { effectiveModel: turn.model } : {}) });
   }
 
   private async nativeRequest(method: string, params: unknown, id: string | number): Promise<unknown> {
@@ -372,7 +394,7 @@ export class CodexDriver implements Driver {
       // Input can precede turn/start's bounded ACK; its ID must match before publication.
       await nativeInputResponse(() => turn.ack, turn.abort.signal, undefined);
     }
-    const current = !!input && this.state === "ready" && !!turn && this.active === turn && !turn.stopping &&
+    const current = !!input && this.state === "ready" && !!turn && this.active === turn && !turn.stopping && !turn.retryTimer &&
       !turn.abort.signal.aborted && sameThread && (p.turnId === undefined || p.turnId === turn.id);
     if (method === "item/tool/requestUserInput") {
       if (!current) return { answers: {} };

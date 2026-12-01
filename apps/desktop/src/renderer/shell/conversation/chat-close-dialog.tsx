@@ -12,9 +12,7 @@ import {
   DialogTitle,
 } from "../../shared/ui/primitives";
 
-/** Destructive confirmation for a tab whose provider still owns work. Escape
- * and the default-focused Cancel leave both tab and agent untouched; only the
- * explicit action crosses the stop/archive boundary. */
+/** Destructive confirmation fixture used by the project-folder setup harness. */
 export function ChatCloseDialog({
   copy,
   onCancel,

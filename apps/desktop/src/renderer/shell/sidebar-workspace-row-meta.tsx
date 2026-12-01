@@ -123,7 +123,7 @@ export function sidebarRowStatus(args: {
   archiving: boolean;
   setupFailed: boolean;
   cloudStatus: string | null;
-  awaiting: "plan" | "input" | null;
+  awaiting: "plan" | "input" | "approval" | null;
   working: boolean;
   unread: boolean;
 }): SidebarRowStatus | null {
@@ -135,6 +135,7 @@ export function sidebarRowStatus(args: {
   if (args.setupFailed) return { label: "Setup failed", tone: "failed" };
   if (cloudError) return { label: "Cloud error", tone: "failed" };
   if (args.awaiting === "input") return { label: "Needs input", tone: "attention" };
+  if (args.awaiting === "approval") return { label: "Needs approval", tone: "attention" };
   if (args.awaiting === "plan") return { label: "Plan ready", tone: "attention" };
   if (args.working) return { label: "Working", tone: "working" };
   const cloud = args.cloudStatus ? cloudMarkState(args.cloudStatus) : null;

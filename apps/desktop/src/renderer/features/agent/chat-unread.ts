@@ -19,6 +19,7 @@ import { useSyncExternalStore } from "react";
 import { getSetting, setSetting } from "../../platform/settings";
 import { useWorkspaceStore } from "../../state/workspace-store";
 import { chatAgentActivity } from "./agent-activity";
+import { promptTerminal } from "./cloud-prompt-channel";
 import { useSessionsStore } from "./sessions-store";
 import type { AgentSessionState } from "./use-agent-session";
 
@@ -154,8 +155,16 @@ export function finishedChats(
       prev.pendingLocalTurns[id] === next.pendingLocalTurns[id]
     )
       continue;
-    if (chatAgentActivity(before, prev.pendingLocalTurns[id]) === null) continue;
     if (chatAgentActivity(after, next.pendingLocalTurns[id]) !== null) continue;
+    if (after.cloudOutbox?.pendingCount || after.messages.some(
+      (message) => message.kind === "text" && message.role === "user" && message.queued,
+    )) continue;
+    const turnId = before?.foregroundTurnId;
+    // The native turn can finish before its durable receipt reaches the store.
+    const cloudReceiptFinished = turnId && turnId === after.foregroundTurnId &&
+      before.cloudOutbox?.pendingCount && before.cloudOutbox.states[turnId] &&
+      !promptTerminal(before.cloudOutbox.states[turnId]) && promptTerminal(after.cloudOutbox?.states[turnId]);
+    if (chatAgentActivity(before, prev.pendingLocalTurns[id]) === null && !cloudReceiptFinished) continue;
     if (
       after.lastStopReason === "cancelled" ||
       prev.cancellingChats.has(id) ||

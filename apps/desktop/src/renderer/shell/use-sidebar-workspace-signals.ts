@@ -6,7 +6,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import { combinedAgentActivity, workingActivity } from "../features/agent/agent-activity";
 import { chatUnread, subscribeChatUnread } from "../features/agent/chat-unread";
 import { isSideChat } from "../features/agent/side-chat-seeds";
-import { awaitingKindOfSlot, useSessionsStore } from "../features/agent/sessions-store";
+import { awaitingKindOfSlot, useSessionsStore, type ChatAwaitingKind } from "../features/agent/sessions-store";
 import { useComposerDraftPresence } from "../state/composer-draft-presence";
 import type { Workspace } from "../platform/git";
 import { NO_SIGNAL, type SidebarWorkspaceSignal } from "./sidebar-view-model";
@@ -48,7 +48,7 @@ export function useSidebarWorkspaceSignals(
     for (const entry of agents.split("\u0001")) {
       if (!entry) continue;
       const [id, awaiting, working] = entry.split("\u0000");
-      signals.set(id!, { ...get(id!), awaiting: awaiting === "plan" || awaiting === "input" ? awaiting : null, working: working === "1" });
+      signals.set(id!, { ...get(id!), awaiting: awaiting === "plan" || awaiting === "input" || awaiting === "approval" ? awaiting : null, working: working === "1" });
     }
     for (const id of unread.split("\u0001")) if (id) signals.set(id, { ...get(id), unread: true });
     for (const id of drafts.split("\u0001")) if (id) signals.set(id, { ...get(id), draft: true });
@@ -65,13 +65,13 @@ type SessionsState = ReturnType<typeof useSessionsStore.getState>;
 export function agentSignalOfChats(
   chats: readonly string[],
   state: Pick<SessionsState, "sessions" | "pendingLocalTurns">,
-): { awaiting: "plan" | "input" | null; working: boolean } {
-  let awaiting: "plan" | "input" | null = null;
+): { awaiting: ChatAwaitingKind; working: boolean } {
+  let awaiting: ChatAwaitingKind = null;
   for (const chat of chats) {
     const slot = state.sessions[chat];
     const kind = slot ? awaitingKindOfSlot(slot) : null;
     if (kind === "input") { awaiting = "input"; break; }
-    if (kind) awaiting = kind;
+    if (kind === "approval" || awaiting === null) awaiting = kind;
   }
   const working = combinedAgentActivity(chats.map((chat) => workingActivity(state.sessions[chat], state.pendingLocalTurns[chat]))) !== null;
   return { awaiting, working };

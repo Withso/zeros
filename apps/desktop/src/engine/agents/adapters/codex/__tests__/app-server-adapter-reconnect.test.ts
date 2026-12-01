@@ -690,6 +690,40 @@ describe("codex mid-turn reconnect + per-session crash signalling", () => {
     expect((err as AgentFailureError).failure.kind).toBe("protocol-error");
   });
 
+  it.each([true, false])("retries one exhausted Codex turn (second attempt succeeds: %s)", async (recovers) => {
+    vi.useRealTimers();
+    const { adapter, emit } = makeAdapter();
+    const { session } = await adapter.newSession({ cwd: "/tmp/proj" });
+    let attempts = 0;
+    rt.runTurnImpl = async (_params, options) => {
+      const turnId = `turn-${++attempts}`;
+      options.onTurnStarted?.(turnId);
+      const error = { codexErrorInfo: "rateLimitExceeded", message: "rate limit exceeded" };
+      const failed = attempts === 1 || !recovers;
+      if (failed) {
+        for (const willRetry of [true, false]) {
+          rt.notificationHandlers.get("error")?.({ threadId: "thread-1", turnId, error, willRetry });
+        }
+      }
+      const status = failed ? "failed" : "completed";
+      rt.notificationHandlers.get("turn/completed")?.({
+        threadId: "thread-1", turn: { id: turnId, status, error: failed ? error : null },
+      });
+      return { turnId, status, raw: {} };
+    };
+    try {
+      const prompt = adapter.prompt({ sessionId: session.sessionId, prompt: TEXT("hi") });
+      if (recovers) await expect(prompt).resolves.toMatchObject({ stopReason: "end_turn" });
+      else await expect(prompt).rejects.toMatchObject({ failure: { kind: "rate-limited" } });
+      expect(attempts).toBe(2);
+      const severities = emit.onSessionUpdate.mock.calls.flatMap(([, notification]) =>
+        notification.update.sessionUpdate === "error_notice" ? [notification.update.severity] : []);
+      expect(severities).toEqual(recovers ? ["warning"] : ["warning", "error"]);
+    } finally {
+      await adapter.dispose();
+    }
+  });
+
   it("preserves a completion-only provider error for the recovery card", async () => {
     const { adapter } = makeAdapter();
     const { session } = await adapter.newSession({ cwd: "/tmp/proj" });

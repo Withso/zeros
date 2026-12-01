@@ -8,6 +8,7 @@ import { persistTranscriptRow } from "../agent-history-client";
 import { buildHarnessSwitchMessage, isHarnessChange, type AgentModelPick } from "../harness-switch";
 import { agentFamily } from "../model-catalog";
 import { resolveModelConfiguration } from "../model-preferences";
+import { closeActivityForSession } from "../session-close-lifecycle";
 import { BLANK, useSessionsStore } from "../sessions-store";
 
 const file = new URL("../agent-chat.tsx", import.meta.url);
@@ -48,7 +49,7 @@ const placements = [
 const fromModel = "claude-opus-4-8[1m]";
 const toModel = "claude-sonnet-5[1m]";
 
-function setup(folder: string, status: "ready" | "streaming") {
+function setup(folder: string, status: "ready" | "streaming", local = { localSendInFlight: false, queuedCount: 0 }) {
   const chatId = isCloudWorkspace(folder) ? cloudScopedId(target, "chat") : "chat";
   const chatThread = { id: chatId, folder, agentId: "claude", agentName: "Claude", model: fromModel };
   const select = { agentId: "claude", agentName: "Claude", model: toModel };
@@ -62,6 +63,7 @@ function setup(folder: string, status: "ready" | "streaming") {
     ({ type: "WORKSPACE_RESPONSE", result: { imported: 1 } }));
   const sandbox = vm.createContext({
     chatId, chatThread, conversationStarted: true, stagedPick: null,
+    agentSessions: { getCloseActivity: (id: string) => closeActivityForSession(store().sessions[id], local) },
     session: { setModel, updateConfig }, capabilitiesBridge: { request },
     stagePick, updateChatSettings, maybeShowCostBumpToast: vi.fn(),
     useSessionsStore, agentFamily, agentActivity, isHarnessChange, buildHarnessSwitchMessage,
@@ -103,6 +105,19 @@ it.each(placements)("stages a Claude model pick during a running turn in $placem
   expect(h.updateConfig).not.toHaveBeenCalled();
   expect(h.updateChatSettings).not.toHaveBeenCalled();
   expect(h.request).not.toHaveBeenCalled();
+});
+
+it.each(placements)("stages a Claude model pick while the close boundary is busy in $placement", ({ folder }) => {
+  for (const activity of [
+    { localSendInFlight: true, queuedCount: 0 },
+    { localSendInFlight: false, queuedCount: 1 },
+  ]) {
+    const h = setup(folder, "ready", activity);
+    h.pick();
+    expect(h.stagePick).toHaveBeenCalledExactlyOnceWith(h.select);
+    expect(h.setModel).not.toHaveBeenCalled();
+    expect(h.request).not.toHaveBeenCalled();
+  }
 });
 
 it("does not write a switch row when the user reselects the current model", () => {

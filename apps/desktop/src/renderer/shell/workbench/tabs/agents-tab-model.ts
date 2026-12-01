@@ -7,8 +7,9 @@
 
 import { sidebarRowStatus, type SidebarRowStatus } from "../../sidebar-workspace-row-meta";
 import type { ChatThread } from "../../../state/store";
+import type { ChatAwaitingKind } from "../../../features/agent/sessions-store";
 
-export type AgentsSessionStatus = "input" | "plan" | "running" | "idle";
+export type AgentsSessionStatus = NonNullable<ChatAwaitingKind> | "running" | "idle";
 export type AgentsGroupId = "needs-you" | "working" | "idle" | "archived";
 
 export const AGENTS_GROUPS: ReadonlyArray<{ id: AgentsGroupId; label: string }> = [
@@ -36,7 +37,7 @@ export function agentsRowStatus(signal: AgentsRowSignal): SidebarRowStatus | nul
     archiving: false,
     setupFailed: !!signal.setupFailed,
     cloudStatus: signal.cloudStatus ?? null,
-    awaiting: signal.status === "input" || signal.status === "plan" ? signal.status : null,
+    awaiting: signal.status === "running" || signal.status === "idle" ? null : signal.status,
     working: signal.status === "running",
     unread: signal.unread,
   });
@@ -45,9 +46,8 @@ export function agentsRowStatus(signal: AgentsRowSignal): SidebarRowStatus | nul
 export function agentsGroupOf(signal: AgentsRowSignal): AgentsGroupId {
   if (signal.archived) return "archived";
   if (signal.setupFailed || signal.cloudError) return "needs-you";
-  if (signal.status === "input" || signal.status === "plan") return "needs-you";
   if (signal.status === "running") return "working";
-  if (signal.unread) return "needs-you";
+  if (signal.status !== "idle" || signal.unread) return "needs-you";
   return "idle";
 }
 

@@ -717,8 +717,10 @@ function renderToolBody(
 
 /** Diffs come first: a print of a .diff or .patch file reads better as the
  *  diff it contains than highlighted as patch text. */
-function ToolText({ tool, text }: { tool: AgentToolMessage; text: string }) {
-  const command = tool.toolKind === "execute" && tool.status !== "failed";
+function ToolText({ tool, text: rawText }: { tool: AgentToolMessage; text: string }) {
+  const execute = tool.toolKind === "execute";
+  const text = useMemo(() => execute ? cleanCommandOutput(rawText) : rawText, [execute, rawText]);
+  const command = execute && tool.status !== "failed";
   const comparison =
     tool.toolKind === "execute" &&
     tool.status === "failed" &&
@@ -745,4 +747,16 @@ function ToolText({ tool, text }: { tool: AgentToolMessage; text: string }) {
   if (printed?.startLine != null)
     return <CodeWithGutter code={text} lang={lang} startLine={printed.startLine} />;
   return <HighlightedCode code={text} lang={lang} className={OUTPUT_CLASS} />;
+}
+
+// eslint-disable-next-line no-control-regex -- Match terminal OSC and CSI escape sequences.
+const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x1b[\x20-\x2f]*[\x30-\x7e]/g;
+
+function cleanCommandOutput(text: string): string {
+  const plain = text.replace(TERMINAL_ESCAPE, "").replaceAll("\r\n", "\n");
+  if (!plain.includes("\r")) return plain;
+  return plain.split("\n").map((line) => {
+    const end = line.endsWith("\r") ? line.length - 1 : line.length;
+    return line.slice(line.lastIndexOf("\r", end - 1) + 1, end);
+  }).join("\n");
 }

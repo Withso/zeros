@@ -41,7 +41,7 @@ import { CursorTaskCard } from "./tool-cursor-task";
 import { EventRowRenderer } from "./event-row-renderer";
 import { EditCard } from "./tool-edit";
 import { ExitPlanModeCard } from "./tool-exit-plan-mode";
-import { hasPlanBody } from "./plan-body";
+import { hasPlanBody, isCursorPlan } from "./plan-body";
 
 /** The default registry. New renderers register here; this is the single
  *  point of composition for the chat. */
@@ -68,7 +68,7 @@ export const defaultRegistry: RendererRegistry = {
     // through to the generic row (+ the permission card), NOT render as an
     // empty Claude plan card. Guarded here so the by-kind table can't misfire.
     {
-      match: (t) => t.toolKind === "switch_mode" && hasPlanBody(t.rawInput),
+      match: (t) => (t.toolKind === "switch_mode" || isCursorPlan(t)) && hasPlanBody(t.rawInput),
       render: ExitPlanModeCard,
     },
   ],

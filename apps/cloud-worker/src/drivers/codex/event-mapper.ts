@@ -118,6 +118,18 @@ export class CodexEventMapper {
 
   /** Native willRetry keeps the turn alive; emit one notice until item/turn progress. */
   private retryBurstNoticed = false;
+  private canRetryBeforeOutput = false;
+  private sawNativeRetry = false;
+
+  get shouldRetryTurn(): boolean {
+    const category = this.turnNativeFailure?.category;
+    return this.canRetryBeforeOutput && this.sawNativeRetry &&
+      (category === "rate-limited" || category === "transport-closed");
+  }
+
+  disallowTurnRetry(): void {
+    this.canRetryBeforeOutput = false;
+  }
 
   /** The adapter knows native IDs; return the emitted row ID only after an item
    * or a synthesized question has established that identity. */
@@ -439,7 +451,7 @@ export class CodexEventMapper {
 
   /** Reset terminal/streaming state at the start of a new turn. The
    *  thread id is not reset — it persists across turns. */
-  startTurn(): void {
+  startTurn(options: { allowRetryBeforeOutput?: boolean; retrying?: boolean } = {}): void {
     this.markUnreportedSleeps();
     this.usageAccounting.start();
     this.agentActivityStopped = false;
@@ -464,17 +476,24 @@ export class CodexEventMapper {
     this.turnNativeFailure = null;
     this.turnRateLimitLabel = null;
     this.lastTurnUsage = undefined;
-    this.retryBurstNoticed = false;
+    this.retryBurstNoticed = options.retrying === true;
+    this.canRetryBeforeOutput = options.allowRetryBeforeOutput === true;
+    this.sawNativeRetry = false;
   }
 
 
   /** Dispatch a server notification by method name + params. The
    *  runtime registered this as the handler in `onNotification`. */
   handle(method: string, params: unknown): void {
+    const frame = params as { item?: { type?: string }; turn?: { items?: { type?: string }[] } } | null;
+    if ((method.startsWith("item/") && frame?.item?.type !== "userMessage") ||
+        (method === "turn/completed" && frame?.turn?.items?.some((item) => item.type !== "userMessage"))) {
+      this.canRetryBeforeOutput = false;
+    }
     // Any item/turn progress means the retried call got through — the current
     // retry burst is over; the next willRetry error starts a NEW burst (and
     // gets its own "Reconnecting agent" row).
-    if (method.startsWith("item/") || method === "turn/completed") {
+    if ((method.startsWith("item/") && frame?.item?.type !== "userMessage") || method === "turn/completed") {
       this.retryBurstNoticed = false;
     }
     switch (method) {
@@ -819,6 +838,16 @@ export class CodexEventMapper {
     }
   }
 
+  private collaborationInput(item: ThreadItemUnion): unknown {
+    const input = toolInput(item);
+    if (item.type !== "collabAgentToolCall" || !["sendInput", "sendMessage"].includes(item.tool) ||
+        item.receiverThreadIds?.length !== 1) return input;
+    const agent = this.agentGroups.get(item.receiverThreadIds[0])?.input;
+    const agentPath = agent?.agentPath;
+    const recipient = typeof agentPath === "string" ? agentPath.split("/").filter(Boolean).at(-1) : undefined;
+    return recipient ? { ...recordValue(input), recipient: recipient.replace(/[_-]+/g, " ") } : input;
+  }
+
   /** Legacy collaboration snapshots describe child state separately from the
    * successful delivery of a spawn/wait operation. Both native shapes share
    * the child-thread group, including its model and delegated prompt. */
@@ -952,7 +981,7 @@ export class CodexEventMapper {
           title: parsed?.title ?? describeItem(item),
           kind: parsed?.kind ?? mapItemKind(item.type),
           status: "in_progress",
-          rawInput: parsed?.rawInput ?? toolInput(item),
+          rawInput: parsed?.rawInput ?? this.collaborationInput(item),
           ...(mergeKey ? { mergeKey } : {}),
         });
         if (item.type === "mcpToolCall") this.enrichArtwork(item, toolCallId);
@@ -968,7 +997,7 @@ export class CodexEventMapper {
           title: collab.title,
           kind: collab.kind,
           status: "in_progress",
-          rawInput: toolInput(item),
+          rawInput: this.collaborationInput(item),
         });
         return;
       }
@@ -1116,7 +1145,7 @@ export class CodexEventMapper {
               (item.type === "collabAgentToolCall"
                 ? describeCollabTool(item).title
                 : describeItem(item)),
-            rawInput: parsed?.rawInput ?? toolInput(item),
+            rawInput: parsed?.rawInput ?? this.collaborationInput(item),
             content: dynamicContent
               ? dynamicContent
               : contentText.length > 0
@@ -1683,6 +1712,7 @@ export class CodexEventMapper {
     const willRetry = p?.willRetry === true;
     const cls = classifyCodexErrorInfo(p?.error?.codexErrorInfo);
     if (willRetry) {
+      this.sawNativeRetry = true;
       // The server retries this turn itself; one notice per burst avoids transcript spam.
       if (this.retryBurstNoticed) return;
       this.retryBurstNoticed = true;
@@ -1710,7 +1740,7 @@ export class CodexEventMapper {
 
     const message = this.turnNativeFailure.message;
     this.turnErrorMessage = message || null;
-    if (!message) return;
+    if (!message || this.shouldRetryTurn) return;
     // One compact error_notice row per real terminal error. Retry attempts
     // (`willRetry:true`) are internal recovery noise and are filtered above.
     this.emit({

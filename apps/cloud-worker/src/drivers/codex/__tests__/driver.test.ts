@@ -27,6 +27,42 @@ const prose = (events: SessionNotification[]) => events.flatMap(({ update }) =>
   update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" ? [update.content.text] : []).join("");
 
 describe("Codex driver with an offline app-server process", () => {
+  it("keeps reconnecting through one extra attempt and suppresses the superseded failure", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    await expect(driver.prompt(content("retry-exhausted-once"))).resolves.toMatchObject({ stopReason: "end_turn" });
+    expect(prose(events)).toBe("connected");
+    expect(events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : [])).toEqual(["warning"]);
+  });
+
+  it.each(["retry-exhausted-twice", "retry-exhausted-after-output"])("renders one terminal failure on %s", async (prompt) => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    await expect(driver.prompt(content(prompt))).rejects.toThrow("rate limit exceeded");
+    const severities = events.flatMap(({ update }) => update.sessionUpdate === "error_notice" ? [update.severity] : []);
+    expect(severities).toEqual(["warning", "error"]);
+  });
+
+  it("cancels a pending extra attempt during the retry delay", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-twice"));
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    await driver.interrupt();
+    await expect(pending).resolves.toMatchObject({ stopReason: "cancelled" });
+    expect(prose(events)).toBe("");
+  });
+
+  it("preserves the failure when steering reached the original turn", async () => {
+    const { driver, events } = setup();
+    await driver.open(openInput);
+    const pending = driver.prompt(content("retry-exhausted-steered"));
+    await expect.poll(() => events.some(({ update }) => update.sessionUpdate === "error_notice")).toBe(true);
+    const failure = expect(pending).rejects.toThrow("rate limit exceeded");
+    await expect(driver.steer(content("Adjust the request"))).resolves.toBe("delivered");
+    await failure;
+    expect(prose(events)).toBe("");
+  });
   it("delivers explicit app variables and the selected proxy to the actual child", async () => {
     const { driver, events } = setup({ environment: { CLOUD_V2_WORKER_TOKEN: "synthetic-worker", ANTHROPIC_API_KEY: "synthetic-other" } });
     await driver.open({ ...openInput, application: new ApplicationEnvironment({ variables: { APP_SECRET: "synthetic-app-native" }, files: [] }) });
