@@ -10,6 +10,7 @@ import { runPreviewCache } from "./run-preview-cache";
 import { useTerminalPanelLayoutStore } from "./terminal-panel-layout";
 import { isTerminalHistoryKey } from "../../../../shared/terminal-history";
 import {
+  clearLocalTerminalOutputs,
   initializeLocalTerminalOutput,
   removeLocalTerminalOutput,
   retainLocalTerminalOutputs,
@@ -725,10 +726,18 @@ export function terminalSupportsLocalHistory(session: TerminalSession): boolean 
     !isRunSessionId(session.id) && !isSetupSessionId(session.id);
 }
 
-export function startTerminalHistory() {
-  return initializeLocalTerminalOutput(() => useTerminalStore.getState().sessions
+function localHistorySessions() {
+  return useTerminalStore.getState().sessions
     .filter(terminalSupportsLocalHistory)
-    .map(({ folder, id }) => ({ folder, id })));
+    .map(({ folder, id }) => ({ folder, id }));
+}
+
+export function startTerminalHistory() {
+  return initializeLocalTerminalOutput(localHistorySessions);
+}
+
+export function clearSavedTerminalHistory(): Promise<void> {
+  return clearLocalTerminalOutputs(localHistorySessions());
 }
 
 startTerminalHistory();

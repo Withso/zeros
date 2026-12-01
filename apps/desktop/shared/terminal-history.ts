@@ -25,6 +25,12 @@ export interface TerminalHistoryEntry {
   key: TerminalHistoryKey;
   output: TerminalHistoryOutput;
   observedAt?: number;
+  clearGeneration?: number;
+}
+
+export interface TerminalHistoryRead {
+  output?: TerminalHistoryOutput;
+  clearGeneration?: number;
 }
 
 export function terminalHistoryKey({ folder, id }: TerminalHistoryKey): string {
