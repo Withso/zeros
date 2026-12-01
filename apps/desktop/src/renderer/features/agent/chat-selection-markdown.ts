@@ -6,10 +6,12 @@ function fence(text: string, minimum: number): string {
   return "`".repeat(length);
 }
 
-function children(element: Node): string {
-  return Array.from(element.childNodes, renderSelectionNode).reduce((text, next, index, parts) => {
-    if (next.includes("\n") && !next.trim() &&
-        (text.endsWith(BLOCK_GAP) || parts[index + 1]?.startsWith(BLOCK_GAP))) return text;
+function children(element: Node, lineStart = true, literal = true): string {
+  const nodes = Array.from(element.childNodes);
+  return nodes.reduce((text, node, index) => {
+    const next = renderSelectionNode(node, text ? text.endsWith("\n") : lineStart, literal);
+    if (next.includes("\n") && !next.trim() && (text.endsWith(BLOCK_GAP) ||
+        nodes[index + 1] && renderSelectionNode(nodes[index + 1], true, literal).startsWith(BLOCK_GAP))) return text;
     return text.endsWith(BLOCK_GAP) && next.startsWith(BLOCK_GAP)
       ? text + next.slice(BLOCK_GAP.length) : text + next;
   }, "");
@@ -46,12 +48,18 @@ function table(element: Element): string {
   ).join("\n") + BLOCK_GAP;
 }
 
-function renderSelectionNode(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
-  if (!(node instanceof Element)) return children(node);
+function renderSelectionNode(node: Node, lineStart = true, literal = true): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const text = node.textContent ?? "";
+    return literal ? text.replace(/^([ ]{0,3})(#{1,6}|[0-9]{1,9}\.)(?=[ \t]|$)/gm, (marker, indent, syntax, offset) => {
+      if (offset === 0 && !lineStart) return marker;
+      return indent + (syntax.startsWith("#") ? "\\" + syntax : syntax.slice(0, -1) + "\\.");
+    }) : text;
+  }
+  if (!(node instanceof Element)) return children(node, lineStart, literal);
   if (node.matches("button[data-local-link-pill]")) {
     const label = node.querySelector("[data-local-link-label]");
-    return label ? link(children(label), node.getAttribute("data-local-link-href")) : "";
+    return label ? link(children(label, false, false), node.getAttribute("data-local-link-href")) : "";
   }
   if (node.matches("button, script, style, [aria-hidden='true']")) return "";
   switch (node.localName) {
@@ -62,7 +70,7 @@ function renderSelectionNode(node: Node): string {
     case "h4":
     case "h5":
     case "h6": {
-      const heading = children(node).trim().replace(/\n+/g, " ");
+      const heading = children(node, false, false).trim().replace(/\n+/g, " ");
       return heading ? `${BLOCK_GAP}${"#".repeat(Number(node.localName[1]))} ${heading}${BLOCK_GAP}` : "";
     }
     case "blockquote": {
@@ -71,9 +79,9 @@ function renderSelectionNode(node: Node): string {
     }
     case "hr": return BLOCK_GAP + "---" + BLOCK_GAP;
     case "b":
-    case "strong": return node.textContent ? `**${children(node)}**` : "";
+    case "strong": return node.textContent ? `**${children(node, false, false)}**` : "";
     case "em":
-    case "i": return node.textContent ? `*${children(node)}*` : "";
+    case "i": return node.textContent ? `*${children(node, false, false)}*` : "";
     case "ul":
     case "ol": return list(node);
     case "table": return table(node);
@@ -91,14 +99,14 @@ function renderSelectionNode(node: Node): string {
       const pad = /^`|`$/.test(body) ? " " : "";
       return body ? `${ticks}${pad}${body}${pad}${ticks}` : "";
     }
-    case "a": return link(children(node), node.getAttribute("href"));
+    case "a": return link(children(node, false, false), node.getAttribute("href"));
     case "p":
     case "div":
     case "section": {
       const text = children(node);
       return text.trim() ? BLOCK_GAP + text.replace(/^\n+|\n+$/g, "") + BLOCK_GAP : text;
     }
-    default: return children(node);
+    default: return children(node, lineStart, literal);
   }
 }
 

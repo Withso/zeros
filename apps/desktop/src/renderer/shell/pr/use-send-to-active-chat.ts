@@ -240,7 +240,9 @@ export function useSendToChat(
               sendArgs[4] = encoded?.bubbleAttachments;
               sendArgs[5] = toMessageSegments(snapshot.segments, snapshot.attachments, encoded?.bubbleAttachmentById);
             }
-            sendArgs[7] = consume;
+            // The Cloud outbox owns the draft after its durable save, before the delivery receipt.
+            if (wakeIntent) sendArgs[11] = consume;
+            else sendArgs[7] = consume;
           }
         }
         await sessions.sendPrompt(...sendArgs);

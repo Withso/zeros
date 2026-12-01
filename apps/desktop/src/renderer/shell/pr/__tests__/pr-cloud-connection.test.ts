@@ -59,7 +59,7 @@ beforeEach(() => {
   });
 });
 describe("PR action connection ownership", () => {
-  it.each(["/local/personal", "/local/organization", folder])("forwards one draft from the exact %s chat only after acceptance", async target => {
+  it.each(["/local/personal", "/local/organization", folder])("clears the exact %s draft at the placement's queue-ownership event", async target => {
     fixture.cloudComputerV2 = target === folder;
     fixture.chats = [
       { id: "chat", folder: "/selected-workspace", agentId: "codex", kind: "chat" },
@@ -72,6 +72,11 @@ describe("PR action connection ownership", () => {
     fixture.sendPrompt.mockImplementationOnce(async (...args) => {
       expect(getLiveChatDraft("preview-chat")).toBe(draft);
       const accept = args[7] as (() => void) | undefined;
+      const saved = args[11] as (() => void) | undefined;
+      if (target === folder) {
+        saved?.();
+        expect(getLiveChatDraft("preview-chat")).toBeNull();
+      }
       accept?.();
     });
     const finished = vi.fn();

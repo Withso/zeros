@@ -1064,7 +1064,6 @@ describe("design workspace interaction wiring", () => {
     );
     expect(source).toContain("startFrameCreation");
     expect(source).toContain("startTextInsertion");
-    expect(source).toContain('event.key.toLowerCase() === "f"');
     expect(source).toContain("contentEditable");
     expect(source).toContain("previewDesignNodeTextTransient");
     expect(source).not.toContain(

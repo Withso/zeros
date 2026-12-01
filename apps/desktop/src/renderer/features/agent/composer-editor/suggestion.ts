@@ -90,6 +90,7 @@ const EMPTY_STATE: SuggestionState = {
 
 /** Per-editor external store the popup subscribes to via useSyncExternalStore. */
 export class SuggestionStore {
+  private unmatchedMentionQuery: string | null = null;
   private state: SuggestionState = EMPTY_STATE;
   private listeners = new Set<() => void>();
 
@@ -117,6 +118,7 @@ export class SuggestionStore {
       anchor?: SuggestionAnchor;
     },
   ): void {
+    this.unmatchedMentionQuery = null;
     this.set({
       open: true,
       trigger,
@@ -232,20 +234,25 @@ export class SuggestionStore {
   }
 
   dismiss(): void {
+    this.unmatchedMentionQuery = null;
     // Close the ProseMirror trigger as well as its React surface. Otherwise
     // Escape leaves the plugin active and a later query can never reopen it.
     this.state.anchor?.dismiss();
     this.close();
   }
 
-  dismissUnmatchedMention({ items, status }: {
-    items: SuggestionItem[];
-    status: SuggestionStatus;
-  }): boolean {
-    if (this.state.trigger !== "@" || !/\s/.test(this.state.query) ||
-        items.length > 0 || status === "loading") return false;
-    this.dismiss();
+  dismissUnmatchedMention({ items, status }: Pick<SuggestionState, "items" | "status">): boolean {
+    const { trigger, query, anchor } = this.state;
+    if (trigger !== "@" || !/\s/.test(query) || items.length > 0 || status === "loading") return false;
+    this.unmatchedMentionQuery = query;
+    anchor?.dismiss();
+    this.close();
     return true;
+  }
+
+  shouldReopenMention(query: string): boolean {
+    const dismissed = this.unmatchedMentionQuery;
+    return dismissed !== null && query.length < dismissed.length && dismissed.startsWith(query);
   }
 }
 
@@ -274,13 +281,15 @@ function makeRender(
       // Fire BEFORE store.open so a data-source that flips to "loading" (e.g.
       // the @-file list kicking a fresh read) is reflected in the first paint.
       onOpen?.();
+      const status = getStatus(trigger);
       store.open(trigger, {
         query: props.query,
         items: props.items,
-        status: getStatus(trigger),
+        status,
         command: props.command,
         anchor: anchor(props),
       });
+      if (!props.loading) store.dismissUnmatchedMention({ items: props.items, status });
     },
     onUpdate: (props: SuggestionProps<SuggestionItem, SuggestionItem>) => {
       const status = getStatus(trigger);
@@ -297,10 +306,9 @@ function makeRender(
       if (!store.isOpen) return false;
       switch (event.key) {
         case "ArrowDown":
-          store.move(1);
-          return true;
         case "ArrowUp":
-          store.move(-1);
+          if (event.metaKey && event.shiftKey) return false;
+          store.move(event.key === "ArrowDown" ? 1 : -1);
           return true;
         case "Enter":
         case "Tab":
@@ -387,6 +395,7 @@ export const ComposerSuggestions = Extension.create<ComposerSuggestionsOptions>(
         allowSpaces: true,
         allowedPrefixes: [" ", "\t", "\n", "(", "[", "{", '"', "'", "“", "‘"],
         shouldShow: ({ query }) => !/^\s/.test(query),
+        shouldResetDismissed: ({ match, transaction }) => transaction.docChanged && o.store.shouldReopenMention(match.query),
         pluginKey: mentionKey,
         items: ({ query }) => o.getMentionItems(query),
         command: ({ editor, range, props }) =>

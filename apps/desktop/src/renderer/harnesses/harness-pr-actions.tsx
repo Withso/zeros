@@ -131,6 +131,7 @@ let connected = true;
 const clients = new Set<RuntimeClient>();
 let runningPrompt: Request | null = null;
 let rejectPrompt: ((error: Error) => void) | undefined;
+let completePrompt: (() => void) | undefined;
 let turnFinished = false;
 function connectionStatus(value: boolean) {
   connected = value;
@@ -167,6 +168,8 @@ Object.assign(window, {
     historyReads,
     promptTranscripts,
     prepareSession: () => sessionActions?.ensureSession(chat.id, "codex", { cwd: chat.folder }),
+    startRunningPrompt: () => { void sessionActions?.sendPrompt(chat.id, "Start running turn"); },
+    completePrompt: () => completePrompt?.(),
     holdHistory: (count: number) => { historyReadsToHold = count; },
     releaseHistory: (index: number) => historyReads[index]?.(),
     reconcileHistory: () => sessionActions?.hydrateChat(chat.id),
@@ -252,7 +255,10 @@ RuntimeClient.prototype.request = async function <
       .flatMap((message) => message.kind === "text" ? [message.text] : []));
     if (params.has("holdPrompt")) {
       runningPrompt = request;
-      return await new Promise<T>((_resolve, reject) => { rejectPrompt = reject; });
+      await new Promise<void>((resolve, reject) => {
+        completePrompt = resolve;
+        rejectPrompt = reject;
+      });
     }
     response = {
       type: "AGENT_PROMPT_COMPLETE",

@@ -21,6 +21,13 @@ const bounds = { top: 100, bottom: 700, left: 200, right: 1000 };
 const rect = (top: number, bottom: number, left = 300, right = 700) => ({ top, bottom, left, right });
 
 describe("selection text", () => {
+  it("escapes literal leading heading and numbered-list markers in selected prose", () => {
+    const root = document.createElement("div");
+    root.innerHTML = "<p># Heading as text<br>1. List as text<br>A # hashtag and 1. point</p><h2>Real heading</h2><ol><li>Real item</li></ol>";
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    expect(chatSelectionMarkdown(range)).toBe("\\# Heading as text\n1\\. List as text\nA # hashtag and 1. point\n\n## Real heading\n\n1. Real item");
+  });
   it("preserves headings, blockquotes and thematic breaks in a selection", () => {
     const root = document.createElement("div");
     root.innerHTML = "<h1>One</h1><h2>Two</h2><blockquote><p>First</p><p>Second</p></blockquote><hr><p>After</p>";

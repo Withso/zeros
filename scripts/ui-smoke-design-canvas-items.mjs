@@ -69,6 +69,21 @@ async function exercise({ page, check }) {
   await page.keyboard.press("v");
   await expect(presets).toHaveCount(0);
 
+  const nonLatinKey = (key, code) => viewport.dispatchEvent("keydown", { key, code, bubbles: true, cancelable: true });
+  await nonLatinKey("е", "KeyT");
+  await expect(canvasTools.getByRole("button", { name: "Text tool", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await nonLatinKey("м", "KeyV");
+  await expect(canvasTools.getByRole("button", { name: "Select", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await nonLatinKey("а", "KeyF");
+  await expect(presets).toBeVisible();
+  await nonLatinKey("м", "KeyV");
+  await expect(presets).toHaveCount(0);
+  await nonLatinKey("ф", "KeyA");
+  await expect(presets).toBeVisible();
+  await nonLatinKey("м", "KeyV");
+  await expect(presets).toHaveCount(0);
+  check("Non-Latin V, T, F and A switch Design tools by their shared shortcut mapping", true);
+
   // ── Create ──
   let writes = await itemWrites();
   await page.getByRole("button", { name: "Section tool" }).click();

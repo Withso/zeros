@@ -124,11 +124,13 @@ async function createOctokit(token: string, baseUrl?: string): Promise<OctokitCl
   const { Octokit } = await loadOctokit();
   const octokit = new Octokit(token ? { auth: token, ...(baseUrl ? { baseUrl } : {}) } : undefined);
   octokit.hook.wrap("request", async (request, options) => {
-    if (options.method !== "GET" && options.method !== "HEAD") return request(options);
+    const read = options.method === "GET" || options.method === "HEAD";
+    if (!read && (options.method !== "POST" || options.url !== "/graphql")) return request(options);
+    const timeout = read && options.mediaType?.format === "diff" ? 30_000 : 8_000;
     const requestOptions = options.request;
     const caller = requestOptions?.signal;
     for (let attempt = 0; ; attempt++) {
-      const deadline = AbortSignal.timeout(8_000);
+      const deadline = AbortSignal.timeout(timeout);
       const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
       try {
         // Octokit's inner hooks close over this request's options object.
@@ -137,7 +139,7 @@ async function createOctokit(token: string, baseUrl?: string): Promise<OctokitCl
         signal.throwIfAborted();
         return response;
       } catch (error) {
-        if (attempt > 0 || !deadline.aborted || caller?.aborted) throw error;
+        if (!read || attempt > 0 || !deadline.aborted || caller?.aborted) throw error;
       } finally {
         options.request = requestOptions;
       }

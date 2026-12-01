@@ -7144,12 +7144,12 @@ export const DesignCanvas = React.memo(function DesignCanvas({
         !event.altKey &&
         !event.shiftKey
       ) {
-        if (event.key.toLowerCase() === "v") {
+        if (matchesShortcutLetter(event, "v")) {
           event.preventDefault();
           activateTool("select");
           return;
         }
-        if (event.key.toLowerCase() === "t") {
+        if (matchesShortcutLetter(event, "t")) {
           event.preventDefault();
           activateTool("text");
           return;
@@ -7160,8 +7160,8 @@ export const DesignCanvas = React.memo(function DesignCanvas({
           return;
         }
         if (
-          event.key.toLowerCase() === "f" ||
-          event.key.toLowerCase() === "a"
+          matchesShortcutLetter(event, "f") ||
+          matchesShortcutLetter(event, "a")
         ) {
           event.preventDefault();
           activateTool("frame");
