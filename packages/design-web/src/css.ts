@@ -1,4 +1,5 @@
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
+import selectorParser from "postcss-selector-parser";
 import postcss, { type AtRule, type Declaration, type Rule } from "postcss";
 import { DESIGN_DOCUMENT_BODY_ID } from "@zeros/design-core";
 import { designDocumentBody, withExplicitDesignBody } from "./document-body";
@@ -519,6 +520,25 @@ function selectorExactlyTargetsNode(selector: string, nodeId: string): boolean {
   return Boolean(match && (match[1] ?? match[2] ?? match[3] ?? "") === nodeId);
 }
 
+const interactionPseudos = new Set([":hover", ":active", ":focus-visible", ":focus", ":disabled"]);
+
+/** Only a positive state on the matched element excludes the default state.
+ * An ancestor state, a negation or an unconditional selector-list branch can still match. */
+function requiresInteractionState(selector: string): boolean {
+  try {
+    return selectorParser().astSync(selector).nodes.every(branch => {
+      let required = false;
+      for (const node of branch.nodes) {
+        if (node.type === "combinator") required = false;
+        if (node.type === "pseudo" && interactionPseudos.has(node.value.toLowerCase())) required = true;
+      }
+      return required;
+    });
+  } catch {
+    return false;
+  }
+}
+
 function declarationOffsets(
   source: string,
   declaration: Declaration,
@@ -938,16 +958,11 @@ export function mutateDesignNodeStyles(
         /^border-(top|bottom)-(left|right)-radius$/.test(property)) {
       // Only a rule targeting this node exclusively in an interaction state can
       // be left out of a base radius edit without leaving a competing base corner.
-      const otherRules = allRules.filter(candidate => !rules.includes(candidate));
-      const stateOnly = otherRules.every(({ declaration }) => {
-        if (!declaration.selector) return false;
-        return splitSelectorList(declaration.selector).every(selector => {
-          const base = selector.trim().replace(/:(?:hover|active|focus-visible|focus|disabled)$/i, "");
-          return base !== selector.trim() && selectorExactlyTargetsNode(base, input.nodeId);
-        });
-      });
-      if (!stateOnly) throw new DesignStyleAmbiguityError(input.nodeId, property, allRules.length);
-      if (!rules.length && otherRules.length) continue;
+      const editable = new Set(rules);
+      if (allRules.some(rule => !editable.has(rule) &&
+          (!rule.declaration.selector || !requiresInteractionState(rule.declaration.selector))))
+        throw new DesignStyleAmbiguityError(input.nodeId, property, allRules.length);
+      if (!rules.length) continue;
     }
     if (rules.length === 1) {
       const rule = rules[0]!;

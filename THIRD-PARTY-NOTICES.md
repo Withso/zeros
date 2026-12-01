@@ -35,6 +35,12 @@ runtimes and resolves the matching Cursor runtime during packaging. Codex is
 Apache-2.0 and therefore not release-blocking, but it is redistributed and is
 inventoried accordingly.
 
+## Design CSS selectors
+
+Design uses [postcss-selector-parser](https://github.com/postcss/postcss-selector-parser)
+to distinguish interaction states from default selectors when editing authored CSS.
+Its MIT license is included in `THIRD-PARTY-LICENSES.txt`.
+
 ## Child process spawning
 
 The desktop and control-plane dependency graphs include [cross-spawn](https://github.com/moxystudio/node-cross-spawn)

@@ -16,8 +16,9 @@ import { createDesignWebDocumentState } from "../revision";
 import { FRAME_CSS, FRAME_HTML, webState } from "./fixtures";
 
 describe("CSS provenance and mutation", () => {
-  it("edits the default radius without removing a hover-only corner", () => {
-    const hover = '[data-oid="card"]:hover { border-bottom-right-radius: 24px; }';
+  it.each(['[data-oid="card"]:hover', '.featured[data-oid="card"]:hover', '[data-oid="card"]:hover.featured'])(
+    "edits the default radius without removing the state-only corner in %s", selector => {
+    const hover = selector + ' { border-bottom-right-radius: 24px; }';
     const html = '<style>[data-oid="card"] { border-radius: 8px; }' + hover + '</style><main data-oid="card"></main>';
     const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
     const result = mutateDesignNodeStyles(state, { nodeId: "card", scope: "auto", styles: {
@@ -25,6 +26,24 @@ describe("CSS provenance and mutation", () => {
     } });
     expect(result.files["index.html"]).toContain(hover);
     expect(result.files["index.html"]).toContain("border-radius: 12px");
+  });
+
+  it.each(['[data-oid="card"]:not(:hover)', '.container:hover [data-oid="card"]',
+    '[data-oid="card"]:hover, .featured[data-oid="card"]'])("keeps the ambiguity guard for %s", selector => {
+    const html = '<style>' + selector + ' { border-bottom-right-radius: 24px; }</style><main data-oid="card"></main>';
+    const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
+    expect(() => mutateDesignNodeStyles(state, { nodeId: "card", scope: "auto", styles: {
+      "border-bottom-right-radius": null, "border-radius": "12px",
+    } })).toThrow(DesignStyleAmbiguityError);
+  });
+
+  it("leaves an empty inline style attribute intact when all radius edits belong to CSS", () => {
+    const html = '<style>[data-oid="card"] { border-radius: 8px; }</style><main style="" data-oid="card"></main>';
+    const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
+    const result = mutateDesignNodeStyles(state, { nodeId: "card", scope: "auto", styles: {
+      "border-bottom-right-radius": null, "border-radius": "12px",
+    } });
+    expect(result.files["index.html"]).toBe(html.replace("8px", "12px"));
   });
 
   it.each(["", '[data-oid="card"] { border-bottom-right-radius: 4px; }'])(
