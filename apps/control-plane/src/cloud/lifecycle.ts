@@ -227,6 +227,7 @@ export type CloudV2LifecycleDeps = {
   /** A pending create's GitHub checks and its one-time source scope. */
   resolvePendingSource?(workspace: CloudV2Workspace): Promise<PendingSourceOutcome>;
   prepareRepository?(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void>;
+  fixtureImage?(workspace: CloudV2LifecycleWorkspace): { from: null; prune: []; checkout: false } | undefined;
   /** A workspace of several repositories: every one after the first, for its checkpoint and restore. */
   repositories?(workspace: CloudV2LifecycleWorkspace): Promise<{ repository: string; checkoutFolder: string; baseBranch: string }[]>;
   /** C4: the repositories after the first and the submodules it fetched, in one statement (workspace-repositories.ts
@@ -290,17 +291,21 @@ const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
 /** The workspace branch from GitHub's, read with the authorization header on stdin.
  * Exit 2 from ls-remote is GitHub's "no such branch": the worker creates it from the base. */
-export function restoreBranchCommand(checkoutPath: string, branch: string): string {
+export function restoreBranchCommand(checkoutPath: string, branch: string, fromClone = false): string {
   const q = shellQuote, ref = `refs/heads/${branch}`;
+  const remoteRef = `refs/remotes/origin/${branch}`;
   return `bash -c ${q([
-    "set -eu", "IFS= read -r ZEROS_GITHUB_AUTH_HEADER", "export ZEROS_GITHUB_AUTH_HEADER GIT_TERMINAL_PROMPT=0",
+    "set -eu",
+    ...(fromClone ? [] : ["IFS= read -r ZEROS_GITHUB_AUTH_HEADER", "export ZEROS_GITHUB_AUTH_HEADER GIT_TERMINAL_PROMPT=0"]),
     `cd -- ${q(checkoutPath)}`,
     `if git show-ref --verify --quiet ${q(ref)}; then exit 0; fi`,
-    `status=0; git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER ls-remote --exit-code origin ${q(ref)} >/dev/null 2>&1 || status=$?`,
-    "if [ \"$status\" -eq 2 ]; then exit 0; fi",
-    "[ \"$status\" -eq 0 ]",
-    `git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER fetch --quiet origin ${q(`+${ref}:refs/remotes/origin/${branch}`)}`,
-    `git branch --no-track -- ${q(branch)} ${q(`refs/remotes/origin/${branch}`)}`,
+    ...(fromClone ? [`if ! git show-ref --verify --quiet ${q(remoteRef)}; then exit 0; fi`] : [
+      `status=0; git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER ls-remote --exit-code origin ${q(ref)} >/dev/null 2>&1 || status=$?`,
+      "if [ \"$status\" -eq 2 ]; then exit 0; fi",
+      "[ \"$status\" -eq 0 ]",
+      `git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER fetch --quiet origin ${q(`+${ref}:${remoteRef}`)}`,
+    ]),
+    `git branch --no-track -- ${q(branch)} ${q(remoteRef)}`,
   ].join("\n"))}`;
 }
 
@@ -671,7 +676,8 @@ export class CloudV2Lifecycle {
         const boot = await this.boot(workspace);
         const baseCommit = workspace.baseCommit || !this.deps.remoteHead ? null : this.lookupBaseCommit(workspace);
         let sandboxId = workspace.boatSandboxId;
-        let image = await store.workspaceImage(workspace.id);
+        const fixtureImage = this.deps.fixtureImage?.(workspace);
+        let image = fixtureImage ?? await store.workspaceImage(workspace.id);
         if (!image) {
           // The base it waited for failed or was cancelled: the organization's live base if there is one now, else it fails.
           if (base && base.state !== "succeeded") {
@@ -685,7 +691,7 @@ export class CloudV2Lifecycle {
         }
         // A fork of the repository's ready copy already holds the base, the
         // checkout and its setup. Without one the create clones directly.
-        const forked = this.deps.readyCopies ? await this.deps.readyCopies.prepare(workspace) : null;
+        const forked = this.deps.readyCopies && !fixtureImage ? await this.deps.readyCopies.prepare(workspace) : null;
         if (forked && "waitMs" in forked) { await store.defer(workspace.id, "creating", forked.waitMs); return; }
         if (forked) {
           image = { from: image.from, prune: [], checkout: true };
@@ -932,9 +938,11 @@ export class CloudV2Lifecycle {
     let attempt = workspace.restoreAttempt, request = workspace.restoreCreate;
     if (lost !== undefined) {
       const next = randomUUID();
-      const fork = this.retention && this.deps.restoreSource ? await this.deps.restoreSource(workspace).catch(() => null) : null;
+      const fixtureImage = this.deps.fixtureImage?.(workspace);
+      const fork = !fixtureImage && this.retention && this.deps.restoreSource ? await this.deps.restoreSource(workspace).catch(() => null) : null;
       const begun = await store.beginRestore(workspace.id, lost,
         { attempt: next, name: `${this.deps.sandboxName(workspace)}-r${next.slice(0, 8)}`, env: options.bootEnv ?? (await this.boot(workspace)).env,
+          ...(fixtureImage ? { stockFixture: true } : {}),
           ...(fork ? { fork: fork.machineId } : {}) });
       if (begun === "no_computer") {
         await store.transition(workspace.id, ["starting"], "failed", { errorCode: "cloud_computer_build_required" });
@@ -1399,6 +1407,7 @@ export class CloudV2Lifecycle {
       const { repositories: others, submodules } = await this.checkouts(workspace);
       const command = checkpointCommand({ checkoutPath: workspaceCheckoutPath(workspace), home: CLOUD_V2_HOME,
         baseBranch: workspace.baseBranch, key, uploadUrl: await checkpoints.storage.uploadUrl(workspace.id, object), ...(reuse ? { reuse } : {}),
+        ...(this.deps.fixtureImage?.(workspace) ? { includeBaseHistory: true } : {}),
         ...(this.retention && scope === "retry" ? { backup: true } : {}),
         ...(others.length ? { repositories: others.map(entry => ({ checkoutPath: `${CLOUD_V2_HOME}/${entry.checkoutFolder}`, baseBranch: entry.baseBranch })) } : {}),
         ...(submodules.length ? { submodules: checkpointSubmodules(submodules) } : {}) });
@@ -1662,7 +1671,8 @@ export class CloudV2Lifecycle {
   private async cleanReplacement(workspace: CloudV2LifecycleWorkspace, lost: string | null, bootEnv: Record<string, string>): Promise<string | null> {
     const { store, compute } = this.deps, key = `restore-clean:${workspace.id}:${workspace.stopGeneration}`;
     const start = this.deps.now?.() ?? Date.now();
-    const source = await this.deps.restoreSource?.(workspace).catch(() => null) ?? null;
+    const fixtureImage = this.deps.fixtureImage?.(workspace);
+    const source = fixtureImage ? null : await this.deps.restoreSource?.(workspace).catch(() => null) ?? null;
     let sandboxId: string | null = null;
     let emptyRepositoryIds: string[] | null = null;
     if (source) {
@@ -1677,7 +1687,7 @@ export class CloudV2Lifecycle {
     if (!sandboxId) {
       // The organization's live Cloud Computer, as a backup restore uses (store.pinRestoreImage): never the
       // workspace's earlier build, whose snapshot is gone once a newer one is live.
-      const image = await store.pinRestoreImage(workspace.id);
+      const image = fixtureImage ?? await store.pinRestoreImage(workspace.id);
       if (!image) { await store.transition(workspace.id, ["starting"], "failed", { errorCode: "cloud_computer_build_required" }); return null; }
       ({ sandboxId } = await compute.create({ key: `${key}:create`, name: `${this.deps.sandboxName(workspace)}-c${workspace.stopGeneration}`, env: bootEnv,
         ...(image.from ? { from: image.from } : {}) }));
@@ -1733,6 +1743,11 @@ export class CloudV2Lifecycle {
 
   private async restoreBranches(workspace: CloudV2LifecycleWorkspace, sandboxId: string): Promise<void> {
     await this.deps.authorizeWorkspace?.(workspace);
+    if (this.deps.fixtureImage?.(workspace)) {
+      const result = await this.deps.compute.exec(sandboxId, restoreBranchCommand(workspaceCheckoutPath(workspace), workspace.branch, true), 300);
+      if (result.exitCode !== 0 || result.timedOut) throw checkpointError("checkpoint_restore_failed");
+      return;
+    }
     const others = new Map(((await this.checkouts(workspace)).repositories).map(entry => [entry.repository.toLowerCase(), entry.checkoutFolder]));
     for (const entry of await this.deps.store.workspaceBranches(workspace.id)) {
       const dir = entry.position === 0 ? workspaceCheckoutPath(workspace) : others.get(entry.repository.toLowerCase());
@@ -1754,9 +1769,14 @@ export class CloudV2Lifecycle {
     await this.deps.authorizeWorkspace?.(workspace);
     const active = workspace.executionIntent !== undefined;
     if (active && !await this.deps.claimExecutionRestore?.(workspace, sandboxId)) throw checkpointError("checkpoint_restore_failed");
-    const github = await this.deps.githubToken?.(workspace) ?? null;
+    const fixture = !!this.deps.fixtureImage?.(workspace);
+    if (fixture) {
+      if (!this.deps.prepareRepository) throw checkpointError("checkpoint_restore_failed");
+      await this.deps.prepareRepository(workspace, sandboxId);
+    }
+    const github = fixture ? null : await this.deps.githubToken?.(workspace) ?? null;
     // Each repository after the first is restored with its own token and clone URL; each planned submodule with its own.
-    const { repositories: others, submodules: planned } = await this.checkouts(workspace);
+    const { repositories: others, submodules: planned } = fixture ? { repositories: [], submodules: [] } : await this.checkouts(workspace);
     const repositories = await Promise.all(others.map(async entry => {
       const token = await this.deps.githubToken?.(workspace, entry.repository) ?? null;
       // Shared execution fetches every repository's objects with its own token, as for the first.
@@ -1769,7 +1789,8 @@ export class CloudV2Lifecycle {
     try {
       const command = restoreCommand({ checkoutPath: workspaceCheckoutPath(workspace), home: CLOUD_V2_HOME, key,
         sha256: checkpoint.sha256, downloadUrl: await checkpoints.storage.downloadUrl(workspace.id, checkpoint.object),
-        repositoryUrl: `https://github.com/${workspace.repository}.git`, ...(github ? { githubToken: github.token } : {}), ...(active ? { active: true } : {}),
+        ...(fixture ? { sourcePreloaded: true } : { repositoryUrl: `https://github.com/${workspace.repository}.git` }),
+        ...(github ? { githubToken: github.token } : {}), ...(active ? { active: true } : {}),
         ...(repositories.length ? { repositories } : {}), ...(submodules.length ? { submodules } : {}) });
       await this.deps.store.defer(workspace.id, "starting", CHECKPOINT_LEASE_MS, { failure: true });
       await this.deps.assertExecution?.(workspace);
@@ -1870,7 +1891,8 @@ export class CloudV2Lifecycle {
   private keepableRuntime(workspace: CloudV2LifecycleWorkspace, runtime: CloudV2Runtime): string | undefined {
     const previous = this.deps.previousRuntimeSha256;
     if (!previous || previous === runtime.sha256 || runtime !== this.deps.runtime) return undefined;
-    if (workspace.executionTransitionId || workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED) return undefined;
+    if (workspace.executionTransitionId || workspace.recoveryAttemptId || workspace.errorCode === CLOUD_V2_RUNTIME_REFUSED ||
+        this.deps.fixtureImage?.(workspace)) return undefined;
     return previous;
   }
 

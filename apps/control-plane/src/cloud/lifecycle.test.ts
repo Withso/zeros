@@ -56,7 +56,7 @@ const vmCommand = (f: { compute: CloudV2Compute }, marker: string) => vi.mocked(
 
 function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], options: { snapshot?: string | null; prune?: string[]; stock?: true; checkout?: true; idle?: CloudV2Workspace[]; stopIdle?: CloudV2LifecycleDeps["stopIdle"]; timing?: CloudV2LifecycleDeps["timing"]; now?: () => number;
   checkpoints?: ReturnType<typeof checkpointsFake>; remoteHead?: CloudV2LifecycleDeps["remoteHead"]; githubToken?: CloudV2LifecycleDeps["githubToken"]; uploadHorizon?: string;
-  checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; pruneEnvironments?: () => Promise<void>;
+  checkpointRetry?: boolean; retries?: RetryRow[]; prepareRepository?: CloudV2LifecycleDeps["prepareRepository"]; fixtureImage?: CloudV2LifecycleDeps["fixtureImage"]; pruneEnvironments?: () => Promise<void>;
   runtimeForWorkspace?: CloudV2LifecycleDeps["runtimeForWorkspace"]; bootEnv?: CloudV2LifecycleDeps["bootEnv"]; builds?: CloudV2LifecycleDeps["builds"]; recovery?: CloudV2LifecycleDeps["recovery"];
   authorizeWorkspace?: CloudV2LifecycleDeps["authorizeWorkspace"]; resolvePendingSource?: CloudV2LifecycleDeps["resolvePendingSource"]; previousRuntimeSha256?: string; logs?: true;
   readyCopies?: CloudV2LifecycleDeps["readyCopies"]; repositories?: CloudV2LifecycleDeps["repositories"];
@@ -155,6 +155,7 @@ function setup(claimed: (CloudV2LifecycleWorkspace & { attempts: number })[], op
     ...(options.checkpoints ? { checkpoints: options.checkpoints } : {}),
     ...(options.remoteHead ? { remoteHead: options.remoteHead } : {}),
     ...(options.prepareRepository ? { prepareRepository: options.prepareRepository } : {}),
+    ...(options.fixtureImage ? { fixtureImage: options.fixtureImage } : {}),
     ...(options.githubToken ? { githubToken: options.githubToken } : {}),
     ...(options.pruneEnvironments ? { pruneEnvironments: options.pruneEnvironments } : {}),
     ...(options.builds ? { builds: options.builds } : {}),
@@ -553,6 +554,26 @@ describe("cloud v2 lifecycle", () => {
     expect(f.compute.hostPort).toHaveBeenCalledWith("bx_new1", expect.anything());
     expect(f.store.transition).not.toHaveBeenCalled();
     expect(f.store.defer).toHaveBeenLastCalledWith(waking.id, "starting", 30_000);
+  });
+
+  it("hydrates a stock fixture replacement through the broker before replaying the checkpoint offline", async () => {
+    const waking = workspace("starting", { checkpoint: SAVED });
+    const prepareRepository = vi.fn(async () => {}), githubToken = vi.fn(async () => ({ token: "unrelated" }));
+    const f = setup([waking], { checkpoints: checkpointsFake(), prepareRepository, githubToken,
+      fixtureImage: () => ({ from: null, prune: [], checkout: false }) });
+    vmCommands(f);
+    vi.mocked(f.store.beginRestore).mockImplementationOnce(async (_id, _lost, request) =>
+      ({ attempt: request.attempt, create: { from: null, name: request.name, env: request.env, requestedAt: new Date(NOW).toISOString() } }));
+    await f.lifecycle.tick();
+    expect(f.store.beginRestore).toHaveBeenCalledWith(waking.id, null, expect.objectContaining({ stockFixture: true }));
+    expect(f.compute.create).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(f.compute.create).mock.calls[0]![0]).not.toHaveProperty("from");
+    expect(prepareRepository).toHaveBeenCalledWith(waking, "bx_new1");
+    expect(githubToken).not.toHaveBeenCalled();
+    const restore = vmCommand(f, "zeros-checkpoint-restored")?.[1];
+    expect(restore).toContain("GIT_ALLOW_PROTOCOL=");
+    expect(restore).not.toContain("remote_git fetch");
+    expect(f.store.finishRestore).toHaveBeenCalledWith(waking.id, "bx_new1");
   });
 
   it("checkpoints every repository of a workspace of several, and restores each with its own token", async () => {
@@ -1568,6 +1589,17 @@ describe("cloud v2 lifecycle", () => {
 describe("cloud v2 checkpoint reuse at stop", () => {
   const KEPT = { ...SAVED, reuse: REUSE };
   const UNCHANGED = `zeros-checkpoint-unchanged fingerprint=${REUSE.fingerprint}`;
+
+  it.each([true, false])("includes base history during stop only for an assigned fixture (fixture=%s)", async fixture => {
+    const stopping = workspace("stopping", { boatSandboxId: "bx_abc1" });
+    const f = setup([stopping], { checkpoints: checkpointsFake(),
+      fixtureImage: () => fixture ? { from: null, prune: [], checkout: false } : null });
+    vmCommands(f);
+    await f.lifecycle.tick();
+    const [, command] = vmCommand(f, "zeros-checkpoint-saved")!;
+    expect(/\nbase_commit=[^\n]*\nstep=sessions/.test(command)).toBe(fixture);
+    expect(f.store.saveCheckpoint).toHaveBeenCalled();
+  });
 
   it("keeps the last checkpoint when the VM finds nothing changed, without uploading or retiring anything", async () => {
     const checkpoints = checkpointsFake(), records: { phase: string; checkpoint?: string }[] = [];

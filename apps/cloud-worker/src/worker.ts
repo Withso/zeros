@@ -25,7 +25,7 @@ import { HistoryMirrorMetrics } from "./sessions/history-mirror-metrics";
 import { MessageChangeNotices } from "./sessions/message-change-notices";
 import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
-import { cloneMissingCheckout, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
+import { cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
@@ -236,6 +236,7 @@ export class CloudWorker {
   private started = false;
   private stopping?: Promise<void>;
   private acceptedConfigurationRevision?: bigint;
+  private fixture?: WorkerConfig["workspace"]["devFixture"];
   private configurationRevision?: bigint;
   private configuredReviewAvailable = false;
   private planReviewAvailable = false;
@@ -714,6 +715,7 @@ export class CloudWorker {
     this.githubUserTokensEnabled = config.githubUserTokens === 1;
     if (this.options.workspaceId && config.workspace.id !== this.options.workspaceId) throw new Error("Workspace identity changed.");
     const scope = new WorkspaceScope(config.workspace);
+    this.fixture = config.workspace.devFixture;
     // A public one needs no token and gets none: its fetch can't ask, and Git never names it here.
     this.submoduleRepositories = new Set(config.workspace.submodules?.filter(entry => !entry.public).map(entry => entry.repository.toLowerCase()));
     if (this.scope && (this.scope.key !== scope.key || this.scope.root !== scope.root || this.scope.workspace.repository !== scope.workspace.repository)) throw new Error("Workspace identity changed.");
@@ -745,6 +747,7 @@ export class CloudWorker {
     if (!this.scope) {
       if (!await this.initialize(scope, config, timing)) return;
     } else {
+      this.application!.protect([this.fixture?.capability]);
       if (!changed || changed.includes("api")) { this.application!.protect([config.api?.token]); this.workspaceApi!.configure(config.api); }
       if (!changed || changed.some(key => key.startsWith("workspace.")))
         await measureStartup("worker_reconfigure_workspace", async () => {
@@ -836,6 +839,10 @@ export class CloudWorker {
     else recordStartupTiming("worker_reconfigure", started, timing);
   }
 
+  private workspaceGitEnvironment(repository: string): NodeJS.ProcessEnv {
+    return this.fixture ? fixtureGitEnvironment(this.gitEnvironment, repository, this.fixture) : this.gitEnvironment;
+  }
+
   private async initialize(scope: WorkspaceScope, config: WorkerConfig, timing?: StartupTimingObserver): Promise<boolean> {
     if (this.disposed || this.stopping) return false;
     let refresh: CheckoutRefresh | undefined, store: SessionStore | undefined, workspace: WorkspaceService | undefined;
@@ -861,9 +868,10 @@ export class CloudWorker {
         : asStarter(async () => {
           // An active create's control plane leaves the clone to the starter: a ready copy's fork may lack the first
           // checkout too, and it is cloned here like any later one (nothing when it is there).
-          if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, this.gitEnvironment);
+          const gitEnvironment = this.workspaceGitEnvironment(config.workspace.repository);
+          if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, gitEnvironment);
           return this.withSubmodules(0, config.workspace.submodules, config.workspace.checkoutPath,
-            await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, this.gitEnvironment, timing));
+            await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, gitEnvironment, timing));
         }), timing)
         .catch(async error => {
           await this.options.transport.reportCheckoutFailure?.().catch(() => {});
@@ -897,7 +905,7 @@ export class CloudWorker {
       }
       if (this.disposed || this.stopping) return false;
       const application = new ApplicationEnvironment(config.environment && { variables: config.environment.variables, files: config.environment.files });
-      application.protect([config.api?.token]);
+      application.protect([config.api?.token, config.workspace.devFixture?.capability]);
       const workspaceApi = new WorkspaceApiEnvironment(scope.workspace.id);
       workspaceApi.configure(config.api);
       const restoreMarker = join(this.options.directory, "restored-from-checkpoint");
@@ -923,7 +931,8 @@ export class CloudWorker {
       const rootScope = scope.atRoot();
       for (const chat of store.list().chats) if (chat.folder !== rootScope.folder(chat.folder)) await store.upsert({ ...chat, folder: rootScope.root });
       if (this.disposed || this.stopping) return false;
-      const run = this.options.workspaceServices?.run ?? commandRunner(scope.root, this.gitEnvironment);
+      const run: ReturnType<typeof commandRunner> = this.options.workspaceServices?.run ?? ((program, args, options) =>
+        commandRunner(scope.root, program === "git" ? this.workspaceGitEnvironment(config.workspace.repository) : this.gitEnvironment)(program, args, options));
       await reviewConfiguring;
       if (this.disposed || this.stopping) return false;
       const sync = new SyncService(scope, (program, args, options) => run(program, args, options), () => this.syncHint(sync),
@@ -958,9 +967,11 @@ export class CloudWorker {
         onFailure: (executionId, failure) => agents?.mcpFailure(executionId, failure) });
       await measureStartup("worker_services_mcp", () => mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
       if (this.disposed || this.stopping) return false;
+      const currentGitEnvironment = () => this.workspaceGitEnvironment(config.workspace.repository);
       agents = new Agents(store, rootScope, this.options.drivers ?? {
-        codex: () => new CodexDriver({ gitEnvironment: this.gitEnvironment }), claude: () => new ClaudeDriver({ gitEnvironment: this.gitEnvironment, checkNativeSessions: true }),
-        cursor: () => new CursorDriver({ gitEnvironment: this.gitEnvironment }),
+        codex: () => new CodexDriver({ gitEnvironment: currentGitEnvironment() }),
+        claude: () => new ClaudeDriver({ gitEnvironment: currentGitEnvironment(), checkNativeSessions: true }),
+        cursor: () => new CursorDriver({ gitEnvironment: currentGitEnvironment() }),
       }, config,
         (frame) => this.broadcast(frame), () => { this.runtimeGate.activity(); void this.reportIdle(); }, this.options.onTiming, this.options.modelDiscovery,
         (executionId, context) => context ? this.contextGateway(context, rootScope.root, agents!).then(gateway => gateway.providers(executionId)) : mcp!.providers(executionId),
@@ -985,7 +996,7 @@ export class CloudWorker {
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
         publish: (executionId, update) => agents!.attention(executionId, update),
         ...(this.options.transport.notifyUser ? { deliver: (request, signal) => this.options.transport.notifyUser!(request, signal) } : {}) });
-      terminals = new Terminals(rootScope, { gitEnvironment: this.gitEnvironment, currentApplicationEnvironment: cwd => {
+      terminals = new Terminals(rootScope, { currentGitEnvironment, currentApplicationEnvironment: cwd => {
         if (this.acting) return application.variables;
         const repository = [...repositories.values()].find(entry => {
           const path = relative(entry.checkoutRoot, cwd);

@@ -108,6 +108,8 @@ export type CloudV2RouteDeps = {
   resolveMemberRepository?(organizationId: string, userId: string, repository: string): Promise<{ repository: string; repositoryId: string; defaultBranch: string }>;
   /** Projects' and GitHub connections' own routes. */
   projectRoutes?: ProjectRouteDeps;
+  devGithub?: DevGithubChooser;
+  devFixturePr?(workspaceId: string, userId: string, body: unknown): Promise<object | undefined>;
   /** Present only when ready copies are on (CloudV2Config.readyCopies). */
   readyCopies?: {
     /** Per project id. */
@@ -239,7 +241,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     if (!id.success || !deps.github) throw new HttpError(404, "not_found", "Cloud pull requests are not available.");
     c.header("Cache-Control", "no-store");
     const body = await c.req.json().catch(() => null);
-    const result = await deps.github.service.execute(id.data, c.get("user").id, body);
+    const userId = c.get("user").id;
+    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body);
     // A person's pull request write is activity, and may happen while the workspace sleeps; reads and syncs are not.
     if (GITHUB_WRITES.has((body as { op?: unknown } | null)?.op as string)) await personActivity(id.data);
     return c.json(result);
@@ -258,7 +261,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     const parsed = CloudWorkspaceCreateSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
     const result = await createWorkspace(c.get("user").id, parsed.data, {
-      key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER),
+      key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER), authorization: c.req.header("Authorization"),
       receiptDocument: workspace => ({ workspace: toWorkspaceDocument(c, workspace) }),
       document: async workspace => ({ workspace: await document(c, workspace) }),
     });

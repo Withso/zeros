@@ -30,6 +30,7 @@ export const WORKSPACE_REPOSITORIES_FEATURE = "workspace-repositories-v1";
 /** "Fetch submodules" on a project repository: config.workspace.submodules, each fetched into its checkout read-only, and
  * a submodule's repository on GitHub token requests. */
 export const WORKSPACE_SUBMODULES_FEATURE = "workspace-submodules-v1";
+export const DEV_FIXTURE_GIT_FEATURE = "dev-fixture-git-v1";
 export const CLOUD_V2_MAX_HISTORY_BATCH_FRAMES = 50;
 export const BOOT_TIMINGS_FEATURE = "boot-timings-v1";
 /** R2: the worker holds who may act from authority freshness instead of renewing each context. */
@@ -220,6 +221,10 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       organizationId: z.string().uuid(),
       checkoutPath: z.string().min(1).max(1024),
       repository: z.string().min(1).max(512),
+      devFixture: z.object({
+        url: z.string().regex(/^https:\/\/dev-api\.zeros\.build\/p\/zd-[a-z0-9]{8}\/[0-9a-f]{12}\/v1\/github\/fixture\/git$/),
+        capability: z.string().regex(/^[a-f0-9]{64}$/),
+      }).strict().optional(),
       github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
         repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/),
         previousRepositories: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)).max(102),

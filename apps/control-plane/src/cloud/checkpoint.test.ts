@@ -58,9 +58,10 @@ function run(script: string[], env: NodeJS.ProcessEnv) {
   return { status: result.status, stdout: result.stdout };
 }
 
-function checkpoint(input: { home: string; repo: string; key: Buffer; out: string; base?: string; maxBytes?: number }, env: NodeJS.ProcessEnv) {
+function checkpoint(input: { home: string; repo: string; key: Buffer; out: string; base?: string; maxBytes?: number; includeBaseHistory?: true }, env: NodeJS.ProcessEnv) {
   const result = run([
-    ...checkpointArchiveSteps({ checkoutPath: input.repo, home: input.home, baseBranch: input.base ?? "main", key: input.key, ...(input.maxBytes ? { maxBytes: input.maxBytes } : {}) }),
+    ...checkpointArchiveSteps({ checkoutPath: input.repo, home: input.home, baseBranch: input.base ?? "main", key: input.key,
+      ...(input.maxBytes ? { maxBytes: input.maxBytes } : {}), ...(input.includeBaseHistory ? { includeBaseHistory: true } : {}) }),
     `cp "$work/checkpoint.zck" '${input.out}'`,
     "report \"zeros-checkpoint-saved bytes=$bytes sha256=$sha\"",
   ], env);
@@ -122,6 +123,31 @@ process.exit(result.status??1);
 }
 
 describe("cloud v2 checkpoints", () => {
+  it("restores a Dev fixture checkpoint after the fresh clone loses the original base history", () => {
+    const w = workspaces(), key = randomBytes(32), archive = join(w.root, "fixture.zck");
+    const base = w.git(w.oldRepo, "rev-parse", "HEAD"), branch = "zd-ghfix001-" + "a".repeat(32);
+    w.git(w.oldRepo, "switch", "-q", "-c", branch);
+    w.write(join(w.oldRepo, "a.txt"), "local fixture work\n");
+    w.git(w.oldRepo, "commit", "-qam", "fixture commit");
+    const head = w.git(w.oldRepo, "rev-parse", "HEAD");
+    expect(checkpoint({ home: w.oldHome, repo: w.oldRepo, key, out: archive, includeBaseHistory: true }, w.env).parsed)
+      .toMatchObject({ ok: true });
+
+    w.git(w.seed, "switch", "--orphan", "rewritten");
+    w.write(join(w.seed, "rewrite.txt"), "new base history\n");
+    w.git(w.seed, "add", "rewrite.txt");
+    w.git(w.seed, "commit", "-qm", "rewrite");
+    w.git(w.seed, "push", "-q", "--force", "origin", "HEAD:main");
+    w.git(w.root, "clone", "-q", "--no-local", w.origin, w.newRepo);
+    expect(spawnSync("git", ["cat-file", "-e", base], { cwd: w.newRepo, env: w.env }).status).not.toBe(0);
+
+    expect(restore({ home: w.newHome, repo: w.newRepo, key, sha256: sha(archive), from: archive, sourcePreloaded: true }, w.env).parsed)
+      .toEqual({ ok: true });
+    expect(w.git(w.newRepo, "rev-parse", "HEAD")).toBe(head);
+    expect(w.git(w.newRepo, "rev-parse", "HEAD^")).toBe(base);
+    expect(readFileSync(join(w.newRepo, "a.txt"), "utf8")).toBe("local fixture work\n");
+  });
+
   it.each([false, true])("restores native context without carrying a prior turn hold (recovery=%s)", recovery => {
     const w = workspaces(), key = randomBytes(32), archive = join(w.root, "checkpoint.zck");
     const state = ".local/share/zeros/cloud-worker";

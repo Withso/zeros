@@ -1,3 +1,4 @@
+import { DEV_FIXTURE_GIT_FEATURE } from "./contract.js";
 import { createHash } from "node:crypto";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
@@ -189,6 +190,8 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
       const { api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser: _notifyUser, mcpServers, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, bootTimings: _bootTimings, environment, environmentReload: _environmentReload, runtimeUpdate: _runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !features.has("workspace-environment-v1"))
         throw new HttpError(409, "cloud_environment_runtime_required", "Update the cloud runtime before opening this workspace.");
+      if (config.workspace.devFixture && !features.has(DEV_FIXTURE_GIT_FEATURE))
+        throw new HttpError(409, "worker_runtime_mismatch", "Dev fixture Git requires an updated cloud runtime.");
       const { setup, setupScript, baseCommit, github, root, repositories, submodules, behavior, ...workspaceConfig } = config.workspace;
       const supportsBehavior = features.has("repository-behavior-v1");
       if (setupScript !== undefined && !features.has("repository-setup-v1"))

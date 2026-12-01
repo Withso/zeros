@@ -42,7 +42,7 @@ export function CloudRepositoryPicker({
   userId: string;
   organizationId: string;
   value?: readonly CloudRepositorySelection[];
-  onChange?(value: CloudRepositorySelection[]): void;
+  onChange?(value: CloudRepositorySelection[], fixtureOnly?: boolean): void;
   isSelected?(repository: CloudRepositoryName): boolean;
   onToggle?(repository: CloudRepositorySelection): void;
   label?: string;
@@ -84,7 +84,7 @@ export function CloudRepositoryPicker({
           : [...value, repository],
       );
     else {
-      onChange?.([repository]);
+      onChange?.([repository], catalog.data?.fixtureOnly);
       setOpen(false);
     }
   };

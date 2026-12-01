@@ -26,7 +26,8 @@ class FakeProcess implements TerminalProcess {
   pause() {} resume() {}
 }
 
-async function setup(override: { lease?: TerminalPeople["lease"]; spawn?: (options: TerminalSpawnOptions) => Promise<TerminalProcess> } = {}) {
+async function setup(override: { lease?: TerminalPeople["lease"]; spawn?: (options: TerminalSpawnOptions) => Promise<TerminalProcess>;
+  currentGitEnvironment?: () => NodeJS.ProcessEnv } = {}) {
   const { scope } = await repositoryFixture();
   const spawned: TerminalSpawnOptions[] = [], natives: FakeProcess[] = [];
   const leases: Array<{ clientId: string; terminalId: string; requestId: string }> = [], retired: string[] = [];
@@ -45,6 +46,7 @@ async function setup(override: { lease?: TerminalPeople["lease"]; spawn?: (optio
   };
   const lines: string[] = [];
   const service = new Terminals(scope, { people, log: line => lines.push(line),
+    currentGitEnvironment: override.currentGitEnvironment,
     spawn: override.spawn ?? (async options => { spawned.push(options); const native = new FakeProcess(); natives.push(native); return native; }) });
   services.push(service);
   return { service, spawned, natives, leases, retired, ends, lines };
@@ -56,6 +58,18 @@ it("spawns a shell from its opener's terminal lease, with that person's identity
   await f.service.handle(alex.client, create);
   expect(f.leases).toEqual([{ clientId: "a", terminalId: "t1", requestId: create.id }]);
   expect(f.spawned[0]!.env).toMatchObject({ GIT_AUTHOR_NAME: "Alex", ZEROS_EXECUTION_CONTEXT: "66666666-6666-4666-8666-666666666660", PERSONAL: "alex" });
+});
+
+it("uses the current fixture Git transport while retaining the opener's identity", async () => {
+  let header = "first";
+  const f = await setup({ currentGitEnvironment: () => ({
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://broker.example.test/.extraHeader", GIT_CONFIG_VALUE_0: header,
+  }) }), alex = client("a", ALEX);
+  await f.service.handle(alex.client, frame("PTY_CREATE", { sessionId: "t1" }));
+  header = "second";
+  await f.service.handle(alex.client, frame("PTY_CREATE", { sessionId: "t2" }));
+  expect(f.spawned.map(spawn => spawn.env.GIT_CONFIG_VALUE_0)).toEqual(["first", "second"]);
+  expect(f.spawned[1]!.env.GIT_AUTHOR_NAME).toBe("Alex");
 });
 
 it("refuses a client without a person, and keeps another person out of the shell: no list, attach, input, resize or kill", async () => {

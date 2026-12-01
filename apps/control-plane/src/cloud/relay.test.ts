@@ -1368,6 +1368,33 @@ describe("cloud v2 relay", () => {
       }
     });
 
+  it.each([false, true])("negotiates repository behavior separately from Dev fixture Git over WebSocket (behavior=%s)", async supportsBehavior => {
+    workerServer.on("headers", headers => {
+      headers.push("X-Zeros-Worker-Features: dev-fixture-git-v1" + (supportsBehavior ? ",repository-behavior-v1" : ""));
+    });
+    const original = deps.config;
+    const devFixture = { url: "https://dev-api.zeros.build/p/zd-ghfix001/abc123abc123/v1/github/fixture/git",
+      capability: "a".repeat(64) };
+    const behavior = { archive_on_merge: true };
+    deps.config = async workspace => {
+      const config = await original(workspace);
+      return { ...config, workspace: { ...config.workspace, devFixture, behavior } };
+    };
+    const frames: any[] = [];
+    workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+    const configs = () => frames.filter(frame => frame.t === "config");
+    await app();
+    await vi.waitFor(() => expect(configs()).toHaveLength(1));
+    loginRevision = "1";
+    await relay.refreshLogins();
+    await vi.waitFor(() => expect(configs()).toHaveLength(2));
+    for (const frame of configs()) {
+      expect(frame.workspace.devFixture).toEqual(devFixture);
+      if (supportsBehavior) expect(frame.workspace.behavior).toEqual(behavior);
+      else expect(frame.workspace).not.toHaveProperty("behavior");
+    }
+  });
+
   it.each(["", "agent-interactions-v10", "mcp-v1, agent-interactions-v1"])("gates interaction config on the actual worker handshake: %s", async features => {
     workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
     const original = deps.config;

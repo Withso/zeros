@@ -98,6 +98,7 @@ function ScopedOpenGithubProjectDialog({
 }: OpenGithubProjectDialogProps) {
   const [url, setUrl] = useState("");
   const [repositories, setRepositories] = useState<CloudRepositorySelection[]>([]);
+  const [fixtureOnly, setFixtureOnly] = useState(false);
   const { me } = useTeams();
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -114,9 +115,14 @@ function ScopedOpenGithubProjectDialog({
   const installed = source?.host === "github.com"
     ? computer.repositories?.find(row => row.id === `${source.owner}/${source.repo}`.toLowerCase()) ?? null
     : null;
+  const candidate = repositories[0];
+  const selectedFixture = fixtureOnly && source?.host === "github.com" && candidate?.private &&
+    /^zeros-dev-tester-[12]$/.test(candidate.owner) && candidate.name === "zd-fixture-1" &&
+    candidate.owner === source.owner.toLowerCase() && candidate.name === source.repo.toLowerCase()
+    ? candidate : null;
   const cloudReason = cloud
-    ? availability.reason ?? computer.reason ??
-      (source?.host === "github.com" && computer.repositories && !installed ? "Add this repository to your Cloud Computer first." : null)
+    ? availability.reason ?? (selectedFixture ? null : computer.reason ??
+      (source?.host === "github.com" && computer.repositories && !installed ? "Add this repository to your Cloud Computer first." : null))
     : null;
   const dispatch = useWorkspaceDispatch();
   const cloudIntent = useRef<{ fingerprint: string; key: string; repository: { owner: string; name: string } } | null>(null);
@@ -125,6 +131,7 @@ function ScopedOpenGithubProjectDialog({
     if (!open) return;
     setUrl(initialUrl);
     setRepositories([]);
+    setFixtureOnly(false);
     setParentFolder(defaultParentFolder());
     setBusy(false);
   }, [open, initialUrl]);
@@ -154,9 +161,9 @@ function ScopedOpenGithubProjectDialog({
         if (source?.host !== "github.com") throw new Error("Choose a GitHub repository.");
         const fingerprint = JSON.stringify([epoch, cloudOwner.id, source.owner.toLowerCase(), source.repo.toLowerCase()]);
         if (cloudIntent.current?.fingerprint !== fingerprint) {
-          if (!installed) throw new Error("Add this repository to your Cloud Computer first.");
-          // No base branch: the server starts from the branch its Computer installed.
-          cloudIntent.current = { fingerprint, key: crypto.randomUUID(), repository: { owner: installed.owner, name: installed.name } };
+          const chosen = selectedFixture ?? installed;
+          if (!chosen) throw new Error("Add this repository to your Cloud Computer first.");
+          cloudIntent.current = { fingerprint, key: crypto.randomUUID(), repository: { owner: chosen.owner, name: chosen.name } };
         }
         const intent = cloudIntent.current;
         const workspace = await createCloudWorkspaceDocument({ organizationId: cloudOwner.id,
@@ -244,8 +251,9 @@ function ScopedOpenGithubProjectDialog({
             ? <CloudComputerV2CreateNotice required reason={computer.reason} canManage={computer.canManage} warm={computer.warm} onOpenSettings={() => onOpenChange(false)} />
             : <p className="text-fg2 text-xs" role="status">{cloudReason}</p>)}
           {cloud && me && organization && <CloudRepositoryPicker userId={me.user.id} organizationId={organization.id}
-            active={open} disabled={busy} value={repositories} onManageConnections={() => onOpenChange(false)} onChange={selected => {
+            active={open} disabled={busy} value={repositories} onManageConnections={() => onOpenChange(false)} onChange={(selected, fixtureOnly) => {
               setRepositories(selected);
+              setFixtureOnly(fixtureOnly === true);
               if (selected[0]) setUrl(`https://github.com/${selected[0].owner}/${selected[0].name}`);
             }} />}
           {/* URL */}

@@ -26,6 +26,8 @@ import { createCloudGithubWorkerConfig } from "./github-worker-config.js";
 import { createCloudGithubCatalog } from "./github-catalog.js";
 import { cacheRepositoryIdentities } from "./repository-identity-cache.js";
 import { EMPTY_REPOSITORY_HEAD, type RemoteBranchHead } from "./pending-create.js";
+import { createDevGithubChooser } from "./dev-github-chooser.js";
+import type { Config } from "../config.js";
 
 export function createCloudGithubServices(
   pool: pg.Pool,
@@ -33,6 +35,7 @@ export function createCloudGithubServices(
   keys: CloudAgentCredentialKeys,
   workspaces: Pick<CloudV2Store, "get" | "transition">,
   fetchImpl: typeof fetch = fetch,
+  preview?: Pick<Config, "development" | "previewRouterProof">,
 ) {
   const connections = new CloudGithubConnections(
     new CloudGithubConnectionStore(pool, keys),
@@ -43,9 +46,24 @@ export function createCloudGithubServices(
     metadata = new CloudGithubPrStore(pool),
     actions = new CloudGithubActions(pool),
     verifications = new PostgresGithubVerificationStore(pool);
+  const devGithub = preview && createDevGithubChooser(preview, connections.store, fetchImpl);
   const source = new CloudV2SourceAuthority(
     pool,
-    connections,
+    {
+      fingerprintFor: input => connections.fingerprintFor(input),
+      check: input => connections.check(input),
+      async verify(input) {
+        const repository = `${input.owner}/${input.repositories[0]}`;
+        if (!devGithub?.isFixtureRepository(repository)) return connections.verify(input);
+        if (!input.organizationId || input.repositories.length !== 1 || !input.repositoryIds?.[0])
+          throw new HttpError(403, "github_access_denied", "Select the assigned Dev fixture repository.");
+        const scope = { organizationId: input.organizationId, userId: input.userId };
+        const fingerprint = await connections.store.fingerprint(scope);
+        await devGithub.run(scope, { repository, repositoryId: input.repositoryIds[0] });
+        await connections.store.assertCurrent(scope, fingerprint);
+        return { fingerprint, repositories: [{ repository, repositoryId: input.repositoryIds[0] }] };
+      },
+    },
     () => Date.now(),
     (workspace, sources) => identities.targets(workspace, sources),
     verifications,
