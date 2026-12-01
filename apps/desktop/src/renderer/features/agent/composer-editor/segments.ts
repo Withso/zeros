@@ -31,6 +31,16 @@ type EditorSkill = {
 /** Renderer-owned Local queue metadata. The text remains the wire fallback. */
 export type EditableMessageSegment = MessageContentSegment & { editorSkill?: EditorSkill };
 
+export function withoutQueueSkillMetadata<T extends { segments?: MessageContentSegment[] } | undefined>(message: T): T {
+  if (!message?.segments?.some(segment => "editorSkill" in segment)) return message;
+  const segments = message.segments.map(segment => {
+    if (!("editorSkill" in segment)) return segment;
+    const { editorSkill: _editorSkill, ...wireSegment } = segment;
+    return wireSegment;
+  });
+  return { ...message, segments };
+}
+
 export type ComposerSegment =
   | { type: "text"; text: string; editorSkill?: EditorSkill }
   | {

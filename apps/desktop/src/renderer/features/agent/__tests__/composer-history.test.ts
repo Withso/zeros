@@ -1,19 +1,30 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeHistory } from "@tiptap/pm/history";
 import { useComposerEditor, type ComposerEditorApi, type ComposerInitialContent } from "../composer-editor/use-composer-editor";
 import { messageToEditorContent } from "../composer-editor/reconstruct";
 import { toMessageSegments } from "../composer-editor/serialize";
+import type { SuggestionStore } from "../composer-editor/suggestion";
+import { clearMentionFilesCache } from "../mention-files-cache";
+import { listWorkspaceMentionPaths } from "../../../platform/git";
 
 vi.mock("@/renderer/state/workspace-store", () => ({ useBrowserPickerSelection: () => null }));
-vi.mock("../composer-editor/suggestion-popup", () => ({ ComposerSuggestionPopup: () => null }));
+vi.mock("../composer-editor/suggestion-popup", () => ({
+  ComposerSuggestionPopup: ({ store }: { store: SuggestionStore }) => { suggestions = store; return null; },
+}));
+vi.mock("../../../platform/git", async importOriginal => ({
+  ...await importOriginal<typeof import("../../../platform/git")>(),
+  listWorkspaceMentionPaths: vi.fn(async (_cwd: string, query: string) =>
+    "my folder/readme.md".includes(query) ? ["My Folder/readme.md"] : []),
+}));
 
 let root: Root;
 let host: HTMLDivElement;
 let api: ComposerEditorApi;
+let suggestions: SuggestionStore;
 const submit = vi.fn();
 const seed = (text: string): ComposerInitialContent => ({
   json: { type: "doc", content: [{ type: "paragraph", content: text ? [{ type: "text", text }] : [] }] },
@@ -26,11 +37,13 @@ function Composer({ cwd }: { cwd: string }) {
     discoverSkills: false, stageIntoContextGraph: false,
     initialContent: seed("draft"),
   });
-  return api.editorContent;
+  return createElement(Fragment, null, api.editorContent, api.suggestionPopup);
 }
 async function render(cwd: string) { await act(async () => root.render(createElement(Composer, { cwd }))); }
 beforeEach(() => {
+  clearMentionFilesCache();
   submit.mockClear();
+  vi.mocked(listWorkspaceMentionPaths).mockClear();
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   Object.defineProperties(Range.prototype, {
     getClientRects: { configurable: true, value: () => [] },
@@ -73,12 +86,48 @@ describe.each(["/personal/a", "/organization/a", "cloud://11111111-1111-4111-811
     expect(submit).toHaveBeenCalledOnce();
   });
 
+  it.each(["cc @alice please fix this", "meet @ 5pm"])("submits prose containing @ with Enter: %s", async text => {
+    await render(cwd);
+    const editor = api.editor!;
+    await act(async () => {
+      editor.commands.selectAll();
+      editor.commands.insertContent(text.slice(0, text.indexOf("@") + 1));
+    });
+    expect(suggestions.getSnapshot().open).toBe(true);
+    await act(async () => { editor.commands.insertContent(text.slice(text.indexOf("@") + 1)); });
+    expect(suggestions.getSnapshot().open).toBe(false);
+    const reads = vi.mocked(listWorkspaceMentionPaths).mock.calls.length;
+    await act(async () => {
+      editor.commands.insertContent(".");
+      editor.commands.deleteRange({ from: editor.state.selection.from - 1, to: editor.state.selection.from });
+    });
+    expect(vi.mocked(listWorkspaceMentionPaths)).toHaveBeenCalledTimes(reads);
+    act(() => { editor.view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(submit).toHaveBeenCalledOnce();
+    expect(api.serialize()?.displayText).toBe(text);
+  });
+
   it.each(["(", "[", "{", '"', "'"])("keeps the @ picker query with spaces after %s", async prefix => {
     await render(cwd);
     const editor = api.editor!;
     act(() => { editor.commands.setContent(`${prefix}@My Folder`); editor.commands.focus("end"); });
     expect(editor.state.plugins.map(plugin => plugin.getState(editor.state)))
       .toContainEqual(expect.objectContaining({ active: true, query: "My Folder" }));
+  });
+
+  it("keeps the picker open after a space when a filename still matches", async () => {
+    await render(cwd);
+    const editor = api.editor!;
+    await act(async () => {
+      editor.commands.selectAll();
+      editor.commands.insertContent("(@My");
+    });
+    await act(async () => { editor.commands.insertContent(" "); });
+    expect(suggestions.getSnapshot()).toMatchObject({
+      open: true, query: "My ", items: expect.arrayContaining([expect.objectContaining({ label: "My Folder/" })]),
+    });
+    await act(async () => { editor.commands.insertContent("Folder"); });
+    expect(suggestions.getSnapshot()).toMatchObject({ open: true, query: "My Folder" });
   });
   it("cannot restore cleared attachment nodes after their bytes have been retired on send", async () => {
     await render(cwd);

@@ -1,9 +1,5 @@
 const BLOCK_GAP = "\n\n";
 
-function escapeText(text: string): string {
-  return text.replace(/[\\`*_[\]<>]/g, "\\$&");
-}
-
 function fence(text: string, minimum: number): string {
   let length = minimum;
   for (const run of text.matchAll(/`+/g)) length = Math.max(length, run[0].length + 1);
@@ -11,8 +7,19 @@ function fence(text: string, minimum: number): string {
 }
 
 function children(element: Node): string {
-  return Array.from(element.childNodes, renderSelectionNode).reduce((text, next) =>
-    text.endsWith(BLOCK_GAP) && next.startsWith(BLOCK_GAP) ? text + next.slice(2) : text + next, "");
+  return Array.from(element.childNodes, renderSelectionNode).reduce((text, next, index, parts) => {
+    if (next.includes("\n") && !next.trim() &&
+        (text.endsWith(BLOCK_GAP) || parts[index + 1]?.startsWith(BLOCK_GAP))) return text;
+    return text.endsWith(BLOCK_GAP) && next.startsWith(BLOCK_GAP)
+      ? text + next.slice(BLOCK_GAP.length) : text + next;
+  }, "");
+}
+
+function link(label: string, target: string | null): string {
+  const href = target?.trim();
+  if (!label || !href || /^(?:javascript|data|vbscript):/i.test(href)) return label;
+  return `[${label.replace(/[\\[\]]/g, "\\$&")}](${href.replace(/[()\s<>]/g, char =>
+    char === "(" ? "%28" : char === ")" ? "%29" : encodeURIComponent(char))})`;
 }
 
 function list(element: Element): string {
@@ -40,8 +47,12 @@ function table(element: Element): string {
 }
 
 function renderSelectionNode(node: Node): string {
-  if (node.nodeType === Node.TEXT_NODE) return escapeText(node.textContent ?? "");
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
   if (!(node instanceof Element)) return children(node);
+  if (node.matches("button[data-local-link-pill]")) {
+    const label = node.querySelector("[data-local-link-label]");
+    return label ? link(children(label), node.getAttribute("data-local-link-href")) : "";
+  }
   if (node.matches("button, script, style, [aria-hidden='true']")) return "";
   switch (node.localName) {
     case "br": return "\n";
@@ -56,7 +67,8 @@ function renderSelectionNode(node: Node): string {
       const code = node.querySelector("code") ?? node;
       const body = (code.textContent ?? "").replace(/\n$/, "");
       const ticks = fence(body, 3);
-      const language = code.className.match(/(?:^|\s)language-([\w+-]+)(?:\s|$)/)?.[1] ?? "";
+      const classes = code.className + " " + (node.closest(".zeros-md-codeblock")?.className ?? "");
+      const language = classes.match(/(?:^|\s)language-([\w+-]+)(?:\s|$)/)?.[1] ?? "";
       return `${BLOCK_GAP}${ticks}${language}\n${body}\n${ticks}${BLOCK_GAP}`;
     }
     case "code": {
@@ -65,13 +77,7 @@ function renderSelectionNode(node: Node): string {
       const pad = /^`|`$/.test(body) ? " " : "";
       return body ? `${ticks}${pad}${body}${pad}${ticks}` : "";
     }
-    case "a": {
-      const label = children(node);
-      const href = node.getAttribute("href")?.trim();
-      return label && href && !/^(?:javascript|data|vbscript):/i.test(href)
-        ? `[${label}](${href.replace(/[()\s<>]/g, char => char === "(" ? "%28" : char === ")" ? "%29" : encodeURIComponent(char))})`
-        : label;
-    }
+    case "a": return link(children(node), node.getAttribute("href"));
     case "p":
     case "div":
     case "section": {
@@ -87,12 +93,14 @@ export function chatSelectionMarkdown(range: Range): string {
   let fragment: Node = range.cloneContents();
   let context = range.commonAncestorContainer;
   if (!(context instanceof Element) && context.parentElement) context = context.parentElement;
+  const insideCell = context instanceof Element && context.closest("td, th");
   // cloneContents excludes the shared ancestor. Restore only the semantic
   // wrappers needed for selections wholly inside a formatted element.
   for (let element = context instanceof Element ? context : null;
     element;
     element = element.parentElement) {
-    if (!element.matches("a, b, strong, i, em, code, pre, li, ul, ol, td, th, tr, thead, tbody, table")) continue;
+    if (insideCell && element.matches("td, th, tr, thead, tbody, tfoot, table")) continue;
+    if (!element.matches("a, b, strong, i, em, code, pre, .zeros-md-codeblock, li, ul, ol, td, th, tr, thead, tbody, tfoot, table, button[data-local-link-pill], [data-local-link-label]")) continue;
     const wrapper = element.cloneNode(false);
     if (element.localName === "ol") {
       const start = Array.from(element.children).findIndex(child => range.intersectsNode(child));

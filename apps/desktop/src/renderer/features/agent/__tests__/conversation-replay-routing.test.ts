@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CONVERSATION_REPLAY_CAPABILITY, synthesizeReplayPrompt } from "@zeros/protocol/conversation-replay";
 import { sameProviderBinding } from "@zeros/protocol/identities";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { withoutQueueSkillMetadata } from "../composer-editor/segments";
 
 // Exercise the real dispatch callback at the transport boundary, including the
 // capability fallback, rather than duplicating its ownership predicate here.
@@ -35,8 +36,12 @@ it.each([
   const bridge = { request, ...(local ? { executionIdentity: { kind: "local" } } : {}),
     ...(capable === undefined ? {} : { supportsEngineCapability: vi.fn(() => capable) }) };
   const context: Record<string, unknown> = {
-    current, userMessage, bridge, chatId: "chat", promptId: "prompt", bubble: undefined, pendingAuth: [], requestExecutionId: null,
-    getStore: () => store, synthesizeReplayPrompt, sameProviderBinding, isCloudWorkspace, CONVERSATION_REPLAY_CAPABILITY,
+    current, userMessage, bridge, chatId: "chat", promptId: "prompt", pendingAuth: [], requestExecutionId: null,
+    bubble: { displayText: "/review draft", segments: [
+      { type: "text", text: "/review", editorSkill: { name: "review", path: "/repo/skills/review/SKILL.md" } },
+      { type: "text", text: " draft" },
+    ] },
+    getStore: () => store, synthesizeReplayPrompt, sameProviderBinding, isCloudWorkspace, CONVERSATION_REPLAY_CAPABILITY, withoutQueueSkillMetadata,
     localBackgroundOverride: true,
     promptAbortRef: { current: new Map() }, promptActivityRef: { current: new Map() },
     promptBackgroundIdleRef: { current: new Map() }, AbortController, DOMException,
@@ -53,5 +58,8 @@ it.each([
   expect(sent.prompt).toHaveLength(replay ? 2 : 1);
   expect(JSON.stringify(sent.prompt).includes("Retained instructions")).toBe(replay);
   expect(sent.prompt.at(-1)).toEqual({ type: "text", text: "Next task" });
+  expect(sent).toMatchObject({ bubble: { segments: [{ type: "text", text: "/review" }, { type: "text", text: " draft" }] } });
+  expect(JSON.stringify(sent)).not.toContain("editorSkill");
+  expect(JSON.stringify(sent)).not.toContain("/repo/skills/review/SKILL.md");
   expect(vi.getTimerCount()).toBe(0);
 });

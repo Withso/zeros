@@ -6,6 +6,7 @@ import { backfillLocalPromptTranscript, LocalPromptRecoveryError, requestLocalPr
 // re-rendering another's components.
 
 import { queuedMessagesInSendOrder, SendQueue } from "./send-queue";
+import { withoutQueueSkillMetadata } from "./composer-editor/segments";
 import { localQueueJournal, localQueuedPrompt, restoredLocalQueue } from "./local-queue-journal";
 import { AGENT_UPDATE_BACKLOG_LIMIT, createAgentUpdateFlushScheduler } from "./agent-update-flush-scheduler";
 import { notifyAgentSendFailure } from "./agent-send-failure-toast";
@@ -1275,7 +1276,7 @@ export function AgentSessionsProvider({
         authPersistenceRef.current.get(chatId) ?? Promise.resolve();
       const saving = previous
         .catch(() => {})
-        .then(() => persistAuthenticationPrompt(bridge, chatId, message));
+        .then(() => persistAuthenticationPrompt(bridge, chatId, withoutQueueSkillMetadata(message)));
       authPersistenceRef.current.set(chatId, saving);
       void saving
         .catch(() =>
@@ -3212,6 +3213,7 @@ export function AgentSessionsProvider({
               if (localRoute) {
                 promptBackgroundIdleRef.current.set(chatId, backgroundIdle);
               }
+              const wireBubble = withoutQueueSkillMetadata(replay?.text ? { ...bubble, displayText: userMessage.text } : bubble);
               const request = {
                 type: "AGENT_PROMPT" as const,
                 agentId: current.agentId!,
@@ -3227,7 +3229,7 @@ export function AgentSessionsProvider({
                 // Durable correlation for PostHog/logs across renderer reload.
                 promptId,
                 ...(localBackgroundOverride && localRoute ? { localBackgroundOverride: true as const } : {}),
-                ...(replay?.text ? { bubble: { ...bubble, displayText: userMessage.text } } : bubble ? { bubble } : {}),
+                ...(wireBubble ? { bubble: wireBubble } : {}),
               };
               return isCloudWorkspace(current.cwd)
                 ? bridge.request<AgentPromptCompleteMessage | AgentPromptFailedMessage>(
@@ -5388,6 +5390,7 @@ export function AgentSessionsProvider({
           }
         }
         entry.steerRequest = route;
+        const wireBubble = withoutQueueSkillMetadata(bubble);
         const resp = await bridge.request<
           AgentSteeredMessage | AgentErrorMessage
         >(
@@ -5399,7 +5402,7 @@ export function AgentSessionsProvider({
             prompt,
             userMessageId: messageId,
             attemptId: route.attemptId,
-            ...(bubble ? { bubble } : {}),
+            ...(wireBubble ? { bubble: wireBubble } : {}),
           },
           // This receipt waits for native consumption, which can take longer
           // than a control RPC while a tool is running. Keep the request alive
@@ -5469,7 +5472,7 @@ export function AgentSessionsProvider({
       if (fresh && ph && ph.kind === "text") {
         getStore().patchSession(chatId, {
           messages: fresh.messages.map(message => message === ph ? {
-              ...ph,
+              ...withoutQueueSkillMetadata(ph),
               queued: false,
               queuedDelivery: undefined,
               queuedPresentation: undefined,

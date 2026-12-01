@@ -120,6 +120,7 @@ export const LocalLinkPill = memo(function LocalLinkPill({
         variant="ghost"
         type="button"
         data-local-link-pill={link.kind}
+        data-local-link-href={href}
         data-local-link-appearance={sender ? "sender" : undefined}
         data-local-link-agent={agentId ?? undefined}
         data-local-link-available={available}

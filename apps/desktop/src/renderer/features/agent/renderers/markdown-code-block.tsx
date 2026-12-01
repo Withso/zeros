@@ -16,6 +16,7 @@
 
 import { memo } from "react";
 
+import { cn } from "@/renderer/shared/ui/cn";
 import { CodeBlockCopyButton } from "@/renderer/shared/ui/primitives/elements/code-block";
 import { Toolbar } from "@/renderer/shared/ui/primitives/toolbar";
 import { HighlightedCode } from "./highlighted-code";
@@ -31,7 +32,10 @@ export const MarkdownCodeBlock = memo(function MarkdownCodeBlock({
   const body = code.endsWith("\n") ? code.slice(0, -1) : code;
 
   return (
-    <div className="zeros-md-codeblock group/md-code border-border2 bg-bg2 relative overflow-hidden rounded-lg border">
+    <div className={cn(
+      "zeros-md-codeblock group/md-code border-border2 bg-bg2 relative overflow-hidden rounded-lg border",
+      /^[\w+-]+$/.test(lang) && `language-${lang}`,
+    )}>
       {/* A one-button inline floating group (P12), like every group that
           floats over chat content. */}
       <Toolbar

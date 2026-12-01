@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { describe, expect, it } from "vitest";
+import { chatSelectionMarkdown } from "../chat-selection-markdown";
 import {
   chatAttachmentName,
   formatReply,
@@ -20,6 +21,34 @@ const bounds = { top: 100, bottom: 700, left: 200, right: 1000 };
 const rect = (top: number, bottom: number, left = 300, right = 700) => ({ top, bottom, left, right });
 
 describe("selection text", () => {
+  it("keeps prose punctuation, separates paragraphs and preserves local link pills", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<p>my_var_name [1] and a &lt; b</p>\n<p>See <button data-local-link-pill="chat" data-local-link-href="zeros://chat/a"><span aria-hidden="true">icon</span><span data-local-link-label>Chat A</span></button> and <button data-local-link-pill="workspace"><span data-local-link-label>Workspace B</span></button> for details.<button>Copy</button></p>';
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    expect(chatSelectionMarkdown(range)).toBe("my_var_name [1] and a < b\n\nSee [Chat A](zeros://chat/a) and Workspace B for details.");
+
+    range.selectNodeContents(root.querySelector("[data-local-link-label]")!);
+    expect(chatSelectionMarkdown(range)).toBe("[Chat A](zeros://chat/a)");
+  });
+
+  it("quotes the selected content within a single table cell", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<table><tbody><tr><td>Before <strong>Ada</strong> after</td><td>Ready</td></tr></tbody></table>';
+    const range = document.createRange();
+    const cell = root.querySelector("td")!;
+    range.setStart(cell.firstChild!, 7);
+    range.setEnd(cell.lastChild!, 6);
+    expect(chatSelectionMarkdown(range)).toBe("**Ada** after");
+  });
+
+  it("preserves the rendered code block language for a selection inside the code", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<div class="zeros-md-codeblock language-tsx"><pre><code>const x = &lt;div /&gt;;</code></pre></div>';
+    const range = document.createRange();
+    range.selectNodeContents(root.querySelector("code")!);
+    expect(chatSelectionMarkdown(range)).toBe("```tsx\nconst x = <div />;\n```");
+  });
   it("captures Markdown from the exact selected part of a formatted transcript", () => {
     const root = document.createElement("div");
     root.innerHTML = '<p>Outside <a href="https://example.test/help">help</a></p><ul><li>First</li><li>Second</li></ul><table><thead><tr><th>Name</th><th>Status</th></tr></thead><tbody><tr><td>Ada</td><td>Ready</td></tr></tbody></table><pre><code>one();\n  two();</code></pre><p>Outside</p>';

@@ -70,6 +70,7 @@ import {
   type MentionItem,
 } from "../mentions";
 import { MentionFileSearch } from "../mention-files-cache";
+import { workspacePathScore } from "@zeros/protocol/workspace-paths";
 import { ComposerPrSearch } from "../composer-pr-search";
 import { filterSlashCommands } from "../slash-command-filter";
 import {filterCloudNativeCommands} from "../cloud-native-ui";
@@ -499,12 +500,17 @@ export function useComposerEditor(
       if (optsRef.current.attachmentImagesActive === false) return [];
       filesQueryRef.current = query;
       filesSearch.search(dir, query);
-      const sel = filterMentions(
+      const trailingSpace = /\s$/.test(query);
+      const sel = trailingSpace ? [] : filterMentions(
         collectMentions(browserSelectionRef.current),
         query,
       );
       const entries = dir ? (filesSearch.snapshot(dir, query).data ?? []) : [];
-      const paths = buildPathMentions(entries, query, 8);
+      const untrimmed = query.toLowerCase().replace(/^\.\//, "");
+      const matching = trailingSpace
+        ? entries.filter(entry => workspacePathScore(untrimmed, entry) !== null)
+        : entries;
+      const paths = buildPathMentions(matching, query, 8);
       return [...sel, ...paths].slice(0, 10);
     },
     [filesSearch],
