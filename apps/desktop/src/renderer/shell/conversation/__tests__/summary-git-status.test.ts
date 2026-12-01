@@ -124,6 +124,22 @@ it("lets the commit-and-push prompt proceed when the destination probe cannot de
   expect(state.toast).not.toHaveBeenCalled();
 });
 
+it("pushes a continued branch directly to its source, and names it in Commit and push", async () => {
+  const workspace = { id: "local", path: "/local/worktree", repoRoot: "/local/repo",
+    branch: "zeros/w-8", baseBranch: "main", prNumber: null } as Workspace;
+  state.facts = { all: 2, uncommitted: 1, conflicted: 0, operation: null, ahead: 1, behind: 0,
+    upstream: "origin/topic", branch: "zeros/w-8", publish: { remote: "origin", branch: "topic" } };
+  state.status.mockResolvedValue({});
+  state.push.mockResolvedValue({ remoteRef: "origin/topic", ahead: 0, behind: 0 });
+  renderToStaticMarkup(React.createElement(SummaryGitStatus, { workspace, originUrl: null, active: true, onNavigate: vi.fn() }));
+  state.actions.get("Push")!();
+  await vi.waitFor(() => expect(state.push).toHaveBeenCalledOnce());
+  expect(state.send).not.toHaveBeenCalled();
+  state.actions.get("Commit and push")!();
+  await vi.waitFor(() => expect(state.send).toHaveBeenCalledOnce());
+  expect(state.send.mock.calls[0][0].text).toContain("git push origin HEAD:topic");
+});
+
 it("offers Ready for review over a prompt claim while keeping Push locked", () => {
   const workspace = {
     id: "local", path: "/personal/a", repoRoot: "/personal/a", branch: "feature",

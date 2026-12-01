@@ -17,7 +17,13 @@ export interface WorkspacePushTarget {
   branch: string;
   /** Set when the source lives in another repository (a fork's pull request). */
   fork: string | null;
+  /** A fork's pull request ref on the base remote, e.g. `refs/pull/58/head`. */
+  pullRef: string | null;
 }
+
+/** A remote name no repository defines. A fork workspace's plain `git push`
+ *  resolves to it and fails, rather than reaching the base repository. */
+export const FORK_PUSH_REFUSED_REMOTE = "zeros-fork-pull-request-push-unsupported";
 
 async function configValue(cwd: string, key: string): Promise<string | null> {
   try {
@@ -35,11 +41,12 @@ export async function workspacePushTarget(
   const pushBranch = await configValue(cwd, `branch.${branch}.zerosPushBranch`);
   if (!pushBranch) return null;
   assertSafeGitRef(pushBranch, "push branch");
-  const [remote, fork] = await Promise.all([
+  const [remote, fork, pullRef] = await Promise.all([
     configValue(cwd, `branch.${branch}.remote`),
     configValue(cwd, `branch.${branch}.zerosPushFork`),
+    configValue(cwd, `branch.${branch}.zerosPullRef`),
   ]);
-  return { remote, branch: pushBranch, fork };
+  return { remote, branch: pushBranch, fork, pullRef };
 }
 
 /** Record where a new workspace branch publishes, and track it so status
@@ -47,16 +54,56 @@ export async function workspacePushTarget(
 export async function setWorkspacePushTarget(
   repoRoot: string,
   branch: string,
-  target: { remote: string; branch: string; fork?: string | null },
+  target: { remote: string; branch: string; fork?: string | null; pullRef?: string | null },
 ): Promise<void> {
   assertSafeGitRef(target.branch, "push branch");
   await runGit(repoRoot, ["check-ref-format", `refs/heads/${target.branch}`]);
   const set = (key: string, value: string) =>
     runGit(repoRoot, ["config", `branch.${branch}.${key}`, value]);
+  await set("zerosPushBranch", target.branch);
+  if (target.fork) {
+    // A fork's head branch is not the base repository's same-named branch:
+    // no upstream there, and a plain push fails instead of reaching it.
+    await set("zerosPushFork", target.fork);
+    if (target.pullRef) await set("zerosPullRef", assertSafeGitRef(target.pullRef, "pull request ref"));
+    await set("pushRemote", FORK_PUSH_REFUSED_REMOTE);
+    return;
+  }
   await set("remote", target.remote);
   await set("merge", `refs/heads/${target.branch}`);
-  await set("zerosPushBranch", target.branch);
-  if (target.fork) await set("zerosPushFork", target.fork);
+}
+
+/** Carry a workspace's publication settings to a replacement branch name. */
+export async function copyWorkspacePushTarget(
+  repoRoot: string,
+  from: string,
+  to: string,
+): Promise<void> {
+  if (from === to) return;
+  const target = await workspacePushTarget(repoRoot, from);
+  if (!target) return;
+  await setWorkspacePushTarget(repoRoot, to, {
+    remote: target.remote ?? "origin",
+    branch: target.branch,
+    fork: target.fork,
+    pullRef: target.pullRef,
+  });
+}
+
+export function forkPullUnavailableError(target: WorkspacePushTarget): GitError {
+  return new GitError({
+    code: "VALIDATION_FAILED",
+    message: `This pull request's branch ${target.branch} is in ${target.fork}, and its pull request ref isn't recorded.`,
+    remediation: "Fetch the pull request from GitHub in a terminal.",
+  });
+}
+
+export function pushRemoteMismatchError(target: WorkspacePushTarget, remote: string): GitError {
+  return new GitError({
+    code: "VALIDATION_FAILED",
+    message: `This workspace publishes to ${target.remote}/${target.branch}, not ${remote}.`,
+    remediation: `Set the repository's remote back to ${target.remote}, or create a workspace from the branch on ${remote}.`,
+  });
 }
 
 export function forkPushError(target: WorkspacePushTarget): GitError {

@@ -38,6 +38,7 @@ import {
   summaryGitBlocker,
   summaryGitPrompt,
   summaryGitRows,
+  type SummaryGitFacts,
   type SummaryGitRow,
 } from "./summary-git-status-model";
 
@@ -48,6 +49,9 @@ const ROW_CLASS =
 const LABEL_CLASS = "text-fg1 min-w-0 flex-1 truncate text-xs";
 
 /** Mounted only for managed Local Git workspaces, for both owner types. */
+const publishedUpstream = (facts: SummaryGitFacts | null | undefined) =>
+  facts?.publish ? `${facts.publish.remote}/${facts.publish.branch}` : null;
+
 export function SummaryGitStatus({
   workspace,
   originUrl,
@@ -113,9 +117,11 @@ export function SummaryGitStatus({
     if (disabledReason(row) || !facts) return;
     // Native Pull addresses the configured remote's same-named branch. A
     // differently configured upstream needs an explicit, inspected integration.
+    // A continued branch's own source branch is its intended upstream.
     const foreignUpstream =
       facts.upstream &&
-      facts.upstream !== `${remote}/${branch}`;
+      facts.upstream !== `${remote}/${branch}` &&
+      facts.upstream !== publishedUpstream(facts);
     const direct =
       row.action === "ready-for-review" ||
       ((row.action === "push" || row.action === "pull") && !foreignUpstream);
@@ -210,7 +216,8 @@ export function SummaryGitStatus({
 
   useLayoutEffect(() => {
     const row = rows.find(item => item.action === "push");
-    const sameUpstream = !facts?.upstream || facts.upstream === `${remote}/${branch}`;
+    const sameUpstream = !facts?.upstream || facts.upstream === `${remote}/${branch}` ||
+      facts.upstream === publishedUpstream(facts);
     pushRetry.current = active && row && sameUpstream ? { scope: pushScope, run: () => run(row) } : null;
     return () => { pushRetry.current = null; };
   });

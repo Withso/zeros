@@ -18,6 +18,7 @@ import {
 import { pull, push } from "../ops";
 import { renameBranch } from "../branch";
 import { workspacePushEnvironment } from "../workspace-push-default";
+import { copyWorkspacePushTarget, workspacePushTarget } from "../push-target";
 
 const execFileAsync = promisify(execFile);
 const identity = ["-c", "user.name=test", "-c", "user.email=test@test"];
@@ -76,6 +77,7 @@ describe("continuing a selected branch or pull request", () => {
       },
     });
     const workspace = getWorkspace(created.workspaceId);
+    expect(created.status).toBe("in-review");
     expect(workspace.branch).not.toBe("topic/pr");
     expect(await git(["rev-parse", "HEAD"], created.path)).toBe(headSha);
     expect(workspace).toMatchObject({ baseBranch: "main", prNumber: 58, prUrl: url, status: "in-review" });
@@ -128,22 +130,75 @@ describe("continuing a selected branch or pull request", () => {
     await expect(git(["config", "--get", "push.default"], created.path)).rejects.toThrow();
   });
 
-  it("refuses to push a fork's pull request elsewhere", async () => {
-    const headSha = await git(["rev-parse", "topic/pr"]);
+  it("keeps a fork's pull request from reaching the base repository's same-named branch", async () => {
+    // The base repository also has `topic/pr`; the fork's PR #58 shares the name.
+    const baseTip = await git(["rev-parse", "topic/pr"]);
+    await git(["switch", "-qc", "fork-head", "main"]);
+    const forkHead = await commitFile(repoRoot, "fork.txt");
+    await git(["push", "-q", "origin", "+HEAD:refs/pull/58/head"]);
+    await git(["switch", "-q", "main"]);
     const created = await createWorkspace({
       repoRoot,
       baseBranch: "refs/pull/58/head",
       continueSource: true,
+      runRepoScripts: false,
       basePullRequest: {
-        number: 58, remote: "origin", headSha, targetBranch: "main", headBranch: "topic/pr",
+        number: 58, remote: "origin", headSha: forkHead, targetBranch: "main", headBranch: "topic/pr",
         headRepository: "contributor/repo",
       },
     });
-    expect(await readFile(path.join(created.path, "pr.txt"), "utf8")).toBe("pr.txt\n");
+    expect(await readFile(path.join(created.path, "fork.txt"), "utf8")).toBe("fork.txt\n");
+    expect(await status(created.workspaceId)).toMatchObject({ upstream: null });
+    expect((await status(created.workspaceId)).pushBranch).toBeUndefined();
     await commitFile(created.path, "mine.txt");
     await expect(push({ workspaceId: created.workspaceId })).rejects.toThrow(
       "This pull request's branch topic/pr is in contributor/repo.",
     );
+    // An agent's plain push fails closed instead of reaching the base branch.
+    const env = await workspacePushEnvironment(created.path, {
+      PATH: process.env.PATH ?? "", HOME: workdir,
+      GIT_CONFIG_GLOBAL: path.join(workdir, "global-git-config"), GIT_CONFIG_NOSYSTEM: "1",
+    }, getWorkspace(created.workspaceId));
+    await expect(execFileAsync("git", ["push"], { cwd: created.path, env })).rejects.toThrow();
+    expect(await git(["rev-parse", "refs/heads/topic/pr"], origin)).toBe(baseTip);
+    // Pull follows the pull request, not the base repository's branch.
+    await git(["switch", "-q", "fork-head"]);
+    const forkNext = await commitFile(repoRoot, "fork-next.txt");
+    await git(["push", "-q", "origin", "+HEAD:refs/pull/58/head"]);
+    await git(["switch", "-q", "main"]);
+    await pull({ workspaceId: created.workspaceId, strategy: "rebase" });
+    expect(await git(["merge-base", "--is-ancestor", forkNext, "HEAD"], created.path)).toBe("");
+    await expect(git(["merge-base", "--is-ancestor", baseTip, "HEAD"], created.path)).rejects.toThrow();
+  });
+
+  it("reports an unpublished local source as the push destination", async () => {
+    await git(["branch", "local-only", "main"]);
+    const created = await createWorkspace({ repoRoot, baseBranch: "refs/heads/local-only", continueSource: true });
+    expect(await status(created.workspaceId)).toMatchObject({
+      upstream: null, pushBranch: "local-only", pushRemote: "origin",
+    });
+  });
+
+  it("refuses a push to another remote than the continued source's", async () => {
+    await git(["fetch", "-q", "origin"]);
+    const created = await createWorkspace({ repoRoot, baseBranch: "refs/remotes/origin/topic/pr", continueSource: true });
+    await git(["remote", "add", "upstream", origin]);
+    await commitFile(created.path, "mine.txt");
+    await expect(push({ workspaceId: created.workspaceId, remote: "upstream" })).rejects.toThrow(
+      "This workspace publishes to origin/topic/pr, not upstream.",
+    );
+  });
+
+  it("carries the push destination to a replacement branch name", async () => {
+    await git(["fetch", "-q", "origin"]);
+    const created = await createWorkspace({ repoRoot, baseBranch: "refs/remotes/origin/topic/pr", continueSource: true });
+    const { branch } = getWorkspace(created.workspaceId);
+    await git(["branch", "replacement", branch]);
+    await copyWorkspacePushTarget(repoRoot, branch, "replacement");
+    expect(await workspacePushTarget(repoRoot, "replacement")).toEqual({
+      remote: "origin", branch: "topic/pr", fork: null, pullRef: null,
+    });
+    expect(await git(["config", "--get", "branch.replacement.merge"])).toBe("refs/heads/topic/pr");
   });
 
   it.each([

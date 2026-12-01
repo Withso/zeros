@@ -53,7 +53,7 @@ import {
 import { reserveWorkspaceNumber } from "../db/workspace-numbers";
 import { cachedGithubLogin } from "./github";
 import { emptyPushDestination } from "./first-push";
-import { setWorkspacePushTarget, workspacePushTarget } from "./push-target";
+import { copyWorkspacePushTarget, setWorkspacePushTarget, workspacePushTarget } from "./push-target";
 import { isRepo, readOriginUrl, repoSlugFromOriginUrl } from "./repo";
 import {
   beginWorkspaceLifecycle,
@@ -375,7 +375,7 @@ interface WorktreeBase {
   baseRef: string | null;
   baseBranch: string;
   /** The source branch the new branch publishes to. */
-  push?: { remote: string; branch: string; fork?: string };
+  push?: { remote: string; branch: string; fork?: string; pullRef?: string };
   pullRequest?: { number: number; url: string | null };
 }
 
@@ -433,7 +433,7 @@ async function resolvePullRequestBase(
     return {
       baseRef: commit,
       baseBranch: targetBranch,
-      push: { remote, branch: head, ...(headRepository ? { fork: headRepository } : {}) },
+      push: { remote, branch: head, ...(headRepository ? { fork: headRepository, pullRef: ref } : {}) },
       pullRequest: { number, url: url ?? null },
     };
   } catch {
@@ -2081,7 +2081,7 @@ async function createWorkspaceInner(
     workspaceId,
     branch,
     path: workspacePath,
-    status: "in-progress",
+    status: workspace.status,
     number,
     setupCommand,
   };
@@ -4530,6 +4530,8 @@ async function restoreWorkspaceInner(
             branch: targetBranch,
             startPoint: createFrom,
           });
+          // A replacement name keeps publishing where the original did.
+          await copyWorkspacePushTarget(ws.repoRoot, journal.sourceBranch, targetBranch);
           updateWorkspaceLifecyclePhase(workspaceId, "branch-created");
         }
       }

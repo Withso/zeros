@@ -36,9 +36,11 @@ import {
 import { refExists } from "./default-branch";
 import { probePushDestination } from "./first-push";
 import {
+  forkPullUnavailableError,
   forkPushError,
   isPushRejected,
   pushRejectedError,
+  pushRemoteMismatchError,
   workspacePushTarget,
 } from "./push-target";
 import { withStashLock } from "./stash-lock";
@@ -866,7 +868,11 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   // A workspace created from a branch or PR publishes to that source branch.
   const target = await workspacePushTarget(ws.path, branch);
   if (target?.fork) throw forkPushError(target);
-  const pushRemote = opts.remote ?? target?.remote ?? remote;
+  // A continued branch's remote and branch are one destination; never pair
+  // the saved branch with another repository's remote.
+  if (target?.remote && opts.remote && opts.remote !== target.remote)
+    throw pushRemoteMismatchError(target, opts.remote);
+  const pushRemote = target?.remote ?? remote;
   assertSafeGitRef(pushRemote, "push.remote");
   const remoteBranch = target?.branch ?? branch;
   const args = ["push"];
@@ -936,12 +942,17 @@ export async function pull(opts: PullOptions): Promise<PullResult> {
   const expectedHead = await currentHead(ws.path);
   // Same setting-aware default as push.
   const target = await workspacePushTarget(ws.path, branch);
-  const remote = opts.remote ?? target?.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
+  if (target?.fork && !target.pullRef) throw forkPullUnavailableError(target);
+  if (target?.remote && opts.remote && opts.remote !== target.remote)
+    throw pushRemoteMismatchError(target, opts.remote);
+  const remote = target?.remote ?? opts.remote ?? resolveRepoGit(ws.repoRoot, ws).remote;
   assertSafeGitRef(remote, "pull.remote");
+  // A fork's head branch is only reachable through the base repository's PR ref.
+  const pullSource = target?.fork ? target.pullRef! : (target?.branch ?? branch);
   // Pin the network result first. Fetch mutates refs only, so it cannot
   // overwrite a live Design draft. The preflight below then decides whether
   // integrating this exact FETCH_HEAD is safe before any checkout rewrite.
-  await runGit(ws.path, ["fetch", "--no-tags", remote, target?.branch ?? branch], {
+  await runGit(ws.path, ["fetch", "--no-tags", remote, pullSource], {
     timeoutMs: 60_000,
     mapErrorCode: (stderr) =>
       classifyGitTransportError(stderr) ?? "GIT_COMMAND_FAILED",

@@ -1354,6 +1354,8 @@ export interface StatusResult {
   /** The remote branch a workspace continuing a branch or PR publishes to,
    *  when it differs from the local branch. Absent on older engines. */
   pushBranch?: string;
+  /** The remote `pushBranch` lives on. Absent on older engines. */
+  pushRemote?: string;
   /** Only cloud workers with bounded-history support report this flag. */
   shallow?: boolean;
   /** Local-only, opt-in branch/base facts; older engines omit this field. */

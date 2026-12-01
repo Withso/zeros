@@ -24,7 +24,7 @@
 // dynamic by tsup) that Node resolves correctly at runtime. The tsup
 // configs also externalize it so it's never bundled.
 
-import { workspacePushTarget } from "./push-target";
+import { forkPushError, pushRemoteMismatchError, workspacePushTarget } from "./push-target";
 import type { Octokit as OctokitClass } from "@octokit/rest";
 import { githubSshAliasUrl } from "./github-ssh-alias";
 import { createGithubInlineReviewService } from "./github-inline-review";
@@ -1492,6 +1492,12 @@ export async function createPr(
   repository?: { owner: string; repo: string },
 ): Promise<PR> {
   const ws = getWorkspace(opts.workspaceId);
+  const continued = await workspacePushTarget(ws.repoRoot, ws.branch).catch(() => null);
+  if (continued?.fork) throw forkPushError(continued);
+  const settingsRemote = resolveRepoGit(ws.repoRoot, ws).remote;
+  // Before publishing anything: the PR's repository and head must be the continued source's.
+  if (continued?.remote && continued.remote !== settingsRemote)
+    throw pushRemoteMismatchError(continued, settingsRemote);
   // Validate the GitHub remote up front (clear error if there's no origin).
   const { owner, repo } = await githubRepositoryFor(
     opts.workspaceId,
@@ -1505,7 +1511,7 @@ export async function createPr(
   }
 
   const wantDraft = opts.draft ?? true;
-  const head = (await workspacePushTarget(ws.repoRoot, ws.branch).catch(() => null))?.branch ?? ws.branch;
+  const head = continued?.branch ?? ws.branch;
   const createWith = (draft: boolean) =>
     withAuthRetry((oct) =>
       oct.pulls.create({
@@ -1600,7 +1606,8 @@ export async function syncWorkspacePr(workspaceId: string): Promise<PR | null> {
     repo = repository.repo;
     const repositoryId = repository.id;
     // A workspace continuing a branch publishes under that branch's name.
-    const head = (await workspacePushTarget(ws.repoRoot, ws.branch).catch(() => null))?.branch ?? ws.branch;
+    const continued = await workspacePushTarget(ws.repoRoot, ws.branch).catch(() => null);
+    const head = continued?.branch ?? ws.branch;
     const list = (state: "open" | "all") => withAuthRetry((oct) =>
       oct.pulls.list({
         owner,
@@ -1618,7 +1625,9 @@ export async function syncWorkspacePr(workspaceId: string): Promise<PR | null> {
       (p) => p.head?.ref === head && p.head.repo?.id === repositoryId,
     );
     const open = matches(await list("open")).find((p) => p.state === "open");
-    const chosen = open ?? matches(await list("all"))[0];
+    // A continued branch may carry an older, merged PR that never saw this
+    // workspace's commits; only an open PR can be the one it continues.
+    const chosen = open ?? (continued ? undefined : matches(await list("all"))[0]);
     if (!chosen) return null;
     if (chosen.state === "open") {
       parsed = octoPrToPr({

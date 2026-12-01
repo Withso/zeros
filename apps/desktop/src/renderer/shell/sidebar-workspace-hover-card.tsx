@@ -11,7 +11,7 @@ import { formatCompactAge } from "../features/agent/format-age";
 import { useOptionalAgentSessions } from "../features/agent/sessions-hooks";
 import { useSessionsStore, useAnyChatWorking } from "../features/agent/sessions-store";
 import { isCloudWorkspace } from "../platform/bridge/cloud-workspace-key";
-import type { ChangeLineCounts, Workspace } from "../platform/git";
+import { gitStatus, type ChangeLineCounts, type Workspace } from "../platform/git";
 import type { Project } from "../state/projects-store";
 import { useWorkspaceStore } from "../state/store";
 import { isLocalMainWorkspace } from "../state/local-main-workspace";
@@ -82,10 +82,15 @@ export function SidebarWorkspaceHoverCard({
   const prUrl = workspace.prUrl && parsePrUrl(workspace.prUrl)?.number === workspace.prNumber
     ? workspace.prUrl : null;
   const prTone = workspacePrTone(workspace, usePrIslandKind(pullRequestTarget(workspace), workspace.prNumber));
-  const commitAndPush = () => {
+  const commitAndPush = async () => {
     const bubble = promptActionBubble("commit-and-push")!;
+    // A continued branch needs its publish destination in the prompt.
+    const status = await gitStatus(workspace.id).catch(() => null);
     const sent = sendToChat(chat?.id ?? null, {
-      text: buildActionPrompt("commit-and-push", { baseBranch: workspace.baseBranch })!,
+      text: buildActionPrompt("commit-and-push", {
+        baseBranch: workspace.baseBranch,
+        publish: status?.pushBranch && status.pushRemote ? { remote: status.pushRemote, branch: status.pushBranch } : null,
+      })!,
       displayText: bubble.label,
       autoAction: bubble.autoAction,
     });
@@ -137,7 +142,7 @@ export function SidebarWorkspaceHoverCard({
         ) : action === "commit-push" ? (
           <Tooltip label={working ? AGENT_WORKING_REASON : undefined}>
             <span className="inline-flex">
-              <Button variant="primary" disabled={working} onClick={commitAndPush}>
+              <Button variant="primary" disabled={working} onClick={() => void commitAndPush()}>
                 <GitCommitVertical />Commit and push
               </Button>
             </span>

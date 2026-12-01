@@ -228,6 +228,7 @@ function GithubCreatePrButton({
         let statusKnown = false;
         let hasUpstream: boolean | null = null;
         let pushBranch: string | undefined;
+        let briefRemote = remote;
         let repository = authority?.repository;
         // The blocker facts come from the SAME status read — this path is the
         // recovery the conflict refusal offers, so the brief has to name what
@@ -250,6 +251,8 @@ function GithubCreatePrButton({
           statusKnown = true;
           hasUpstream = Boolean(status.value.upstream);
           pushBranch = status.value.pushBranch;
+          // A continued branch publishes on its own source remote.
+          if (status.value.pushBranch && status.value.pushRemote) briefRemote = status.value.pushRemote;
           conflictedCount = status.value.conflicted.length;
           operationInProgress = status.value.conflictState;
         }
@@ -262,7 +265,7 @@ function GithubCreatePrButton({
         if (catalog.status === "fulfilled" && catalog.value) {
           const configured =
             catalog.value.remotes.find(
-              (candidate) => candidate.name === remote,
+              (candidate) => candidate.name === briefRemote,
             ) ??
             catalog.value.remotes.find(
               (candidate) => candidate.name === catalog.value?.effectiveRemote,
@@ -282,7 +285,7 @@ function GithubCreatePrButton({
           branch: workspace.branch,
           ...(pushBranch ? { pushBranch } : {}),
           baseBranch: workspace.baseBranch,
-          remote,
+          remote: briefRemote,
           repository,
           uncommittedCount,
           statusKnown,
@@ -439,12 +442,15 @@ function GithubCreatePrButton({
     // URL names a different GitHub repo than the one PRs target. Best-effort:
     // fall back to the stored origin URL when the catalog isn't reachable.
     let remoteUrl: string | null = originUrl;
+    // A continued branch's PR head is its source branch on its source remote.
+    const published = await gitStatus(workspace.id).catch(() => null);
+    const head = published?.pushBranch ?? workspace.branch;
     try {
       const catalog = await gitRepoBranchCatalog({
         repoRoot: workspace.repoRoot,
       });
       const configured = catalog?.remotes.find(
-        (r) => r.name === catalog.effectiveRemote,
+        (r) => r.name === (published?.pushBranch && published.pushRemote ? published.pushRemote : catalog.effectiveRemote),
       );
       if (configured) {
         remoteUrl = "githubUrl" in configured && typeof configured.githubUrl === "string"
@@ -457,7 +463,7 @@ function GithubCreatePrButton({
     const url = githubCompareUrl(
       remoteUrl,
       workspace.baseBranch,
-      workspace.branch,
+      head,
     );
     if (!url) {
       toast.error("Can't open GitHub", {

@@ -136,3 +136,14 @@ describe("buildReviewCommentContext", () => {
     expect(t).not.toContain("()");
   });
 });
+
+describe("a workspace continuing a branch or pull request", () => {
+  it("names its publish destination in every prompt that pushes", () => {
+    const publish = { remote: "origin", branch: "topic/pr" };
+    for (const kind of ["commit-and-push", "resolve", "update-from-base"] as const) {
+      const text = buildActionPrompt(kind, { baseBranch: "main", publish })!;
+      expect(text).toContain("This workspace publishes to origin/topic/pr: push with `git push origin HEAD:topic/pr`.");
+    }
+    expect(buildActionPrompt("commit-and-push", { baseBranch: "main" })).toBe("Commit and push all changes");
+  });
+});

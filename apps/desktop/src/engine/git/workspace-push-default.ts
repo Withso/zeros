@@ -93,8 +93,10 @@ export async function workspacePushEnvironment(
   // Preserve the caller's environment if a probe failed or config is malformed.
   const autoSetup = await configMissing(KEY, cwd, probeEnv);
   if (autoSetup === null) return env;
+  // A fork's pull request has no upstream to publish to; its push fails closed.
   const continued =
     (await configMissing(`branch.${workspace.branch}.zerosPushBranch`, cwd, probeEnv)) === false &&
+    (await configMissing(`branch.${workspace.branch}.zerosPushFork`, cwd, probeEnv)) === true &&
     (await configMissing("push.default", cwd, probeEnv)) === true;
   if (!autoSetup && !continued) return env;
 
