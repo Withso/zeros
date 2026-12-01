@@ -28,7 +28,7 @@ async function fixture(agentId: "claude" | "codex" | "cursor", create: () => Dri
   const request = (type: string, fields = {}) => relay.request(CLIENT_A, browserFrame(type, { agentId, sessionId: created.session.sessionId, ...fields }));
   await request("AGENT_PROMPT", { prompt: [{ type: "text", text }] });
   const reports = () => relay.frames.filter(frame => frame.t === "idle");
-  return { root: scope.root, relay, request, worker,
+  return { root: scope.root, sessionId: created.session.sessionId, relay, request, worker,
     completed: () => expect.poll(() => relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1),
     idle: () => reports().at(-1)?.idle,
     heartbeat: async (idle: boolean) => {
@@ -70,13 +70,45 @@ it("cannot resurrect a Codex terminal from an inventory reply after Stop", async
 it("Conversation Stop retires Codex when its first turn spawns an unobserved child", async () => {
   const driver = codex();
   const f = await fixture("codex", () => driver, "fixture-live-parent-with-subagent");
+  const ready = (file: string) => expect.poll(() => access(join(f.root, file)).then(() => true, () => false)).toBe(true);
+  const release = () => writeFile(join(f.root, "fixture-release-stop"), "");
   try {
-    await expect.poll(() => access(join(f.root, "fixture-child-started")).then(() => true, () => false)).toBe(true);
-    await f.request("AGENT_CANCEL");
+    await ready("fixture-child-started");
+    const pid = Number(await readFile(join(f.root, "fixture-child-started"), "utf8"));
+    const stopFrame = browserFrame("AGENT_CANCEL", { agentId: "codex", sessionId: f.sessionId });
+    let providerAliveAtStopResponse: boolean | undefined;
+    const send = f.relay.send.bind(f.relay);
+    vi.spyOn(f.relay, "send").mockImplementation(frame => {
+      if (frame.t === "frame" && (frame.frame as { requestId?: string }).requestId === stopFrame.id) {
+        try { providerAliveAtStopResponse = process.kill(pid, 0); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+          providerAliveAtStopResponse = false;
+        }
+      }
+      return send(frame);
+    });
+    const stop = f.relay.request(CLIENT_A, stopFrame);
+    await ready("fixture-stop-signal");
     await f.completed();
     expect(f.relay.bridge("AGENT_PROMPT_COMPLETE")[0]?.frame).toMatchObject({ stopReason: "cancelled" });
-    expect(driver.closed).toBe(true);
+    expect(f.relay.response(stopFrame.id)).toBeUndefined();
+    expect(process.kill(pid, 0)).toBe(true);
+    await release();
+    await stop;
+    expect(f.relay.response(stopFrame.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", op: "AGENT_CANCEL", result: { state: "cancelled" } });
+    expect(providerAliveAtStopResponse).toBe(false);
     await expect.poll(f.idle).toBe(true);
+  } finally { await release(); await f.worker.dispose(); }
+});
+
+it.each(["fixture-rejected-root", "fixture-paged-subagents"])("discovers a Codex subagent after an earlier lookup rejects (%s)", async mode => {
+  const driver = codex();
+  const f = await fixture("codex", () => driver, mode);
+  try {
+    await f.completed();
+    expect(driver.backgroundWork).toBe(true);
+    await f.heartbeat(false);
   } finally { await f.worker.dispose(); }
 });
 
@@ -86,6 +118,8 @@ it("discovers a surviving Codex terminal after the first inventory read fails", 
   try {
     await f.completed();
     await expect.poll(f.idle).toBe(true);
+    expect(driver.backgroundWork).toBe(false);
+    expect(driver.backgroundWorkPending).toBe(true);
     await expect.poll(() => driver.backgroundWork, { timeout: 10_000 }).toBe(true);
     await f.heartbeat(false);
     await writeFile(join(f.root, "fixture-retired"), "");

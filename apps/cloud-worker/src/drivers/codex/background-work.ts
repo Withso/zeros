@@ -67,7 +67,10 @@ export class CodexBackgroundWork {
       const page = await readPage<{ processId: string }>("thread/backgroundTerminals/list", { threadId, limit: 1 });
       return page.data.some(row => !!row.processId);
     };
-    if (await terminals(this.root)) return true;
+    let incomplete = false;
+    try {
+      if (await terminals(this.root)) return true;
+    } catch { incomplete = true; }
     const cursors = new Set<string>();
     let cursor: string | null = null;
     do {
@@ -77,11 +80,16 @@ export class CodexBackgroundWork {
       // An idle child can still own a background terminal after its turn ends.
       const results = await Promise.allSettled(children.map(child => terminals(child.id)));
       if (results.some(result => result.status === "fulfilled" && result.value)) return true;
-      if (results.some(result => result.status === "rejected")) throw new Error("Codex descendant inventory was incomplete.");
+      incomplete ||= results.some(result => result.status === "rejected");
       cursor = page.nextCursor ?? null;
-      if (!cursor || cursors.has(cursor)) break;
+      if (!cursor) break;
+      if (cursors.has(cursor)) {
+        incomplete = true;
+        break;
+      }
       cursors.add(cursor);
     } while (!this.closed);
+    if (incomplete) throw new Error("Codex background inventory was incomplete.");
     return false;
   }
 }

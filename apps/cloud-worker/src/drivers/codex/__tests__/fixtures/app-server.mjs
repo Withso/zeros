@@ -38,12 +38,23 @@ input.on("line", async (line) => {
     case "thread/list": {
       if (existsSync("fixture-disconnect")) process.exit(0);
       const active = !existsSync("fixture-retired");
-      const child = ["fixture-subagent", "fixture-live-parent-with-subagent"].includes(mode) && params.ancestorThreadId === threadId;
+      if (mode === "fixture-paged-subagents" && params.ancestorThreadId === threadId) {
+        reply(frame.id, params.cursor === "next"
+          ? { data: [{ id: "live-child", status: { type: "active" } }], nextCursor: null }
+          : { data: [{ id: "unloaded-child", status: { type: "idle" } }], nextCursor: "next" });
+        return;
+      }
+      const child = ["fixture-subagent", "fixture-live-parent-with-subagent", "fixture-rejected-root"].includes(mode) && params.ancestorThreadId === threadId;
       reply(frame.id, { data: child ? [{ id: "child", status: { type: active ? "active" : "idle", activeFlags: [] } }] : [], nextCursor: null });
       return;
     }
     case "thread/backgroundTerminals/list": {
       if (existsSync("fixture-disconnect")) process.exit(0);
+      if ((mode === "fixture-rejected-root" && params.threadId === threadId) ||
+          (mode === "fixture-paged-subagents" && params.threadId === "unloaded-child")) {
+        output({ id: frame.id, error: { code: -32602, message: "Thread is not loaded." } });
+        return;
+      }
       if (["fixture-retry-terminal", "fixture-failing-terminal"].includes(mode)) {
         fixtureInventoryReads++;
         writeFileSync("fixture-inventory-reads", String(fixtureInventoryReads));
@@ -122,9 +133,15 @@ input.on("line", async (line) => {
         complete(); return;
       }
       if (mode === "fixture-live-parent-with-subagent") {
-        writeFileSync("fixture-child-started", "");
+        process.once("SIGTERM", async () => {
+          writeFileSync("fixture-stop-signal", "");
+          while (!existsSync("fixture-release-stop")) await new Promise(resolve => setTimeout(resolve, 5));
+          process.exit(0);
+        });
+        writeFileSync("fixture-child-started", String(process.pid));
         return;
       }
+      if (["fixture-rejected-root", "fixture-paged-subagents"].includes(mode)) { complete(); return; }
       if (mode === "fixture-follow-up") {
         writeFileSync("fixture-follow-up-started", "");
         return;
