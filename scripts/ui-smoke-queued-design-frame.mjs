@@ -15,15 +15,10 @@ export async function runQueuedDesignFrameSmoke({ page, check }) {
   await composer.press("Enter");
   const edit = page.getByRole("button", { name: "Edit", exact: true });
   await edit.click();
-  await expect(composer).not.toContainText("design-frame.html.md");
+  await expect(composer).toHaveText("Draft held during send preparation");
   await expect(page.locator("[data-composer-design-hint]")).toHaveText("Frame · Start here");
-  await composer.evaluate((editor) => {
-    const text = editor.querySelector("p").firstChild;
-    const selection = window.getSelection();
-    selection.setBaseAndExtent(text, 0, text, text.length);
-  });
-  await page.keyboard.insertText("Edited follow-up");
-  await expect(composer).toContainText("Edited follow-up");
+  await composer.fill("Edited follow-up");
+  await expect(composer).toHaveText("Edited follow-up");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Edited follow-up", { exact: true })).toBeVisible();
   expect(await prompts()).toHaveLength(1);
