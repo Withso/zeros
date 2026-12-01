@@ -1,9 +1,9 @@
 import type { JsonRpcProcess } from "../shared/json-rpc-process";
+import { BACKGROUND_WORK_POLL_MS } from "../driver";
 
 type Thread = { id: string; status?: { type: string; activeFlags?: string[] } };
 type Page<T> = { data: T[]; nextCursor?: string | null };
 const subagentSources = ["subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther"];
-const pollMs = 5000;
 const maxFailures = 3;
 
 /** App-server has no terminal-exit notification. Read only the owning thread and
@@ -41,7 +41,7 @@ export class CodexBackgroundWork {
     }).finally(() => {
       this.flight = undefined;
       if (this.closed) return;
-      if (this.busy || this.retrying) this.timer = setTimeout(() => void this.refresh(), pollMs).unref();
+      if (this.busy || this.retrying) this.timer = setTimeout(() => void this.refresh(), BACKGROUND_WORK_POLL_MS).unref();
       if (this.busy !== wasBusy || this.retrying !== wasRetrying) this.changed();
     });
     return this.flight;

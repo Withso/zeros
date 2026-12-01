@@ -132,6 +132,10 @@ input.on("line", async (line) => {
         fixtureBackgroundTerminal ||= mode !== "fixture-subagent";
         complete(); return;
       }
+      if (mode === "fixture-cancelled-terminal") {
+        fixtureBackgroundTerminal = true;
+        complete("interrupted"); return;
+      }
       if (mode === "fixture-live-parent-with-subagent") {
         process.once("SIGTERM", async () => {
           writeFileSync("fixture-stop-signal", "");

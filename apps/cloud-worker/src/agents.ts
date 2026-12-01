@@ -1427,7 +1427,8 @@ export class Agents {
             failure && error ? { ...failure, message: error } : failure);
           const receipt = this.store.receipt(route.chatId, entry.requestId)!;
           const context = route.context;
-          if (context && (context === reusedContext || receipt.state === "completed" && context.id === begun)) {
+          if (context && (context === reusedContext || context.id === begun &&
+              (receipt.state === "completed" || receipt.state === "cancelled" && this.hasBackgroundOrPending(route)))) {
             context.backgroundHeld = true;
             // The worker can also see settings changes and driver limits absent from the saved prompt.
             this.contexts?.retainBackground(context.id, endedAt + WORKSPACE_IDLE_KEEP_AWAKE_MS, () =>

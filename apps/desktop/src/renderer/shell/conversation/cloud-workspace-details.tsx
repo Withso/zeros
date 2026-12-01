@@ -95,12 +95,17 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
         <span className="min-w-0 truncate">{followers.count === 1 ? followers.names[0] ?? "1 person" : `${followers.count} people`}</span>
       </Tooltip>
     ) }] : []),
-    { Icon: Activity, label: "Status", value: <><span className="inline-flex min-w-0 items-center justify-end gap-1">
-      <span role="status">{statusLabel}</span>
-      {/* Restart is the Creator's, or (team writing) any member it executes for: an admin may stop a teammate's workspace, never restart it. */}
-      {runsAsViewer(workspace) && running && <Tooltip label="Restart workspace"><IconButton size="compact" label="Restart workspace"
-        disabled={changing} onClick={() => onChange("restart")}><RotateCw /></IconButton></Tooltip>}
-    </span><span className="block text-fg2">Sleeps after 15 minutes without agent activity. Dev servers and terminals stop.</span></> },
+    { Icon: Activity, label: "Status", value: (
+      <span className="grid justify-items-start text-left">
+        <span className="inline-flex min-w-0 items-center gap-1">
+          <span role="status">{statusLabel}</span>
+          {/* Restart is the Creator's, or (team writing) any member it executes for: an admin may stop a teammate's workspace, never restart it. */}
+          {runsAsViewer(workspace) && running && <Tooltip label="Restart workspace"><IconButton size="compact" label="Restart workspace"
+            disabled={changing} onClick={() => onChange("restart")}><RotateCw /></IconButton></Tooltip>}
+        </span>
+        <span className="text-fg3">Sleeps after 15 minutes without agent activity. Dev servers and terminals stop.</span>
+      </span>
+    ) },
     ...(workspace.setup ? [{ Icon: Wrench, label: "Setup", value: setupLabel(workspace.setup) }] : []),
     // Same rounding as a turn's usage card.
     ...(workspace.agentCost ? [{ Icon: CircleDollarSign, label: "Agent cost",

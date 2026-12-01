@@ -187,14 +187,6 @@ try {
   console.warn("[Zeros] scroll-position boot hydration failed:", err);
 }
 
-/** Pre-warm agent subprocesses once per engine session so the first real
- *  session skips cold start: the active chat's agent, then agents attached to
- *  chats, then every enabled registry agent. Fire-and-forget; already-warm
- *  agents are skipped. */
-function CloudFocusActivity() {
-  return null;
-}
-
 function PreWarmAgents() {
   const chats = useChats();
   const activeChatId = useActiveChatId();
@@ -1089,7 +1081,6 @@ export function AppShellBody() {
           <HydrateAiApiKey />
           <AnalyticsBoot />
           <PreWarmAgents />
-          <CloudFocusActivity />
           <ReloadOnProjectChange />
           <ChatsPersistence />
           <LocalLinkNavigation readChat={rowToThread} />

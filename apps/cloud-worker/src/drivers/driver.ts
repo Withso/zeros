@@ -6,6 +6,7 @@ import type { DriverMcpServers } from "../mcp/gateway";
 import type { ApplicationEnvironment } from "../credentials/application-environment";
 
 export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages.";
+export const BACKGROUND_WORK_POLL_MS = 5_000;
 
 interface DriverSession {
   sessionId: string;

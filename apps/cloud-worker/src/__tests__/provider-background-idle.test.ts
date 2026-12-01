@@ -1,4 +1,6 @@
-import { access, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
@@ -29,18 +31,48 @@ async function fixture(agentId: "claude" | "codex" | "cursor", create: () => Dri
   await request("AGENT_PROMPT", { prompt: [{ type: "text", text }] });
   const reports = () => relay.frames.filter(frame => frame.t === "idle");
   return { root: scope.root, sessionId: created.session.sessionId, relay, request, worker,
-    completed: () => expect.poll(() => relay.bridge("AGENT_PROMPT_COMPLETE").length).toBe(1),
+    completed: () => expect.poll(() => relay.bridge("AGENT_PROMPT_COMPLETE").length, { timeout: 5_000 }).toBe(1),
     idle: () => reports().at(-1)?.idle,
     heartbeat: async (idle: boolean) => {
       const pulse = intervals.mock.calls.find(([, delay]) => delay === 55_000)![0] as () => void;
       const before = reports().length;
       pulse();
-      await expect.poll(() => reports().slice(before)[0]).toEqual({ t: "idle", idle });
+      await expect.poll(() => reports().slice(before)[0], { timeout: 5_000 }).toEqual({ t: "idle", idle });
     } };
 }
 
 const codex = () => new CodexDriver({ command: process.execPath, environment: {}, args: [
   fileURLToPath(new URL("../drivers/codex/__tests__/fixtures/app-server.mjs", import.meta.url))] });
+
+it.runIf(process.platform === "linux").each(["exit", "Stop", "workspace stop", "ambient shell"])(
+  "accounts for the Cursor background shell until %s", async end => {
+    const home = await mkdtemp(join(tmpdir(), "cursor-pid-"));
+    const host = await fixtureHost();
+    const driver = new CursorDriver({ hostPath: host.path, environment: { PATH: process.env.PATH, HOME: home } });
+    const f = await fixture("cursor", () => driver, JSON.stringify(end === "ambient shell"
+      ? { ambientPid: process.pid } : { backgroundShell: true }));
+    try {
+      await f.completed();
+      if (end === "ambient shell") {
+        expect(process.kill(process.pid, 0)).toBe(true);
+        await expect.poll(f.idle).toBe(true);
+        return;
+      }
+      const pid = Number(await readFile(join(f.root, "fixture-cursor-pid"), "utf8"));
+      expect(process.kill(pid, 0)).toBe(true);
+      expect(driver.backgroundWork).toBe(true);
+      await f.heartbeat(false);
+      if (end === "workspace stop") {
+        const id = randomUUID();
+        await f.relay.receive({ t: "stop", id });
+        expect(f.relay.frames).toContainEqual({ t: "stop-ack", id });
+        expect(driver.backgroundWork).toBe(false);
+      } else if (end === "Stop") await f.request("AGENT_CANCEL");
+      else process.kill(pid);
+      await expect.poll(() => driver.backgroundWork, { timeout: 10_000 }).toBe(false);
+      if (end !== "workspace stop") await expect.poll(f.idle).toBe(true);
+    } finally { await f.worker.dispose(); await host.dispose(); await rm(home, { recursive: true, force: true }); }
+  }, 20_000);
 
 it.each([["subagent", "retired"], ["terminal", "retired"], ["terminal", "disconnect"], ["terminal", "cancel"]])(
   "tracks Codex %s through parent settlement and provider %s", async (work, end) => {
@@ -66,6 +98,17 @@ it("cannot resurrect a Codex terminal from an inventory reply after Stop", async
     await expect.poll(() => f.relay.bridge("AGENT_PROMPT_COMPLETE").length).toBeGreaterThan(1);
   } finally { await f.worker.dispose(); }
 });
+
+it("tracks a Codex background terminal after a native cancellation", async () => {
+  const f = await fixture("codex", codex, "fixture-cancelled-terminal");
+  try {
+    await f.completed();
+    expect(f.relay.bridge("AGENT_PROMPT_COMPLETE")[0]?.frame).toMatchObject({ stopReason: "cancelled" });
+    await f.heartbeat(false);
+    await writeFile(join(f.root, "fixture-retired"), "");
+    await expect.poll(f.idle, { timeout: 10_000 }).toBe(true);
+  } finally { await f.worker.dispose(); }
+}, 15_000);
 
 it("Conversation Stop retires Codex when its first turn spawns an unobserved child", async () => {
   const driver = codex();

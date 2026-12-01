@@ -78,6 +78,7 @@ export class CodexDriver implements Driver {
   private fastCatalogAvailable = false;
   private loggedFastCatalogUnavailable = false;
   private active?: Turn;
+  private prompting = false;
   private lastTurnId?: string;
   private state: "new" | "opening" | "ready" | "closed" = "new";
 
@@ -172,19 +173,21 @@ export class CodexDriver implements Driver {
 
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
     this.assertReady();
-    if (this.active) throw new Error("Codex already has an active turn.");
+    if (this.prompting) throw new Error("Codex already has an active turn.");
     let resolve!: Turn["resolve"], reject!: Turn["reject"], acknowledge!: Turn["acknowledge"], finish!: Turn["finish"];
     const promise = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const ack = new Promise<void>((yes) => { acknowledge = yes; });
     const done = new Promise<void>((yes) => { finish = yes; });
     const turn: Turn = { input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
       fastTier: this.selectedFastTier(this.model), stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
-    this.active = turn;
-    this.dispatchTurn(turn, true);
-    const response = await promise;
-    // Publish native ownership before the worker settles the credential-bound turn.
-    if (response.stopReason !== "cancelled") await this.inventory?.afterTurn();
-    return response;
+    this.active = turn; this.prompting = true;
+    try {
+      this.dispatchTurn(turn, true);
+      const response = await promise;
+      // Native cancellation can leave independent work. Stop closes inventory before interrupting.
+      await this.inventory?.afterTurn();
+      return response;
+    } finally { this.prompting = false; }
   }
 
   private dispatchTurn(turn: Turn, allowRetry: boolean): void {
@@ -302,7 +305,8 @@ export class CodexDriver implements Driver {
 
   async stopRoute(): Promise<void> {
     // The foreground turn may already have spawned work before its first inventory.
-    const retire = !!this.active || this.backgroundWork || this.backgroundWorkPending;
+    const retire = this.prompting || this.backgroundWork || this.backgroundWorkPending;
+    if (retire) this.inventory?.close();
     await this.interrupt();
     if (retire) await this.dispose();
   }

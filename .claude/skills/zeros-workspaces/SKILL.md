@@ -53,8 +53,10 @@ Zeros runs the same product against two runtimes. Handle both on every change.
      stopped or failed workspaces with it display as archived. Restore starts
      the VM and clears the flag; idle stop never sets it.
    - Passive history reads use the control-plane mirror and never wake a VM.
-     Explicit work wakes it. Running turns and recent terminal input/output
-     report activity; an idle shell must not keep the VM awake indefinitely.
+     Explicit work wakes it. Cloud machines sleep after 15 minutes without agent activity.
+     Agent turns, agent background tasks, and Zeros setup or first-commit setup keep them awake.
+     Person input resets the idle timer. Passive connections and terminal output leave it unchanged.
+     Cloud machines stop after 12 hours without person input, even while agent work is running.
    - Infrastructure credentials and the agent login vault stay in the control
      plane. Claude and Cursor credentials are delivered to the VM; Codex uses
      a workspace proxy token, with ChatGPT renewal in the control plane.
