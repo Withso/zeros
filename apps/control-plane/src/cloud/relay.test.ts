@@ -872,6 +872,21 @@ describe("cloud v2 relay", () => {
     expect(JSON.stringify(window)).not.toMatch(/terminal"|語/);
   });
 
+  it("counts a write the worker socket's buffer guard drops as dropped, not forwarded", async () => {
+    const timing = vi.fn(); deps.timing = timing;
+    const w = await worker();
+    await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));
+    const carrier = [...(relay as unknown as { rooms: Map<string, { worker: { bufferedAmount: number } | null }> }).rooms.values()][0]!.worker!;
+    Object.defineProperty(carrier, "bufferedAmount", { get: () => 4 * 1024 * 1024 + 1 });
+    sockets[0]!.send(JSON.stringify({ type: "PTY_WRITE", sessionId: "terminal", data: "x", inputSource: "user", source: "browser", timestamp: 1 }));
+    await vi.waitFor(() => expect(w.readyState).not.toBe(WebSocket.OPEN));
+    timing.mockClear();
+    relay.close();
+    const window = timing.mock.calls.map(([record]) => record).find(record => record.phase === "relay_window");
+    expect(window.counters).toMatchObject({ terminalUserWrites: 1, terminalDropped: 1 });
+    expect(window.counters.terminalLegacyForwarded).toBeUndefined();
+  });
+
   it("ignores app transport heartbeats without permission or database reads", async () => {
     const w = await worker(), a = sockets[0]!;
     await vi.waitFor(() => expect(deps.config).toHaveBeenCalledTimes(1));

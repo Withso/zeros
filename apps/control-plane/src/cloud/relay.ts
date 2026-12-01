@@ -121,11 +121,13 @@ function terminalWrite(frame: unknown): TerminalWrite | null {
 function parse(data: RawData): unknown {
   return JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : Buffer.concat(data as Buffer[]).toString("utf8"));
 }
-function send(socket: WebSocket | null, value: unknown): void {
-  if (socket?.readyState !== WebSocket.OPEN) return;
+/** Whether the frame was handed to the socket (false when closed or refused by the size and buffer guard). */
+function send(socket: WebSocket | null, value: unknown): boolean {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
   const payload = JSON.stringify(value);
-  if (Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES || socket.bufferedAmount > 4 * 1024 * 1024) { socket.terminate(); return; }
+  if (Buffer.byteLength(payload) > CLOUD_V2_MAX_FRAME_BYTES || socket.bufferedAmount > 4 * 1024 * 1024) { socket.terminate(); return false; }
   socket.send(payload, error => { if (error) socket.terminate(); });
+  return true;
 }
 function acceptsWork(workspace: CloudV2Workspace): boolean {
   return !workspace.archivedAt && ["creating", "starting", "running"].includes(workspace.state);
@@ -702,13 +704,15 @@ export class CloudV2Relay {
         write.sessionId && write.data && (write.inputSource === "user" || write.inputSource === undefined)) {
       this.markPersonActivity(room);
     }
+    const admitted = this.clock() - admitting;
+    const handed = send(worker, { t: "frame", clientId, frame });
     if (write) {
-      // Delivered to the worker: its admission (in a shared workspace, the per-write execution check) by mode.
+      // Admission (in a shared workspace, the per-write execution check) by mode; forwarded only when the worker
+      // socket took the frame (the transport has no receipt).
       const mode = room.acting && this.deps.execution ? "Acting" : "Legacy";
-      this.metrics.count(room.workspace.id, `terminal${mode}Forwarded`);
-      this.metrics.duration(room.workspace.id, `terminal${mode}Admit`, this.clock() - admitting);
+      this.metrics.duration(room.workspace.id, `terminal${mode}Admit`, admitted);
+      this.metrics.count(room.workspace.id, handed ? `terminal${mode}Forwarded` : "terminalDropped");
     }
-    send(worker, { t: "frame", clientId, frame });
   }
 
   private markPersonActivity(room: Room): void {

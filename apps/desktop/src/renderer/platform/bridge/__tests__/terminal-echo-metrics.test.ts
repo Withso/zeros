@@ -60,3 +60,21 @@ it("samples a busy minute's answers uniformly, so its median is not its first se
   expect(windows[0]).toMatchObject({ echoes: 600, echoMsMax: 50, echoMsP50: 50 });
   expect(ECHO_TIMEOUT_MS).toBe(5_000);
 });
+
+it("keeps reporting after a write rolls a minute over, with only its own timer", async () => {
+  vi.useFakeTimers();
+  const windows: TerminalEchoWindow[] = [];
+  const metrics = new TerminalEchoMetrics(window => windows.push(window), () => Date.now());
+  const start = Date.now();
+  metrics.written("local-pty", "a", "user"); metrics.output("local-pty");
+  await vi.advanceTimersByTimeAsync(1_200);
+  metrics.written(cloud, "b", "user"); metrics.output(cloud);
+  await vi.advanceTimersByTimeAsync(TERMINAL_ECHO_WINDOW_MS - 1_200 + 2_000 - (Date.now() - start - 1_200));
+  // A write after the cloud minute ended rolls it over; nothing answers it.
+  metrics.written(cloud, "c", "user");
+  await vi.advanceTimersByTimeAsync(3 * TERMINAL_ECHO_WINDOW_MS);
+  expect(windows.filter(window => window.placement === "cloud")).toEqual([
+    expect.objectContaining({ writes: 1, echoes: 1 }),
+    expect.objectContaining({ writes: 1, echoes: 0, unanswered: 1 }),
+  ]);
+});

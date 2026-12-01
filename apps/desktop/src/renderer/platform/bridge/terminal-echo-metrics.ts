@@ -88,12 +88,12 @@ export class TerminalEchoMetrics {
   }
 
   private window(owner: string): Window {
-    // Windows end on a timer too, while anything is open or pending.
-    this.timer ??= setInterval(() => this.flush(), Math.min(TERMINAL_ECHO_WINDOW_MS, ECHO_TIMEOUT_MS * 2));
     const now = this.now();
     let window = this.windows.get(owner);
     if (window && now - window.start >= TERMINAL_ECHO_WINDOW_MS) { this.flush(); window = this.windows.get(owner); }
     if (!window) { window = { start: now, writes: 0, bytes: 0, samples: [], echoes: 0, max: 0, unanswered: 0 }; this.windows.set(owner, window); }
+    // Windows end on a timer too, while anything is open or pending; a flush above may just have stopped it.
+    this.timer ??= setInterval(() => this.flush(), Math.min(TERMINAL_ECHO_WINDOW_MS, ECHO_TIMEOUT_MS * 2));
     return window;
   }
 }
