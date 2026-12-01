@@ -16,11 +16,11 @@ import { grantTestPro } from "./test-pro.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
-async function assertDisposableDatabase(value: string) {
+async function connectDisposableDatabase(connectionString: string) {
   const refused = new Error(
     "Use a disposable loopback TEST_DATABASE_URL named postgres, test, test_* or *_test",
   );
-  const target = URL.parse(value);
+  const target = URL.parse(connectionString);
   if (
     !target ||
     !["postgres:", "postgresql:"].includes(target.protocol) ||
@@ -31,15 +31,47 @@ async function assertDisposableDatabase(value: string) {
     )
   )
     throw refused;
+  // Use the same connection parsing as Vitest's global setup.
+  const { database, host, password, port, ssl, user } = new pg.Client({
+    connectionString,
+  });
+  if (database !== target.pathname.slice(1)) throw refused;
   const hosts =
-    target.hostname === "localhost"
+    host === "localhost"
       ? (await lookup("localhost", { all: true })).map(({ address }) => address)
-      : [target.hostname === "[::1]" ? "::1" : target.hostname];
+      : [host === "[::1]" ? "::1" : host];
   if (
     !hosts.length ||
     hosts.some((host) => host !== "127.0.0.1" && host !== "::1")
   )
     throw refused;
+
+  // Pin the actual connection to an approved address. A local server may
+  // listen on only one of the addresses returned for localhost.
+  for (const [index, address] of hosts.entries()) {
+    const connection = {
+      database,
+      host: address,
+      password,
+      port,
+      ssl,
+      user,
+      connectionTimeoutMillis: 2_000,
+    };
+    const ownerDb = new pg.Pool({ ...connection, max: 1 });
+    try {
+      (await ownerDb.connect()).release();
+      return { connection, ownerDb };
+    } catch (error) {
+      await ownerDb.end();
+      if (
+        (error as NodeJS.ErrnoException).code !== "ECONNREFUSED" ||
+        index + 1 === hosts.length
+      )
+        throw error;
+    }
+  }
+  throw refused;
 }
 
 it.skipIf(!databaseUrl)(
@@ -52,11 +84,10 @@ it.skipIf(!databaseUrl)(
       alg: "RS256",
     };
     const connectionString = databaseUrl!;
-    await assertDisposableDatabase(connectionString);
-    // Match Vitest's migration setup, including node-postgres URL and PGPORT handling.
-    const ownerDb = new pg.Pool({ connectionString, max: 1 });
+    const { connection, ownerDb } =
+      await connectDisposableDatabase(connectionString);
     const runtime = new pg.Pool({
-      connectionString,
+      ...connection,
       options: "-c role=zeros_app",
       max: 3,
     });
