@@ -26,6 +26,11 @@ describe("matchesOpenBrowserHotkey", () => {
     ).toBe(true);
   });
 
+  it.each([["Russian", "И"], ["Hebrew", "נ"]])(
+    "accepts Shift+Command+B on %s by physical position",
+    (_, letter) => expect(matchesOpenBrowserHotkey(key({ key: letter }))).toBe(true),
+  );
+
   it("rejects missing Shift, Option, and unrelated keys", () => {
     expect(matchesOpenBrowserHotkey(key({ shiftKey: false }))).toBe(false);
     expect(matchesOpenBrowserHotkey(key({ altKey: true }))).toBe(false);

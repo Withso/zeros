@@ -26,7 +26,6 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "re
 import { Check, ClipboardList, Copy } from "lucide-react";
 
 import { Button } from "@/renderer/shared/ui/primitives/button";
-import { ButtonShortcut } from "@/renderer/shared/ui/primitives/kbd";
 import { isInFocusedPane } from "./pane-focus";
 
 interface PlanReviewCardProps {
@@ -107,7 +106,6 @@ export function PlanReviewCard({
         className="shrink-0"
       >
         Approve
-        <ButtonShortcut keys="⌘⇧↵" />
       </Button>
     </div>
   );

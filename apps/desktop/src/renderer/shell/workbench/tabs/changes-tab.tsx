@@ -1325,6 +1325,7 @@ export function ChangesList({
       className="min-h-0 flex-1 overflow-auto"
       role="group"
       aria-label="Changed files"
+      data-zeros-arrow-navigation=""
       aria-busy={loading || undefined}
       tabIndex={flatFileCount > 0 ? 0 : undefined}
       onKeyDown={handleFileKey}
@@ -1580,6 +1581,7 @@ const FileRow = React.memo(function FileRow({
   return (
     <div
       data-change-file={file.path}
+      data-zeros-arrow-navigation=""
       role="group"
       aria-label={file.path}
       aria-current={isSelected || undefined}

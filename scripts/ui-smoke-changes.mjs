@@ -141,6 +141,8 @@ try {
   await packageRow.click();
   await expect(packageRow).toHaveClass(/bg-selected-bg/);
   await expect(packageRow).toBeFocused();
+  await expect(packageRow).toHaveAttribute("data-zeros-focus-visible", "false");
+  await expect(packageRow).not.toHaveCSS("box-shadow", /inset/);
   const packageIndex = await fileRows.evaluateAll((rows) =>
     rows.findIndex((row) => row.getAttribute("aria-current") === "true"),
   );
@@ -148,9 +150,13 @@ try {
   await page.keyboard.press("ArrowUp");
   await expect(fileRows.nth(packageIndex - 1)).toHaveAttribute("aria-current", "true");
   await expect(fileRows.nth(packageIndex - 1)).toBeFocused();
+  await expect(fileRows.nth(packageIndex - 1)).toHaveAttribute("data-zeros-focus-visible", "true");
+  await expect(fileRows.nth(packageIndex - 1)).toHaveCSS("box-shadow", /inset/);
   await page.keyboard.press("ArrowDown");
   await expect(packageRow).toHaveAttribute("aria-current", "true");
   await expect(packageRow).toBeFocused();
+  await expect(packageRow).toHaveAttribute("data-zeros-focus-visible", "true");
+  await expect(packageRow).toHaveCSS("box-shadow", /inset/);
   await page.keyboard.press("End");
   await expect(fileRows.last()).toHaveAttribute("aria-current", "true");
   await expect(fileRows.last()).toBeFocused();

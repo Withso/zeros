@@ -3,8 +3,12 @@ type LayoutKeyboard = {
   getLayoutMap(): Promise<LayoutMap>;
 };
 
-export function matchesShortcutLetter(event: Pick<KeyboardEvent, "key">, letter: string): boolean {
-  return event.key.toLowerCase() === letter;
+const LATIN_LETTER = /^[a-z]$/i;
+
+export function matchesShortcutLetter(event: Pick<KeyboardEvent, "key" | "code">, letter: string): boolean {
+  return LATIN_LETTER.test(event.key)
+    ? event.key.toLowerCase() === letter
+    : event.code === `Key${letter.toUpperCase()}`;
 }
 
 const layoutByEvent = new WeakMap<KeyboardEvent, Promise<LayoutMap>>();
@@ -16,13 +20,14 @@ export function handleShortcutLetter(
   signal?: AbortSignal,
 ): void {
   if (event.defaultPrevented || event.isComposing || signal?.aborted) return;
-  if (matchesShortcutLetter(event, letter)) {
-    event.preventDefault();
-    action();
+  if (!event.altKey || LATIN_LETTER.test(event.key)) {
+    if (matchesShortcutLetter(event, letter)) {
+      event.preventDefault();
+      action();
+    }
     return;
   }
-  if (!event.altKey || /^[a-z]$/i.test(event.key) ||
-      (event.key.length !== 1 && event.key !== "Dead" && event.key !== "Unidentified")) return;
+  if (event.key.length !== 1 && event.key !== "Dead" && event.key !== "Unidentified") return;
   const keyboard = (navigator as Navigator & { keyboard?: LayoutKeyboard }).keyboard;
   if (!keyboard?.getLayoutMap) return;
 
@@ -36,6 +41,7 @@ export function handleShortcutLetter(
   const focused = document.activeElement;
   void layout.then((map) => {
     if (signal?.aborted || event.defaultPrevented || focused !== document.activeElement) return;
-    if (map.get(event.code)?.toLowerCase() === letter) action();
+    const key = map.get(event.code);
+    if (key !== undefined && matchesShortcutLetter({ key, code: event.code }, letter)) action();
   }, () => {});
 }

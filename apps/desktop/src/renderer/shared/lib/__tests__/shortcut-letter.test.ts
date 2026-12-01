@@ -12,6 +12,21 @@ function keydown(key: string, code: string, altKey = true): KeyboardEvent {
   }) as KeyboardEvent;
 }
 
+it.each(["е", "א"])("falls back to the physical key for an Option layout mapping of %s", async (mappedKey) => {
+  const layout = Promise.resolve(new Map([["KeyT", mappedKey]]));
+  vi.stubGlobal("navigator", { keyboard: { getLayoutMap: () => layout } });
+  vi.stubGlobal("document", { activeElement: {} });
+  const action = vi.fn();
+  const other = vi.fn();
+  const event = keydown(mappedKey, "KeyT");
+
+  handleShortcutLetter(event, "t", action);
+  handleShortcutLetter(event, "k", other);
+  await layout;
+  expect(action).toHaveBeenCalledOnce();
+  expect(other).not.toHaveBeenCalled();
+});
+
 it("uses Dvorak on the first Option chord after switching from ABC", async () => {
   let layout = new Map([["KeyT", "t"], ["KeyK", "k"]]);
   // Electron's keyboard layout API is not an EventTarget.

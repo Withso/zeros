@@ -19,11 +19,16 @@ function key(
 }
 
 describe("resolveNewTabShortcut", () => {
-  it("uses the layout letter for chat and terminal, restoring neither from the physical T", () => {
+  it("uses the printed Dvorak letter for chat and terminal instead of the physical T", () => {
     expect(resolveNewTabShortcut(key({ code: "KeyK" }), true)).toBe("chat");
     expect(resolveNewTabShortcut(key({ code: "KeyK", key: "T", shiftKey: true }), true)).toBe("terminal");
     expect(resolveNewTabShortcut(key({ key: "y" }), true)).toBeNull();
   });
+
+  it.each([["Russian", "е"], ["Hebrew", "א"]])(
+    "accepts Command+T on %s by physical position",
+    (_, letter) => expect(resolveNewTabShortcut(key({ key: letter }), true)).toBe("chat"),
+  );
 
   it("maps Command-T to a chat regardless of terminal availability", () => {
     expect(resolveNewTabShortcut(key(), false)).toBe("chat");

@@ -25,6 +25,11 @@ describe("command palette shortcut", () => {
     ).toBe(true);
   });
 
+  it.each([["Russian", "л"], ["Hebrew", "ל"]])(
+    "accepts Command+K on %s by physical position",
+    (_, letter) => expect(matchesCommandPaletteHotkey({ ...key, key: letter })).toBe(true),
+  );
+
   it.each([
     { metaKey: false },
     { altKey: true },

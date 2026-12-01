@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
 
 const effects = vi.hoisted(() => [] as Array<() => void>);
 vi.mock("react", async (importOriginal) => ({
@@ -27,6 +28,11 @@ afterEach(() => {
 });
 
 describe("plan review keyboard approval", () => {
+  it("omits the visible approval shortcut hint", () => {
+    const rendered = PlanReviewCard({ planText: "Draft", onApprove: vi.fn(), onReject: vi.fn() });
+    expect(renderToStaticMarkup(rendered)).not.toContain('data-slot="button-shortcut"');
+  });
+
   it.each(["terminal", "composer", "another chat"])("leaves a pending plan alone from %s focus", (surface) => {
     const approve = vi.fn();
     PlanReviewCard({ planText: "Draft", onApprove: approve, onReject: vi.fn() });
