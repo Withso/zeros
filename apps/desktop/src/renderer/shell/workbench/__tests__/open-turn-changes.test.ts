@@ -80,6 +80,17 @@ describe("Review turn changes", () => {
     expect(readChangesSections(key)).toBe(loaded);
   });
 
+  it("makes each click on the same turn file a new navigation request", () => {
+    const { turn, changes } = setup("/personal/project");
+    const nonce = () => useWorkspaceStore.getState().workbenchByScope["/personal/project"].tabs
+      .find(tab => tab.id === changes.id)?.changesRequestNonce;
+    openTurnChanges(turn, turn.files[0]!.path);
+    const first = nonce();
+    openTurnChanges(turn, turn.files[0]!.path);
+    expect(first).toBeTypeOf("number");
+    expect(nonce()).not.toBe(first);
+  });
+
   it("keeps a historical callback in its own workspace after an owner switch", () => {
     const { turn } = setup("/personal/project");
     const other = createChangesTab();

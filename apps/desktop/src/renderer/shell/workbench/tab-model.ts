@@ -137,6 +137,9 @@ export interface WorkbenchTab {
   /** Explicit tool diff target. An absent/clean file stays in Changes with an
    * empty comparison. Ephemeral; not restored by normalization. */
   changesRequestedFile?: string;
+  /** Ephemeral: bumped by each external open, so reopening the same file
+   *  scrolls back to it. Not restored by normalization. */
+  changesRequestNonce?: number;
   /** Explicit Files-tab viewer choice. Changes is a diff-only surface. */
   viewerMode?: ViewerMode;
   /** File tab only: whether this tab's workspace tree is visible beside its
@@ -747,6 +750,7 @@ export function normalizeWorkbenchTabs(parsed: WorkbenchTab[]): WorkbenchTab[] {
         : undefined,
       changesPresentation: undefined,
       changesRequestedFile: undefined,
+      changesRequestNonce: undefined,
       id,
       type,
       title: typeof candidate.title === "string" ? candidate.title : "",

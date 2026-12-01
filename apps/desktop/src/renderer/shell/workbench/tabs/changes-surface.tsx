@@ -362,6 +362,12 @@ export function ChangesSurface({
 
   const selected = tab.filePath ?? null;
   const [selectionRequest, setSelectionRequest] = useState(0);
+  // Reopening the already-selected file from a pill or turn row is still a
+  // navigation: it scrolls back to that file.
+  const requestNonce = tab.changesRequestNonce;
+  useEffect(() => {
+    if (requestNonce !== undefined) setSelectionRequest((value) => value + 1);
+  }, [requestNonce]);
   const diffFiles = useMemo(
     () => model.effectiveSections.flatMap((section) => section.files),
     [model.effectiveSections],

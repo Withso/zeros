@@ -30,6 +30,12 @@ import { isWorkbenchEditorDirty } from "./tabs/code-editor/editor-state";
 import { findRequestedChange } from "./tabs/changes-selection";
 import type { Action } from "@/renderer/state/workspace-store";
 
+let changesRequestNonce = 0;
+/** One number per external "open this file in Changes" request. */
+export function nextChangesRequestNonce(): number {
+  return ++changesRequestNonce;
+}
+
 export type FilePillDestination = "file" | "changes";
 
 export function filePillPath(
@@ -118,6 +124,7 @@ export function buildFilePillOpenAction(
       isNewFile: false,
       viewerMode: undefined,
       changesRequestedFile: path,
+      changesRequestNonce: nextChangesRequestNonce(),
     };
     if (tab && (!isWorkbenchEditorDirty(tab.id) || tab.filePath === path))
       return { type: "OPEN_WORKBENCH_TAB", id: tab.id, scope, updates };

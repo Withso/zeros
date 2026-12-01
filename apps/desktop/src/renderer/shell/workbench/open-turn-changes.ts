@@ -6,6 +6,7 @@ import { peekLiveWorkspaceUnion } from "@/renderer/state/use-projects";
 import { findWorkspaceForFolder } from "@/renderer/state/workspace-resolution";
 import { isLocalMainWorkspace } from "@/renderer/state/local-main-workspace";
 import { createChangesTab, defaultScopeFor } from "./tab-model";
+import { nextChangesRequestNonce } from "./file-pill-navigation";
 import { setChangesScope } from "./tabs/changes-filter-store";
 import { changesSnapshotKey, readChangesSections, writeChangesSections } from "./tabs/changes-snapshot-cache";
 import { isWorkbenchEditorDirty } from "./tabs/code-editor/editor-state";
@@ -52,6 +53,7 @@ export function openTurnChanges(turn: TurnInfo, path?: string): void {
     discardable: false, isNewFile: false, viewerMode: undefined,
     // A clicked file is scrolled to even over a restored reading position.
     changesRequestedFile: path,
+    ...(path !== undefined ? { changesRequestNonce: nextChangesRequestNonce() } : {}),
   };
   if (tab) state.dispatch({ type: "OPEN_WORKBENCH_TAB", scope: target.scope, id: tab.id,
     updates: isWorkbenchEditorDirty(tab.id) ? undefined : updates });
