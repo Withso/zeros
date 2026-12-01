@@ -197,7 +197,7 @@ it("uses a configuration-confirmed transfer for publishing while retaining the c
   expect(service.scope.workspace.repository).toBe("fixture/repo");
 });
 
-it("auto-archives a merged primary checkout only if every repository is clean and other heads are published", async () => {
+it("auto-archives even an exact merged head only when all checkouts are clean and published", async () => {
   const checkouts = await Promise.all([repositoryFixture(), repositoryFixture()]);
   const [primary, secondary] = await Promise.all(checkouts.map(async fixture => {
     const service = await WorkspaceService.open(fixture.scope, fixture.state, { watch: false, lookupPr: noPr });
@@ -209,6 +209,8 @@ it("auto-archives a merged primary checkout only if every repository is clean an
   const [first] = await status(), merged = { head: first!.head, branch: first!.branch };
   expect(canArchiveMergedCheckouts(await status(), merged)).toBe(false);
   await checkouts[1]!.git("update-ref", "refs/remotes/origin/feature", "HEAD");
+  expect(canArchiveMergedCheckouts(await status(), merged)).toBe(false);
+  await checkouts[0]!.git("update-ref", "refs/remotes/origin/feature", "HEAD");
   expect(canArchiveMergedCheckouts(await status(), merged)).toBe(true);
   await writeFile(join(checkouts[1]!.root, "changes.txt"), "keep");
   expect(canArchiveMergedCheckouts(await status(), merged)).toBe(false);

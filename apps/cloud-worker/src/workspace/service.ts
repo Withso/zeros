@@ -15,12 +15,11 @@ import type { WorkerCodeReview } from "./code-review";
 import { recordStartupTiming, type StartupTimingObserver } from "../startup-timings";
 import { ResourceSampler } from "../resources/sampler";
 
-/** The merged primary head may no longer have a tracking ref after GitHub deletes its branch. */
 export function canArchiveMergedCheckouts(checkouts: Awaited<ReturnType<WorkspaceService["archiveStatus"]>>[],
   merged: { head?: unknown; branch?: unknown }) {
   const primary = checkouts[0];
   return !!primary?.autoArchive && !!primary.head && primary.head === merged.head && primary.branch === merged.branch &&
-    checkouts.every((row, index) => row.clean && (index === 0 || row.published));
+    checkouts.every(row => row.clean && row.published);
 }
 
 export interface PrSummary { prNumber: number | null; prState: "draft" | "ready" | "merged" | "closed" | null; prUrl: string | null }

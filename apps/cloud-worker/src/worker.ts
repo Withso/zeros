@@ -165,15 +165,12 @@ export class CloudWorker {
     let heldForStop = false;
     try {
       const checkouts = await Promise.all(services.map(service => service!.archiveStatus()));
-      const needsApproval = checkouts.flatMap((row, i) => row.deletesBranch && !row.published && !(i === 0 && row.head === merged?.head) ? [[i, row.head] as const] : []);
+      const needsApproval = checkouts.flatMap((row, i) => row.deletesBranch && !row.published ? [[i, row.head] as const] : []);
       const confirmation = needsApproval.length ? createHash("sha256").update(JSON.stringify([this.instanceId, needsApproval])).digest("hex") : undefined;
       if (confirmation && confirmation === params.confirmedUnpushedHead)
         this.archiveConfirmation = { expires: Date.now() + 60_000, heads: new Map(needsApproval.map(([i, head]) => [services[i]!, head])) };
       const eligible = !merged || !this.busy && !this.terminals?.runtimeBusy && canArchiveMergedCheckouts(checkouts, merged);
       if (release && eligible && !confirmation) {
-        // A merged PR also proves publication if GitHub already removed the tracking ref.
-        const primary = services[0]!;
-        this.archiveConfirmation = { expires: Date.now() + 30_000, heads: new Map([[primary, checkouts[0]!.head]]) };
         heldForStop = true;
         setTimeout(release, 30_000).unref(); // Lost renderer or rejected lifecycle request.
       }
