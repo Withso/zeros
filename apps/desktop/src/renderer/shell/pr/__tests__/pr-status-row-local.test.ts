@@ -7,7 +7,11 @@ import { PrStatusRow } from "../pr-status-row";
 
 const fixture = vi.hoisted(() => ({ ready: true, changes: true, notice: vi.fn(() => null), document: undefined as { status: string; capabilities: { githubPullRequests?: number }; githubUnavailableReason?: string } | undefined, changesProbe: vi.fn() }));
 const empty = vi.hoisted(() => ({ data: null as { branch: string; committed: boolean } | null, fileCount: 0, disabledReason: undefined as string | undefined, publishing: false }));
-vi.mock("../use-first-push", () => ({ useFirstPush: () => ({ ...empty, push: vi.fn() }) }));
+vi.mock("../use-first-push", () => ({
+  useFirstPush: (_workspace: Workspace | null, active: boolean) => ({
+    ...empty, data: active ? empty.data : null, push: vi.fn(),
+  }),
+}));
 vi.mock("../../../platform/runtime", () => ({ useNativeRuntime: () => ({ ready: fixture.ready }) }));
 vi.mock("../use-workspace-has-changes", () => ({ useWorkspaceHasChanges: (...args: unknown[]) => { fixture.changesProbe(...args); return fixture.changes; } }));
 vi.mock("../../../platform/use-cloud-github-pr", () => ({ useCloudGithubPrDocument: () => fixture.document }));
@@ -102,6 +106,17 @@ it("shows cloud PR status without a Local engine and never probes a stopped chec
   expect(render({ id: cloud, path: cloud, placement: "cloud" })).toContain('<button disabled="">Create PR</button>');
   fixture.document.status = "ready";
   expect(render({ id: cloud, path: cloud, placement: "cloud" })).toContain('<button>Create PR</button>');
+});
+
+it("shows the empty Cloud default target and first-push action when the capability is present", () => {
+  const cloud = "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222";
+  fixture.ready = false;
+  fixture.document = { status: "ready", capabilities: { githubPullRequests: 1 } };
+  empty.data = { branch: "main", committed: true };
+  const html = render({ id: cloud, path: cloud, placement: "cloud" });
+  expect(html).toContain("main · empty");
+  expect(html).toMatch(/<button[^>]*>.*Push first commit to main.*<\/button>/);
+  expect(html).not.toContain("Create PR");
 });
 
 it.each([

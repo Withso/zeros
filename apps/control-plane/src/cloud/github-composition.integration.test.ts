@@ -18,6 +18,7 @@ import { CloudV2Computers } from "./computer.js";
 import { PostgresGithubVerificationStore } from "./github-verification-store.js";
 import { Hono } from "hono";
 import { createCloudV2Routes } from "./routes.js";
+import { configureCloudPersonal } from "../db-context.js";
 import { observeTransactionTiming, requestTiming, type RequestDatabaseCost } from "../request-timing.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -95,32 +96,38 @@ database("cloud GitHub composition", () => {
     });
   });
   afterAll(async () => {
+    configureCloudPersonal(pool, false);
     await pool.end();
   });
   beforeEach(async () => {
     await resetMigratedTestDatabase(pool);
+    configureCloudPersonal(pool, false);
     vi.clearAllMocks();
     fetcher.mockImplementation(defaultFetch);
     owner = "current";
     created = false;
     writeCalls = 0;
     userId = randomUUID();
-    organizationId = randomUUID();
     await pool.query(
       "INSERT INTO users(id,email,display_name) VALUES($1,$2,'User')",
       [userId, `${userId}@example.test`],
     );
     await grantTestPro(pool, userId);
+    workspaces = new CloudV2Store(pool);
+    services = createCloudGithubServices(pool, null, keys, workspaces, fetcher);
+    await createOrganization(false);
+  });
+  async function createOrganization(personal: boolean) {
+    organizationId = randomUUID();
     await pool.query(
-      "INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Org',$3,false,true)",
-      [organizationId, `org-${organizationId}`, userId],
+      "INSERT INTO organizations(id,slug,name,created_by,is_personal,cloud_workspaces_allowed) VALUES($1,$2,'Org',$3,$4,$5)",
+      [organizationId, `org-${organizationId}`, userId, personal, !personal],
     );
     await pool.query(
       "INSERT INTO organization_members(org_id,user_id,role) VALUES($1,$2,'owner')",
       [organizationId, userId],
     );
-    workspaces = new CloudV2Store(pool);
-    services = createCloudGithubServices(pool, null, keys, workspaces, fetcher);
+    configureCloudPersonal(pool, personal);
     const scope = { organizationId, userId };
     await services.connections.store.save(
       scope,
@@ -128,8 +135,13 @@ database("cloud GitHub composition", () => {
       { id: "12", login: "contributor" },
       { method: "pat", accessToken: "synthetic-pat", expiresAt: null },
     );
-  });
-  async function fixture(pinned = true) {
+  }
+  async function fixture(pinned = true, options: {
+    computerBuildId?: string;
+    projectId?: string;
+    observed?: boolean;
+    readableRepositoryIds?: readonly string[];
+  } = {}) {
     const workspace = await workspaces.createWorkspace({
       id: randomUUID(),
       organizationId,
@@ -139,12 +151,18 @@ database("cloud GitHub composition", () => {
       sourceRepositoryId: pinned ? "42" : undefined,
       branch: "topic",
       baseBranch: "main",
-      computerBuildId: null,
+      computerBuildId: options.computerBuildId ?? null,
+      readableRepositoryIds: options.readableRepositoryIds,
+      ...(options.projectId ? {
+        projectId: options.projectId,
+        repositories: [{ repository: "former/project", repositoryId: "42", folder: "project", branch: "topic", baseBranch: "main" }],
+        checkoutFolder: "project/project",
+      } : {}),
     });
     const token = await workspaces.rotateWorkerToken(workspace.id),
       boot = randomUUID();
     await workspaces.acceptWorkerHello(token, boot);
-    await services.metadata.checkout(token, boot, {
+    if (options.observed !== false) await services.metadata.checkout(token, boot, {
       sequence: 1,
       branch: "topic",
       baseBranch: "main",
@@ -152,6 +170,99 @@ database("cloud GitHub composition", () => {
     });
     return { workspace, token, boot };
   }
+
+  function githubRoutes() {
+    const app = new Hono();
+    app.use("*", async (c, next) => { c.set("user", { id: userId } as never); await next(); });
+    app.route("/", createCloudV2Routes({ store: workspaces, computers: new CloudV2Computers(pool),
+      installedRepositories: async () => null, remoteHead: async () => head,
+      bridgeBaseUrl: "wss://bridge.example.test", github: services }));
+    app.onError((error, c) => {
+      if (error instanceof HttpError) return c.json({ error: { code: error.code } }, error.status);
+      throw error;
+    });
+    return app;
+  }
+
+  it.each([
+    ["ready-copy project", "personal"],
+    ["ready-copy project", "organization"],
+    ["image checkout", "personal"],
+    ["image checkout", "organization"],
+    ["direct clone", "personal"],
+    ["direct clone", "organization"],
+  ] as const)("advertises and authorizes an unbound %s for owner type %s", async (placement, ownerKind) => {
+    if (ownerKind === "personal") await createOrganization(true);
+    const project = placement === "ready-copy project", image = placement === "image checkout";
+    let computerBuildId: string | undefined, projectId: string | undefined;
+    if (project || image) {
+      const computers = new CloudV2Computers(pool, pool, services.resolveRepository, services.resolveRepository, { readyCopies: project });
+      owner = "former";
+      const build = await computers.enqueue(organizationId, userId, { repositories: image ? [{ repository: "former/project" }] : [] });
+      await computers.claim();
+      await computers.activate(build.id, "synthetic-snapshot");
+      computerBuildId = build.id;
+      owner = "current";
+    }
+    if (project) {
+      projectId = randomUUID();
+      await pool.query(`INSERT INTO cloud_projects(id,org_id,name,level,created_by) VALUES($1,$2,'Project','organization',$3)`,
+        [projectId, organizationId, userId]);
+      await pool.query(`INSERT INTO cloud_project_repositories(project_id,position,repository,repository_id)
+        VALUES($1,0,'former/project',42)`, [projectId]);
+    }
+    // All these lifecycle paths can report checkout without calling the canonical-binding writer.
+    const { workspace } = await fixture(true, { computerBuildId, projectId, readableRepositoryIds: image ? ["42"] : undefined });
+    if (image) expect(await workspaces.workspaceImage(workspace.id)).toMatchObject({ checkout: true });
+    const { rows } = await pool.query("SELECT repository_id,canonical_repository FROM cloud_v2_github_workspaces WHERE workspace_id=$1", [workspace.id]);
+    expect(rows).toEqual([{ repository_id: null, canonical_repository: null }]);
+    const app = githubRoutes();
+    const url = `/v1/cloud-v2/workspaces/${workspace.id}`;
+    const response = await app.request(url);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ workspace: {
+      repository: "former/project", github: { repositoryId: "42", branch: "topic", baseBranch: "main" },
+      capabilities: { githubPullRequests: 1 },
+    } });
+    expect(await services.metadata.context(workspace.id, userId)).toMatchObject({
+      repositoryId: "42", repositoryBound: false,
+    });
+    fetcher.mockClear();
+    const authorized = await app.request(`${url}/github`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: "gh.authStatus", params: {}, ...(project ? { repository: "former/project" } : {}) }),
+    });
+    expect(authorized.status).toBe(200);
+    expect(await authorized.json()).toMatchObject({ result: { authenticated: true } });
+    expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).toContain("/repositories/42");
+    expect(fetcher.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain("/repos/former/project");
+    expect(await services.metadata.context(workspace.id, userId)).toMatchObject({
+      repository: "current/project", repositoryId: "42", repositoryBound: true,
+    });
+  });
+
+  it("withholds the capability without a verified workspace source or observed checkout", async () => {
+    const unobserved = await fixture(true, { observed: false });
+    const unverified = await fixture(false);
+    const app = githubRoutes();
+    for (const { workspace } of [unobserved, unverified]) {
+      const response = await app.request(`/v1/cloud-v2/workspaces/${workspace.id}`);
+      expect(response.status).toBe(200);
+      const document = (await response.json()).workspace;
+      expect(document).not.toHaveProperty("github");
+      expect(document.capabilities).not.toHaveProperty("githubPullRequests");
+    }
+    expect(await services.metadata.context(unverified.workspace.id, userId)).toMatchObject({
+      repositoryId: null, repositoryBound: false,
+    });
+    fetcher.mockClear();
+    const refused = await app.request(`/v1/cloud-v2/workspaces/${unverified.workspace.id}/github`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: "gh.authStatus", params: {} }),
+    });
+    expect(refused.status).toBe(409);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 
   it("bounds warm PR reads through the HTTP route without repeating source admission", async () => {
     const { workspace } = await fixture();
