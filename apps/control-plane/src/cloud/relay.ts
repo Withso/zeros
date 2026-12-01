@@ -890,6 +890,8 @@ export class CloudV2Relay {
       let frame: unknown = INVALID_FRAME;
       try { frame = parse(data); } catch { /* Refused in order by fromApp. */ }
       const write = terminalWrite(frame);
+      // Terminal input as typed, before coalescing: compared with admitted writes and their transactions below.
+      if (write) { this.metrics.count(room.workspace.id, "terminalInputs"); this.metrics.count(room.workspace.id, "terminalInputBytes", write.data.length); }
       // Each admitted write is a database transaction. Keystrokes typed while
       // one is in flight join the queued write for that terminal, so a burst
       // costs one admission instead of filling the frame bound.
@@ -913,6 +915,12 @@ export class CloudV2Relay {
         this.metrics.max(room.workspace.id, "clients", room.clients.size);
         this.metrics.duration(room.workspace.id, "queueWait", started - arrived);
         this.metrics.duration(room.workspace.id, "frame", this.clock() - started);
+        if (queued) {
+          // A terminal write's wait behind this client's earlier frames, and its admission, by execution mode.
+          const mode = room.acting && this.deps.execution ? "Acting" : "Legacy";
+          this.metrics.duration(room.workspace.id, `terminal${mode}Wait`, started - arrived);
+          this.metrics.duration(room.workspace.id, `terminal${mode}Admit`, this.clock() - started);
+        }
       }).catch(() => this.closeApp(ws, 1011, "relay_unavailable")).finally(() => { inboundFrames--; inboundBytes -= queued?.bytes ?? bytes; });
     });
     ws.on("close", (code, reason) => {
