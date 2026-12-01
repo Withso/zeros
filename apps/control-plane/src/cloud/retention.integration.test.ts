@@ -1689,11 +1689,15 @@ d("cloud v2 retention", () => {
       it("archives their personal project's workspace at once, stops it the ordinary way, and with retention off still uploads its checkpoint", async () => {
         const leaver = await member();
         await privateTo(leaver);
+        // A healthy running VM already has a lease. Renewing a missing lease
+        // in the background can lock the row that this archive sweep skips.
+        expect(await store.markLeaseRenewed(id, vm, new Date())).toBe(true);
         await pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [org, leaver]);
         expect(await columns("archive_reason, state")).toEqual({ archive_reason: "member_left", state: "running" });
-        await lifecycle({ retention: false }).tick();
+        const worker = lifecycle({ retention: false });
+        await worker.tick();
         expect((await columns("state")).state).toBe("stopping");
-        await lifecycle({ retention: false }).tick();
+        await worker.tick();
         expect(await columns("state, archive_reason")).toEqual({ state: "stopped", archive_reason: "member_left" });
         expect(uploads.length).toBeGreaterThan(0);
       });
@@ -1740,6 +1744,9 @@ d("cloud v2 retention", () => {
         expect((await columns("archived_at")).archived_at).toBeNull();
         expect(await store.archiveDepartedPrivate(200)).toEqual([id]);
         expect(await columns("archive_reason")).toEqual({ archive_reason: "member_left" });
+        expect(await whileRowHeld(async () => {
+          expect(await store.archiveForSystem(id)).toBe(false);
+        })).toBe("resolved while held");
         expect(await store.archiveForSystem(id)).toBe(true);
         expect((await columns("state")).state).toBe("stopping");
       }, 30_000);
