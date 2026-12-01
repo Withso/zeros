@@ -22,6 +22,8 @@ import { peekWorkspacesFor, setWorkspaceRowsForTesting } from "../use-projects";
 import { resetSidebarView, setSidebarGroupHidden, setSidebarGroupOrder, setSidebarRepositoryIds, setSidebarView, setSidebarWorkspaceSort } from "../sidebar-list-preferences";
 import { useComposerDraftPresence } from "../composer-draft-presence";
 import { isFileViewed, setFileViewed } from "../../shell/workbench/tabs/use-viewed-files";
+import { useTerminalStore } from "../../shell/terminal/terminal-store";
+import { useTerminalPanelLayoutStore } from "../../shell/terminal/terminal-panel-layout";
 import {
   workspaceArchive,
   workspaceDelete,
@@ -338,6 +340,37 @@ describe("confirmed workspace deletion review caches", () => {
     vi.mocked(workspaceArchive).mockResolvedValueOnce(result());
     await archiveWorkspaceWithFeedback(target, dispatch);
     expectReviewCachesRetained(entries);
+  });
+
+  it("clears only the archived workspace's terminals after the engine confirms archive", async () => {
+    const terminals = useTerminalStore.getState();
+    const owned = [
+      terminals.createSession(target.path),
+      terminals.createSession(`${target.path}/packages/app`),
+    ];
+    const sibling = terminals.createSession(right.path);
+    const layout = useTerminalPanelLayoutStore;
+    layout.getState().setHeightPct(61, target.path);
+    layout.getState().setHeightPct(28, right.path);
+    const confirmed = deferred<ArchiveResult>();
+    vi.mocked(workspaceArchive).mockReturnValueOnce(confirmed.promise);
+    try {
+      const archive = archiveWorkspaceWithFeedback(target, dispatch);
+      const ids = () => useTerminalStore.getState().sessions.map(({ id }) => id);
+      expect(ids()).toEqual(expect.arrayContaining([...owned.map(({ id }) => id), sibling.id]));
+      confirmed.resolve(result());
+      await archive;
+      for (const { id } of owned) expect(ids()).not.toContain(id);
+      expect(ids()).toContain(sibling.id);
+      expect(layout.getState().layouts.get(target.path)?.heightPct).toBe(61);
+      vi.mocked(workspaceDelete).mockResolvedValueOnce(undefined);
+      expect(await deleteWorkspacePermanently(target, dispatch)).toBe("deleted");
+      expect(layout.getState().layouts.has(target.path)).toBe(false);
+      expect(layout.getState().layouts.get(right.path)?.heightPct).toBe(28);
+    } finally {
+      useTerminalStore.setState(useTerminalStore.getInitialState(), true);
+      layout.setState(layout.getInitialState(), true);
+    }
   });
 });
 

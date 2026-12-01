@@ -59,6 +59,7 @@
     "./browser-tools": "./src/browser-tools.ts",
     "./computer-use-tools": "./src/computer-use-tools.ts",
     "./device-tools": "./src/device-tools.ts",
+    "./terminal-keyboard": "./src/terminal-keyboard.ts",
     "./agent-control": "./src/agent-control.ts",
     "./agent-control-rollout": "./src/agent-control-rollout.ts",
     "./simulators": "./src/simulators.ts",

@@ -6,6 +6,7 @@ export const CLOUD_CATALOG_PRESENTATION_KEY = "cloud-catalog:v1";
 export const CLOUD_CHATS_PRESENTATION_KEY = "cloud-chats:v2";
 export const CLOUD_FILE_LIST_PRESENTATION_KEY = "cloud-file-lists:v1";
 export const CLOUD_TRANSCRIPT_SUMMARIES_PRESENTATION_KEY = "cloud-transcript-summaries:v1";
+export const CODEX_CONTEXT_PRESENTATION_KEY = "codex-context:v1";
 let owner: string | null | undefined;
 let generation = 0;
 let storage: { read(key: string): string | null; write(key: string, raw: string | null): void } = {
@@ -37,7 +38,7 @@ export function bindAccountPresentationOwner(next: string | null): { changed: bo
   owner = next;
   generation++;
   if (retire) {
-    for (const key of [ORGANIZATION_PRESENTATION_KEY, CLOUD_CATALOG_PRESENTATION_KEY, CLOUD_CHATS_PRESENTATION_KEY, CLOUD_FILE_LIST_PRESENTATION_KEY, CLOUD_TRANSCRIPT_SUMMARIES_PRESENTATION_KEY, "cloud-chats:v1"])
+    for (const key of [ORGANIZATION_PRESENTATION_KEY, CLOUD_CATALOG_PRESENTATION_KEY, CLOUD_CHATS_PRESENTATION_KEY, CLOUD_FILE_LIST_PRESENTATION_KEY, CLOUD_TRANSCRIPT_SUMMARIES_PRESENTATION_KEY, CODEX_CONTEXT_PRESENTATION_KEY, "cloud-chats:v1"])
       storage.write(`zeros-${key}`, null);
   }
   storage.write(OWNER_KEY, next);

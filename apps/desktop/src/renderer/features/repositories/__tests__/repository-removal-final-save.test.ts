@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
+import { clearTerminalFolders, useTerminalStore } from "../../../shell/terminal/terminal-store";
+import { useTerminalPanelLayoutStore } from "../../../shell/terminal/terminal-panel-layout";
 
 // Execute the real handler with its product dependencies replaced. Rendering
 // the surrounding settings forms is unrelated to the destructive continuation.
@@ -43,6 +45,30 @@ describe("repository removal final-save continuation",()=>{
     expect(f.effects.removeProject).toHaveBeenCalledExactlyOnceWith("repository-fixture");
     expect(f.toast.success).toHaveBeenCalledOnce();
     expect(f.toast.error).not.toHaveBeenCalled();
+  });
+
+  it("clears the repository's terminals and panel layouts through the removal handler", async () => {
+    const f = fixture(undefined);
+    f.effects.clearTerminalFolders.mockImplementation(clearTerminalFolders);
+    const terminal = useTerminalStore.getState();
+    const layout = useTerminalPanelLayoutStore.getState();
+    const root = terminal.createSession("/repo");
+    const descendant = terminal.createSession("/repo/worktree/packages/app");
+    const unrelated = terminal.createSession("/other");
+    for (const folder of [root.folder, descendant.folder, unrelated.folder])
+      layout.setHeightPct(63, folder);
+    try {
+      await f.run();
+      expect(f.effects.clearTerminalFolders).toHaveBeenCalledExactlyOnceWith(
+        ["/repo", "/repo/worktree"],
+        "repository-fixture",
+      );
+      expect(useTerminalStore.getState().sessions.map(({ id }) => id)).toEqual([unrelated.id]);
+      expect([...useTerminalPanelLayoutStore.getState().layouts.keys()]).toEqual([unrelated.folder]);
+    } finally {
+      useTerminalStore.setState(useTerminalStore.getInitialState(), true);
+      useTerminalPanelLayoutStore.setState(useTerminalPanelLayoutStore.getInitialState(), true);
+    }
   });
 
   it("retains Viewed marks for a worktree whose deletion failed", async () => {

@@ -18,6 +18,7 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   const screenshotDir = process.env.ZEROS_UI_SMOKE_SCREENSHOT_DIR;
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
   const open = () => page.goto(`${harnessBase}/harness-composer-send-failures.html`);
+  await checkClaudeModelSwitch({ page, check, harnessBase });
   await open();
   await checkAgentPreparationFailures({ page, check });
   await checkTranscriptResumePresentation({ page, check, screenshotDir });
@@ -51,6 +52,46 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   const { checkInstantCheckpointNavigation } = await import("./ui-smoke-instant-checkpoint.mjs");
   await checkInstantCheckpointNavigation({ page, check });
   expect(errors).toEqual([]);
+}
+
+async function checkClaudeModelSwitch({ page, check, harnessBase }) {
+  const open = () => page.goto(`${harnessBase}/harness-composer-send-failures.html?claude-model-switch`);
+  const model = page.getByRole("button", { name: /^Model:/ });
+  const controls = () => page.evaluate(() => window.composerSendFailureFixture.controls);
+  const pick = async (name) => {
+    await model.click();
+    await page.getByRole("button", { name: /^Browse models/ }).click({ timeout: 5000 });
+    await page.getByTestId("model-catalog-sidecar").getByRole("button", { name: `Select ${name}`, exact: true }).click({ position: { x: 8, y: 8 } });
+  };
+  for (const [index, placement] of [[0, "Cloud"], [1, "Local"], [2, "Organization local"]]) {
+    const chatId = `composer-chat-${index}`;
+    const selectChat = () => page.getByRole("button", { name: placement, exact: true }).click();
+    await open();
+    await selectChat();
+    await pick("Haiku 4.5");
+    await expect(model).toHaveAccessibleName(/Haiku 4\.5/);
+    expect(await controls()).toEqual([{ chatId, model: "claude-haiku-4-5" }]);
+    await expect(page.getByRole("button", { name: "Context · 8% used" })).toBeVisible();
+    await page.evaluate(id => window.composerSendFailureFixture.confirmClaudeModel(id), chatId);
+    await page.getByRole("button", { name: "Context · 42% used" }).click();
+    await expect(page.getByText("84.0k / 200k", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => window.composerSendFailureFixture.sends)).toBe(0);
+
+    await open();
+    await selectChat();
+    await page.evaluate(id => window.composerSendFailureFixture.setClaudeBusy(id), chatId);
+    await pick("Haiku 4.5");
+    await expect(model).toHaveAccessibleName(/Haiku 4\.5/);
+    expect(await controls()).toEqual([]);
+    await expect(page.getByRole("button", { name: "Context · 8% used" })).toBeVisible();
+  }
+  await open();
+  await pick("GPT-6.1 Sol");
+  await expect(model).toHaveAccessibleName(/Sol/);
+  await pick("Haiku 4.5");
+  await expect(model).toHaveAccessibleName(/Haiku 4\.5/);
+  expect(await controls()).toEqual([]);
+  check("Idle Claude picks refresh confirmed context across all three placements while busy and staged cross-agent picks stay deferred", true);
 }
 
 export async function runFollowUpBehaviorSmoke({ page, check, harnessBase }) {

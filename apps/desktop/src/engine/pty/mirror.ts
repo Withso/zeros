@@ -3,6 +3,7 @@
 import { Terminal } from "@xterm/headless";
 import type { ITerminalAddon } from "@xterm/headless";
 import { SerializeAddon } from "@xterm/addon-serialize";
+import { registerTerminalKeyboard } from "@zeros/protocol/terminal-keyboard";
 import { joinTerminalHistory, readTerminalHistoryCells } from "../../../shared/terminal-history";
 
 // Bound the engine's per-session history independently of live client scrollback.
@@ -31,6 +32,7 @@ export interface TerminalSnapshot {
 export class TerminalMirror {
   private readonly term: Terminal;
   private readonly serializer: SerializeAddon;
+  private readonly keyboard: ReturnType<typeof registerTerminalKeyboard>;
 
   constructor(cols: number, rows: number) {
     this.term = new Terminal({
@@ -40,6 +42,7 @@ export class TerminalMirror {
       // Match the renderer's proposed-API setting so escape handling agrees.
       allowProposedApi: true,
     });
+    this.keyboard = registerTerminalKeyboard(this.term);
     this.serializer = new SerializeAddon();
     // SerializeAddon supports the headless buffer, but its addon type names the browser Terminal.
     this.term.loadAddon(this.serializer as unknown as ITerminalAddon);
@@ -79,10 +82,11 @@ export class TerminalMirror {
     await this.flush();
     let data = "";
     let bytes = 0;
+    const keyboard = this.keyboard.serialize();
     for (let rung = 0; rung < SNAPSHOT_SCROLLBACK_LADDER.length; rung++) {
       let blob: string;
       try {
-        blob = this.serializer.serialize({
+        blob = keyboard + this.serializer.serialize({
           scrollback: SNAPSHOT_SCROLLBACK_LADDER[rung],
         });
       } catch {

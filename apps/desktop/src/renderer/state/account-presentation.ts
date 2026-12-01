@@ -35,6 +35,7 @@ export function installAccountPresentationIdentity(user: AuthUser | null): void 
   const binding = bindAccountPresentationOwner(owner), retire = binding.retire || replacement;
   void retireLegacyCloudTranscriptStore();
   if (!binding.changed && !replacement) return;
+  if (binding.changed) useSessionsStore.getState().retireCodexContext();
   if (retire) retireCloudFileLists();
   retireCloudTranscriptSummaries();
   cloudTranscriptCache.bindOwner(owner, retire);

@@ -23,7 +23,7 @@ export function openWorkbenchTerminal(
       scope
     ]?.tabs.find((t) => t.type === "terminal" && t.terminalId === intent.terminalId);
   if (tab?.terminalPlacement === "panel")
-    useTerminalPanelLayoutStore.getState().setExpanded(true);
+    useTerminalPanelLayoutStore.getState().setExpanded(true, scope);
 }
 
 /** This is a plain workspace shell. Conversation terminal agents stay separate. */

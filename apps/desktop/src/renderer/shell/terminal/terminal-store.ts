@@ -2,12 +2,12 @@
 // main keyed by sessionId: TerminalSessionView owns its IPC, closeSession kills
 // it, and markExited badges a tab "(exited)". Plain terminals are numbered
 // contiguously by createdAt ("Terminal" alone, else "Terminal 1", "Terminal 2",
-// …), and a folder's last one cannot be closed. Panel expansion and height are
-// global layout state in terminal-panel-layout.ts.
+// …), and a folder's last one cannot be closed.
 
 import { create } from "zustand";
 import { clearTerminalTabIndicators } from "./terminal-tab-indicators";
 import { runPreviewCache } from "./run-preview-cache";
+import { useTerminalPanelLayoutStore } from "./terminal-panel-layout";
 import { isTerminalHistoryKey } from "../../../../shared/terminal-history";
 import {
   initializeLocalTerminalOutput,
@@ -667,15 +667,18 @@ export const useTerminalStore = create<TerminalStoreState>((set, get) => ({
  * reattaching their PTYs would expose dead tabs on a later path reuse. */
 export function clearTerminalFolders(
   folders: readonly string[],
-  projectId?: string,
+  owner?: string | ((folder: string) => boolean),
 ): void {
   const removedRoots = [...new Set(folders.filter(Boolean))];
   if (removedRoots.length === 0) return;
-  const projects = projectId ? loadProjects() : [];
-  const folderWasRemoved = (folder: string) =>
-    projectId
-      ? folderIsOwnedByProject(folder, projectId, projects, removedRoots)
+  const projects = typeof owner === "string" ? loadProjects() : [];
+  const folderWasRemoved = typeof owner === "function" ? owner : (folder: string) =>
+    owner
+      ? folderIsOwnedByProject(folder, owner, projects, removedRoots)
       : removedRoots.some((root) => folderIsWithinRoot(folder, root));
+  // An archive supplies its own ownership predicate and retains its layout.
+  if (typeof owner !== "function")
+    useTerminalPanelLayoutStore.getState().clearFolders(folderWasRemoved);
   clearTerminalTabIndicators(folderWasRemoved);
   runPreviewCache.clearFolders(folderWasRemoved);
   const current = useTerminalStore.getState();
