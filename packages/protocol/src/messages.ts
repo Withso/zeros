@@ -1199,6 +1199,8 @@ export interface WorkspaceErrorMessage extends BaseMessage {
   code: string;
   message: string;
   remediation?: string;
+  /** Local archive feedback. Older engines omit this. */
+  context?: { archiveInUse: true } | { unpushedHead: string };
   /** Cloud worker, activated workspace only: which step of a person's operation refused (closed, diagnostic). */
   failure?: ClientOperationFailure;
   /** Cloud worker: why a Git command failed (closed: credential_missing, auth_rejected, permission_denied, repository_not_found,

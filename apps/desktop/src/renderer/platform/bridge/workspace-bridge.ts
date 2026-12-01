@@ -1,4 +1,5 @@
 import type { AttachmentTransferOptions } from "@zeros/protocol/attachment-policy";
+import type { WorkspaceErrorMessage } from "@zeros/protocol";
 import { CloudV2HistoryStateSchema, type CloudV2HistoryState } from "@zeros/protocol/cloud-v2-relay";
 import type {
   ChangesHistory,
@@ -69,17 +70,20 @@ interface WorkspaceErrorLike {
   message: string;
   /** Remediation hint the engine attaches to structured GitErrors. */
   remediation?: string;
+  context?: WorkspaceErrorMessage["context"];
 }
 
 /** Preserve the engine's code and remediation so isGitErrorShape and humanError can surface the recovery hint. */
 export class WorkspaceOpError extends Error {
   readonly code: string;
   readonly remediation?: string;
+  readonly context?: WorkspaceErrorMessage["context"];
   constructor(resp: WorkspaceErrorLike) {
     super(resp.message || `workspace op '${resp.op}' failed`);
     this.name = "WorkspaceOpError";
     this.code = resp.code;
     if (resp.remediation) this.remediation = resp.remediation;
+    if (resp.context) this.context = resp.context;
   }
 }
 
