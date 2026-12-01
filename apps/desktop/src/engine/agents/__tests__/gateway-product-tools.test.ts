@@ -248,7 +248,7 @@ describe("native Code prompts across Design directory transitions", () => {
       expect.objectContaining({
         prompt: expect.arrayContaining([
           expect.objectContaining({
-            text: expect.stringContaining("Follow the user's request"),
+            text: "/review the branch changes",
           }),
         ]),
       }),

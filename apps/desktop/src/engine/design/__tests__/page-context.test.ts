@@ -11,7 +11,7 @@ import {
 } from "../document";
 import {
   nativeDesignContext,
-  designPromptContext,
+  designPromptContext, ConversationDesignTools,
 } from "../conversation-tools";
 import { DesignCodeTools, type DesignCodeToolTarget } from "../code-tools";
 import { withDesignDirectoryNameLease } from "../directory-registry";
@@ -65,6 +65,58 @@ describe("page context and agent frame targeting", () => {
     tools.dispose();
     resetWorkspaceDesignApisForTests();
     await rm(root, { recursive: true, force: true });
+  });
+
+  it("sends one bounded brief then page deltas, refreshing custom rules", async () => {
+    const next = new ConversationDesignTools({
+      resolveTarget: async () => target, assertOwner() {}, nativeVerification: false,
+      mode: { get: () => ({ mode: "code", revision: 0 }), set() { throw Error(); } },
+    });
+    const rules = path.join(root, directory, "rules.md");
+    writeFileSync(rules, readFileSync(rules, "utf8") + "Prefer editorial compositions.");
+    writeFileSync(path.join(root, directory, "tokens.css"), ":root{--ink:red}.banner{color:var(--ink)}");
+    try {
+      const first = await next.preparePrompt();
+      expect(first).toContain("Design brief");
+      expect(first).toContain("Prefer editorial compositions.");
+      expect(first).not.toContain("Commit this folder together.");
+      expect(first).toContain("--ink");
+      expect(first).toContain(".banner");
+      expect(first).toContain(initialPage().id);
+      const delta = await next.preparePrompt();
+      expect(delta).not.toContain("Design brief");
+      expect(delta).toContain(initialPage().id);
+      writeFileSync(rules, "Custom rule. ".repeat(2000));
+      const updated = await next.preparePrompt();
+      expect(updated).toContain("Design brief");
+      expect(updated).toContain("Custom rule.");
+      expect(updated).toContain("rules.md");
+      expect(updated.length).toBeLessThanOrEqual(10_000);
+    } finally { next.dispose(); }
+  });
+
+  it("lists the active directory's plain component options and refreshes on a switch", async () => {
+    const other = "Mobile - Design";
+    await mkdir(path.join(root, other));
+    createDesignDirectoryPages(root, other, { frames: {}, frame_info: {} });
+    const componentFolder = path.join(root, directory, "components");
+    await mkdir(componentFolder, { recursive: true });
+    writeFileSync(path.join(componentFolder, "card.html"), '<!doctype html><html><body><slot data-zd-attr="heading">Title</slot></body></html>');
+    let selected = target;
+    const next = new ConversationDesignTools({
+      resolveTarget: async () => selected, assertOwner() {}, nativeVerification: false,
+      mode: { get: () => ({ mode: "code", revision: 0 }), set() { throw Error(); } },
+    });
+    try {
+      const first = await next.preparePrompt({ native: true });
+      expect(first).toContain("zd-card(heading)");
+      expect(first).toContain(other);
+      selected = { ...target, directory: other, directoryId: designDirectoryEntry(root, other)!.id };
+      const switched = await next.preparePrompt();
+      expect(switched).toContain("Design brief");
+      expect(switched).not.toContain("zd-card(");
+      expect(await next.preparePrompt()).not.toContain("Design brief");
+    } finally { next.dispose(); }
   });
 
   it("names the sole page in native and API prompt context and exposes the catalog in capabilities", async () => {

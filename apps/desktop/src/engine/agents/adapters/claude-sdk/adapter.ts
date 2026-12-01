@@ -1,3 +1,4 @@
+import { designSkillPackage } from "../../../design/design-skill";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 
@@ -634,6 +635,7 @@ interface SdkSession {
   /** Engine-owned orientation delivered through Claude's native system prompt
    * channel. Kept with session state so every lazy query recreation and resume
    * receives the same non-user instruction. */
+  designSkill?: boolean;
   systemInstruction?: string;
   browserUse: boolean;
   permissionMode: ClaudeMode;
@@ -1125,6 +1127,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -1165,6 +1168,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -1184,7 +1188,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         ) !==
           JSON.stringify(opts.territory?.writeCapabilities.deniedPaths ?? []);
       const instructionChanged =
-        existing.systemInstruction !== opts.systemInstruction;
+        existing.systemInstruction !== opts.systemInstruction || existing.designSkill !== opts.designSkill;
       const boundaryChanged =
         existing.executionBoundary !== opts.executionBoundary;
       if (
@@ -1275,6 +1279,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       env?: Record<string, string>;
       cliBinary?: string;
       mcpServers?: McpServerRegistration[];
+      designSkill?: boolean;
       systemInstruction?: string;
       territory?: AgentFilesystemTerritory;
       executionBoundary?: PreparedBoundary;
@@ -1291,6 +1296,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       mcpServers: opts.mcpServers,
       territory: opts.territory,
       executionBoundary: opts.executionBoundary,
+      designSkill: opts.designSkill,
       systemInstruction: opts.systemInstruction,
       browserUse: opts.browserUse?.kind === "claude-agent-sdk",
       // Fresh chat → honour the user's configured default mode (settings.json
@@ -4454,7 +4460,9 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       ...(systemAppend ? { append: systemAppend } : {}),
     };
     const observationInput = state.input, observationAbort = state.abort;
+    const plugin = state.designSkill && designSkillPackage();
     const options: ClaudeOptionsWithOAuthRefresh = {
+      ...(plugin ? { plugins: [{ type: "local" as const, path: plugin }] } : {}),
       cwd: state.cwd,
       // The SDK REPLACES the subprocess env entirely when `env` is set, so
       // we MUST spread process.env (PATH/HOME/keychain access depend on it).

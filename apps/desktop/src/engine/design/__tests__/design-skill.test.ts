@@ -130,7 +130,7 @@ describe("Zeros Design skill package", () => {
     );
     const linked = [...new Set([...skill.matchAll(/\]\(reference\/([a-z-]+\.md)\)/g)].map((match) => match[1]))];
     expect(linked.sort()).toEqual(shipped);
-    expect(skill).toContain("## Which page to read first");
+    expect(skill).toContain("## References for specific details");
     expect(skill.split("\n").length).toBeLessThan(80);
     // Every page a reference names exists beside it.
     for (const name of shipped) {

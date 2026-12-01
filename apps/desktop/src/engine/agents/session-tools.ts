@@ -10,6 +10,11 @@ export interface AgentWorkspaceTools {
   callTool(name: string, raw: unknown, signal: AbortSignal): Promise<CallToolResult>;
 }
 
+export interface PromptPreparation {
+  native?: boolean;
+  onDelivery?(accept: () => void): void;
+}
+
 export interface AgentSessionTools {
   readonly env: Readonly<Record<string, string>>;
   readonly mcpServers: readonly McpServerRegistration[];
@@ -20,7 +25,8 @@ export interface AgentSessionTools {
   revoke(): void;
   dispose(): Promise<void>;
   /** Current product instructions before every native send/continuation. */
-  preparePrompt?(): string | Promise<string>;
+  prepareNativeDesignBrief?(): Promise<string>;
+  preparePrompt?(preparation?: PromptPreparation): string | Promise<string>;
   beginPrompt?(): void;
   /** The provider turn settled (success, failure or Stop). Hand shared
    * surfaces back to the user; the provider conversation stays alive. */
@@ -89,8 +95,9 @@ export function composeAgentSessionToolFactories(
       env,
       mcpServers: admitted.flatMap((tools) => tools.mcpServers),
       pathPrepend: admitted.flatMap((tools) => tools.pathPrepend ?? []),
-      preparePrompt: async () => {
-        const parts = await Promise.all(admitted.map((tools) => tools.preparePrompt?.()));
+      prepareNativeDesignBrief: async () => (await Promise.all(admitted.map(tools => tools.prepareNativeDesignBrief?.()))).filter(Boolean).join("\n\n"),
+      preparePrompt: async (preparation) => {
+        const parts = await Promise.all(admitted.map((tools) => tools.preparePrompt?.(preparation)));
         return parts.filter((part): part is string => typeof part === "string" && part.length > 0).join("\n\n");
       },
       beginPrompt: () => admitted.forEach((tools) => tools.beginPrompt?.()),
@@ -222,7 +229,7 @@ export class AgentSessionToolRegistry {
     return entry.stop;
   }
 
-  async preparePrompt(executionId: string): Promise<string | undefined> {
+  async preparePrompt(executionId: string, preparation?: PromptPreparation): Promise<string | undefined> {
     const entry = this.entries.get(executionId);
     if (!entry) return undefined;
     const signal = AbortSignal.any([entry.controller.signal, entry.preparation.signal]);
@@ -234,7 +241,7 @@ export class AgentSessionToolRegistry {
       return await Promise.race([
         Promise.resolve().then(() => {
           signal.throwIfAborted();
-          return entry.tools?.preparePrompt?.();
+          return preparation?.native ? entry.tools?.prepareNativeDesignBrief?.() : entry.tools?.preparePrompt?.(preparation);
         }),
         new Promise<never>((_, reject) => {
           abort = () => reject(signal.reason);

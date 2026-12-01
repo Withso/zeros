@@ -397,7 +397,7 @@ describe("Design prompt preparation across a directory transition", () => {
       await unsettled();
       expect(outcome).not.toHaveBeenCalled();
       resume();
-      await expect(pending).resolves.toContain("Follow the user's request");
+      await expect(pending).resolves.toBe("");
     } finally {
       handler.dispose();
     }
@@ -420,7 +420,7 @@ describe("Design prompt preparation across a directory transition", () => {
       resume();
       await vi.waitFor(() => expect(lookups).toHaveLength(2));
       lookups[1]!(null);
-      await expect(pending).resolves.toContain("Follow the user's request");
+      await expect(pending).resolves.toBe("");
     } finally {
       handler.dispose();
     }

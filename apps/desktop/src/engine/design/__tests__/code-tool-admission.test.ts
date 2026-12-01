@@ -175,7 +175,8 @@ describe("Code Design target admission", () => {
       expect(instruction).toContain("Native frame verification is available through ordinary shell commands");
       expect(instruction).toContain("<list|styles|validate|capture|preview>");
       expect(instruction).toContain("add --theme <id> for another theme the canvas Themes menu offers");
-      expect(instruction).toMatch(/Read the Zeros Design skill before Design work: '[^']*zeros-design-skill\/skills\/zeros-design\/SKILL\.md'/);
+      expect(instruction).not.toContain("Design brief");
+      expect(instruction).toMatch(/Additional Design details, if needed: '[^']*zeros-design-skill\/skills\/zeros-design\/SKILL\.md'/);
       // Optional helpers stay available and need no Design mode to write.
       expect(tools!.mcpServers).toHaveLength(1);
     } finally {
@@ -190,10 +191,10 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       const instruction = await tools!.preparePrompt!();
-      expect(instruction).toContain("Use your normal Read, Write, Edit");
-      expect(instruction).toContain("Native frame verification is available through ordinary shell commands");
-      expect(instruction).not.toContain("Native file writes to Design are unavailable");
-      expect(instruction).toMatch(/Read the Zeros Design skill before Design work: '[^']*zeros-design-skill\/skills\/zeros-design\/SKILL\.md'/);
+      expect(instruction).toContain("Design brief");
+      expect(instruction).toContain("validate --url");
+      expect(instruction).toContain("Read only the source you will edit");
+      expect(await tools!.preparePrompt!()).not.toContain("Design brief");
     } finally { await tools?.dispose(); }
   });
 
@@ -238,8 +239,8 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       expect(tools!.mcpServers).toEqual([]);
-      expect(await tools!.preparePrompt!()).toContain("normal Read, Write, Edit");
-      expect(await tools!.preparePrompt!()).toContain(DESIGN_DIRECTORY_NAME);
+      expect(await tools!.prepareNativeDesignBrief!()).toContain("Design brief");
+      expect(await tools!.preparePrompt!()).toContain("Active page:");
     } finally { await tools?.dispose(); }
   });
 
@@ -284,7 +285,7 @@ describe("Code Design target admission", () => {
       expect(await tools!.preparePrompt!()).toContain(DESIGN_DIRECTORY_NAME);
       expect(await readFile(manifestFile, "utf8")).toBe(legacy);
       mode = "design";
-      expect(await tools!.preparePrompt!()).toContain("normal Read, Write, Edit");
+      expect(await tools!.preparePrompt!()).toContain("Active page:");
       expect(await readFile(manifestFile, "utf8")).toBe(legacy);
     } finally { await tools!.dispose(); }
   });

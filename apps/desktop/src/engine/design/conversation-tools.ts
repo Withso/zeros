@@ -16,6 +16,8 @@ import {
 import type { DesignMcpToolHandler } from "./design-agent-mcp";
 import type { ConversationModePort } from "./conversation-mode";
 import { readDirectoryDesignManifest } from "./metadata";
+import { prepareDesignBrief, type DesignBriefRevision } from "./design-brief";
+import type { PromptPreparation } from "../agents/session-tools";
 import { designSkillFile } from "./design-skill";
 import { openDesignVerification } from "./verification-service";
 import { readDesignPageContext } from "./page-selection";
@@ -67,7 +69,7 @@ export async function designPromptContext(
     target = await resolveTarget();
     const skill = target ? designSkillFile() : null;
     const context = `${await nativeDesignContext(target, assertCurrent)}${skill
-      ? `\nRead the Zeros Design skill before Design work: '${skill}'. Its table names the page under reference/ beside it to read first for each task: format, styling, editor, states, craft, verify and implement.`
+      ? `\nAdditional Design details, if needed: '${skill}' and the specialized pages under reference/.`
       : ""}`;
     if (!nativeVerification || !target || !readDirectoryDesignManifest(target.workspacePath, target.directory)) return context;
     const verification = await openDesignVerification(target);
@@ -118,10 +120,12 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
   /** Settles when the last directory transition resumes these grants. */
   private resumed?: { promise: Promise<void>; resolve: () => void };
   private directoryAcknowledged = false;
+  private briefRevision?: DesignBriefRevision;
 
   constructor(
     private readonly options: {
       mode: ConversationModePort;
+      agentId?: string;
       assertOwner(): void;
       resolveTarget(): Promise<DesignCodeToolTarget | null>;
       authoringMethod?: DesignAuthoringMethod;
@@ -197,7 +201,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
     });
   }
 
-  async preparePrompt(): Promise<string> {
+  async preparePrompt(preparation?: PromptPreparation): Promise<string> {
     // Every attempt belongs to the turn this preparation started in.
     const turn = this.turn.signal;
     for (;;) {
@@ -209,7 +213,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       }
       const document = this.document.signal;
       try {
-        return await this.prepareCurrentPrompt(turn, document);
+        return await this.prepareCurrentPrompt(turn, document, preparation);
       } catch (error) {
         // A transition that began mid-preparation retires only this attempt.
         if (!document.aborted || this.abort.signal.aborted || turn.aborted)
@@ -221,6 +225,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
   private async prepareCurrentPrompt(
     turn: AbortSignal,
     document: AbortSignal,
+    preparation?: PromptPreparation,
   ): Promise<string> {
     const generation = AbortSignal.any([turn, document]);
     const assertCurrent = () => {
@@ -228,6 +233,37 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       generation.throwIfAborted();
       if (this.paused) throw new Error(DIRECTORY_CHANGING);
     };
+    if (this.options.authoringMethod !== "api" && !this.options.executionNotice) {
+      let target: DesignCodeToolTarget | null = null;
+      try {
+        target = await this.options.resolveTarget();
+        assertCurrent();
+        if (!target) {
+          const removed = !!this.briefRevision;
+          const clear = () => { this.briefRevision = undefined; };
+          if (preparation?.onDelivery) preparation.onDelivery(clear);
+          else clear();
+          return removed ? wrapSystemInstruction("No active Design directory.") : "";
+        }
+        const assertTarget = target.assertInspectionCurrent ?? target.assertCurrent;
+        assertTarget();
+        const result = await prepareDesignBrief(target, this.briefRevision, this.options.agentId, this.options.nativeVerification);
+        assertCurrent();
+        assertTarget();
+        const accept = () => { this.briefRevision = result.state; };
+        if (preparation?.onDelivery) preparation.onDelivery(accept);
+        else accept();
+        return preparation?.native ? result.text : wrapSystemInstruction(result.text);
+      } catch (error) {
+        assertCurrent();
+        (target?.assertInspectionCurrent ?? target?.assertCurrent)?.();
+        if (error instanceof DesignTargetError) throw error;
+        if (preparation?.native) return "";
+        return wrapSystemInstruction("Follow the user's request. Design pages unavailable. Inspect and repair existing source before authoring. " +
+          (error instanceof Error ? error.message : String(error)));
+      }
+    }
+    if (preparation?.native) return "";
     const context = await designPromptContext(() => this.options.resolveTarget(), assertCurrent, this.options.authoringMethod, this.options.nativeVerification);
     assertCurrent();
     return wrapSystemInstruction(`${this.instruction()} ${context}`);

@@ -153,6 +153,20 @@ export class DesignCodeToolAdmissions {
   private unavailable(input: AgentSessionToolInput, reason: string, nativeAllowed = false, assertOwner: () => void = () => {}): AgentSessionTools | null {
     const mode = this.options.mode?.(input);
     if (!mode) return null;
+    if (nativeAllowed && !this.options.cloudWorker) {
+      const local = new ConversationDesignTools({
+        agentId: input.agentId, mode, assertOwner: () => { input.signal.throwIfAborted(); assertOwner(); },
+        resolveTarget: () => (this.options.resolveTarget ?? ((value) => resolveCodeDesignTarget(value, this.options)))(input),
+      });
+      return {
+        env: {}, mcpServers: [],
+        prepareNativeDesignBrief: () => local.preparePrompt({ native: true }),
+        preparePrompt: preparation => local.preparePrompt(preparation),
+        beginPrompt: () => local.beginPrompt(), cancel: () => local.cancel(),
+        suspend: () => local.suspend(), revoke: () => local.dispose(),
+        dispose: async () => local.dispose(),
+      };
+    }
     // Local and cloud author natively; the API is an optional helper.
     let revoked = false;
     return {
@@ -229,6 +243,7 @@ export class DesignCodeToolAdmissions {
       };
       assertOwner();
       handler = new ConversationDesignTools({
+        agentId: input.agentId,
         mode: this.options.mode?.(input) ?? {
           get: () => ({ mode: "code", revision: 0 }),
           set: () => { throw new Error("A conversation is required to switch Design mode."); },
@@ -260,7 +275,8 @@ export class DesignCodeToolAdmissions {
       return {
         env: { [DESIGN_AGENT_CAPABILITY_ENV]: `Bearer ${handler.token}` },
         mcpServers: [server.registration],
-        preparePrompt: () => admittedHandler.preparePrompt(),
+        prepareNativeDesignBrief: () => admittedHandler.preparePrompt({ native: true }),
+        preparePrompt: preparation => admittedHandler.preparePrompt(preparation),
         beginPrompt: () => admittedHandler.beginPrompt(),
         cancel: () => admittedHandler.cancel(),
         suspend: () => admittedHandler.suspend(),
