@@ -19,7 +19,7 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("../ipc/events", () => ({ emitEvent: mocks.emitEvent, getMainWindow: () => ({ webContents: mocks.appContents }) }));
-vi.mock("../runtime-mode", () => ({ IS_DEV: false }));
+vi.mock("../runtime-mode", () => ({ IS_DEV: false, IS_LOCAL_DEVELOPMENT: false }));
 vi.mock("../devtools", () => ({ devToolsAccelerator: () => "Alt+Command+I", toggleDevTools: vi.fn() }));
 vi.mock("../updater", () => ({
   getUpdaterStatus: () => ({ kind: "idle" }),

@@ -2,12 +2,11 @@
 import { BrowserWindow, dialog, Menu, type MenuItemConstructorOptions } from "electron";
 import { channel } from "../src/engine/runtime";
 import { fixtureWorkflowTarget, runDevWorkOSFixtureWorkflow } from "./dev-workos-fixture-workflow";
-import { getValidAccessTokenForMain } from "./ipc/commands/auth-session";
 import { controlPlaneBaseUrl } from "./workos-desktop-account";
 import { devToolsAccelerator, toggleDevTools } from "./devtools";
 import { editHistoryItem } from "./edit-history";
 import { emitEvent, getMainWindow } from "./ipc/events";
-import { IS_DEV } from "./runtime-mode";
+import { IS_DEV, IS_LOCAL_DEVELOPMENT } from "./runtime-mode";
 import {
   getUpdaterStatus,
   installStagedUpdate,
@@ -47,6 +46,7 @@ async function runFixtureWorkflow(target: NonNullable<ReturnType<typeof fixtureW
     });
     const file = selection.filePaths[0];
     if (selection.canceled || !file) return;
+    const { getValidAccessTokenForMain } = await import("./ipc/commands/auth-session");
     const result = await runDevWorkOSFixtureWorkflow(target, file, getValidAccessTokenForMain);
     const message = {
       completed: "Dev fixture workflow completed.",
@@ -62,7 +62,7 @@ async function runFixtureWorkflow(target: NonNullable<ReturnType<typeof fixtureW
 }
 
 function currentFixtureTarget() {
-  if (channel() !== "dev") return null;
+  if (IS_LOCAL_DEVELOPMENT || channel() !== "dev") return null;
   try {
     return fixtureWorkflowTarget("dev", controlPlaneBaseUrl());
   } catch {
