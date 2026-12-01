@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { retainedAttachmentSourceIds } from "../attachment-source-retention";
 import { prepareAttachmentSource, startAttachmentSourceMaintenance } from "../attachment-sources";
 import type { ComposerAttachment } from "../composer-attachments";
 
@@ -20,14 +21,20 @@ it("stops scheduled attachment maintenance when its document has been torn down"
   const clearInterval = vi.fn();
   vi.stubGlobal("document", page);
   vi.stubGlobal("window", { setTimeout, clearTimeout, setInterval: () => 2, clearInterval });
-  const stop = startAttachmentSourceMaintenance(() => []);
+  const readDrafts = vi.fn(() => []);
+  const stop = startAttachmentSourceMaintenance(readDrafts);
   try {
+    retainedAttachmentSourceIds();
+    expect(readDrafts).toHaveBeenCalledOnce();
+
     Reflect.deleteProperty(globalThis, "document");
     const sweep = setTimeout.mock.calls[0]![0];
     expect(sweep).not.toThrow();
     expect(clearTimeout).toHaveBeenCalledWith(1);
     expect(clearInterval).toHaveBeenCalledWith(2);
     expect(removeListener).toHaveBeenCalledWith("visibilitychange", sweep);
+    retainedAttachmentSourceIds();
+    expect(readDrafts).toHaveBeenCalledOnce();
   } finally {
     vi.stubGlobal("document", page);
     stop();
