@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { RuntimeClient, type ConnectionStatus } from "@/renderer/platform/bridge/ws-client";
 import { WorkspaceRuntimeClient, type CloudPeer } from "@/renderer/platform/bridge/workspace-runtime-client";
-import { cloudScopedId } from "@/renderer/platform/bridge/cloud-workspace-key";
+import { cloudScopedId, cloudWorkspaceKey } from "@/renderer/platform/bridge/cloud-workspace-key";
 import { SessionStore } from "../../../../../../cloud-worker/src/sessions/session-store";
 import { ChatService } from "../../../../../../cloud-worker/src/workspace/chat-service";
 import { WorkspaceScope } from "../../../../../../cloud-worker/src/workspace/scope";
@@ -184,4 +184,26 @@ it("drops only the cached reads a worker notice names", async () => {
   // A notice that names nothing drops everything, as before.
   w.notify({});
   expect(await reread()).toEqual(["messages.changes", "messages.changes"]);
+});
+
+it("keeps another chat's cached transcript through a folder-summary read and drops a deleted chat's", async () => {
+  const w = await realWorker();
+  await w.store.upsert({ id: "d", folder: w.scope.root, createdAt: 1, agentId: "codex", title: "D" });
+  await w.store.importMessages("c", [text("c1", "user", "Hi")]);
+  await w.store.importMessages("d", [text("d1", "user", "Hi")]);
+  await w.window("c"); await w.window("d");
+  // The mounted chat picker reads the folder's summaries: a read, so nothing cached goes.
+  await w.client.request({ type: "WORKSPACE_REQUEST", op: "chats.summariesForFolder", params: { folder: cloudWorkspaceKey(w.scope) } });
+  expect(w.ops.at(-1)).toBe("chats.summariesForFolder");
+  w.ops.splice(0);
+  await w.window("d");
+  expect(w.ops).toEqual([]);
+  // A deletion notice drops the deleted chat's window; the other stays.
+  await w.store.delete("c");
+  w.notify({ kinds: ["chats", "workspaces"], chatDeletions: ["c"] });
+  w.ops.splice(0);
+  await w.window("d");
+  expect(w.ops).toEqual([]);
+  await w.window("c").catch(() => {});
+  expect(w.ops).not.toEqual([]);
 });

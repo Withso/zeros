@@ -124,6 +124,10 @@ function overlayChatDeltas(snapshot: WireRecord, deltas: readonly ChatDelta[]): 
     chatDeletions: [...deleted] };
 }
 
+/** Chat and transcript operations that only read; the rest change history. */
+const HISTORY_READ_OPS: ReadonlySet<string> = new Set(["chats.list", "chats.changes", "chats.titleSeeds", "chats.summariesForFolder",
+  "messages.window", "messages.windowOlder", "messages.changes", "messages.search", "messages.since"]);
+
 const safeJson = (text: string | undefined): unknown => { try { return JSON.parse(text ?? ""); } catch { return undefined; } };
 
 interface PeerEntry extends CloudPeer {
@@ -941,8 +945,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           // Taken before any read below starts, so that read can show this change.
           const notifiedAt = performance.now();
           const kinds = Array.isArray(wire.kinds) ? wire.kinds.filter((kind): kind is string => typeof kind === "string") : undefined;
-          const chatIds = Array.isArray(wire.chatIds) ? wire.chatIds.filter((id): id is string => typeof id === "string").map(id => cloudScopedId(entry.scope, id)) : undefined;
-          this.invalidateHistory(entry.scope, kinds ? { kinds, ...(chatIds?.length ? { chatIds } : {}) } : undefined);
+          const named = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string").map(id => cloudScopedId(entry.scope, id)) : [];
+          // A deleted chat's transcript is gone too: its windows and searches depend on the deletion.
+          const deleted = named(wire.chatDeletions), chatIds = [...named(wire.chatIds), ...deleted];
+          this.invalidateHistory(entry.scope, kinds ? { kinds: deleted.length ? [...kinds, "messages"] : kinds, ...(chatIds.length ? { chatIds } : {}) } : undefined);
           const { chats, chatDeletions, chatFeed: rawFeed, ...rest } = wire;
           const feed = chatFeed(rawFeed);
           // A late notice the copy already covered (a catch-up got there first) changes nothing to trace.
@@ -1465,7 +1471,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       : await entry.client.request(native as Message, options);
     if (message.type === "WORKSPACE_REQUEST") {
       const op = String((message as unknown as WireRecord).op);
-      if (op.startsWith("chats.") || op.startsWith("messages.")) this.invalidateHistory(target);
+      // Only a change to history drops cached reads; a read (a folder's summaries, title seeds, changes) changes nothing.
+      if ((op.startsWith("chats.") || op.startsWith("messages.")) && !HISTORY_READ_OPS.has(op)) this.invalidateHistory(target);
     }
     if (entry.epoch !== this.accountEpoch)
       throw new Error("Cloud account changed before the response arrived");
