@@ -682,6 +682,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     let fetched: WireRecord | undefined;
     const stampMirror = () => {
       if (!fetched) return;
+      // Once this mirror list is the one shown, it covers chats whose transcripts changed before this read started;
+      // until then the older list stays unproven for them.
+      const listKey = this.historyKey(target, op, params), stale = this.staleChatRevisions.get(listKey);
+      if (stale) { for (const [chatId, mark] of stale) if (mark <= marks) stale.delete(chatId); if (!stale.size) this.staleChatRevisions.delete(listKey); }
       this.mirrorAcceptedAt.delete(cacheKey);
       this.mirrorAcceptedAt.set(cacheKey, ++this.chatAcceptSequence);
       while (this.mirrorAcceptedAt.size > 128) this.mirrorAcceptedAt.delete(this.mirrorAcceptedAt.keys().next().value!);
@@ -720,12 +724,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       if (op === "chats.list") {
         const previous = this.history.peekSnapshot(this.historyKey(target, op, params)).data;
         const kept = previous && JSON.stringify(previous) === JSON.stringify(result) ? previous : result;
-        if (!peer) {
-          fetched = kept;
-          // A mirror list fetched now covers chats whose transcripts changed before this read started.
-          const listKey = this.historyKey(target, op, params), stale = this.staleChatRevisions.get(listKey);
-          if (stale) { for (const [chatId, mark] of stale) if (mark <= marks) stale.delete(chatId); if (!stale.size) this.staleChatRevisions.delete(listKey); }
-        }
+        if (!peer) fetched = kept;
         return kept;
       }
       return result;

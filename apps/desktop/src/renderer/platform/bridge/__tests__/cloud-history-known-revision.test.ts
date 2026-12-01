@@ -132,4 +132,32 @@ describe("mirror transcript reads carry the chats.list revision", () => {
       expect(await client.chatHistoryRevision(cloudScopedId(target, "a"))).toEqual({ revision: 8, messageCount: 8 });
     } finally { client.dispose(); }
   });
+
+  it("keeps a changed chat's revision unproven until the fresh mirror list is published, not merely fetched", async () => {
+    let revision = 7, release: (() => void) | undefined;
+    const readHistory = vi.fn(async (_target: unknown, op: string) => {
+      if (op !== "chats.list") return { messages: [] };
+      if (revision === 8) await new Promise<void>(resolve => { release = resolve; });
+      return { chats: [chat("a", { revision, messageCount: revision })] };
+    });
+    const client = new WorkspaceRuntimeClient({ open: vi.fn(), readHistory, historyRoot: () => "/home/user/Owner/repo", workspaces: () => [] });
+    try {
+      await client.warmHistoryWorkspace(target);
+      (client as unknown as { invalidateHistory(target: unknown, scope: unknown): void })
+        .invalidateHistory(target, { kinds: ["messages"], chatIds: [cloudScopedId(target, "a")] });
+      revision = 8;
+      await new Promise(resolve => setTimeout(resolve, 1_100));
+      const listed = client.request({ type: "WORKSPACE_REQUEST", op: "chats.list", params: { folder: cloudWorkspaceKey(target) } });
+      await vi.waitFor(() => expect(release).toBeDefined());
+      const known = () => (client as unknown as { knownHistory(target: unknown, op: string, params: unknown): { known: { revision: number } } | undefined })
+        .knownHistory(target, "messages.window", { chatId: cloudScopedId(target, "a") })?.known.revision;
+      release!();
+      // At every turn between the reply and its publication the old list may still be shown: it never proves 7.
+      const seen: (number | undefined)[] = [];
+      for (let turn = 0; turn < 50; turn++) { seen.push(known()); await Promise.resolve(); }
+      expect(seen).not.toContain(7);
+      await listed;
+      expect(await client.chatHistoryRevision(cloudScopedId(target, "a"))).toEqual({ revision: 8, messageCount: 8 });
+    } finally { client.dispose(); }
+  });
 });
