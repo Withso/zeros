@@ -467,7 +467,8 @@ describe("workspace runtime routing", () => {
       expect(peer.request).toHaveBeenLastCalledWith(expect.objectContaining({
         // A window read asks for parts of at most 1 MiB.
         op: "messages.window", params: { chatId: "chat", limit: 100, maxBytes: 1024 * 1024 },
-      }), { timeoutMs: 5000 });
+        // The read's deadline also cancels a part waiting for a transport slot.
+      }), { timeoutMs: 5000, signal: expect.any(AbortSignal) });
       Object.defineProperty(peer.peer.client, "status", { value: "disconnected" });
       expect(await client.request(request)).toMatchObject({ result: remote });
       expect(open).toHaveBeenCalledOnce();
