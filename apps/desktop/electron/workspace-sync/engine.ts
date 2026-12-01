@@ -289,7 +289,11 @@ export class SyncEngine {
     if (local && local.isDirectory()) return "type_conflict";
     if (previous && local && untouched(previous, local)) {
       if (previous.sha256 === entry.sha256 && previous.symlink === entry.symlink) {
-        if (previous.mode !== entry.mode && !entry.symlink) { await chmod(absolute, entry.mode); this.record(entry, await lstat(absolute)); }
+        if (previous.mode !== entry.mode && !entry.symlink) {
+          await chmod(absolute, entry.mode);
+          // A metadata-only update does not establish that sync created the file.
+          previous.mode = entry.mode;
+        }
         return undefined;
       }
     } else if (previous && local && await this.edited(absolute, previous, local)) await this.keepOverwritten(entry.path, absolute);
@@ -298,13 +302,14 @@ export class SyncEngine {
       if (entry.symlink !== undefined) await symlink(entry.symlink, temp);
       else if (content) await this.place(entry, temp, content);
       else await this.download(source, entry, temp, pacer);
+      const written = await lstat(temp);
       // The parent was checked before the download; check it again just before the rename.
       if (await safeParent(this.root, entry.path) !== parent) return "unsafe_parent";
       const now = await lstat(absolute).catch(() => null);
       if (now?.isDirectory()) return "type_conflict";
       await rename(temp, absolute);
+      this.record(entry, written);
     } finally { await rm(temp, { force: true }).catch(() => {}); }
-    this.record(entry, await lstat(absolute));
     this.counts.files++; this.counts.bytes += entry.size;
     return undefined;
   }

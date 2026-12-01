@@ -90,6 +90,25 @@ describe("sync engine", () => {
     expect(await readFile(join(s.root, "legacy.txt"), "utf8")).toBe("cloud");
   });
 
+  it("does not claim a locally replaced file after a permission-only sync", async () => {
+    const s = await sandbox(), c = cloud({ "synced.txt": "cloud", "replaced.txt": "cloud" });
+    const engine = await open(s.root);
+    await engine.pull(c.source);
+    const replaced = join(s.root, "replaced.txt"), temporary = join(s.root, "new.txt");
+    const previous = await stat(replaced);
+    await writeFile(temporary, "cloud", { mode: 0o644 });
+    await utimes(temporary, previous.atime, previous.mtime);
+    await rename(temporary, replaced);
+    const executable = { text: "cloud", mode: 0o755 };
+    c.set({ "synced.txt": executable, "replaced.txt": executable });
+    await engine.pull(c.source);
+    expect((await stat(replaced)).mode & 0o777).toBe(0o755);
+
+    await (await open(s.root, { archivedCleanup: true })).removeArchivedFiles(() => true);
+    await expect(lstat(join(s.root, "synced.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(replaced, "utf8")).toBe("cloud");
+  });
+
   it("mirrors files, permission bits and inside links; reports outside links, case twins and traversal; writes nothing outside the root", async () => {
     const s = await sandbox(), c = cloud({ "README.md": "hi\n", "bin/run": { text: "#!/bin/sh\n", mode: 0o755 }, "docs/link": { symlink: "../README.md" } });
     const bad = (path: string, extra: Partial<SyncEntry> = {}): SyncEntry => ({ path, size: 1, mode: 0o644, mtimeMs: 1, sha256: sha("x"), ...extra });
