@@ -38,6 +38,12 @@ test("the preview image bakes in no runtime value and keeps wrangler quiet", asy
   assert.match(dockerfile, /WRANGLER_HIDE_BANNER=true/);
   assert.match(dockerfile, /npm --prefix apps\/web ci/);
   assert.match(dockerfile, /npm --prefix apps\/web run build:standalone/);
+  // 2026-12-01: wrangler exited at start with a permission error on
+  // /app/.wrangler/tmp because WORKDIR left /app owned by root.
+  const runtime = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
+  const owned = runtime.search(/^RUN .*chown node:node \/app\b/m);
+  assert.ok(owned !== -1, "the runtime stage gives /app to the node user");
+  assert.ok(owned < runtime.search(/^USER node$/m), "before switching to the node user");
   const ignore = await read("Dockerfile.preview.dockerignore");
   for (const entry of ["**/node_modules", "**/.dev.vars", "**/.env"]) {
     assert.ok(ignore.split("\n").includes(entry), entry);
