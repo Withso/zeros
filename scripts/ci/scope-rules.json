@@ -388,7 +388,11 @@
     },
     {
       "id": "root-script-contract-tests",
-      "include": ["scripts/__tests__/**"],
+      "include": [
+        "scripts/__tests__/**",
+        "scripts/dev-acceptance.mjs",
+        "scripts/dev-acceptance/**"
+      ],
       "lanes": ["repository-contracts"]
     },
     {
