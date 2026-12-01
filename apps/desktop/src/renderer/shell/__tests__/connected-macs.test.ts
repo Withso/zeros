@@ -44,12 +44,12 @@ describe("Connected Macs", () => {
     expect(render()).toContain('aria-expanded="false"');
   });
 
-  it("merges one machine's registrations into one row, marks online machines, and targets every connected registration for Disconnect", async () => {
+  it("folds a machine's unconnected registrations into one row and marks online machines", async () => {
     const { groupMacMachines } = await import("../conversation/mac-machines");
     const air = "a".repeat(64), vm1 = "b".repeat(64), vm2 = "c".repeat(64);
     const registrations: ConnectedMac[] = [
       { deviceId: "stable", name: "Alex's MacBook Air", thisMac: true, state: "available", reachable: false, machineId: air, online: false },
-      { deviceId: "dev", name: "Alex's MacBook Air", thisMac: false, state: "connected", reachable: true, machineId: air, online: true },
+      { deviceId: "dev", name: "Alex's MacBook Air", thisMac: false, state: "available", reachable: false, machineId: air, online: true },
       { deviceId: "legacy-air", name: "Alex's MacBook Air", thisMac: false, state: "available", reachable: false, machineId: null },
       { deviceId: "vm-a", name: "Apple Virtual Machine 1", thisMac: false, state: "available", reachable: false, machineId: vm1, online: true },
       { deviceId: "vm-b", name: "Apple Virtual Machine 1", thisMac: false, state: "available", reachable: false, machineId: vm2, online: false },
@@ -59,22 +59,56 @@ describe("Connected Macs", () => {
       { deviceId: "mini-old", name: "Mini", thisMac: false, state: "available", reachable: false },
     ];
     const { primary, other } = groupMacMachines(registrations);
-    // This Mac speaks for its machine; its other installs, with or without a machine id, fold into it.
-    expect(primary.map(machine => [machine.mac.deviceId, machine.connectedIds, machine.online])).toEqual([
-      ["stable", ["dev"], true], ["mini", ["mini"], true]]);
+    // This Mac speaks for its machine; its other unconnected installs, with or without a machine id, fold into it.
+    expect(primary.map(row => [row.mac.deviceId, row.online, row.anotherApp])).toEqual([["stable", true, false], ["mini", true, false]]);
     // Same default name, different machine ids: separate machines. An id-less registration of a shared name stays apart.
-    expect(other.map(machine => [machine.mac.deviceId, machine.online])).toEqual([
-      ["vm-a", true], ["vm-b", false], ["vm-old", undefined]]);
-    // An older control plane: no machine ids, so registrations merge by name and online is unknown.
+    expect(other.map(row => [row.mac.deviceId, row.online])).toEqual([["vm-a", true], ["vm-b", false], ["vm-old", undefined]]);
+    // An older control plane: no machine ids, so unconnected registrations fold by name and online is unknown.
     const legacy = groupMacMachines(registrations.map(({ machineId: _, online: __, ...mac }) => mac));
-    expect([...legacy.primary, ...legacy.other].map(machine => [machine.mac.name, machine.online]))
-      .toEqual([["Alex's MacBook Air", true], ["Mini", undefined], ["Apple Virtual Machine 1", undefined]]);
+    expect([...legacy.primary, ...legacy.other].map(row => [row.mac.deviceId, row.online]))
+      .toEqual([["stable", true], ["mini", true], ["vm-a", undefined]]);
 
     const html = render({ macs: registrations });
     expect(text(html)).toEqual(["Connected Macs", "Alex's MacBook Air", "This Mac", "Not connected", "Connect",
       "Mini", "Active", "Disconnect", "Other machines (3)"]);
     // The green dot is named for assistive technology, not only colored.
     expect(html.match(/<span data-mac-online=""[^>]*role="img" aria-label="Online"/g)).toHaveLength(2);
+  });
+
+  it("keeps every connected registration its own row, so Disconnect and sync act on exactly one", async () => {
+    const { groupMacMachines } = await import("../conversation/mac-machines");
+    const air = "a".repeat(64), studio = "d".repeat(64);
+    const rows = (macs: ConnectedMac[]) => { const { primary, other } = groupMacMachines(macs); return [...primary, ...other].map(row => [row.mac.deviceId, row.anotherApp]); };
+    // This Mac not connected while its Dev install is: This Mac offers Connect, Dev keeps its own Disconnect.
+    const siblings: ConnectedMac[] = [
+      { deviceId: "stable", name: "Alex's MacBook Air", thisMac: true, state: "available", reachable: false, machineId: air },
+      { deviceId: "dev", name: "Alex's MacBook Air", thisMac: false, state: "connected", reachable: true, machineId: air, online: true },
+    ];
+    expect(rows(siblings)).toEqual([["stable", false], ["dev", true]]);
+    const html = render({ macs: siblings, onSetWanted: () => {} });
+    expect(text(html)).toEqual(["Connected Macs", "Alex's MacBook Air", "This Mac", "Not connected", "Connect",
+      "Alex's MacBook Air", "Another Zeros app", "Connected · for 12 h", "Disconnect", "Sync to a local directory"]);
+    expect(html).toContain('aria-label="Disconnect Alex&#x27;s MacBook Air (another zeros app)"');
+    // Two connected installs on another Mac: each keeps its own sync switch and state.
+    const twoApps: ConnectedMac[] = [
+      { deviceId: "studio-stable", name: "Studio", thisMac: false, state: "active", reachable: true, machineId: studio, syncWanted: false },
+      { deviceId: "studio-dev", name: "Studio", thisMac: false, state: "connected", reachable: true, machineId: studio, syncing: true, syncWanted: true },
+    ];
+    expect(rows(twoApps)).toEqual([["studio-stable", false], ["studio-dev", true]]);
+    expect([...render({ macs: twoApps, onSetWanted: () => {} }).matchAll(/role="switch"[^>]*aria-label="([^"]*)"/g)].map(match => match[1]))
+      .toEqual(["Sync to a local directory on Studio", "Sync to a local directory on Studio (another zeros app)"]);
+    // Same name, one without a machine id (a mixed-version pair): both connected, two rows, never one shared action.
+    const mixed: ConnectedMac[] = [
+      { deviceId: "vm-new", name: "Apple Virtual Machine 1", thisMac: false, state: "connected", reachable: true, machineId: "b".repeat(64) },
+      { deviceId: "vm-old", name: "Apple Virtual Machine 1", thisMac: false, state: "connected", reachable: true },
+    ];
+    expect(rows(mixed)).toEqual([["vm-new", false], ["vm-old", false]]);
+    expect(rows(mixed.map(({ machineId: _, ...mac }) => mac))).toEqual([["vm-new", false], ["vm-old", false]]);
+    // A connected row's dot is its own reachability, never Online beside "offline".
+    const offline = render({ macs: [{ deviceId: "o", name: "Old", thisMac: false, state: "active", reachable: false, machineId: studio, online: true },
+      { deviceId: "o2", name: "Old", thisMac: false, state: "available", reachable: false, machineId: studio, online: true }] });
+    expect(text(offline)).toContain("Active · offline");
+    expect(offline).not.toContain("data-mac-online");
   });
 
   it("puts a sync switch under each connected Mac (12.z): This Mac's status dot, path and menu; another Mac's switch is what that Mac wants", () => {

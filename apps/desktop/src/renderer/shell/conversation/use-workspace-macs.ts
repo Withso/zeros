@@ -66,8 +66,7 @@ export function useWorkspaceMacs(workspaceId: string | null, active: boolean, la
     sync,
     macs: state && state.key === workspaceId ? state.macs : null, busyDeviceId: busy,
     connect: (deviceId: string) => act(deviceId, () => connectThisMac(workspaceId!)),
-    // One machine's registrations, one at a time; the list reloads once after the last.
-    disconnect: (deviceIds: readonly string[]) => act(deviceIds[0]!, async () => { for (const deviceId of deviceIds) await disconnectMac(workspaceId!, deviceId); }),
+    disconnect: (deviceId: string) => act(deviceId, () => disconnectMac(workspaceId!, deviceId)),
     setWanted: (deviceId: string, wanted: boolean) => act(deviceId, async () => {
       const result = await setWorkspaceSyncWanted(workspaceId!, deviceId, wanted);
       if (!result.ok) toast.error("Couldn't change that Mac's sync. Connect this Mac first.");
