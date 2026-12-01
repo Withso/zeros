@@ -23,7 +23,7 @@
 // check always reports "up to date" and the pending toast never appears.
 // ──────────────────────────────────────────────────────────
 
-import { useCallback, useEffect, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 
 import {
   isElectron,
@@ -63,6 +63,7 @@ const RESHOW_INTERVAL_MS = 4 * 60 * 60 * 1000;
 // mid-task.
 const IDLE_GRACE_MS = 30 * 1000;
 const SETUP_WAIT_POLL_MS = 5 * 1000;
+const SETUP_WAIT_LIMIT_MS = 5 * 60 * 1000;
 // The automatic preference restarts only once nobody has touched the Mac for
 // this long, so updates land while the user is away rather than mid-task.
 const USER_AWAY_SECONDS = 10 * 60;
@@ -100,6 +101,8 @@ export function UpdateNotifications(): ReactElement | null {
   const [suppressedUntil, setSuppressedUntil] = useState(0);
   const [restartWhenIdle, setRestartWhenIdle] = useState<"idle" | "setup" | null>(null);
   const [startingRestart, setStartingRestart] = useState(false);
+  const [setupWaitExpiredVersion, setSetupWaitExpiredVersion] = useState<string | null>(null);
+  const setupWait = useRef<{ version: string; deadline: number } | null>(null);
   // Keep explicit one-time intent independent: disabling the preference only
   // cancels automatic restarts, not a restart the user separately requested.
   const shouldRestartWhenIdle = restartWhenIdle !== null || restartAutomatically;
@@ -112,10 +115,11 @@ export function UpdateNotifications(): ReactElement | null {
 
   const ready = status.kind === "ready";
   const version = "version" in status ? status.version : "";
+  const setupWaitExpired = setupWaitExpiredVersion === version;
   const showReadyToast = ready && !required && Date.now() >= suppressedUntil &&
-    !shouldRestartWhenIdle && !startingRestart;
-  const setupRunning = useLocalSetupRunning(useDocumentActive(showReadyToast));
-  const activity = anyAgentRunning
+    (!shouldRestartWhenIdle || setupWaitExpired) && !startingRestart;
+  const setupRunning = useLocalSetupRunning(useDocumentActive(showReadyToast && !setupWaitExpired));
+  const activity = setupWaitExpired ? "Setup still running" : anyAgentRunning
     ? (setupRunning ? "Agents and setup running" : "Agents running")
     : (setupRunning ? "Setup script running" : undefined);
 
@@ -167,8 +171,8 @@ export function UpdateNotifications(): ReactElement | null {
   const handleRestart = useCallback(() => {
     setStartingRestart(true);
     dismissUpdateToast();
-    void install().finally(() => setStartingRestart(false));
-  }, [install]);
+    void install(setupWaitExpired ? { requireReady: true } : undefined).finally(() => setStartingRestart(false));
+  }, [install, setupWaitExpired]);
 
   const handleRestartWhenIdle = useCallback(() => {
     setRestartWhenIdle(setupRunning ? "setup" : "idle");
@@ -193,13 +197,15 @@ export function UpdateNotifications(): ReactElement | null {
       onSeeChanges: openChangelog,
       onRestart: handleRestart,
       activity,
-      onRestartWhenIdle: activity ? handleRestartWhenIdle : undefined,
+      restartLabel: setupWaitExpired ? "Restart anyway" : undefined,
+      onRestartWhenIdle: activity && !setupWaitExpired ? handleRestartWhenIdle : undefined,
       onDismiss: handleDismiss,
     });
   }, [
     showReadyToast,
     version,
     activity,
+    setupWaitExpired,
     handleRestart,
     handleRestartWhenIdle,
     handleDismiss,
@@ -223,7 +229,8 @@ export function UpdateNotifications(): ReactElement | null {
   }, [suppressedUntil]);
 
   useEffect(() => {
-    if (required || !shouldRestartWhenIdle || anyAgentRunning || !ready) return;
+    if (!shouldRestartWhenIdle || setupWait.current?.version !== version) setupWait.current = null;
+    if (required || !shouldRestartWhenIdle || anyAgentRunning || !ready || setupWaitExpired) return;
     let cancelled = false;
     let id = 0;
     // Work or opt-out can arrive before React runs this effect's cleanup, and
@@ -233,13 +240,22 @@ export function UpdateNotifications(): ReactElement | null {
       !anyAgentHasActiveWork(useSessionsStore.getState()) &&
       (restartWhenIdle || getRestartAutomaticallyOnUpdate()) &&
       !useRequiredUpdateStore.getState().required;
+    function setupBlocksRestart(setup: boolean | null): boolean {
+      if (setup === false || (setup === null && !setupWait.current)) {
+        setupWait.current = null;
+        return false;
+      }
+      const now = Date.now();
+      const waiting = setupWait.current ??= { version, deadline: now + SETUP_WAIT_LIMIT_MS };
+      if (now >= waiting.deadline) setSetupWaitExpiredVersion(version);
+      else id = window.setTimeout(waitForSetup, Math.min(SETUP_WAIT_POLL_MS, waiting.deadline - now));
+      return true;
+    }
     async function waitForSetup() {
       if (!stillWanted()) return;
       const setup = await readLocalSetupRunning();
       if (!stillWanted()) return;
-      if (setup === true) {
-        id = window.setTimeout(waitForSetup, SETUP_WAIT_POLL_MS);
-      } else {
+      if (!setupBlocksRestart(setup)) {
         id = window.setTimeout(attempt, IDLE_GRACE_MS);
       }
     }
@@ -255,10 +271,7 @@ export function UpdateNotifications(): ReactElement | null {
       }
       const setup = await readLocalSetupRunning();
       if (!stillWanted()) return;
-      if (setup === true) {
-        id = window.setTimeout(waitForSetup, SETUP_WAIT_POLL_MS);
-        return;
-      }
+      if (setupBlocksRestart(setup)) return;
       // A stale ready snapshot must never arm main's install-on-download latch.
       void install({ requireReady: true });
     }
@@ -269,7 +282,7 @@ export function UpdateNotifications(): ReactElement | null {
       cancelled = true;
       window.clearTimeout(id);
     };
-  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, install]);
+  }, [required, shouldRestartWhenIdle, restartWhenIdle, anyAgentRunning, ready, version, setupWaitExpired, install]);
 
   return required ? <RequiredUpdateScreen required={required} status={status} install={install} /> : null;
 }

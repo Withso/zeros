@@ -8,6 +8,7 @@ import { DESIGN_SOURCE_SURFACES_CAPABILITY } from "@zeros/protocol/design-surfac
 import { DESIGN_COPY_PLACEMENT_CAPABILITY, DESIGN_CUT_PASTE_CAPABILITY, DESIGN_LINKED_COMPONENT_COPY_CAPABILITY } from "@zeros/protocol/design-relocation";
 import { CONVERSATION_REPLAY_CAPABILITY } from "@zeros/protocol/conversation-replay";
 import { CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
+import { WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "@zeros/protocol/workspace-display-name";
 
 const connect = (
   ZerosEngine.prototype as unknown as {
@@ -52,7 +53,8 @@ describe("Design catalog capability advertisement", () => {
             // Canvas items are written through Local Design routes only.
             DESIGN_CANVAS_ITEMS_CAPABILITY,
             // Wide catalog batches are Local: a remote transport keeps 256 KB replies.
-            DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY] : []), CODE_REVIEW_DELETE_CAPABILITY],
+            DESIGN_CATALOG_WIDE_BATCHES_CAPABILITY] : []), CODE_REVIEW_DELETE_CAPABILITY,
+            ...(kind === "local" ? [WORKSPACE_TITLE_CODE_POINTS_FEATURE] : [])],
         }),
       );
       expect(JSON.stringify(vi.mocked(client.send).mock.calls)).not.toContain(

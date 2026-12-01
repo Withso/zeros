@@ -13,6 +13,7 @@ import {
 // Boot warms the shared probe asynchronously. Leave enough time for shell
 // startup hooks such as nvm to finish before giving launches inherited PATH.
 const RESOLVE_TIMEOUT_MS = 30_000;
+const REPEAT_TIMEOUT_MS = 5_000;
 
 /** `printf '%s\n'` prints PATH exactly. `echo` does not: zsh, dash and macOS
  *  /bin/sh expand backslash sequences, so one entry holding a literal `\n` (a
@@ -113,7 +114,7 @@ export async function getLoginShellPath(options: {
 
   if (!resolving) {
     const observedGeneration = generation;
-    const pending = resolveOnce().then(({ value, ok, timedOut }) => {
+    const pending = resolveOnce(consecutiveTimeouts > 0 ? REPEAT_TIMEOUT_MS : RESOLVE_TIMEOUT_MS).then(({ value, ok, timedOut }) => {
       if (observedGeneration !== generation) return value;
       consecutiveTimeouts = timedOut ? consecutiveTimeouts + 1 : 0;
       failedAttempts = ok ? 0 : failedAttempts + 1;
@@ -165,15 +166,13 @@ function pathFromProbeOutput(stdout: string): string | null {
     : null;
 }
 
-async function resolveOnce(): Promise<ProbeResult> {
+async function resolveOnce(timeoutMs: number): Promise<ProbeResult> {
   const shell = process.env.SHELL || "/bin/zsh";
   const args = probeArgs(shell);
   const fallback = lastConfirmed ?? process.env.PATH ?? "";
   if (configuredRunner) {
     try {
-      const result = await configuredRunner.run(shell, args, {
-        timeoutMs: RESOLVE_TIMEOUT_MS,
-      });
+      const result = await configuredRunner.run(shell, args, { timeoutMs });
       const value = pathFromProbeOutput(result.stdout);
       return value ? { value, ok: true } : { value: fallback, ok: false };
     } catch (error) {
@@ -222,7 +221,7 @@ async function resolveOnce(): Promise<ProbeResult> {
 
     const timer = setTimeout(() => {
       settle(fallback, false, true);
-    }, RESOLVE_TIMEOUT_MS);
+    }, timeoutMs);
 
     child.on("error", () => settle(fallback, false));
     child.on("close", (code) => {

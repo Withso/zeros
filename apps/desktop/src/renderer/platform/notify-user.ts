@@ -5,10 +5,11 @@ import { finishedChats, noteChatsFinished, subscribeChatsInView } from "../featu
 import { chatAgentActivity } from "../features/agent/agent-activity";
 import { cloudTurnEnding } from "../features/agent/cloud-turn-presentation";
 import { useSessionsStore } from "../features/agent/sessions-store";
+import type { AgentSessionState } from "../features/agent/use-agent-session";
 import { toast } from "../shared/ui/primitives/elements";
 import { cloudWorkspaceDocumentById, refreshCloudWorkspaceCatalog } from "../state/cloud-workspace-catalog";
 import { peekLiveWorkspaceUnion } from "../state/use-projects";
-import { cloudScopedId, parseCloudScopedId } from "./bridge/cloud-workspace-key";
+import { cloudScopedId, isCloudWorkspace, parseCloudScopedId } from "./bridge/cloud-workspace-key";
 import { openLocalLink, resolveLocalLinkScheme, type NavigationLink } from "./local-links";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
 import { myUserId } from "./team-sharing-state";
@@ -30,10 +31,19 @@ function isOwnTurn(actor: string | null | undefined): boolean {
   return !actor || actor === myUserId();
 }
 
-function claimActiveTurn(chatId: string): boolean {
+function isAwaitingCloudTurnOwner(slot: AgentSessionState | undefined, pendingTurn: string | undefined): boolean {
+  // An attached cloud session can replay requests before its running update.
+  // That update provides either the actor or null for an older worker.
+  return !!slot && isCloudWorkspace(slot.cwd) && slot.actingUserId === undefined &&
+    slot.activeTurnStartedAt != null && !pendingTurn;
+}
+
+function claimActiveTurn(chatId: string, turnId?: string): boolean {
   const { sessions, pendingLocalTurns, cancellingChats } = useSessionsStore.getState();
   const slot = sessions[chatId];
-  if (!isOwnTurn(slot?.actingUserId) || slot?.lastStopReason === "cancelled" ||
+  if (!isOwnTurn(slot?.actingUserId) || isAwaitingCloudTurnOwner(slot, pendingLocalTurns[chatId]) ||
+      (turnId && slot?.foregroundTurnId && slot.foregroundTurnId !== turnId) ||
+      slot?.lastStopReason === "cancelled" ||
       cancellingChats.has(chatId)) return false;
   return !chatAgentActivity(slot, pendingLocalTurns[chatId]) || !!claimTurn(chatId);
 }
@@ -44,9 +54,10 @@ export function noteAttention(scopedChatId: string, update: unknown): boolean {
   const chat = parseCloudScopedId(scopedChatId);
   if (!chat) return true;
   noteChatsFinished([scopedChatId]);
-  if (isElectron() && claimActiveTurn(scopedChatId)) {
+  if (isElectron() && claimActiveTurn(scopedChatId, update.turnId)) {
     void nativeInvoke("notify_user_attention", { notificationId: update.notificationId, organizationId: chat.organizationId, workspaceId: chat.workspaceId, chatId: chat.id,
-      kind: update.kind, workspaceName: cloudWorkspaceDocumentById(chat.workspaceId)?.name ?? "" }).catch(() => {});
+      kind: update.kind, workspaceName: cloudWorkspaceDocumentById(chat.workspaceId)?.name ?? "",
+      ...(update.turnId ? { turnId: update.turnId } : {}) }).catch(() => {});
   }
   return true;
 }
@@ -88,11 +99,11 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
   const pending: NonNullable<TurnAlert["pending"]> = {};
   claim.pending = pending;
   const target = notificationTarget(chatId);
-  // Workspace titles can also come from prompts. Use the catalog name or
-  // worktree branch so the lock screen never contains a chat-derived title.
   const workspaceName = target.workspaceId
     ? cloudWorkspaceDocumentById(target.workspaceId)?.name
-    : peekLiveWorkspaceUnion().find(workspace => workspace.path === cwd)?.branch;
+    : peekLiveWorkspaceUnion().find(workspace => workspace.path === cwd)?.title;
+  const { sessions, pendingLocalTurns } = useSessionsStore.getState();
+  const turnId = target.workspaceId ? pendingLocalTurns[chatId] ?? sessions[chatId]?.foregroundTurnId : undefined;
   const settle = (shown: boolean) => {
     if (alertedTurns.get(chatId) !== claim) return;
     claim.pending = undefined;
@@ -109,6 +120,7 @@ function notifyAgent(chatId: string, cwd: string | null | undefined, kind: Agent
   };
   void nativeInvoke<boolean>("notify_user_agent", {
     ...target, workspaceName: workspaceName?.slice(0, 120) ?? "", kind,
+    ...(turnId ? { turnId } : {}),
   }).then(settle, () => settle(false));
 }
 
@@ -129,15 +141,17 @@ function subscribeAgentNotifications(): () => void {
         if (newTurn && chatAgentActivity(slot, pending) !== null) {
           alertedTurns.delete(id);
         }
-        if (!isOwnTurn(slot.actingUserId ?? before.actingUserId) ||
+        if (!isOwnTurn(slot.actingUserId ?? before.actingUserId) || isAwaitingCloudTurnOwner(slot, pending) ||
             next.cancellingChats.has(id) || slot.lastStopReason === "cancelled") continue;
-        if (slot.pendingPermission && !before.pendingPermission) notifyAgent(id, slot.cwd, "approval");
+        const wasAwaitingOwner = isAwaitingCloudTurnOwner(before, previousPending);
+        if (slot.pendingPermission && (!before.pendingPermission || wasAwaitingOwner)) notifyAgent(id, slot.cwd, "approval");
         else if (slot.pendingQuestions.some(question => question.request.blocking) &&
-            !before.pendingQuestions.some(question => question.request.blocking)) notifyAgent(id, slot.cwd, "answer");
+            (wasAwaitingOwner || !before.pendingQuestions.some(question => question.request.blocking))) notifyAgent(id, slot.cwd, "answer");
       }
       for (const id of finishedChats(previous, next)) {
         const slot = next.sessions[id];
-        if (!isOwnTurn(slot.actingUserId ?? previous.sessions[id]?.actingUserId)) continue;
+        if (!isOwnTurn(slot.actingUserId ?? previous.sessions[id]?.actingUserId) ||
+            isAwaitingCloudTurnOwner(previous.sessions[id], previous.pendingLocalTurns[id])) continue;
         if (!slot.pendingPermission && !slot.pendingQuestions.some(question => question.request.blocking)) {
           const failed = slot.status === "failed" || cloudTurnEnding(slot)?.status === "failed";
           notifyAgent(id, slot.cwd, failed ? "failed" : "finished");

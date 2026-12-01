@@ -35,6 +35,7 @@ export interface UpdateToastProps {
   onSeeChanges: () => void;
   /** Restart + install now. */
   onRestart: () => void;
+  restartLabel?: string;
   /** Defer the restart until active work finishes. */
   onRestartWhenIdle?: () => void;
   /** User clicked × — the caller suppresses + arms the re-show timer. */
@@ -48,6 +49,7 @@ function UpdateToastCard({
   activity,
   onSeeChanges,
   onRestart,
+  restartLabel = "Restart",
   onRestartWhenIdle,
   onDismiss,
 }: UpdateToastProps & { id: string | number }) {
@@ -76,7 +78,7 @@ function UpdateToastCard({
             </Button>
           )}
           <Button variant="primary" onClick={onRestart}>
-            Restart
+            {restartLabel}
           </Button>
         </>
       }

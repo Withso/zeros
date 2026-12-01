@@ -30,6 +30,7 @@ import {
   bridgeWorkspaceCreateFromBranch,
   bridgeWorkspaceCreateFromBranchStatus,
   bridgeWorkspaceDelete,
+  bridgeWorkspaceRename,
   bridgeWorkspaceReassignLocalOrganization,
   bridgeWorkspaceLifecycleStatus,
   bridgeWorkspaceRestore,
@@ -64,6 +65,24 @@ function localRuntimeClient(methods: Record<string, unknown>): WorkspaceRuntimeC
   Object.defineProperty(bridge, "executionIdentity", { value: { kind: "local", sidecar: "active" } });
   return Object.assign(bridge, methods);
 }
+
+it("never sends more than 200 UTF-16 units to an older Local engine", async () => {
+  const request = vi.fn(async (message: { params: { title: string } }) => ({ type: "WORKSPACE_RESPONSE", result: { title: message.params.title } }));
+  const title = "🧪".repeat(101);
+  const bridge = localRuntimeClient({ request, requestConnected: request, supportsEngineCapability: () => false });
+  await expect(bridgeWorkspaceRename(bridge, "workspace-a", title)).rejects.toThrow(/this engine/);
+  expect(request).not.toHaveBeenCalled();
+});
+
+it.each([[100, false], [101, true]] as const)("sends a title of %s astral characters with the matching engine limit", async (count, capable) => {
+  const request = vi.fn(async (message: { params: { title: string } }) => ({ type: "WORKSPACE_RESPONSE", result: { title: message.params.title } }));
+  const title = "🧪".repeat(count);
+  const bridge = localRuntimeClient({ request, requestConnected: request, supportsEngineCapability: () => capable });
+  await expect(bridgeWorkspaceRename(bridge, "workspace-a", title)).resolves.toBe(title);
+  expect(request).toHaveBeenCalledExactlyOnceWith({
+    type: "WORKSPACE_REQUEST", op: "workspace.rename", params: { workspaceId: "workspace-a", title },
+  }, expect.any(Number));
+});
 
 describe("chat snapshot authority", () => {
   it("does not erase a later account from a held chat-deletion response", async () => {

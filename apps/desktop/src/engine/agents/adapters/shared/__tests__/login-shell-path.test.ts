@@ -20,6 +20,19 @@ afterEach(() => {
 });
 
 describe("login-shell PATH execution boundary", () => {
+  it("uses a short timeout after a hanging login shell and restores the full budget after recovery", async () => {
+    const run = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }))
+      .mockRejectedValueOnce(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }))
+      .mockResolvedValue({ stdout: "/recovered/bin:/usr/bin" });
+    configureLoginShellPathRunner({ cacheKey: "timeout-recovery", run });
+    await getLoginShellPath();
+    await getLoginShellPath();
+    await expect(getLoginShellPath({ refresh: true })).resolves.toBe("/recovered/bin:/usr/bin");
+    await getLoginShellPath({ refresh: true });
+    expect(run.mock.calls.map(([, , options]) => options.timeoutMs)).toEqual([30_000, 5_000, 5_000, 30_000]);
+  });
+
   it("allows a shared slow probe to finish beyond three seconds", async () => {
     vi.useFakeTimers();
     try {

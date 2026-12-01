@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const ws = "11111111-1111-4111-8111-111111111111", org = "22222222-2222-4222-8222-222222222222";
 const state = vi.hoisted(() => ({ invokes: [] as Array<{ cmd: string; args?: unknown }>, listeners: new Map<string, (value: unknown) => void>(),
-  docs: [] as Array<{ id: string; organizationId: string; number?: number }>, refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true as boolean | Promise<boolean> }));
+  docs: [] as Array<{ id: string; organizationId: string; number?: number }>, workspaces: [] as unknown[], refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true as boolean | Promise<boolean> }));
 vi.mock("../runtime", async original => ({ ...await original<typeof import("../runtime")>(), isElectron: () => true,
   nativeInvoke: async (cmd: string, args?: unknown) => {
     state.invokes.push({ cmd, args });
@@ -16,6 +16,10 @@ vi.mock("../../state/cloud-workspace-catalog", async (original) => ({
   refreshCloudWorkspaceCatalog: async () => { state.refreshed++; },
 }));
 vi.mock("../../shared/ui/primitives/elements", () => ({ toast: { error: (text: string) => { state.toasts.push(text); } } }));
+vi.mock("../../state/use-projects", async original => ({
+  ...await original<typeof import("../../state/use-projects")>(),
+  peekLiveWorkspaceUnion: () => state.workspaces,
+}));
 vi.mock("../local-links", () => ({ openLocalLink: state.open, resolveLocalLinkScheme: async () => "zeros" }));
 vi.mock("../team-sharing-state", () => ({ myUserId: () => "my-user" }));
 import { chatUnread, resetChatUnreadForTests, setChatsInView } from "../../features/agent/chat-unread";
@@ -25,9 +29,40 @@ import { noteAttention, openNotifiedChat, startNotifyUser } from "../notify-user
 
 const update = { sessionUpdate: "attention", notificationId: "0f0e0d0c-0b0a-4908-8706-050403020100", kind: "review", title: "Ready for review", message: "Done." };
 const scoped = (chatId: string) => cloudScopedId({ organizationId: org, workspaceId: ws }, chatId);
-beforeEach(() => { state.invokes = []; state.listeners.clear(); state.docs = []; state.refreshed = 0; state.toasts = []; state.pendingOpen = null; state.agentShown = true; state.open.mockClear(); resetChatUnreadForTests(); });
+beforeEach(() => { state.invokes = []; state.listeners.clear(); state.docs = []; state.workspaces = []; state.refreshed = 0; state.toasts = []; state.pendingOpen = null; state.agentShown = true; state.open.mockClear(); resetChatUnreadForTests(); });
 
 describe("NotifyUser in the renderer", () => {
+  it("uses a Local workspace display title instead of its Git branch", () => {
+    const id = "named-workspace-chat";
+    const store = useSessionsStore.getState();
+    state.workspaces = [{ path: "/fixture/local", branch: "private-prompt-branch", title: "Review workspace" }];
+    store.patchSession(id, { cwd: "/fixture/local", status: "streaming" });
+    const stop = startNotifyUser();
+    try {
+      store.patchSession(id, { pendingPermission: { permissionId: "local-p", request: {} } as never });
+      expect(state.invokes.find(call => call.cmd === "notify_user_agent")?.args).toMatchObject({ workspaceName: "Review workspace" });
+    } finally {
+      stop();
+    }
+  });
+
+  it.each(["teammate", "my-user"])("waits for the Cloud turn owner during attach before notifying for %s", async actor => {
+    const id = scoped(`attach-${actor}`);
+    const store = useSessionsStore.getState();
+    const executionId = `execution-${actor}`;
+    store.patchSession(id, { cwd: `cloud://${org}/${ws}`, sessionId: executionId, status: "streaming",
+      foregroundTurnId: `attached-${actor}`, activeTurnStartedAt: 1 });
+    const stop = startNotifyUser();
+    try {
+      store.patchSession(id, { pendingPermission: { permissionId: "replayed-p", request: {} } as never });
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toHaveLength(0);
+      store.applyBridgeUpdate({ sessionId: executionId, update: { sessionUpdate: "turn_state", state: "running",
+        turnId: `attached-${actor}`, actingUserId: actor, startedAt: 1 } });
+      expect(state.invokes.filter(call => call.cmd === "notify_user_agent")).toHaveLength(actor === "my-user" ? 1 : 0);
+    } finally {
+      stop();
+    }
+  });
   it("keeps a later request eligible after main suppressed a focused approval", async () => {
     const id = "focused-approval";
     const store = useSessionsStore.getState();
@@ -206,7 +241,7 @@ describe("NotifyUser in the renderer", () => {
       });
       const target = { organizationId: org, workspaceId: ws, chatId: `chat-${status}`, workspaceName: "" };
       expect(state.invokes.filter(call => call.cmd === "notify_user_agent").map(call => call.args)).toEqual([
-        { ...target, kind },
+        { ...target, kind, turnId: `turn-${status}` },
       ]);
     } finally {
       stop();
