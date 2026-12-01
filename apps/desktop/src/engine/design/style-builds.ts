@@ -571,6 +571,11 @@ export async function refreshDesignStyleBuilds(
   }
 }
 
+export function designBuildsInUse(owns: (checkout: string) => boolean): boolean {
+  return [...sessions.values()].some(session => owns(session.root) &&
+    [...session.builds.values()].some(build => build.running || build.stopping || build.timers.size || build.teardownError !== undefined));
+}
+
 /** Stop the builds of every checkout `owns` accepts and prove their
  * boundaries stopped, before that workspace is archived or removed. The caller
  * decides ownership, so a separately registered nested workspace is spared. */

@@ -1,6 +1,7 @@
 import { HttpError } from "../authz.js";
 import type { Tx } from "../db.js";
 import { CloudV2RecipeSchema } from "./computer.js";
+import { RepositoryBehaviorSchema } from "./contract.js";
 import { computerSourceReviewRequired, readComputerSourceTargets } from "./computer-provenance.js";
 import { originalSetupBuild, setupSelectionUnavailable } from "./setup-selection.js";
 import type { CloudV2Workspace } from "./store.js";
@@ -17,9 +18,9 @@ function sourceBuild(row: Build | null) {
 export async function workerSourceConfiguration(tx: Tx, workspace: CloudV2Workspace) {
   const row = (await tx.query<{
     repository_id: string; creator_user_id: string | null; computer_build_id: string | null; restore_create: unknown;
-    base_commit: string | null; local_commands_enabled: boolean;
+    base_commit: string | null; local_commands_enabled: boolean; behavior: unknown;
     current_build: Build | null; original_build: Build | null;
-  }>(`SELECT s.repository_id::text,w.creator_user_id,w.computer_build_id,w.restore_create,
+  }>(`SELECT s.repository_id::text,w.creator_user_id,w.computer_build_id,w.restore_create,(b.settings - 'run') AS behavior,
       CASE WHEN w.state IN ('creating','starting','running') AND w.checkpoint_object IS NULL THEN w.base_commit END AS base_commit,
       (o.local_commands_allowed AND w.archived_at IS NULL AND w.state IN ('creating','starting','running') AND ${CLOUD_V2_LIVE_ACCESS}) AS local_commands_enabled,
       CASE WHEN current.id IS NOT NULL THEN jsonb_build_object('recipe',current.recipe,
@@ -28,6 +29,7 @@ export async function workerSourceConfiguration(tx: Tx, workspace: CloudV2Worksp
         'source_policy_version',original.source_policy_version,'source_targets',original.source_targets) END AS original_build
     FROM cloud_v2_workspaces w JOIN organizations o ON o.id=w.org_id
     JOIN cloud_v2_github_sources s ON s.workspace_id=w.id AND s.source_repository=lower($4)
+    LEFT JOIN cloud_repository_behavior b ON b.org_id=w.org_id AND b.owner_user_id=w.creator_user_id AND b.repository_id=s.repository_id
     LEFT JOIN cloud_v2_computer_builds current ON current.org_id=w.org_id AND current.id=$5
     LEFT JOIN cloud_v2_computer_builds original ON original.org_id=w.org_id AND original.id=
       CASE WHEN w.restore_create ? 'setupBuildId' THEN CASE
@@ -59,5 +61,6 @@ export async function workerSourceConfiguration(tx: Tx, workspace: CloudV2Worksp
       }
     }
   }
-  return { target, setup, creatorUserId: row.creator_user_id, baseCommit: row.base_commit, localCommandsEnabled: row.local_commands_enabled };
+  return { target, setup, creatorUserId: row.creator_user_id, baseCommit: row.base_commit, localCommandsEnabled: row.local_commands_enabled,
+    behavior: row.behavior == null ? undefined : RepositoryBehaviorSchema.parse(row.behavior) };
 }

@@ -26,7 +26,7 @@ import {
   type CloudWorkspaceTarget,
 } from "../cloud-workspace-key";
 import type { BridgeMessage } from "../messages";
-import { bridgeGhPrList, bridgeGhRepoAccess, bridgeMessageWindowSnapshot } from "../workspace-bridge";
+import { bridgeGhPrList, bridgeGhRepoAccess, bridgeMessageWindowSnapshot, bridgeWorkspaceArchive } from "../workspace-bridge";
 import {
   bridgePtyCreate,
   bridgePtyTerminals,
@@ -157,6 +157,22 @@ describe("cloud terminal continuity", () => {
 });
 
 describe("workspace runtime routing", () => {
+  it("defers Cloud automatic archive only for a busy worker", async () => {
+    const peer = fakePeer(a);
+    const manage = vi.fn();
+    const client = new WorkspaceRuntimeClient({ open: async () => peer.peer, workspaces: () => [], canReuseForWork: () => true, manage });
+    const archive = () => bridgeWorkspaceArchive(client, { workspaceId: cloudWorkspaceKey(a), mergedPullRequest: { number: 41, head: "a".repeat(40) } });
+    try {
+      await client.openWorkspace(a);
+      for (const busy of [true, false]) {
+        peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", op: "workspace.get", result: { archiveCheck: { eligible: false, ...(busy ? { reason: "busy" } : {}) } } });
+        if (busy) await expect(archive()).rejects.toMatchObject({ code: "VALIDATION_FAILED", context: { archiveInUse: true } });
+        else await expect(archive()).rejects.toThrow("not eligible");
+      }
+      expect(manage).not.toHaveBeenCalled();
+    } finally { client.dispose(); }
+  });
+
   it("reuses a healthy running v2 peer for repeated send preparation, but obtains fresh admission after stop", async () => {
     const peer = fakePeer(a), replacement = fakePeer(a);
     let running = true;

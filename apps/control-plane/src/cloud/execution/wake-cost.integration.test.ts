@@ -49,6 +49,8 @@ database("execution wake request costs", () => {
 
   it.each([{ current: false, computer: false }, { current: true, computer: false }, { current: true, computer: true }])(
     "builds the initial worker configuration within the hello query budget (current=$current, Computer=$computer)", async ({ current, computer }) => {
+    await pool.query("INSERT INTO cloud_repository_behavior (org_id,owner_user_id,repository_id,settings) VALUES ($1,$2,42,$3)",
+      [f.organizationId, f.creator.id, { archive_on_merge: true }]);
     if (computer) {
       const build = randomUUID();
       await pool.query(`INSERT INTO cloud_v2_computer_builds(id,org_id,version,recipe,state,snapshot_id,created_by,source_policy_version,source_targets)
@@ -64,10 +66,11 @@ database("execution wake request costs", () => {
     await f.cp.execution.deps.logins.refreshPresentation(f.workspace.id);
     const { value, totals } = await measure("hello", "/v2/cloud/worker/hello", () => f.worker("hello", {
       protocol: 2, bootId: f.boot, runtimeSha256: "b".repeat(64),
-    }, current ? { features: `${f.features},workspace-setup-v1,runtime-update-v1,boot-timings-v1,sync-v1,sync-context-v1,chat-edit-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1` } : {}));
+    }, current ? { features: `${f.features},workspace-setup-v1,runtime-update-v1,boot-timings-v1,sync-v1,sync-context-v1,chat-edit-v1,creator-agent-logins-v1,creator-agent-models-v1,creator-commit-identity-v1,repository-behavior-v1` } : {}));
     const { config } = await value.json();
     expect(config.actingUser).toBe(1);
     expect(config.bootstrapContextId).toEqual(expect.any(String));
+    expect(config.workspace.behavior).toEqual(current ? { archive_on_merge: true } : undefined);
     if (computer) expect(config.workspace.setup).toBe("echo fixture-ready");
     expect(totals.transactions).toBeLessThanOrEqual(8);
     expect(totals.queries).toBeLessThanOrEqual(40);

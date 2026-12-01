@@ -54,6 +54,7 @@ interface ClaudeOptions {
   checkNativeSessions?: boolean;
 }
 interface Process {
+  reviewModel?: string;
   query: NativeQuery; input: InputQueue<SDKUserMessage>;
   modeId: "plan" | "bypass"; planExitApproved?: boolean; abort: AbortController; questions: Map<string, { response: Promise<QuestionResponse>; tool: boolean }>;
   contextRead?: { revision: number; expired: boolean; timer?: ReturnType<typeof setTimeout> };
@@ -157,8 +158,11 @@ export class ClaudeDriver implements Driver {
     this.ready();
     if (this.active || this.stopping) throw new Error("Claude already has an active turn.");
     const message = nativeContent(content);
-    const process = this.ensureQuery(start), uuid = randomUUID();
-    const turn: Turn = { ...createDeferred<PromptResponse>(), uuids: new Set([uuid]), model: this.model };
+    const configured = this.input?.reviewModel;
+    const reviewModel = content.length === 1 && content[0]?.type === "text" && content[0].text.trim() === "/review" && configured?.startsWith("claude-")
+      ? configured : undefined;
+    const process = this.ensureQuery(start, reviewModel), uuid = randomUUID();
+    const turn: Turn = { ...createDeferred<PromptResponse>(), uuids: new Set([uuid]), model: reviewModel ?? this.model };
     this.active = turn; this.mapper!.beginTurn();
     driverTiming(this.input, "turn_sent");
     process.input.push({ type: "user", uuid, session_id: this.nativeSessionId!, message: { role: "user", content: message }, parent_tool_use_id: null });
@@ -267,8 +271,8 @@ export class ClaudeDriver implements Driver {
     this.listeners.clear(); this.input = undefined;
   }
 
-  private ensureQuery(start: NonNullable<ClaudeOptions["query"]>): Process {
-    if (this.process && !this.pendingRestart) return this.process;
+  private ensureQuery(start: NonNullable<ClaudeOptions["query"]>, reviewModel?: string): Process {
+    if (this.process && !this.pendingRestart && this.process.reviewModel === reviewModel) return this.process;
     // Max is a creation-time Options.effort, outside Settings.effortLevel.
     // Like Local, consume its transition only at the next explicit prompt,
     // after the active-turn guard. Retiring this generation fences its reader.
@@ -282,8 +286,9 @@ export class ClaudeDriver implements Driver {
     // bypass forbids canUseTool, so only AskUserQuestion receives a hook.
     const fullAccessQuestions = this.modeId === "bypass" && !!session.onQuestion;
     let process: Process | undefined;
+    const model = reviewModel ?? this.model;
     const options: Options = {
-      cwd: session.cwd, ...(this.model ? { model: this.model } : {}),
+      cwd: session.cwd, ...(model ? { model } : {}),
       ...(session.mcpServers ? { mcpServers: session.mcpServers } : {}),
       settings: claudeSettings(this.effort, this.fast),
       ...(this.effort?.trim() === "max" ? { effort: "max" as const } : {}),
@@ -337,7 +342,7 @@ export class ClaudeDriver implements Driver {
       },
       pathToClaudeCodeExecutable: this.options.executable ?? pinnedExecutable(),
     };
-    process = { query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map() };
+    process = { reviewModel, query: start({ prompt: input, options }), input, modeId: this.modeId, abort: new AbortController(), questions: new Map() };
     this.mapper!.beginProcess(); this.process = process;
     void this.consume(process);
     return process;
@@ -407,7 +412,7 @@ export class ClaudeDriver implements Driver {
         if (frame.type === "system" && frame.subtype === "init") {
           if (frame.session_id !== this.nativeSessionId) throw new Error("Claude resumed a different native session.");
           driverTiming(this.input, "process_ready");
-          if (!this.model && typeof frame.model === "string") this.model = frame.model;
+          if (!process.reviewModel && !this.model && typeof frame.model === "string") this.model = frame.model;
         }
         if (root && frame.type === "system" && typeof frame.permissionMode === "string") {
           const modeId = frame.permissionMode === "plan" ? "plan" : "bypass";

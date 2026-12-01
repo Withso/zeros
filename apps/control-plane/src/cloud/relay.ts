@@ -15,7 +15,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsMcp, workerSupportsSetup, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsBootTimings, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsMcp, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsBootTimings, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
@@ -109,6 +109,7 @@ type Room = {
   admitting: Map<string, WebSocket>;
   delivered: Map<string, Map<string, DeliveredPrompt>>;
   forwarding?: Map<string, Promise<void>>;
+  archiveStops?: Set<string>;
   stops: Map<string, (ok: boolean) => void>; abort: AbortController; wakeRequested: boolean; wakeAllowed: boolean;
 };
 function reject(socket: Duplex): void {
@@ -248,9 +249,10 @@ export class CloudV2Relay {
     return new Promise(resolve => {
       const id = randomUUID();
       const timer = setTimeout(() => finish(false), timeoutMs);
-      const finish = (ok: boolean) => { clearTimeout(timer); room.stops.delete(id); this.idle(room); resolve(ok); };
+      const finish = (ok: boolean) => { clearTimeout(timer); room.stops.delete(id); room.archiveStops?.delete(id); this.idle(room); resolve(ok); };
       room.stops.set(id, finish);
-      if (room.ready) send(room.worker, { t: "stop", id });
+      if (workspace.archivedAt) (room.archiveStops ??= new Set()).add(id);
+      if (room.ready) send(room.worker, { t: "stop", id, ...(room.worker && workspace.archivedAt && workerSupportsRepositoryBehavior(room.worker) ? { archive: true } : {}) });
       else this.ensureConnected(room);
     });
   }
@@ -520,7 +522,7 @@ export class CloudV2Relay {
             room.queued.clear();
             await Promise.all(forwarding);
             if (room.worker !== ws || room.revoked) return;
-            for (const id of room.stops.keys()) send(ws, { t: "stop", id });
+            for (const id of room.stops.keys()) send(ws, { t: "stop", id, ...(room.archiveStops?.has(id) && workerSupportsRepositoryBehavior(ws) ? { archive: true } : {}) });
             return;
           }
           ws.terminate();
@@ -795,10 +797,13 @@ export class CloudV2Relay {
       if (room.worker !== ws || room.revoked) return false;
       const { api: _api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser, mcpServers, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, historyBatch: _historyBatch, turnEvents: _turnEvents, bootTimings: _bootTimings, environment, environmentReload, runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !workerSupportsEnvironment(ws)) throw new Error("Cloud environment runtime support is required.");
-      const { setup, setupScript, baseCommit, github, ...workspaceConfig } = config.workspace;
+      const { setup, setupScript, baseCommit, github, behavior, repositories, ...workspaceConfig } = config.workspace;
+      const supportsBehavior = workerSupportsRepositoryBehavior(ws);
       if (setupScript !== undefined && !workerSupportsRepositorySetup(ws)) throw new Error("Repository setup runtime support is required.");
       const acceptPushSignals = workerSupportsPushSignals(ws) && config.promptOutbox === 1 && pushSignals === 1;
       send(ws, { ...legacy, workspace: { ...workspaceConfig,
+        ...(behavior && supportsBehavior ? { behavior } : {}),
+        ...(repositories ? { repositories: supportsBehavior ? repositories : repositories.map(({ behavior: _behavior, ...entry }) => entry) } : {}),
         ...(setupScript !== undefined ? { setupScript } : {}),
         ...(workerSupportsGithub(ws) && github ? { github } : {}),
         ...(workerSupportsSetup(ws) && setup !== undefined ? { setup } : {}),

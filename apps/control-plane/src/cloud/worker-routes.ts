@@ -189,14 +189,15 @@ async function configuration(deps: CloudV2WorkerRouteDeps, workspace: CloudV2Wor
       const { api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser: _notifyUser, mcpServers, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, bootTimings: _bootTimings, environment, environmentReload: _environmentReload, runtimeUpdate: _runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !features.has("workspace-environment-v1"))
         throw new HttpError(409, "cloud_environment_runtime_required", "Update the cloud runtime before opening this workspace.");
-      const { setup, setupScript, baseCommit, github, root, repositories, submodules, ...workspaceConfig } = config.workspace;
+      const { setup, setupScript, baseCommit, github, root, repositories, submodules, behavior, ...workspaceConfig } = config.workspace;
+      const supportsBehavior = features.has("repository-behavior-v1");
       if (setupScript !== undefined && !features.has("repository-setup-v1"))
         throw new HttpError(409, "cloud_repository_setup_runtime_required", "Update the cloud runtime before opening this workspace.");
       // A workspace of several repositories needs a worker that holds them all.
       if (repositories && !features.has(WORKSPACE_REPOSITORIES_FEATURE))
         throw new HttpError(409, "cloud_repositories_runtime_required", "Update the cloud runtime before opening this workspace.");
-      return { ...legacy, workspace: { ...workspaceConfig,
-        ...(root && repositories ? { root, repositories: repositories.map(entry => ({ ...entry,
+      return { ...legacy, workspace: { ...workspaceConfig, ...(behavior && supportsBehavior ? { behavior } : {}),
+        ...(root && repositories ? { root, repositories: repositories.map(entry => ({ ...entry, ...(!supportsBehavior ? { behavior: undefined } : {}),
           ...(features.has("github-pr-v1") ? {} : { github: undefined }),
           ...(features.has("workspace-setup-v1") ? {} : { setup: undefined }),
           ...(features.has("checkout-v2") ? {} : { baseCommit: undefined }) })).map(entry => Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined)) as typeof entry) } : {}),

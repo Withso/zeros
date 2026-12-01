@@ -7,6 +7,11 @@ export function requireWorkspaceCreator<T extends { creatorUserId: string | null
   if (!workspace.creatorUserId) throw new HttpError(409, "workspace_creator_required", "This workspace has no Creator");
 }
 
+export function requireArchiveManager(role: string, creatorUserId: string | null, userId: string): void {
+  if (role === "member" && creatorUserId !== userId)
+    throw new HttpError(403, "workspace_management_denied", "Only the Creator or an administrator may archive this workspace");
+}
+
 const LIVE_CREATOR = sql`SELECT 1 FROM organization_members m
   JOIN organizations o ON o.id = m.org_id AND o.deleted_at IS NULL
   JOIN users u ON u.id = m.user_id AND u.auth_status = 'active' AND u.deleted_at IS NULL
