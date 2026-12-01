@@ -125,9 +125,9 @@ export async function answerCloudV2Offline(store: HistoryStore,
   if (request.op === "messages.windowPart" || request.op === "messages.rowPart") return tooLarge;
   if (!HISTORY_OPS.some(op => op === request.op)) return null;
   try {
+    // A bounded reader takes any window over HTTP, where the mirror's rows are labeled as the mirror's.
+    if (typeof request.params?.maxBytes === "number" && (request.op === "messages.window" || request.op === "messages.windowOlder")) return tooLarge;
     const result = await readCloudV2History(store, workspace.id, { op: request.op, params: request.params ?? {} });
-    const maxBytes = request.params?.maxBytes;
-    if (typeof maxBytes === "number" && Buffer.byteLength(JSON.stringify(result)) > maxBytes) return tooLarge;
     return { ...reply, type: "WORKSPACE_RESPONSE", result };
   } catch (error) {
     if (!(error instanceof HttpError)) throw error;

@@ -136,7 +136,7 @@ export class ChatService {
         const id = chatId(), epoch = reqString(params, "epoch"), after = params.after;
         if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) throw new WorkspaceError("VALIDATION_FAILED", "Invalid message change number.");
         // History state is negotiated exactly as for messages.window, so a rebuilt window carries the same field.
-        return { ...this.store.messageChangesSince(id, epoch, after, number("limit")),
+        return { ...this.store.messageChangesSince(id, epoch, after, number("limit"), this.partBytes(params)),
           ...(this.mutations.historyReplacement?.() ? { historyState: this.store.historyState(id) } : {}) };
       }
       case "messages.search": return this.store.search(params.query, params.limit, params.chatId === undefined ? undefined : chatId());

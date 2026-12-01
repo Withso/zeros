@@ -10,9 +10,10 @@ const store = { messageWindow: async () => ({ messages: [row("a", 600_000), row(
 const request = (op: string, params: Record<string, unknown>) => answerCloudV2Offline(store, workspace, { type: "WORKSPACE_REQUEST", id: "read", op, params });
 
 describe("offline answers to bounded transcript reads", () => {
-  it("answers a window within the reader's bound as before", async () => {
-    expect(await request("messages.window", { chatId: "c", maxBytes: 2_000_000 })).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { messages: [{ msgId: "a" }, { msgId: "b" }] } });
-    expect(await request("messages.window", { chatId: "c" })).toMatchObject({ type: "WORKSPACE_RESPONSE" });
+  it("answers a reader that does not bound its replies as before, and sends a bounded one to HTTP even when it fits", async () => {
+    expect(await request("messages.window", { chatId: "c" })).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { messages: [{ msgId: "a" }, { msgId: "b" }] } });
+    // Over HTTP the desktop labels the rows as the mirror's, never as the worker's.
+    expect(await request("messages.window", { chatId: "c", maxBytes: 2_000_000 })).toMatchObject({ type: "WORKSPACE_ERROR", code: "history_too_large" });
   });
 
   it("tells a reader to read over HTTP instead of sending a window larger than its bound, or a part the worker owns", async () => {

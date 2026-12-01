@@ -118,13 +118,50 @@ it("restarts a read when a row it has not yet sent changed, and continues past a
   expect(await call("messages.windowPart", { ...first.continuation, epoch: "another-run", maxBytes: 200_000 })).toEqual({ reset: true });
 });
 
-it("restarts a row's pieces when the row changes between them", async () => {
+it("sends a row's pieces from the version its stub was taken from, and resets only without one", async () => {
   const { store, call } = await setup([row("prompt", "user", 10), row("big", "agent", 200_000)]);
+  const original = (await call("messages.window", { limit: 200 })).messages.find(item => item.msgId === "big") as Row;
   const first = await call("messages.window", { limit: 200, maxBytes: 100_000 });
   const stub = first.messages.find(item => item.msgId === "big") as Stub;
-  expect(stub.payloadLength).toBeGreaterThan(200_000);
-  const piece = await call<{ chunk: string; done: boolean }>("messages.rowPart", { msgId: "big", offset: 0, ...first.at, maxBytes: 100_000 });
-  expect(piece.done).toBe(false);
-  await store.importMessages("c", [row("big", "agent", 200_001)]);
-  expect(await call("messages.rowPart", { msgId: "big", offset: piece.chunk.length, ...first.at, maxBytes: 100_000 })).toEqual({ reset: true });
+  expect(stub.payloadLength).toBe(original.payload.length);
+  let payload = "";
+  for (;;) {
+    await store.importMessages("c", [row("big", "agent", 200_001 + payload.length)]);
+    const piece = await call<{ chunk: string; done: boolean }>("messages.rowPart", { msgId: "big", offset: payload.length, ...first.at, maxBytes: 100_000 });
+    payload += piece.chunk;
+    if (piece.done) break;
+  }
+  expect(payload).toBe(original.payload);
+  // A position no read kept a version for (another worker run) resets.
+  expect(await call("messages.rowPart", { msgId: "big", offset: 0, ...first.at, epoch: "another-run", maxBytes: 100_000 })).toEqual({ reset: true });
+});
+
+it("finishes a read of an answer that keeps streaming, with the version its first part saw", async () => {
+  const { store, call } = await setup([row("prompt", "user", 10)]);
+  const stream = (text: string) => store.fold("c", { sessionId: "s", update: { sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text } } });
+  await stream("語".repeat(400_000));
+  const first = await call("messages.window", { limit: 200, maxBytes: 256 * 1024 });
+  const stub = first.messages.find(item => "payloadLength" in item) as Stub;
+  let payload = "";
+  for (;;) {
+    // The answer grows between every piece.
+    await stream("more");
+    const piece = await call<{ chunk: string; done: boolean; reset?: true }>("messages.rowPart",
+      { msgId: stub.msgId, offset: payload.length, ...first.at, maxBytes: 256 * 1024 });
+    expect(piece.reset).toBeUndefined();
+    expect(encoded(piece)).toBeLessThanOrEqual(256 * 1024);
+    payload += piece.chunk;
+    if (piece.done) break;
+  }
+  expect(payload).toHaveLength(stub.payloadLength);
+  expect(JSON.parse(payload).text).toBe("語".repeat(400_000));
+});
+
+it("answers a transcript delta larger than the reader's bound with a reset, so it reads the window in parts", async () => {
+  const { store, call } = await setup(transcript(2, 10));
+  const { messageFeed } = await call<{ messageFeed: { epoch: string; sequence: number } }>("messages.window", { limit: 200 });
+  await store.importMessages("c", Array.from({ length: 5 }, (_, index) => row(`big${index}`, "agent", 100_000)));
+  const after = { epoch: messageFeed.epoch, after: messageFeed.sequence, limit: 200 };
+  expect(await call("messages.changes", { ...after, maxBytes: 256 * 1024 })).toMatchObject({ reset: true });
+  expect(await call("messages.changes", after)).toMatchObject({ ids: expect.any(Array) });
 });

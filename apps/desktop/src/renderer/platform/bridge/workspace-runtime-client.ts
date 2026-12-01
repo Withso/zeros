@@ -765,7 +765,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     let response: BridgeMessage;
     try {
       response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, { type: "WORKSPACE_REQUEST", op: "messages.changes",
-        params: { chatId: params.chatId, epoch: feed.epoch, after: feed.sequence, ...(params.limit !== undefined ? { limit: params.limit } : {}) } }) as Message);
+        // Bounded like a window part: a larger delta resets, and the window is then read in parts.
+        params: { chatId: params.chatId, epoch: feed.epoch, after: feed.sequence, maxBytes: WINDOW_PART_BYTES,
+          ...(params.limit !== undefined ? { limit: params.limit } : {}) } }) as Message);
     } catch { return undefined; }
     this.assertCurrent(peer);
     if (response.type !== "WORKSPACE_RESPONSE") return undefined;
@@ -1401,8 +1403,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const params = record(wire.params), deadline = performance.now() + WINDOW_READ_MS;
     let raw: BridgeMessage | undefined;
     const request = async (op: string, values: WireRecord): Promise<WireRecord | BridgeMessage> => {
-      if (performance.now() >= deadline) throw new Error("Could not read the current cloud transcript in time");
-      const response = raw = await this.readNativeOnce(entry, { type: "WORKSPACE_REQUEST", op, params: { ...values, maxBytes: WINDOW_PART_BYTES } } as unknown as Message, options);
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new Error("Could not read the current cloud transcript in time");
+      // Each part has at most what is left of the whole read's time.
+      const given = typeof options === "number" ? { timeoutMs: options } : options;
+      const response = raw = await this.readNativeOnce(entry, { type: "WORKSPACE_REQUEST", op, params: { ...values, maxBytes: WINDOW_PART_BYTES } } as unknown as Message,
+        { ...given, timeoutMs: Math.min(given.timeoutMs ?? 5000, remaining) });
       if (response.type === "WORKSPACE_ERROR" && (response as unknown as WireRecord).code === "history_too_large") throw new BoundedHistoryUnavailable();
       return response.type === "WORKSPACE_RESPONSE" ? record(record(response).result) : response;
     };
