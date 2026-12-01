@@ -86,7 +86,9 @@ it("determines whether first-push status needs a remote probe without contacting
   const status = () => service.handle("git.status", { checkFirstPushLocally: true });
   expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
   await git("update-ref", "refs/remotes/origin/trunk", "HEAD");
-  expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
+  expect(await status()).toMatchObject({ firstPushProbeNeeded: false });
+  expect(await service.handle("git.status", { includeFirstPush: true }))
+    .toMatchObject({ firstPushRequired: false, firstPushProbeUnavailable: false });
   await git("remote", "set-url", "--push", "origin", "https://github.com/example/mirror.git");
   expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
   await git("remote", "set-url", "--push", "origin", url);
@@ -111,7 +113,7 @@ it("finds the first-push branch through a configured GitHub SSH alias", async ()
     firstPush: { branch: "trunk", committed: true },
   });
   expect(resolveSshAlias).toHaveBeenCalledWith(destination);
-  expect(run).toHaveBeenCalledWith("git", ["ls-remote", "--", destination, "HEAD"], expect.anything());
+  expect(run).toHaveBeenCalledWith("git", ["ls-remote", "--", destination, "HEAD", "refs/heads/*"], expect.objectContaining({ timeout: 10_000 }));
 });
 
 it.each(["GH006", "GH013"])("explains when GitHub rejects the first push with %s", async code => {
@@ -131,7 +133,7 @@ it.each(["GH006", "GH013"])("explains when GitHub rejects the first push with %s
   expect(run.mock.calls.some(([, args]) => args[0] === "fetch")).toBe(false);
 });
 
-it.each(["verified", "unavailable"])("checks every destination before an ordinary push (mirror %s)", async mirrorProbe => {
+it.each(["verified", "unavailable"])("checks untracked destinations before an ordinary push (mirror %s)", async mirrorProbe => {
   const { root, scope, git } = await repositoryFixture();
   const origin = "https://github.com/fixture/repo.git", mirror = "https://github.com/fixture/mirror.git";
   const branch = await git("branch", "--show-current");
@@ -158,7 +160,7 @@ it.each(["verified", "unavailable"])("checks every destination before an ordinar
     expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], expect.any(Object));
   }
   expect(run.mock.calls.filter(([, args]) => args[0] === "ls-remote"))
-    .toEqual([origin, mirror].map(url => ["git", ["ls-remote", "--", url, "HEAD", "refs/*"], { readOnly: true, timeout: 1_000 }]));
+    .toEqual([["git", ["ls-remote", "--", mirror, "HEAD", "refs/heads/*"], { readOnly: true, timeout: 10_000 }]]);
 });
 
 it("names the action an operator can take when one of several push destinations is empty", async () => {
@@ -180,15 +182,15 @@ it("names the action an operator can take when one of several push destinations 
   expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
 });
 
-it("probes a GitHub SSH alias even when its stale tracking ref still exists", async () => {
+it("probes a GitHub SSH push alias when the tracking ref belongs to the fetch URL", async () => {
   const { root, scope, git } = await repositoryFixture();
   const destination = `git@github-work:${scope.workspace.repository}.git`;
-  await git("remote", "add", "origin", destination);
+  await git("remote", "add", "origin", "https://github.com/fixture/previous.git");
+  await git("remote", "set-url", "--push", "origin", destination);
   await git("update-ref", "refs/remotes/origin/main", "HEAD");
   const command = commandRunner(root);
   const run = vi.fn<typeof command>(async (program, args, options) => {
     if (program === "gh") return { stdout: "trunk\n", code: 0 };
-    if (args[0] === "remote" && args[1] === "get-url") return { stdout: destination, code: 0 };
     if (args[0] === "ls-remote") return { stdout: "", code: 0 };
     if (args[0] === "push") throw new Error("Unexpected push to the fixture remote");
     return command(program, args, options);
@@ -202,11 +204,16 @@ it("probes a GitHub SSH alias even when its stale tracking ref still exists", as
   expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
 });
 
-it.each(["a stale", "no"])("waits for an authoritative remote probe with %s tracking ref", async tracking => {
+it.each(["a distinct push URL", "no tracking ref"])("waits for a branch probe with %s", async firstPushEvidence => {
   const { root, scope, git } = await repositoryFixture();
   const destination = `git@github-work:${scope.workspace.repository}.git`;
-  await git("remote", "add", "origin", destination);
-  if (tracking === "a stale") await git("update-ref", "refs/remotes/origin/main", "HEAD");
+  if (firstPushEvidence === "a distinct push URL") {
+    await git("remote", "add", "origin", "https://github.com/fixture/previous.git");
+    await git("remote", "set-url", "--push", "origin", destination);
+    await git("update-ref", "refs/remotes/origin/main", "HEAD");
+  } else {
+    await git("remote", "add", "origin", destination);
+  }
   const branch = (await git("branch", "--show-current")).trim();
   const command = commandRunner(root);
   let probeTimesOut = true;
@@ -222,7 +229,7 @@ it.each(["a stale", "no"])("waits for an authoritative remote probe with %s trac
   await expect(service.handle("git.push", {})).rejects.toMatchObject({
     code: "FIRST_PUSH_PROBE_UNAVAILABLE", message: "Couldn't check the repository. Try again.",
   });
-  expect(run).toHaveBeenCalledWith("git", ["ls-remote", "--", destination, "HEAD", "refs/*"], { readOnly: true, timeout: 1_000 });
+  expect(run).toHaveBeenCalledWith("git", ["ls-remote", "--", destination, "HEAD", "refs/heads/*"], { readOnly: true, timeout: 10_000 });
   expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
 
   probeTimesOut = false;
@@ -230,22 +237,40 @@ it.each(["a stale", "no"])("waits for an authoritative remote probe with %s trac
   expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
 });
 
-it.each(["the URL changed", "the remote branch was deleted"])("rechecks a non-GitHub destination when %s", async staleReason => {
+it("pushes to a large tracked repository even when listing its remote refs would time out", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  await git("remote", "add", "origin", "https://github.com/fixture/large.git");
+  await git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const branch = await git("branch", "--show-current");
+  const command = commandRunner(root);
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (args[0] === "ls-remote") throw gitCommandError("", { killed: true });
+    if (args[0] === "push") return { stdout: "", code: 0 };
+    return command(program, args, options);
+  });
+  const service = new GitService(scope, { run });
+  await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
+  expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
+  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
+});
+
+it.each(["the push URL differs", "the last tracking ref was pruned"])("rechecks a non-GitHub destination when %s", async firstPushEvidence => {
   const { directory, root, scope, git } = await repositoryFixture();
   const original = join(directory, "origin.git");
-  const changedUrl = staleReason === "the URL changed";
+  const changedUrl = firstPushEvidence === "the push URL differs";
   const destination = changedUrl ? join(directory, "empty.git") : original;
   await git("init", "--bare", "--initial-branch=main", original);
   await git("remote", "add", "origin", original);
   await git("push", "origin", "main");
   if (changedUrl) {
     await git("init", "--bare", "--initial-branch=main", destination);
-    await git("remote", "set-url", "origin", destination);
+    await git("remote", "set-url", "--push", "origin", destination);
+    expect(await git("rev-parse", "refs/remotes/origin/main")).toBe(await git("rev-parse", "HEAD"));
   } else {
     await git("--git-dir", original, "update-ref", "-d", "refs/heads/main");
+    await git("fetch", "--prune", "origin");
   }
   const branch = await git("branch", "--show-current");
-  expect(await git("rev-parse", "refs/remotes/origin/main")).toBe(await git("rev-parse", "HEAD"));
   expect(await git("ls-remote", "--", destination)).toBe("");
 
   const command = commandRunner(root);
@@ -258,7 +283,7 @@ it.each(["the URL changed", "the remote branch was deleted"])("rechecks a non-Gi
   await expect(service.handle("git.push", {})).rejects.toMatchObject({
     code: "FIRST_PUSH_PROBE_UNAVAILABLE", message: "Couldn't check the repository. Try again.",
   });
-  expect(run).toHaveBeenCalledWith("git", ["ls-remote", "--", destination, "HEAD", "refs/*"], { readOnly: true, timeout: 1_000 });
+  expect(run).toHaveBeenCalledWith("git", ["ls-remote", "--", destination, "HEAD", "refs/heads/*"], { readOnly: true, timeout: 10_000 });
   expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
 
   probeTimesOut = false;

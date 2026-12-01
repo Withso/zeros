@@ -583,7 +583,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       return mcp.oauth.authorizationForRepository(workspace.organizationId, workspace.creatorUserId, workspace.repository, id, force,
         await github.identities.primary(workspace));
     } } : {}),
-    promptOutbox: v2.promptOutbox === true, waitForPrompts: (id, ms, signal) => promptSignals.wait(id, ms, signal) };
+    promptOutbox: v2.promptOutbox === true, waitForPrompts: promptSignals.wait.bind(promptSignals) };
   const promptChanges = v2.promptOutbox ? postgresNotificationSubscription(listenerPool, {
     channels: ["zeros_cloud_v2_prompts"],
     onReady: () => { promptSignals.wakeAll(); connections?.promptNotifications(true); },

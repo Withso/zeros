@@ -712,7 +712,7 @@ export class CloudWorker {
         void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["agents"], workspaceIds: [scope.workspace.id] }));
     }
     if (this.disposed) return;
-    if (this.acting) await this.agents!.dismissCreatorPlans();
+    if (this.acting) await this.agents!.dismissCreatorPlans().catch(() => this.options.onError?.("storage"));
     this.applyPushSignals(config.pushSignals === 1);
     this.contexts?.setMessageAuthority(config.messageAuthority === 1);
     if (this.stopping) {

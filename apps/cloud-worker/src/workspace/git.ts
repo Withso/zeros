@@ -89,28 +89,25 @@ export class GitService {
     return alias ? githubRemoteRepository(alias.replace(/^ssh:\/\/git@(?:www\.|ssh\.)github\.com\//, "ssh://git@github.com/")) : null;
   }
 
-  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false, ordinaryPush = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null; repository?: string; multiple?: boolean } | null> {
+  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null; repository?: string; multiple?: boolean } | null> {
     try {
       const urls = (await this.probe(["remote", "get-url", "--push", "--all", remote]))?.split("\n") ?? [];
       const url = urls[0];
       if (!url || urls.some(value => !value || value.startsWith("-") || value.includes("\r"))) return null;
       if (urls.length > 1 && !allowMultiple) return null;
       const trackedUrl = localRefsFirst ? await this.trackedPushUrl(remote) : null;
-      const timeout = ordinaryPush ? 1_000 : 5_000;
-      const list = (args: string[]) => this.git(["ls-remote", ...args], { readOnly: true, timeout }).then(value => value.trim());
-      const hasRefs = async (destination: string, repository: string | null) => {
-        if (destination === trackedUrl && !repository) return true;
-        if (ordinaryPush) return Boolean(await list(["--", destination, "HEAD", "refs/*"]));
-        return Boolean(await list(["--", destination, "HEAD"]) || await list(["--refs", "--", destination]));
-      };
+      const timeout = 10_000;
+      const hasRefs = async (destination: string) => destination === trackedUrl ||
+        Boolean((await this.git(["ls-remote", "--", destination, "HEAD", "refs/heads/*"], { readOnly: true, timeout })).trim());
       if (urls.length > 1) {
-        const results = await Promise.allSettled(urls.map(async destination => hasRefs(destination, await this.githubPushRepository(destination))));
+        const results = await Promise.allSettled(urls.map(hasRefs));
         const emptyIndex = results.findIndex(result => result.status === "fulfilled" && !result.value);
         if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null, multiple: true };
         return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null } : null;
       }
+      if (url === trackedUrl) return { url, empty: false, branch: null };
       const repository = await this.githubPushRepository(url);
-      if (await hasRefs(url, repository)) return { url, empty: false, branch: null, ...(repository ? { repository } : {}) };
+      if (await hasRefs(url)) return { url, empty: false, branch: null, ...(repository ? { repository } : {}) };
       if (!repository) return { url, empty: true, branch: null };
       try {
         const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout })).stdout.trim());
@@ -152,8 +149,7 @@ export class GitService {
       params.checkFirstPushLocally === true ? this.trackedPushUrl("origin") : undefined,
     ]);
     const firstPushProbeNeeded = trackedUrl === undefined ? undefined : !trackedUrl ||
-      (await this.probe(["remote", "get-url", "--push", "--all", "origin"])) !== trackedUrl ||
-      !!await this.githubPushRepository(trackedUrl);
+      (await this.probe(["remote", "get-url", "--push", "--all", "origin"])) !== trackedUrl;
     const destination = params.includeFirstPush === true
       ? await this.pushDestination("origin", { localRefsFirst: true, allowMultiple: true }) : undefined;
     const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
@@ -518,8 +514,7 @@ export class GitService {
           return { remoteRef, ahead: 0, behind: 0, publishedFirstCommit: true, firstCommitRepository: destination.repository };
         }
         const remote = await this.remote(params.remote);
-        // Tracking refs can outlive a remote URL change or the last branch on the remote.
-        const destination = await this.pushDestination(remote, { allowMultiple: true, ordinaryPush: true });
+        const destination = await this.pushDestination(remote, { allowMultiple: true, localRefsFirst: true });
         if (!destination)
           throw new WorkspaceError("FIRST_PUSH_PROBE_UNAVAILABLE", "Couldn't check the repository. Try again.");
         if (destination.empty && destination.multiple)

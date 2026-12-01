@@ -654,7 +654,7 @@ export function PrStatusIsland({
                 },
               },
             });
-          }
+          } else toast.error(err.message);
           return;
         }
         const title =

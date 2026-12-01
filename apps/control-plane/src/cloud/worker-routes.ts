@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ProviderStopCheck } from "./provider-stop.js";
 import { Hono, type Context } from "hono";
+import type { CloudPromptPollBoot } from "./prompt-signals.js";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { HttpError } from "../authz.js";
@@ -74,7 +75,7 @@ export type CloudV2WorkerRouteDeps = {
   appliedReady?(workspaceId: string, bootId: string): Promise<void>;
   helloTransaction?<T>(work: (tx?: Tx) => Promise<T>): Promise<T>;
   logger?: Pick<Console, "warn">;
-  waitForPrompts?(workspaceId: string, waitMs: number, signal: AbortSignal): { wait: Promise<void>; dispose(): void };
+  waitForPrompts?(workspaceId: string, waitMs: number, signal: AbortSignal, boot: CloudPromptPollBoot): { wait: Promise<void>; dispose(): void };
   config(workspace: CloudV2Workspace, mode?: "admission" | "continuation", proof?: CloudSourceProof): Promise<ConfigFrame>;
   apiConfiguration?(workspaceId: string): Promise<ConfigFrame["api"]>;
   authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
@@ -684,7 +685,10 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
   if (deps.promptOutbox) {
     const outbox = deps.store.prompts;
     if (!outbox) throw new Error("Cloud prompt store is required");
+    let promptPullOrder = 0;
     app.post(`${CLOUD_V2_WORKER_API}/prompts/pull`, async c => {
+      // An older boot's slow auth or body read must not evict a successor's poll.
+      const requestOrder = ++promptPullOrder;
       let auth = await session(c, deps);
       const { waitMs, held } = await body(c, CloudV2PromptPullSchema);
       const features = workerFeatures(c);
@@ -712,7 +716,7 @@ export function createCloudV2WorkerRoutes(deps: CloudV2WorkerRouteDeps): Hono {
         }
         return { ...batch, prompts };
       };
-      const waiter = waitMs ? deps.waitForPrompts?.(auth.workspace.id, waitMs, c.req.raw.signal) : undefined;
+      const waiter = waitMs ? deps.waitForPrompts?.(auth.workspace.id, waitMs, c.req.raw.signal, { id: auth.bootId.toLowerCase(), requestOrder }) : undefined;
       const pull = async (mode: "new" | "due"): Promise<CloudV2PromptPullReply> => {
         if (auth.workspace.recoveryAttemptId && deps.recovery) {
           const state = await deps.recovery.pull(auth.token, auth.bootId, auth.workspace.recoveryAttemptId);

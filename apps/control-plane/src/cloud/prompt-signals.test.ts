@@ -43,3 +43,28 @@ it("keeps one minute-long waiter per workspace and frees its slot on cancellatio
     await replacement.wait;
   } finally { first.dispose(); other.dispose(); signals.wakeAll(); }
 });
+
+it("lets a new boot replace an old workspace poll even at capacity", async () => {
+  vi.useFakeTimers();
+  const signals = new CloudV2PromptSignals({ singleLongPollPerKey: true });
+  const controller = new AbortController();
+  const old = signals.wait("workspace", 60_000, controller.signal, { id: "old-boot", requestOrder: 1 });
+  for (let i = 0; i < 1_023; i++) signals.wait(`workspace-${i}`, 60_000, new AbortController().signal);
+  try {
+    expect(() => signals.wait("overflow", 60_000, new AbortController().signal)).toThrow("Too many delivery polls");
+    const next = signals.wait("workspace", 60_000, new AbortController().signal, { id: "new-boot", requestOrder: 2 });
+    const oldSettled = vi.fn(), nextSettled = vi.fn();
+    void old.wait.then(oldSettled);
+    void next.wait.then(nextSettled);
+    await Promise.resolve();
+    expect(oldSettled).toHaveBeenCalledOnce();
+    expect(nextSettled).not.toHaveBeenCalled();
+    controller.abort();
+    old.dispose();
+    expect(() => signals.wait("workspace", 60_000, new AbortController().signal, { id: "new-boot", requestOrder: 3 })).toThrow("Too many delivery polls");
+    expect(() => signals.wait("overflow", 60_000, new AbortController().signal)).toThrow("Too many delivery polls");
+    next.dispose();
+    await next.wait;
+    signals.wait("overflow", 60_000, new AbortController().signal);
+  } finally { signals.wakeAll(); }
+});

@@ -17,9 +17,9 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function start(directory: string, interactions = true, acting = false) {
+async function start(directory: string, interactions = true, acting = false, onError?: ConstructorParameters<typeof CloudWorker>[0]["onError"]) {
   const relay = new FakeRelay(), driver = new FakeDriver();
-  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {},
+  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, onError,
     ...(acting ? { runtimeResume: { instanceId: randomUUID() } } : {}),
     drivers: { claude: () => driver } });
   cleanups.push(() => worker.dispose());
@@ -126,6 +126,17 @@ it("dismisses an unowned parked plan with a reason when acting is enabled", asyn
     zerosInputDismissal: "Dismissed because this plan was created before individual execution was enabled. Request a new plan to review it.",
   } });
   await expect(w.agents.receiveOutbox({ ...reviewDelivery(f.permissionId), senderUserId: randomUUID() })).rejects.toThrow("no longer waiting");
+});
+
+it("becomes ready and reports storage failure if a Creator plan could not be dismissed", async () => {
+  const f = await fixture(true);
+  await f.worker.dispose();
+  vi.spyOn(SessionStore.prototype, "dismissCreatorPlans").mockRejectedValueOnce(new Error("synthetic session storage failure"));
+  const onError = vi.fn();
+  const w = await start(f.directory, true, true, onError);
+  expect(onError.mock.calls).toEqual([["storage"]]);
+  expect(w.relay.bridge("ENGINE_READY")).toHaveLength(1);
+  expect(w.store.hasParkedPlan("chat")).toBe(true);
 });
 
 it("advertises answer receipts and runs ordinary prompts with an older control-plane configuration", async () => {

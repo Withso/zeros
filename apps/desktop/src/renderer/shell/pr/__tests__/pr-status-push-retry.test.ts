@@ -32,7 +32,7 @@ vi.mock("../use-open-review-tab", () => ({ useShowReviewTab: () => vi.fn() }));
 vi.mock("../use-send-to-active-chat", () => ({ useSendToActiveChat: () => vi.fn() }));
 vi.mock("../use-agent-working", () => ({ useWorkspaceAgentWorking: () => false }));
 
-it.each([false, true])("offers Retry for an unverified Cloud push (owner switched: %s)", async switchOwner => {
+it.each(["never", "after failure", "before failure"] as const)("reports an unverified Cloud push (owner switch: %s)", async switchOwner => {
   const workspaceId = "00000000-0000-4000-8000-000000000001";
   const workspaceFor = (organization: number) => {
     const id = cloudWorkspaceKey({
@@ -40,10 +40,14 @@ it.each([false, true])("offers Retry for an unverified Cloud push (owner switche
     });
     return { id, path: id, branch: "feature", baseBranch: "main", prNumber: 1, prState: "ready" } as Workspace;
   };
-  const workspace = workspaceFor(switchOwner ? 2 : 3);
-  calls.push.mockReset().mockRejectedValueOnce(Object.assign(new Error("Couldn't check the repository. Try again."), {
+  const workspace = workspaceFor(switchOwner === "never" ? 3 : 2);
+  let rejectPush!: (error: Error) => void;
+  const pushResult = new Promise<unknown>((_resolve, reject) => { rejectPush = reject; });
+  const error = Object.assign(new Error("Couldn't check the repository. Try again."), {
     code: "FIRST_PUSH_PROBE_UNAVAILABLE",
-  })).mockResolvedValue({ remoteRef: "origin/feature", ahead: 0, behind: 0 });
+  });
+  calls.push.mockReset().mockReturnValueOnce(pushResult)
+    .mockResolvedValue({ remoteRef: "origin/feature", ahead: 0, behind: 0 });
   calls.error.mockClear();
   const container = document.createElement("div");
   const root = createRoot(container);
@@ -56,13 +60,20 @@ it.each([false, true])("offers Retry for an unverified Cloud push (owner switche
     const push = [...container.querySelectorAll("button")].find(button => button.textContent === "Push");
     expect(push).toBeDefined();
     await act(async () => push!.click());
+    if (switchOwner === "before failure") await render(workspaceFor(4));
+    await act(async () => rejectPush(error));
+    if (switchOwner === "before failure") {
+      expect(calls.error).toHaveBeenCalledExactlyOnceWith(error.message);
+      expect(calls.push).toHaveBeenCalledOnce();
+      return;
+    }
     expect(calls.error).toHaveBeenCalledExactlyOnceWith("Couldn't check the repository. Try again.", {
       action: { label: "Retry", onClick: expect.any(Function) },
     });
     const retry = calls.error.mock.calls[0]![1].action.onClick;
-    if (switchOwner) await render(workspaceFor(4));
+    if (switchOwner === "after failure") await render(workspaceFor(4));
     await act(async () => retry());
-    expect(calls.push.mock.calls).toEqual(Array.from({ length: switchOwner ? 1 : 2 }, () => [{ workspaceId: workspace.id }]));
+    expect(calls.push.mock.calls).toEqual(Array.from({ length: switchOwner === "never" ? 2 : 1 }, () => [{ workspaceId: workspace.id }]));
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

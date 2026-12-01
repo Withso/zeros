@@ -3,19 +3,24 @@ import { CLOUD_V2_PROMPT_POLL_MS, CLOUD_V2_PROMPT_PUSH_POLL_MS } from "./prompt-
 
 const MAX_WAITERS = 1024;
 const MAX_WORKSPACE_WAITERS = 8;
+export type CloudPromptPollBoot = { id: string; requestOrder: number };
 
 /** Notifications are hints, not a queue. Register before the database read;
  * timeout/reconnect always re-read the outbox. No database connection is held
  * while a worker waits, and a hint never creates or wakes a VM. */
 export class CloudV2PromptSignals {
   private readonly waiters = new Map<string, Set<() => void>>();
-  private readonly longPolls = new Set<string>();
+  private readonly longPolls = new Map<string, { boot: CloudPromptPollBoot | undefined; dispose(): void }>();
   private count = 0;
   constructor(private readonly options: { singleLongPollPerKey?: boolean } = {}) {}
 
-  wait(workspaceId: string, milliseconds: number, signal: AbortSignal) {
-    const listeners = this.waiters.get(workspaceId) ?? new Set<() => void>();
+  wait(workspaceId: string, milliseconds: number, signal: AbortSignal, boot?: CloudPromptPollBoot) {
     const long = this.options.singleLongPollPerKey && milliseconds > CLOUD_V2_PROMPT_POLL_MS;
+    const previous = long ? this.longPolls.get(workspaceId) : undefined;
+    // A successor boot reuses the previous boot's slot even at capacity.
+    if (previous && boot && !signal.aborted &&
+        (!previous.boot || previous.boot.id !== boot.id && previous.boot.requestOrder < boot.requestOrder)) previous.dispose();
+    const listeners = this.waiters.get(workspaceId) ?? new Set<() => void>();
     if (this.count >= MAX_WAITERS || listeners.size >= MAX_WORKSPACE_WAITERS || long && this.longPolls.has(workspaceId))
       throw new HttpError(429, "prompt_polls_full", "Too many delivery polls");
     let resolve!: () => void, settled = false;
@@ -29,7 +34,7 @@ export class CloudV2PromptSignals {
       resolve();
     };
     const timer = setTimeout(dispose, Math.min(CLOUD_V2_PROMPT_PUSH_POLL_MS, Math.max(0, milliseconds))); timer.unref();
-    if (long) this.longPolls.add(workspaceId);
+    if (long) this.longPolls.set(workspaceId, { boot, dispose });
     listeners.add(dispose); this.waiters.set(workspaceId, listeners); this.count++;
     if (signal.aborted) dispose(); else signal.addEventListener("abort", dispose, { once: true });
     return { wait, dispose };

@@ -144,11 +144,11 @@ export async function loadBudgetFixture(pool: pg.Pool, probe: LoadBudgetProbe) {
 
     let pollWaits = 0;
     const app = createApp(config, pool, { from: null, apiKey: null } as never,
-      { cloudV2: { ...f.cp, workers: { ...f.cp.workers, waitForPrompts: (id, _milliseconds, signal) => {
+      { cloudV2: { ...f.cp, workers: { ...f.cp.workers, waitForPrompts: (id, _milliseconds, signal, boot) => {
         pollWaits++;
         // Keep the real long-poll branch, including its second authority/read
         // pass. Only the signal's transport timer advances immediately.
-        return f.cp.workers.waitForPrompts!(id, 0, signal);
+        return f.cp.workers.waitForPrompts!(id, 0, signal, boot);
       } } }, cloudApi: f.cp.api, workosProvider: provider, securityEventBroker: security, requestCostObserver: probe.observe });
     const listening = deferred<number>(), serving = new Set<Promise<Response>>();
     const server = serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
