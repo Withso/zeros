@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { expect, it } from "vitest";
+import { expect, inject, it } from "vitest";
 import { runDevPreviewPro, type ResolveDevProAuthority } from "./dev-preview-pro.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
@@ -12,20 +12,34 @@ const target = {
 const fixture = { email: "zd-test-7291@zeros.build", workos_user_id: "user_SyntheticProA" };
 const uuid = () => randomUUID();
 
-it.skipIf(!testUrl)("binds the guarded Pro mutation and replay to the locked fixture and exact lease", async () => {
+it.skipIf(!testUrl)("binds the guarded Pro mutation and replay to the locked fixture and exact lease", async ({ skip }) => {
   const url = new URL(testUrl!);
-  expect(["127.0.0.1", "[::1]", "localhost"]).toContain(url.hostname);
+  const endpoint = inject("migratedTestDatabaseEndpoint");
+  if (!["postgres:", "postgresql:"].includes(url.protocol) ||
+    !["", "127.0.0.1", "[::1]", "localhost"].includes(url.hostname) ||
+    !/^\/(postgres|test|test_[a-z0-9_]+|[a-z0-9_]+_test)$/i.test(url.pathname) ||
+    url.search || url.hash || !endpoint || !["127.0.0.1", "::1"].includes(endpoint.address))
+    throw new Error("Dev Pro fixtures require a migrated disposable loopback TEST_DATABASE_URL");
+  url.hostname = endpoint.address === "::1" ? "[::1]" : endpoint.address;
+  url.port = String(endpoint.port);
+  if (!url.username) url.username = new pg.Client().user;
   const setup = new pg.Pool({ connectionString: url.toString(), max: 2 });
   try {
+    const database = (await setup.query(`SELECT current_database() AS name,
+      current_setting('server_version_num')::int AS version, current_user AS principal`)).rows[0];
+    expect(database.name).toBe(url.pathname.slice(1));
+    if (database.version < 170000) {
+      skip(true, "Dev Pro requires PostgreSQL 17 transaction_timeout");
+      return;
+    }
     await resetMigratedTestDatabase(setup);
-    const principal = (await setup.query("SELECT current_user AS principal")).rows[0].principal;
     const actor = uuid(), tester = uuid(), gatewayActor = uuid();
     const expires = new Date(Date.now() + 120_000).toISOString();
     const validFrom = new Date(Date.now() - 10_000).toISOString();
     const scope = { preview_id: "prodev01", lease_generation: uuid(), actor_principal_id: gatewayActor,
       operation_id: uuid(), target, fixture };
     const authority = {
-      scope, databaseUrl: url.toString(), migrationPrincipal: principal, operatorUserId: actor,
+      scope, databaseUrl: url.toString(), migrationPrincipal: database.principal, operatorUserId: actor,
       validFrom, validUntil: expires,
     };
     await setup.query(`INSERT INTO users(id,email,staff_role) VALUES
