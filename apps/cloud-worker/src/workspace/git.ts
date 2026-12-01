@@ -107,9 +107,7 @@ export class GitService {
         const results = await Promise.allSettled(urls.map(async destination => hasRefs(destination, await this.githubPushRepository(destination))));
         const emptyIndex = results.findIndex(result => result.status === "fulfilled" && !result.value);
         if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null, multiple: true };
-        const failed = results.find(result => result.status === "rejected");
-        if (failed) throw failed.reason;
-        return { url, empty: false, branch: null };
+        return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null } : null;
       }
       const repository = await this.githubPushRepository(url);
       if (await hasRefs(url, repository)) return { url, empty: false, branch: null, ...(repository ? { repository } : {}) };
@@ -118,10 +116,7 @@ export class GitService {
         const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout })).stdout.trim());
         return { url, empty: true, branch, repository };
       } catch { return { url, empty: true, branch: null, repository }; }
-    } catch {
-      if (ordinaryPush) throw new WorkspaceError("FIRST_PUSH_PROBE_UNAVAILABLE", "Couldn't check the repository. Try again.");
-      return null;
-    }
+    } catch { return null; }
   }
 
   private async requirePublishedDestination(remote: string) {
@@ -523,10 +518,13 @@ export class GitService {
           return { remoteRef, ahead: 0, behind: 0, publishedFirstCommit: true, firstCommitRepository: destination.repository };
         }
         const remote = await this.remote(params.remote);
-        const destination = await this.pushDestination(remote, { localRefsFirst: true, allowMultiple: true, ordinaryPush: true });
-        if (destination?.empty && destination.multiple)
+        // Tracking refs can outlive a remote URL change or the last branch on the remote.
+        const destination = await this.pushDestination(remote, { allowMultiple: true, ordinaryPush: true });
+        if (!destination)
+          throw new WorkspaceError("FIRST_PUSH_PROBE_UNAVAILABLE", "Couldn't check the repository. Try again.");
+        if (destination.empty && destination.multiple)
           throw invalid("Seed each empty push destination's default branch or remove the empty mirror from this remote.");
-        if (destination?.empty)
+        if (destination.empty)
           throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
         const branch = await this.requireBranch();
         await this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });

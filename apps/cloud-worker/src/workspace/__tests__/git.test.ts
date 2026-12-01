@@ -230,6 +230,60 @@ it.each(["a stale", "no"])("waits for an authoritative remote probe with %s trac
   expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
 });
 
+it.each(["the URL changed", "the remote branch was deleted"])("rechecks a non-GitHub destination when %s", async staleReason => {
+  const { directory, root, scope, git } = await repositoryFixture();
+  const original = join(directory, "origin.git");
+  const changedUrl = staleReason === "the URL changed";
+  const destination = changedUrl ? join(directory, "empty.git") : original;
+  await git("init", "--bare", "--initial-branch=main", original);
+  await git("remote", "add", "origin", original);
+  await git("push", "origin", "main");
+  if (changedUrl) {
+    await git("init", "--bare", "--initial-branch=main", destination);
+    await git("remote", "set-url", "origin", destination);
+  } else {
+    await git("--git-dir", original, "update-ref", "-d", "refs/heads/main");
+  }
+  const branch = await git("branch", "--show-current");
+  expect(await git("rev-parse", "refs/remotes/origin/main")).toBe(await git("rev-parse", "HEAD"));
+  expect(await git("ls-remote", "--", destination)).toBe("");
+
+  const command = commandRunner(root);
+  let probeTimesOut = true;
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (args[0] === "ls-remote" && probeTimesOut) throw gitCommandError("", { killed: true });
+    return command(program, args, options);
+  });
+  const service = new GitService(scope, { run });
+  await expect(service.handle("git.push", {})).rejects.toMatchObject({
+    code: "FIRST_PUSH_PROBE_UNAVAILABLE", message: "Couldn't check the repository. Try again.",
+  });
+  expect(run).toHaveBeenCalledWith("git", ["ls-remote", "--", destination, "HEAD", "refs/*"], { readOnly: true, timeout: 1_000 });
+  expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
+
+  probeTimesOut = false;
+  await expect(service.handle("git.push", {})).rejects.toThrow("Push the first commit to the repository's default branch first");
+  await git("push", "origin", "main");
+  await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
+  expect(await git("ls-remote", "--heads", destination, `refs/heads/${branch}`)).toContain(`refs/heads/${branch}`);
+});
+
+it("does not push when it cannot determine the configured push URLs", async () => {
+  const { directory, root, scope, git } = await repositoryFixture();
+  const destination = join(directory, "origin.git");
+  await git("init", "--bare", "--initial-branch=main", destination);
+  await git("remote", "add", "origin", destination);
+  const command = commandRunner(root);
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (args[0] === "remote" && args[1] === "get-url") throw gitCommandError("", { killed: true });
+    return command(program, args, options);
+  });
+  const service = new GitService(scope, { run });
+  await expect(service.handle("git.push", {})).rejects.toMatchObject({ code: "FIRST_PUSH_PROBE_UNAVAILABLE" });
+  expect(await git("ls-remote", "--", destination)).toBe("");
+  expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
+});
+
 it("includes committed, worktree and untracked changes from the fork point", async () => {
   const { root, scope, git } = await repositoryFixture(); const service = new GitService(scope);
   await writeFile(join(root, "committed.txt"), "one\n"); await git("add", "."); await git("commit", "-m", "work");
