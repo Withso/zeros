@@ -143,7 +143,7 @@ import {
   lastUserPrompt,
   pendingAuthenticationPrompts,
 } from "./auth-prompt-recovery";
-import { getAgentsSnapshot } from "./agents-cache";
+import { getAgentsSnapshot, refreshAgents } from "./agents-cache";
 import { isRunnableAgent } from "./agent-runnable";
 import { messageToEditorContent } from "./composer-editor/reconstruct";
 import { encodeAttachments } from "./encode-attachments";
@@ -3795,6 +3795,10 @@ export function AgentSessionsProvider({
             const fresh = getStore().sessions[chatId];
             if (windowed.length) getStore().patchSession(chatId, { messages: mergeWindowedTail(fresh.messages, windowed) });
           }
+          if (!cloudSend && resp.stopReason !== "cancelled" && current.agentId === "claude" &&
+              getAgentsSnapshot()?.some(agent => agent.id === "claude" && agent.bedrockRegion && agent.authenticated === false)) {
+            void refreshAgents(listAgents).catch(() => {});
+          }
 
           // Read the wire usage with the canonical TurnUsage names (cacheReadTokens,
           // cacheWriteTokens, reasoningTokens), not the store's AgentUsage names, as the
@@ -4119,6 +4123,7 @@ export function AgentSessionsProvider({
       refreshModelCatalog,
       cloudPrompts,
       migrateCloudSends,
+      listAgents,
     ],
   );
   sendPromptRef.current = sendPrompt;

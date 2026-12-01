@@ -1012,6 +1012,21 @@
           "base_url": {
             "type": "string",
             "description": "Gateway/base-URL override (non-secret)."
+          },
+          "bedrock": {
+            "type": "boolean",
+            "description": "Use Amazon Bedrock for Local Claude chats."
+          },
+          "aws_region": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z]{2}(?:-[a-z0-9]+)+-\\d+$"
+          },
+          "aws_profile": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[\\w+=,.@ -]+$"
           }
         }
       }

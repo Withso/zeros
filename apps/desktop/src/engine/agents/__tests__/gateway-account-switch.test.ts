@@ -132,6 +132,9 @@ describe("Local provider connection changes", () => {
           "CLAUDE_CODE_OAUTH_TOKEN",
           "ANTHROPIC_BASE_URL",
           "CLAUDE_CONFIG_DIR",
+          "CLAUDE_CODE_USE_BEDROCK",
+          "AWS_REGION",
+          "AWS_PROFILE",
         ],
         env: expect.objectContaining({
           ANTHROPIC_API_KEY: "",
