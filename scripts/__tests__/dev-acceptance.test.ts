@@ -213,7 +213,8 @@ it("requires a fresh applied read cycle for the exact workspace", async () => {
   const now = performance.now();
   metrics.pullSettled(now, "superseded", new Map([[folder, now]]));
   metrics.pullSettled(now, "applied", new Map([["other-workspace", now]]));
-  await Promise.resolve();
+  metrics.pullSettled(now, "applied", new Map([[folder, -1]]));
+  await new Promise(resolve => setImmediate(resolve));
   expect(finished).not.toHaveBeenCalled();
   metrics.pullSettled(now, "applied", new Map([[folder, now]]));
   await reading;

@@ -1,6 +1,7 @@
 "use strict";
 
 async function confirmReadCycle(bridge, entry, folder, metrics) {
+  const readStartedAt = performance.now();
   await bridge.readChats(entry);
   const pullSettled = metrics.pullSettled;
   const requestedAt = performance.now();
@@ -10,7 +11,7 @@ async function confirmReadCycle(bridge, entry, folder, metrics) {
       timer = setTimeout(() => resolve(false), 3_000);
       metrics.pullSettled = function (startedAt, outcome, freshAt) {
         pullSettled.call(this, startedAt, outcome, freshAt);
-        if (startedAt >= requestedAt && outcome === "applied" && freshAt?.has(folder)) resolve(true);
+        if (startedAt >= requestedAt && outcome === "applied" && freshAt?.get(folder) >= readStartedAt) resolve(true);
       };
       // Publish the completed read through the real chat snapshot subscription.
       bridge.changed(folder, ["chats"]);
