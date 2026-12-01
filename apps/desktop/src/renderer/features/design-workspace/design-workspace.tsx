@@ -1,3 +1,4 @@
+import { presentDesignCanvas } from "./state/visible-design-canvas";
 // ============================================
 // COMPONENT: DesignWorkspaceColumn
 // PURPOSE: Live HTML/CSS canvas with a secondary directory toolbar, floating
@@ -197,6 +198,12 @@ export function DesignWorkspaceColumn({
     !snapshot.data?.pages?.some(page => page.id === activePageId) ? undefined : presentedCatalog;
   const confirmedPageSnapshot = useDesignPageSnapshot(confirmedCatalog, confirmedActivePageId);
   const pageSnapshot = useDesignPageSnapshot(pageCatalog, activePageId);
+  useLayoutEffect(() => {
+    if (!surfaceActive || !workspace || workspace.placement === "cloud" || presentedHistory ||
+        bootPreview || !pageSnapshot?.directoryId) return;
+    return presentDesignCanvas({ workspace, directoryId: pageSnapshot.directoryId, pageId: activePageId,
+      pageTitle: pageSnapshot.pages?.find(page => page.id === activePageId)?.title, frames: pageSnapshot.frames });
+  }, [surfaceActive, workspace, presentedHistory, bootPreview, pageSnapshot, activePageId]);
   const authoritativePages = useMemo(() => {
     const data = snapshot.data;
     if (!data) return undefined;

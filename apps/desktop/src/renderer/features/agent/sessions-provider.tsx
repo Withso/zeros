@@ -5224,7 +5224,7 @@ export function AgentSessionsProvider({
   }, [getStore]);
 
   const steerQueued = useCallback<SessionsActions["steerQueued"]>(
-    async (chatId, messageId, explicit) => {
+    async (chatId, messageId, explicit, prepareAttachments) => {
       if (!bridge) return false;
       const q = sendQueueRef.current.get(chatId);
       const entry = q?.find((e) => e.bubbleId === messageId);
@@ -5240,6 +5240,37 @@ export function AgentSessionsProvider({
       if (!slot?.agentId) return false;
 
       if (sendQueueRef.current.isSending(chatId, messageId)) return true;
+      if (!entry.cloud && !entry.steerRequest && prepareAttachments) {
+        const generation = cancelGeneration(cancelGenerationsRef.current, chatId);
+        const args = entry.args;
+        const ownsPreparation = () => {
+          const current = getStore().sessions[chatId];
+          return sendQueueRef.current.get(chatId)?.includes(entry) === true && entry.args === args &&
+            !cancelledSince(cancelGenerationsRef.current, chatId, generation) &&
+            current?.cwd === slot.cwd && current?.agentId === slot.agentId &&
+            (current?.executionId ?? current?.sessionId) === (slot.executionId ?? slot.sessionId);
+        };
+        sendQueueRef.current.claim(chatId, messageId);
+        markQueuedDelivery(chatId, messageId, "sending");
+        try {
+          const payload = await prepareAttachments({ attachments: args[3], bubbleAttachments: args[4], segments: args[5] });
+          if (!ownsPreparation()) return false;
+          entry.args = [...args];
+          entry.args[3] = payload.attachments;
+          entry.args[4] = payload.bubbleAttachments;
+          entry.args[5] = payload.segments;
+          const current = getStore().sessions[chatId]!;
+          getStore().patchSession(chatId, { messages: current.messages.map(message =>
+            message.kind === "text" && message.id === messageId
+              ? { ...message, attachments: payload.bubbleAttachments, segments: payload.segments }
+              : message) });
+        } catch {
+          return false;
+        } finally {
+          sendQueueRef.current.release(chatId, messageId);
+          if (sendQueueRef.current.get(chatId)?.includes(entry)) markQueuedDelivery(chatId, messageId, undefined);
+        }
+      }
       if (entry.cloud && !entry.prepared && !entry.steerRequest) {
         // A cloud draft normally encodes at FIFO dispatch. Send now must run
         // that same preparation for this exact row before native steering.

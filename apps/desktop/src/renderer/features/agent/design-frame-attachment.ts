@@ -23,6 +23,11 @@ export interface DesignFrameAttachmentTarget {
 
 export type DesignFrameAttachmentSelection = DesignFrameAttachmentTarget | DesignFrameAttachmentTarget[];
 
+/** The graph id survives queue reconstruction, including an editor reload. */
+export function isAutomaticDesignFrameAttachment(attachment: { attachmentId?: string; contextAttachmentId?: string }): boolean {
+  return (attachment.attachmentId ?? attachment.contextAttachmentId ?? "").startsWith("att-design-context-");
+}
+
 export function designFrameAttachmentTargets(selection: DesignFrameAttachmentSelection): DesignFrameAttachmentTarget[] {
   const targets = Array.isArray(selection) ? selection : [selection];
   if (targets.length > DESIGN_SELECTION_NODE_LIMIT) throw new Error("Too many selected Design targets.");
@@ -61,7 +66,7 @@ async function prepareDesignFrameTargetAttachments(bridge: RuntimeClient, input:
       reference.frame !== target.frame || reference.nodeId !== target.nodeId ||
       (target.frameId && reference.frameId !== target.frameId) ||
       (target.revision && reference.revision !== target.revision)) {
-    throw new Error("The selected frame context changed. Attach it again before sending.");
+    throw new Error("The selected frame context changed. Send again to use its current selection.");
   }
   const inspection = await inspectDesignFrameContext(bridge, reference);
   if (inspection.status !== "ready") {
@@ -70,7 +75,7 @@ async function prepareDesignFrameTargetAttachments(bridge: RuntimeClient, input:
       : "The selected frame was removed or its directory changed. Select it again or remove the frame context.");
   }
   if (!sameReference(inspection.reference, reference))
-    throw new Error("The selected frame context changed while reading. Attach it again before sending.");
+    throw new Error("The selected frame context changed while reading. Send again to use its current selection.");
   const text = [
     "# Selected Design frame",
     `Default intent for this message: ${target.intent === "design" ? "edit Design source" : "implement application code using this frame as reference"}. The user's explicit request takes precedence.`,
@@ -90,7 +95,7 @@ async function prepareDesignFrameTargetAttachments(bridge: RuntimeClient, input:
     inspection.source,
     "```",
   ].join("\n");
-  const attachments = [textFileAttachment(`design-${reference.frame}.md`, text)];
+  const attachments = [textFileAttachment(`design-${reference.frame}.md`, text, `att-design-context-${crypto.randomUUID()}`)];
   if (target.includeScreenshot) {
     const capture = await captureDesignFrameContext(bridge, reference);
     if (!sameReference(capture.reference, reference))

@@ -7,6 +7,7 @@ import { prepareAttachmentSource } from "../attachment-sources";
 export function textFileAttachment(
   name: string,
   text: string,
+  id = `att-${crypto.randomUUID()}`,
 ): ComposerAttachment {
   const sourceFile = new Blob([text], { type: "text/plain" });
   const validation = validateAttachmentFile({
@@ -15,7 +16,7 @@ export function textFileAttachment(
     size: sourceFile.size,
   });
   const attachment: ComposerAttachment = {
-    id: `att-${crypto.randomUUID()}`,
+    id,
     name,
     mimeType: sourceFile.type,
     kind: "text",

@@ -10,6 +10,7 @@ import {
 } from "../file-attachment-transfer";
 import {
   refreshPromptAttachments,
+  replaceAutomaticDesignFrameAttachments,
   type PromptAttachments,
 } from "../refresh-prompt-attachments";
 
@@ -49,6 +50,23 @@ beforeEach(() => {
 });
 
 describe("attachment references at dispatch", () => {
+  it("replaces automatic Design context while preserving files and hidden context", () => {
+    const file = original("file", "file");
+    const oldFrame = original("att-design-context-old", "file");
+    const newFrame = original("att-design-context-new", "file");
+    const extra = { type: "text" as const, text: "Additional context" };
+    const result = replaceAutomaticDesignFrameAttachments({
+      attachments: [block(oldFrame), extra, block(file)],
+      bubbleAttachments: [oldFrame, file],
+      segments: [{ type: "attachment", ...oldFrame }, { type: "attachment", ...file }],
+    }, { attachments: [block(newFrame)], bubbleAttachments: [newFrame], segments: [{ type: "attachment", ...newFrame }] });
+    expect(result.attachments).toEqual([extra, block(file), block(newFrame)]);
+    expect(result.bubbleAttachments).toEqual([file, newFrame]);
+    expect(result.segments).toEqual([{ type: "attachment", ...file }, { type: "attachment", ...newFrame }]);
+    const inactive = replaceAutomaticDesignFrameAttachments(result, {});
+    expect(inactive.bubbleAttachments).toEqual([file]);
+    expect(inactive.attachments).toEqual([extra, block(file)]);
+  });
   it("refreshes image and file paths plus segment metadata while retaining other context blocks", async () => {
     const a = original("one", "image");
     const b = original("two", "file");

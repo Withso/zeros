@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import { isSubmittedComposerDocument } from "../composer-submission";
+import { replaceAutomaticDesignFrameAttachments } from "../refresh-prompt-attachments";
 
 // Exercise the actual handlers with a failing transport, without mounting the
 // provider/session tree. The save result and its Send now caller are one contract.
@@ -75,6 +76,10 @@ function fixture() {
     cloudComputerV2: false,
     isCloudWorkspace: () => false,
     chatThread: undefined,
+    designFrameContext: { capture: vi.fn().mockReturnValue(null) },
+    capabilitiesBridge: {},
+    prepareDesignFrameAttachments: vi.fn().mockResolvedValue([]),
+    replaceAutomaticDesignFrameAttachments,
   };
   const bind = new Function(
     "environment",
@@ -106,7 +111,7 @@ describe("saving a queued edit before Send now", () => {
     finish();
     await sent;
     expect(f.encodeComposerAttachments).toHaveBeenCalledWith(f.draft.attachments);
-    expect(f.session.steerQueued).toHaveBeenCalledWith("queued-1");
+    expect(f.session.steerQueued).toHaveBeenCalledWith("queued-1", undefined);
   });
   it.each(["sending", "unconfirmed"] as const)(
     "keeps a %s command owned when keyboard Remove bypasses its disabled button",
@@ -248,6 +253,26 @@ describe("saving a queued edit before Send now", () => {
       f.session.steerQueued.mock.invocationCallOrder[0],
     );
     expect(f.exitQueuedEdit).toHaveBeenCalledOnce();
-    expect(f.session.steerQueued).toHaveBeenCalledWith("queued-1");
+    expect(f.session.steerQueued).toHaveBeenCalledWith("queued-1", undefined);
+  });
+
+  it("captures the latest canvas selection when saving a queued edit", async () => {
+    const f = fixture();
+    const selected = { workspaceId: "ws", directoryId: "design", frame: "welcome.html", intent: "design" };
+    f.designFrameContext.capture.mockReturnValue(selected);
+    await f.saveQueuedEdit();
+    expect(f.prepareDesignFrameAttachments).toHaveBeenCalledWith(f.capabilitiesBridge, selected);
+    expect(f.session.editQueued).toHaveBeenCalledOnce();
+  });
+
+  it("prepares a current selection for an unedited queued Send now", async () => {
+    const f = fixture();
+    f.editingQueuedRef.current = null;
+    const selected = { workspaceId: "ws", directoryId: "design", frame: "welcome.html", intent: "design" };
+    f.designFrameContext.capture.mockReturnValue(selected);
+    await f.sendNowQueued("queued-1");
+    const prepare = f.session.steerQueued.mock.calls[0][1];
+    await prepare({});
+    expect(f.prepareDesignFrameAttachments).toHaveBeenCalledWith(f.capabilitiesBridge, selected);
   });
 });

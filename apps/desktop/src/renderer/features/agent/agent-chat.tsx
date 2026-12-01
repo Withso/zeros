@@ -119,7 +119,7 @@ import { turnGet } from "../../platform/turns";
 import { turnRowCache, turnRowKey } from "../../state/read-caches";
 import { useCachedRead } from "../../state/use-cached-read";
 import { findProjectForFolder } from "../../state/workspace-resolution";
-import { Bot, Square, ArrowLeft, Check, Frame, GitBranch } from "lucide-react";
+import { Bot, Square, ArrowLeft, Check, GitBranch } from "lucide-react";
 import {
   encodeAttachments,
   reportSkippedAttachments,
@@ -139,11 +139,10 @@ import {
 } from "./composer-shell";
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { ComposerAttachmentMenu } from "./composer-attachment-menu";
-import { ComposerDesignTag } from "./composer-design-tag";
-import { ComposerDesignFrame, useComposerDesignFrame } from "./composer-design-frame";
-import { prepareDesignFrameAttachments } from "./design-frame-attachment";
+import { ComposerDesignFrameHint, useComposerDesignFrame } from "./composer-design-frame";
+import { isAutomaticDesignFrameAttachment, prepareDesignFrameAttachments } from "./design-frame-attachment";
+import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
 import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
-import { setComposerMode } from "./composer-mode";
 import { permissionModesAvailable, turnCheckpointsAvailable } from "./chat-feature-availability";
 import { trackCloudChatMutation } from "./cloud-chat-mutation";
 import {
@@ -284,7 +283,6 @@ import { useAgentSessions } from "./sessions-hooks";
 import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
-import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import {
   groupMessagesIntoTurns,
@@ -456,12 +454,10 @@ function AgentChatBody({
     text: string;
     attachments: ComposerAttachment[];
     json: object | null;
-    designFrame?: import("./design-frame-attachment").DesignFrameAttachmentSelection | null;
   }>({
     text: seededDraft?.text ?? "",
     attachments: seededDraft?.attachments ?? [],
     json: seededDraft?.json ?? null,
-    designFrame: seededDraft?.designFrame,
   });
   // Indirections so the once-built editor + early keybind handlers reach the
   // current handlers (which are defined below the editor hook).
@@ -915,30 +911,10 @@ function AgentChatBody({
     [agentSessions, chatId, dispatch, interactive],
   );
   const capabilitiesBridge = useBridge();
-  const changeComposerMode = useCallback((mode: "code" | "design") => {
-    if (!capabilitiesBridge || !chatId) return;
-    void setComposerMode(capabilitiesBridge, chatId, mode).catch((error: unknown) => {
-      toast.error("Could not change Design mode", { description: error instanceof Error ? error.message : String(error) });
-    });
-  }, [capabilitiesBridge, chatId]);
-  const enterDesignMode = useCallback(() => changeComposerMode("design"), [changeComposerMode]);
-  const leaveDesignMode = useCallback(() => changeComposerMode("code"), [changeComposerMode]);
   const designFrameContext = useComposerDesignFrame({
-    chatId,
     cwd: chatThread?.folder ?? session.cwd ?? undefined,
-    active: interactive && !readOnly,
-    intent: chatThread?.composerMode ?? "code",
-    initialFrame: seededDraft?.designFrame,
-    onPin: useCallback((target: import("./design-frame-attachment").DesignFrameAttachmentSelection | null | undefined) => {
-      composerLiveRef.current.designFrame = target;
-      if (chatId && !readOnly) setLiveChatDraft(chatId, { ...composerLiveRef.current });
-    }, [chatId, readOnly]),
+    active: Boolean(chatId && capabilitiesBridge && interactive && !readOnly),
   });
-  const pinDesignFrame = designFrameContext.pin;
-  const attachDesignFrame = designFrameContext.attach;
-  const designFrameAttachAvailable = Boolean(
-    chatId && capabilitiesBridge && !isCloudWorkspace(chatThread?.folder ?? session.cwd),
-  );
   const preparationOwner = JSON.stringify([
     chatId,
     session.agentId ?? chatThread?.agentId,
@@ -1919,23 +1895,6 @@ function AgentChatBody({
    *  encoding awaits would double-apply the edit). */
   const queueSaveInFlightRef = useRef(false);
   const queueEditGenerationRef = useRef(0);
-  useEffect(() => {
-    if (!designFrameAttachAvailable || !surfaceActive || readOnly || editingQueuedId) return;
-    const handler = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return;
-      if (!matchesShortcutLetter(event, "f") || hasShortcutPriorityClaim()) return;
-      if (!designFrameContext.canAttach) return;
-      if (!(event.target instanceof Element)) return;
-      const designSurface = event.target.closest("[data-design-workspace-surface]");
-      const inOwnDesignSurface = designSurface?.getAttribute("data-design-workspace-id") === designFrameContext.workspaceId;
-      if (inOwnDesignSurface && activeChatId !== chatId) return;
-      if (!composerDockRef.current?.contains(event.target) && !inOwnDesignSurface) return;
-      event.preventDefault();
-      attachDesignFrame();
-    };
-    window.addEventListener("keydown", handler, true);
-    return () => window.removeEventListener("keydown", handler, true);
-  }, [designFrameAttachAvailable, surfaceActive, readOnly, editingQueuedId, designFrameContext.canAttach, designFrameContext.workspaceId, activeChatId, chatId, attachDesignFrame]);
   const queueKeysRef = useRef({
     arrowUp: (): boolean => false,
     arrowDown: (): boolean => false,
@@ -2003,9 +1962,9 @@ function AgentChatBody({
     dragActive,
     dragHandlers,
   } = composer;
-  const clearComposer = () => { clearComposerEditor(); designFrameContext.clear(); };
-  const composerHasContent = !composerEmpty || designFrameContext.hasContext;
-  const queuedEditHasContent = !composerEmpty || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional);
+  const clearComposer = clearComposerEditor;
+  const composerHasContent = !composerEmpty || Boolean(designFrameContext.hint);
+  const queuedEditHasContent = composerHasContent || Boolean(editingQueuedId && cloudComputerV2 && isCloudWorkspace(chatThread?.folder) && session.getQueuedDraft?.(editingQueuedId)?.prepareAdditional);
   composerFocusRef.current = focusComposer;
   // The composer stays editable in every session state, because sending from a
   // failed chat is the retry. Only saved history is read-only.
@@ -3042,7 +3001,7 @@ function AgentChatBody({
     if (readOnly || !chatId) return;
     const s = serializeComposerState();
     if (!s || s.isEmpty) {
-      composerLiveRef.current = { text: "", attachments: [], json: null, designFrame: composerLiveRef.current.designFrame };
+      composerLiveRef.current = { text: "", attachments: [], json: null };
       setLiveChatDraft(chatId, composerLiveRef.current);
       return;
     }
@@ -3050,7 +3009,6 @@ function AgentChatBody({
       text: s.displayText,
       attachments: s.attachments,
       json: s.json,
-      designFrame: composerLiveRef.current.designFrame,
     };
     composerLiveRef.current = draft;
     setLiveChatDraft(chatId, { ...draft });
@@ -3058,15 +3016,15 @@ function AgentChatBody({
   updateLiveDraftRef.current = updateLiveDraft;
   const persistComposerDraft = useCallback(() => {
     if (readOnly || !chatId) return;
-    const { text, attachments: atts, json, designFrame } = composerLiveRef.current;
-    if (text.trim() === "" && atts.length === 0 && designFrame === undefined) {
+    const { text, attachments: atts, json } = composerLiveRef.current;
+    if (text.trim() === "" && atts.length === 0) {
       dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
       return;
     }
     dispatch({
       type: "SET_CHAT_DRAFT",
       chatId,
-      draft: { text, attachments: atts, json, designFrame },
+      draft: { text, attachments: atts, json },
     });
   }, [chatId, dispatch, readOnly]);
   useEffect(() => {
@@ -3078,7 +3036,7 @@ function AgentChatBody({
       // live persistence.
       if (editingQueuedRef.current) return false;
       const current = serializeComposerState();
-      if (current && !current.isEmpty || hasDesignFrameAttachmentSelection(composerLiveRef.current.designFrame)) return false;
+      if (current && !current.isEmpty) return false;
       setComposerContent({
         json: draft.json ?? (draft.text.trim() ? textToDoc(draft.text) : null),
         attachments: draft.attachments,
@@ -3087,13 +3045,11 @@ function AgentChatBody({
         text: draft.text,
         attachments: draft.attachments,
         json: draft.json ?? null,
-        designFrame: draft.designFrame,
       };
-      pinDesignFrame(draft.designFrame);
       return true;
     });
-  }, [chatId, serializeComposerState, setComposerContent, readOnly, pinDesignFrame]);
-  const { capture: capturePrDesignFrame, consume: consumePrDesignFrame } = designFrameContext;
+  }, [chatId, serializeComposerState, setComposerContent, readOnly]);
+  const { capture: capturePrDesignFrame } = designFrameContext;
   useEffect(() => {
     if (readOnly || !chatId) return;
     return registerPrActionDraftOwner(chatId, {
@@ -3104,16 +3060,15 @@ function AgentChatBody({
         return serializeComposerState();
       },
       captureFrame: capturePrDesignFrame,
-      clear: (snapshot, designFrame) => {
+      clear: (snapshot) => {
         if (editingQueuedRef.current ||
             !isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json)) return false;
         clearComposerEditor();
-        consumePrDesignFrame(designFrame);
-        composerLiveRef.current = { text: "", attachments: [], json: null, designFrame: composerLiveRef.current.designFrame };
+        composerLiveRef.current = { text: "", attachments: [], json: null };
         return true;
       },
     });
-  }, [chatId, capturePrDesignFrame, clearComposerEditor, composerAttachmentsReading, consumePrDesignFrame, readOnly, serializeComposerState]);
+  }, [chatId, capturePrDesignFrame, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
   useEffect(() => {
     return () => {
       if (readOnly || !chatId) return;
@@ -3564,7 +3519,7 @@ function AgentChatBody({
     const snapshot = override === undefined ? serializeComposerState() : null;
     const action = unreadableTranscriptSendAction({
       hasPayload: snapshot
-        ? !snapshot.isEmpty || hasDesignFrameAttachmentSelection(composerLiveRef.current.designFrame)
+        ? !snapshot.isEmpty
         : (override ?? "").trim().length > 0,
       payloadInComposer: snapshot !== null,
       alreadyRetried: transcriptParkedChatRef.current === parkChatId,
@@ -3588,7 +3543,6 @@ function AgentChatBody({
       text: snapshot.displayText,
       attachments: snapshot.attachments,
       json: snapshot.json,
-      designFrame: composerLiveRef.current.designFrame,
     };
     composerLiveRef.current = draft;
     dispatch({ type: "SET_CHAT_DRAFT", chatId: parkChatId, draft });
@@ -3637,7 +3591,8 @@ function AgentChatBody({
     // cold click would send without the chip and then stage it into the next
     // message. Send is the commit, so it waits for explicitly staged reads; the
     // single-flight guard makes that await safe.
-    const capturedDesignFrame = override === undefined ? designFrameContext.capture() : null;
+    const capturedDesignFrame = override === undefined && !isCloudWorkspace(chatThread?.folder ?? session.cwd)
+      ? designFrameContext.capture() : null;
     const submittedDesignFrame = hasDesignFrameAttachmentSelection(capturedDesignFrame) ? capturedDesignFrame : null;
     const cloudSubmission = cloudComputerV2 && !!chatId && isCloudWorkspace(chatThread?.folder);
     const sendGeneration = chatId ? agentSessions.getSendGeneration(chatId) : undefined;
@@ -3678,7 +3633,6 @@ function AgentChatBody({
         storeTranscriptState !== "resident" &&
         !(storeTranscriptState === undefined && workspaceProvisioning)
       ) {
-        designFrameContext.pin(submittedDesignFrame);
         parkUnreadableTranscriptSend(chatId, override);
         return;
       }
@@ -3755,10 +3709,7 @@ function AgentChatBody({
         text: (prefix ? `${prefix}\n\n` : "") + expandMentionsInText(displayText, browserPickerSelection), displayText, snapshot,
         stagedAttachments: extras?.stagedAttachments, extraAttachments: extras?.extraAttachments,
         bubbleAttachments: extras?.bubbleAttachments, segments: extras?.bubbleSegments,
-        prepareAdditional: submittedDesignFrame ? async () => {
-          if (!capabilitiesBridge) throw new Error("The frame context connection is unavailable.");
-          return prepareDesignFrameAttachments(capabilitiesBridge, submittedDesignFrame);
-        } : undefined });
+      });
       let composerReleased = false;
       const releaseSubmittedComposer = () => {
         if (composerReleased) return;
@@ -3768,7 +3719,7 @@ function AgentChatBody({
         extras?.onCommitted?.();
         const unchanged = override === undefined && snapshot && isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
         if (unchanged) {
-          clearComposerEditor(); designFrameContext.consume(submittedDesignFrame);
+          clearComposerEditor();
         }
         if (sendClearsChatDraft({ override: override !== undefined, keepDraft: !!extras?.keepDraft, submittedUnchanged: !!unchanged }))
           dispatch({ type: "CLEAR_CHAT_DRAFT", chatId });
@@ -3782,7 +3733,6 @@ function AgentChatBody({
     // rich document and queue only this chat, so rapid creates keep independent
     // first messages and none spawns into a missing path.
     if ((cloudSubmission ? waitForCloudWorkspace : workspaceProvisioning) && chatId && override === undefined && snapshot) {
-      designFrameContext.pin(submittedDesignFrame);
       if (recordActivity && chatThread?.folder) {
         recordWorkspaceActivity(chatThread.folder);
       }
@@ -3790,7 +3740,6 @@ function AgentChatBody({
         text: snapshot.displayText,
         attachments: snapshot.attachments,
         json: snapshot.json,
-        designFrame: composerLiveRef.current.designFrame,
       };
       composerLiveRef.current = draft;
       dispatch({ type: "SET_CHAT_DRAFT", chatId, draft });
@@ -3973,7 +3922,6 @@ function AgentChatBody({
       isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json);
     if (submittedDraftUnchanged) {
       clearComposerEditor();
-      designFrameContext.consume(submittedDesignFrame);
     }
     // Drop any stashed draft for this chat —
     // the user just sent it. Defensive against the cleanup-on-unmount
@@ -4059,7 +4007,7 @@ function AgentChatBody({
       const composer = serializeComposerState();
       const activity = agentSessions.getCloseActivity(chatId);
       const pending = useWorkspaceStore.getState().pendingAutoSend[chatId];
-      const hasDraft = designFrameContext.hasContext ||
+      const hasDraft = Boolean(designFrameContext.hint) ||
         (!!composer && (!!composer.displayText.trim() || composer.attachments.length > 0));
       const action = stagedPickOnSend({
         harnessChanged: isHarnessChange(chatThread?.agentId, pick.agentId),
@@ -4178,8 +4126,8 @@ function AgentChatBody({
     setComposerContent(
       (cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id) : undefined) ?? messageToEditorContent({
         text: target.text,
-        segments: target.segments,
-        attachments: target.attachments,
+        segments: target.segments?.filter(segment => segment.type !== "attachment" || !isAutomaticDesignFrameAttachment(segment)),
+        attachments: target.attachments?.filter(attachment => !isAutomaticDesignFrameAttachment(attachment)),
       }),
     );
     queueMicrotask(() => focusComposer());
@@ -4191,6 +4139,7 @@ function AgentChatBody({
     const id = editingQueuedRef.current;
     if (!id || queueSaveInFlightRef.current) return false;
     const generation = queueEditGenerationRef.current;
+    const submittedDesignFrame = isCloudWorkspace(chatThread?.folder ?? session.cwd) ? null : designFrameContext.capture();
     queueSaveInFlightRef.current = true;
     try {
       while (composerAttachmentsReading()) {
@@ -4201,7 +4150,7 @@ function AgentChatBody({
       const displayText = (s?.displayText ?? "").trim();
       const localAttachments = s?.attachments ?? [];
       const prepareAdditional = cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id)?.prepareAdditional : undefined;
-      if (displayText.length === 0 && localAttachments.length === 0 && !prepareAdditional) return false;
+      if (displayText.length === 0 && localAttachments.length === 0 && !prepareAdditional && !submittedDesignFrame) return false;
       const wireText = expandMentionsInText(
         displayText,
         browserPickerSelection,
@@ -4212,8 +4161,11 @@ function AgentChatBody({
         session.editQueued?.(id, queued);
         exitQueuedEdit(releaseQueue); return true;
       }
+      if (submittedDesignFrame && !capabilitiesBridge) throw new Error("The frame context connection is unavailable.");
+      const designAttachments = submittedDesignFrame
+        ? await prepareDesignFrameAttachments(capabilitiesBridge!, submittedDesignFrame) : [];
       const { blocks, bubbleAttachments, bubbleAttachmentById, skipped } =
-        await encodeComposerAttachments(localAttachments);
+        await encodeComposerAttachments([...localAttachments, ...designAttachments]);
       // Upload completion belongs to this edit instance and document only.
       // Keep newer typing (or a different/reopened edit) intact, including
       // when this save was initiated by Send now.
@@ -4237,6 +4189,10 @@ function AgentChatBody({
         bubbleAttachmentById,
         !isCloudWorkspace(chatThread?.folder ?? session.cwd),
       );
+      for (const attachment of designAttachments) {
+        segments.push(...toMessageSegments([{ type: "attachment", attachmentId: attachment.id,
+          name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind }], [attachment], bubbleAttachmentById));
+      }
       session.editQueued?.(id, {
         text: wireText,
         displayText,
@@ -4283,13 +4239,26 @@ function AgentChatBody({
    *  saved first, so what is sent is what the composer shows. */
   const sendNowQueued = async (id: string) => {
     if (queuedMessages.find((message) => message.id === id)?.queuedDelivery === "sending") return;
+    const submittedDesignFrame = isCloudWorkspace(chatThread?.folder ?? session.cwd) ? null : designFrameContext.capture();
     const wasEditing = editingQueuedRef.current === id;
     if (wasEditing && !(await saveQueuedEdit(false))) return;
     let delivery: Promise<boolean> | undefined;
     try {
       // Select the edited message before releasing the hold, otherwise an
       // idle queue can drain its earlier head (or this row) before Send now.
-      delivery = session.steerQueued?.(id);
+      delivery = session.steerQueued?.(id, wasEditing ? undefined : async payload => {
+        if (submittedDesignFrame && !capabilitiesBridge) throw new Error("The frame context connection is unavailable.");
+        const designAttachments = submittedDesignFrame
+          ? await prepareDesignFrameAttachments(capabilitiesBridge!, submittedDesignFrame) : [];
+        const encoded = await encodeComposerAttachments(designAttachments);
+        if (encoded.skipped.length) throw new Error("The selected frame context could not be prepared.");
+        const segments = designAttachments.flatMap(attachment => toMessageSegments([{
+          type: "attachment", attachmentId: attachment.id, name: attachment.name,
+          mimeType: attachment.mimeType, kind: attachment.kind,
+        }], [attachment], encoded.bubbleAttachmentById));
+        return replaceAutomaticDesignFrameAttachments(payload, { attachments: encoded.blocks,
+          bubbleAttachments: encoded.bubbleAttachments, segments });
+      });
     } finally {
       if (wasEditing) session.releaseQueue?.();
     }
@@ -5215,11 +5184,7 @@ function AgentChatBody({
                     />
                   )}
                   {composerEditorContent}
-                  {!editingQueuedId && designFrameContext.selection && (
-                    <div className="flex min-w-0 items-center py-1">
-                      <ComposerDesignFrame selection={designFrameContext.selection} onRemove={designFrameContext.remove} onToggleScreenshot={designFrameContext.toggleScreenshot} />
-                    </div>
-                  )}
+                  {designFrameContext.hint && <ComposerDesignFrameHint hint={designFrameContext.hint} />}
                   <PromptInputToolbar
                     data-permission-feedback-boundary=""
                     className="min-w-0 flex-nowrap gap-1.5 pt-1 pr-0 pb-1 pl-0"
@@ -5235,25 +5200,7 @@ function AgentChatBody({
                         onAttachTranscript={openTranscriptPicker}
                         onLinkWorkspace={openWorkspacePicker}
                         onIntent={warmTranscriptPicker}
-                        onDesign={chatId && capabilitiesBridge && !isCloudWorkspace(chatThread?.folder ?? session.cwd) ? enterDesignMode : undefined}
-                        designSelected={chatThread?.composerMode === "design"}
                       />
-                      {designFrameAttachAvailable && !editingQueuedId && (
-                        <Tooltip label="Attach selected frame" shortcut="⌘⇧F">
-                          <IconButton
-                            type="button"
-                            size="standard"
-                            label="Attach selected frame"
-                            aria-keyshortcuts="Meta+Shift+F Control+Shift+F"
-                            disabled={!designFrameContext.canAttach}
-                            onClick={attachDesignFrame}
-                            onMouseDown={event => event.preventDefault()}
-                          >
-                            <Frame />
-                          </IconButton>
-                        </Tooltip>
-                      )}
-                      {chatThread?.composerMode === "design" && <ComposerDesignTag onRemove={leaveDesignMode} />}
                       <input
                         ref={fileInputRef}
                         type="file"
