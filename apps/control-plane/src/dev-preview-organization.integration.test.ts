@@ -1,9 +1,9 @@
-import { lookup } from "node:dns/promises";
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { Socket } from "node:net";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import pg from "pg";
-import { expect, it } from "vitest";
+import { expect, inject, it } from "vitest";
 import { createApp } from "./app.js";
 import type { Config } from "./config.js";
 import {
@@ -16,62 +16,39 @@ import { grantTestPro } from "./test-pro.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 
-async function connectDisposableDatabase(connectionString: string) {
+function disposableDatabaseConfig(connectionString: string): pg.PoolConfig {
   const refused = new Error(
     "Use a disposable loopback TEST_DATABASE_URL named postgres, test, test_* or *_test",
   );
   const target = URL.parse(connectionString);
+  const endpoint = inject("migratedTestDatabaseEndpoint");
   if (
     !target ||
     !["postgres:", "postgresql:"].includes(target.protocol) ||
+    !["localhost", "127.0.0.1", "[::1]"].includes(target.hostname) ||
     target.search ||
     target.hash ||
     !/^\/(?:postgres|test|test_[a-z0-9_]+|[a-z0-9_]+_test)$/i.test(
       target.pathname,
-    )
-  )
-    throw refused;
-  // Use the same connection parsing as Vitest's global setup.
-  const { database, host, password, port, ssl, user } = new pg.Client({
-    connectionString,
-  });
-  if (database !== target.pathname.slice(1)) throw refused;
-  const hosts =
-    host === "localhost"
-      ? (await lookup("localhost", { all: true })).map(({ address }) => address)
-      : [host === "[::1]" ? "::1" : host];
-  if (
-    !hosts.length ||
-    hosts.some((host) => host !== "127.0.0.1" && host !== "::1")
+    ) ||
+    !endpoint ||
+    !["127.0.0.1", "::1"].includes(endpoint.address)
   )
     throw refused;
 
-  // Pin the actual connection to an approved address. A local server may
-  // listen on only one of the addresses returned for localhost.
-  for (const [index, address] of hosts.entries()) {
-    const connection = {
-      database,
-      host: address,
-      password,
-      port,
-      ssl,
-      user,
-      connectionTimeoutMillis: 2_000,
-    };
-    const ownerDb = new pg.Pool({ ...connection, max: 1 });
-    try {
-      (await ownerDb.connect()).release();
-      return { connection, ownerDb };
-    } catch (error) {
-      await ownerDb.end();
-      if (
-        (error as NodeJS.ErrnoException).code !== "ECONNREFUSED" ||
-        index + 1 === hosts.length
-      )
-        throw error;
-    }
-  }
-  throw refused;
+  return {
+    connectionString,
+    connectionTimeoutMillis: 2_000,
+    stream: () => {
+      // Keep node-postgres's original hostname for password-file and TLS
+      // handling, but dial the exact loopback endpoint used for migrations.
+      const socket = new Socket();
+      const connect = socket.connect.bind(socket);
+      socket.connect = () =>
+        connect({ host: endpoint.address, port: endpoint.port });
+      return socket;
+    },
+  };
 }
 
 it.skipIf(!databaseUrl)(
@@ -84,8 +61,8 @@ it.skipIf(!databaseUrl)(
       alg: "RS256",
     };
     const connectionString = databaseUrl!;
-    const { connection, ownerDb } =
-      await connectDisposableDatabase(connectionString);
+    const connection = disposableDatabaseConfig(connectionString);
+    const ownerDb = new pg.Pool({ ...connection, max: 1 });
     const runtime = new pg.Pool({
       ...connection,
       options: "-c role=zeros_app",
