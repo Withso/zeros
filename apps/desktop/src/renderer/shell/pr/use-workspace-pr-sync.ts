@@ -29,14 +29,14 @@ import { registerPrWorkspaceCacheForget } from "./pr-cache-forget";
 import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
 import { documentIsForeground, pollWhileForeground } from "../../shared/lib/element-activity";
 import { publishWorkspacePrDiscovery, workspacePrDiscoveryKey, workspacePrDiscoverySnapshot } from "./workspace-pr-discovery-state";
-import { workspacePrRefVersion } from "./pr-ref-version";
+import { workspacePrRefVersion, workspacePrTurnVersion } from "./pr-ref-version";
 import { useCloudGithubPrScope } from "../../platform/cloud-github-pr-scope";
 
 /** Last probe per workspace id. Switching INTO a PR-less worktree re-runs the
  *  effect with an unchanged refresh generation — pure navigation, so a recent
  *  identical probe already answered it. Local refresh-key changes probe
  *  immediately; cloud ref hints bypass healthy reuse but preserve error backoff. */
-type Probe = { refreshKey: number; at: number; failures?: number; retryAt?: number; refsVersion?: number; key?: string; retired?: boolean };
+type Probe = { refreshKey: number; at: number; failures?: number; retryAt?: number; refsVersion?: number; turnVersion?: number; key?: string; retired?: boolean };
 const lastProbe = new Map<string, Probe>();
 const PROBE_FRESH_MS = 60_000;
 /** Idle is quiet: a PR opened only on github.com is found within 5 min in a cloud workspace (its pushes and Zeros' own
@@ -156,27 +156,28 @@ export function useWorkspacePrSync(workspace: Workspace | null): void {
       if (!documentIsForeground()) return;
       retireOtherBranch(id, key);
       const refsVersion = workspacePrRefVersion(id);
+      const turnVersion = workspacePrTurnVersion(id);
       const previous = lastProbe.get(id);
-      const refsChanged = !!previous && previous.refsVersion !== refsVersion;
+      const activity = !!previous && (previous.refsVersion !== refsVersion || previous.turnVersion !== turnVersion);
       const contextChanged = !!previous && (previous.key !== key || previous.retired);
       const pending = inflightProbes.get(id);
       if (pending) {
         // A turn can create the PR while an older lookup is still reading
         // "none". Returning from GitHub or retrying can also be the only nudge.
         // The age gate coalesces mount/focus events that started this read.
-        if (reason === "manual" || contextChanged || refsChanged || shouldProbeWorkspacePr(previous, refreshKey, Date.now(), reason)) {
+        if (reason === "manual" || contextChanged || activity || shouldProbeWorkspacePr(previous, refreshKey, Date.now(), reason)) {
           pending.queued = pending.queued === "manual" ? "manual" : reason;
         }
         return pending.request;
       }
       const now = Date.now();
       // Ordinary file events arrive for every agent write; reserve immediate
-      // discovery for acknowledged ref changes and preserve error backoff.
-      if (reason !== "manual" && !contextChanged && !local && previous && (now < (previous.retryAt ?? 0) || !refsChanged && now - previous.at < 30_000)) return;
-      if (reason !== "manual" && !contextChanged && !refsChanged && !shouldProbeWorkspacePr(previous, refreshKey, now, reason)) {
+      // discovery for refs and turn completion, and preserve error backoff.
+      if (reason !== "manual" && !contextChanged && !local && previous && (now < (previous.retryAt ?? 0) || !activity && now - previous.at < 30_000)) return;
+      if (reason !== "manual" && !contextChanged && !activity && !shouldProbeWorkspacePr(previous, refreshKey, now, reason)) {
         return;
       }
-      const probe: Probe = { refreshKey, at: now, failures: contextChanged ? 0 : previous?.failures ?? 0, refsVersion, key };
+      const probe: Probe = { refreshKey, at: now, failures: contextChanged ? 0 : previous?.failures ?? 0, refsVersion, turnVersion, key };
       recordProbe(id, probe);
       const snapshot = workspacePrDiscoverySnapshot(key);
       publishWorkspacePrDiscovery(key, { ...snapshot, pending: true });

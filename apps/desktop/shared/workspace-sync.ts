@@ -3,6 +3,14 @@ export const WORKSPACE_SYNC_STATUS_EVENT = "workspace-sync:status";
 
 export interface WorkspaceSyncStorage { storeId: string; sharedGitBytes: number; folderBytes: number }
 
+export interface ArchivedSyncCleanup {
+  workspaceId: string;
+  folder: string;
+  workspaceName?: string;
+}
+
+export interface ArchivedSyncCleanupResult { removed: number; kept: number }
+
 /** Off is the absence of a status. Paused: the workspace is asleep. */
 export interface WorkspaceSyncStatus {
   workspaceId: string;

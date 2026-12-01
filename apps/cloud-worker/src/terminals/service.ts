@@ -160,8 +160,8 @@ export class Terminals {
     this.signalActivity();
   }
 
-  private withinKeepAwakeWindow(sessionId: string, now = Date.now()): boolean {
-    return isRunSessionId(sessionId) || now - this.lastPersonActivityAt < TERMINAL_KEEP_AWAKE_MS;
+  private withinKeepAwakeWindow(_sessionId: string, now = Date.now()): boolean {
+    return now - this.lastPersonActivityAt < TERMINAL_KEEP_AWAKE_MS;
   }
 
   sampleCommandActivity(): Promise<void> | undefined {
@@ -197,7 +197,7 @@ export class Terminals {
     const now = Date.now();
     let delay = PROCESS_CHECK_MS;
     for (const process of this.trackedProcesses) {
-      if (!isRunSessionId(process.sessionId) && this.withinKeepAwakeWindow(process.sessionId, now)) {
+      if (this.withinKeepAwakeWindow(process.sessionId, now)) {
         delay = Math.min(delay, this.lastPersonActivityAt + TERMINAL_KEEP_AWAKE_MS - now);
         break;
       }

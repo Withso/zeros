@@ -16,6 +16,21 @@ const failed = (errorCode: string, extra: Record<string, unknown> = {}) => cloud
 const card = (workspace: ReturnType<typeof cloudV2Document>) => renderToStaticMarkup(createElement(CloudWorkspaceDetailsCard,
   { workspace, statusLabel: "Failed", resources: null, changing: false, onChange: vi.fn() }));
 
+it("warns when the Cloud disk reaches 90 percent used", () => {
+  const usage = (usedPercent: number) => renderToStaticMarkup(createElement(CloudWorkspaceDetailsCard, {
+    workspace: { ...failed(""), status: "ready" }, statusLabel: "Running", changing: false, onChange: vi.fn(),
+    resources: {
+      sampledAt: 0,
+      cpu: { cores: 4, usedPercent: 12 },
+      memory: { totalBytes: 8 * 2 ** 30, usedPercent: 50 },
+      disk: { totalBytes: 64 * 2 ** 30, usedPercent },
+    },
+  }));
+  expect(usage(89)).not.toContain("Disk almost full");
+  expect(usage(90)).toContain("Disk almost full. Agents may fail soon.");
+  expect(usage(98)).toMatch(/text-yellow-text[^>]*>64 GB · 98% used/);
+});
+
 describe("a failed cloud workspace's details", () => {
   it("offers Start for a workspace the server marks recoverable, and Start recovers it", () => {
     const recoverable = failed("worker_boot_timeout", { recoverable: true });

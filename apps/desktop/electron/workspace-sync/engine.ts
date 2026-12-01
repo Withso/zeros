@@ -7,7 +7,7 @@ import { SYNC_LIMITS, isSyncPath, type SyncEntry, type SyncReadBatchReply, type 
 import { admitEntries, safeParent, type SyncProblem } from "./paths";
 import { SyncChangedError, SyncRootError } from "./engine-errors";
 import { GitMirror, type GitSource, type GitState } from "./git";
-import type { WorkspaceSyncStorage } from "../../shared/workspace-sync";
+import type { ArchivedSyncCleanupResult, WorkspaceSyncStorage } from "../../shared/workspace-sync";
 
 /** The worker as the engine sees it (the relay bridge in production). */
 export interface SyncSource extends Partial<GitSource> {
@@ -34,7 +34,10 @@ export class ByteBudget {
 }
 export { SyncChangedError, SyncRootError } from "./engine-errors";
 
-interface FileState { sha256: string; size: number; mode: number; symlink?: string; localMtimeMs: number; localSize: number }
+interface FileState {
+  sha256: string; size: number; mode: number; symlink?: string; localMtimeMs: number; localSize: number;
+  localIdentity?: { device: number; inode: number; birthtimeMs: number };
+}
 interface SyncState { version: 1; workspaceId: string; epoch?: string; seq?: number; files: Record<string, FileState>; git?: GitState }
 export interface SyncIdentity { workspaceId: string; accountId: string; deviceId: string }
 export interface SyncResult {
@@ -73,18 +76,21 @@ export class SyncEngine {
     const metaInfo = await lstat(meta).catch(() => null);
     if (metaInfo && (metaInfo.isSymbolicLink() || !metaInfo.isDirectory())) throw new SyncRootError("unsafe_root");
     const existing = metaInfo ? await readFile(marker, "utf8").then(text => JSON.parse(text) as Partial<SyncIdentity>, () => null) : null;
+    if (deps.archivedCleanup && (!existing || root !== folder)) throw new SyncRootError("unsafe_root");
     if (existing) {
       if (existing.workspaceId !== identity.workspaceId || existing.accountId !== identity.accountId) throw new SyncRootError("other_workspace");
     } else if ((await readdir(root)).some(name => !IGNORED_IN_EMPTY.has(name))) throw new SyncRootError("not_empty");
-    for (const directory of [meta, join(meta, "overwritten")]) {
-      await mkdir(directory, { mode: 0o700 }).catch(error => { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; });
-      const info = await lstat(directory);
-      if (info.isSymbolicLink() || !info.isDirectory()) throw new SyncRootError("unsafe_root");
+    if (!deps.archivedCleanup) {
+      for (const directory of [meta, join(meta, "overwritten")]) {
+        await mkdir(directory, { mode: 0o700 }).catch(error => { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; });
+        const info = await lstat(directory);
+        if (info.isSymbolicLink() || !info.isDirectory()) throw new SyncRootError("unsafe_root");
+      }
+      // A crash leaves only temp files behind; none of them is ever trusted.
+      await rm(join(meta, "tmp"), { recursive: true, force: true });
+      await mkdir(join(meta, "tmp"), { mode: 0o700 });
+      if (!existing) await writeAtomic(meta, "root.json", JSON.stringify({ version: 1, ...identity }));
     }
-    // A crash leaves only temp files behind; none of them is ever trusted.
-    await rm(join(meta, "tmp"), { recursive: true, force: true });
-    await mkdir(join(meta, "tmp"), { mode: 0o700 });
-    if (!existing) await writeAtomic(meta, "root.json", JSON.stringify({ version: 1, ...identity }));
     const saved = await readFile(join(meta, "state.json"), "utf8").then(text => JSON.parse(text) as SyncState, () => null);
     const state: SyncState = saved?.version === 1 && saved.workspaceId === identity.workspaceId && saved.files && typeof saved.files === "object"
       ? saved : { version: 1, workspaceId: identity.workspaceId, files: {} };
@@ -95,6 +101,56 @@ export class SyncEngine {
   }
 
   get position(): { epoch?: string; seq?: number; files: number } { return { epoch: this.state.epoch, seq: this.state.seq, files: Object.keys(this.state.files).length }; }
+
+  /** Clean up the stopped mirror using its persisted file inventory. */
+  async removeArchivedFiles(isCurrent: () => boolean): Promise<ArchivedSyncCleanupResult> {
+    const result = { removed: 0, kept: 0 };
+    try {
+      for (const [path, previous] of Object.entries(this.state.files)) {
+        if (!isCurrent()) break;
+        const parent = await safeParent(this.root, path, false);
+        if (!parent) continue;
+        const absolute = join(this.root, ...path.split("/"));
+        const local = await lstat(absolute).catch(() => null);
+        if (!local) continue;
+        // Older state cannot distinguish a local replacement with identical bytes and timestamps.
+        const identity = previous.localIdentity;
+        if (!identity || !untouched(previous, local) ||
+          local.dev !== identity.device || local.ino !== identity.inode || local.birthtimeMs !== identity.birthtimeMs ||
+          (local.isFile() && (local.mode & 0o777) !== (previous.mode & 0o777)) ||
+          await this.edited(absolute, previous, local)) {
+          result.kept++;
+          continue;
+        }
+        if (await safeParent(this.root, path, false) !== parent) {
+          result.kept++;
+          continue;
+        }
+        const live = await lstat(absolute).catch(() => null);
+        if (!isCurrent()) break;
+        if (!live) continue;
+        if (live.dev !== local.dev || live.ino !== local.ino || live.ctimeMs !== local.ctimeMs) {
+          result.kept++;
+          continue;
+        }
+        try {
+          await unlink(absolute);
+          result.removed++;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        }
+        delete this.state.files[path];
+      }
+    } finally {
+      if (isCurrent()) {
+        // A later sync after restore must read the full inventory again.
+        delete this.state.epoch;
+        delete this.state.seq;
+        await this.commit();
+      }
+    }
+    return result;
+  }
 
   /** One cycle: the snapshot since our position (all pages of a full one), then
    * apply. `retry` means the cloud moved during the cycle; pull again soon. */
@@ -252,7 +308,11 @@ export class SyncEngine {
     if (local && local.isDirectory()) return "type_conflict";
     if (previous && local && untouched(previous, local)) {
       if (previous.sha256 === entry.sha256 && previous.symlink === entry.symlink) {
-        if (previous.mode !== entry.mode && !entry.symlink) { await chmod(absolute, entry.mode); this.record(entry, await lstat(absolute)); }
+        if (previous.mode !== entry.mode && !entry.symlink) {
+          await chmod(absolute, entry.mode);
+          // A metadata-only update does not establish that sync created the file.
+          previous.mode = entry.mode;
+        }
         return undefined;
       }
     } else if (previous && local && await this.edited(absolute, previous, local)) await this.keepOverwritten(entry.path, absolute);
@@ -261,13 +321,14 @@ export class SyncEngine {
       if (entry.symlink !== undefined) await symlink(entry.symlink, temp);
       else if (content) await this.place(entry, temp, content);
       else await this.download(source, entry, temp, pacer);
+      const written = await lstat(temp);
       // The parent was checked before the download; check it again just before the rename.
       if (await safeParent(this.root, entry.path) !== parent) return "unsafe_parent";
       const now = await lstat(absolute).catch(() => null);
       if (now?.isDirectory()) return "type_conflict";
       await rename(temp, absolute);
+      this.record(entry, written);
     } finally { await rm(temp, { force: true }).catch(() => {}); }
-    this.record(entry, await lstat(absolute));
     this.counts.files++; this.counts.bytes += entry.size;
     return undefined;
   }
@@ -342,7 +403,8 @@ export class SyncEngine {
 
   private record(entry: SyncEntry, local: Stats): void {
     this.state.files[entry.path] = { sha256: entry.sha256, size: entry.size, mode: entry.mode, ...(entry.symlink !== undefined ? { symlink: entry.symlink } : {}),
-      localMtimeMs: Math.round(local.mtimeMs), localSize: local.size };
+      localMtimeMs: Math.round(local.mtimeMs), localSize: local.size,
+      localIdentity: { device: local.dev, inode: local.ino, birthtimeMs: local.birthtimeMs } };
   }
 
   /** One state.json write at a time, in order (writes run concurrently). */
@@ -368,6 +430,7 @@ export interface SyncEngineDeps {
   now(): number; sleep(ms: number): Promise<void>; paceBytesPerSecond: number; commitEvery: number; overwrittenBytes: number;
   git: Pick<GitMirror, "available" | "apply"> & Partial<Pick<GitMirror, "current" | "storage">>;
   gitFactory?(root: string, meta: string): GitMirror;
+  archivedCleanup?: boolean;
   signal?: AbortSignal;
   isCurrent?(): boolean;
 }

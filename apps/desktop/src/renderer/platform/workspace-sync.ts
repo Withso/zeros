@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { WORKSPACE_SYNC_STATUS_EVENT, type WorkspaceSyncStatus } from "../../../shared/workspace-sync";
+import { WORKSPACE_SYNC_STATUS_EVENT, type ArchivedSyncCleanup, type ArchivedSyncCleanupResult, type WorkspaceSyncStatus } from "../../../shared/workspace-sync";
 import { isElectron, nativeInvoke, nativeListen } from "./runtime";
 
 /** Main chooses and validates sync folders; the renderer does not supply a path. */
@@ -50,6 +50,28 @@ export function useWorkspaceSyncStatus(workspaceId: string | null): WorkspaceSyn
   const read = () => workspaceSyncStatusFor(workspaceId);
   return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, read, read);
 }
+
+export function watchArchivedSyncCleanups(listener: (cleanups: readonly ArchivedSyncCleanup[]) => void): () => void {
+  if (!isElectron()) return () => {};
+  let active = true, events = 0;
+  const accept = (next: unknown) => {
+    if (active && Array.isArray(next)) listener(next.filter((item): item is ArchivedSyncCleanup =>
+      item && typeof item.workspaceId === "string" && typeof item.folder === "string" &&
+      (item.workspaceName === undefined || typeof item.workspaceName === "string")));
+  };
+  const subscription = nativeListen<unknown>("workspace-sync:archived-cleanups", next => {
+    events++; accept(next);
+  });
+  void subscription.then(() => {
+    const seen = events;
+    return nativeInvoke<unknown>("workspace_sync_archived_cleanups").then(next => { if (events === seen) accept(next); });
+  }).catch(() => {});
+  return () => { active = false; void subscription.then(stop => stop(), () => {}); };
+}
+export const removeArchivedSyncFiles = (workspaceId: string) =>
+  nativeInvoke<ArchivedSyncCleanupResult | null>("workspace_sync_remove_archived_files", { workspaceId });
+export const keepArchivedSyncFiles = (workspaceId: string) =>
+  nativeInvoke<boolean>("workspace_sync_keep_archived_files", { workspaceId });
 
 export type ChooseSyncResult = { ok: true } | { ok: false; reason: string };
 export const chooseWorkspaceSyncFolder = (workspaceId: string) => nativeInvoke<ChooseSyncResult>("workspace_sync_choose", { workspaceId });

@@ -44,6 +44,18 @@ function callbacks(sourceFile: ts.SourceFile, names: readonly string[]) {
   }).outputText;
 }
 const composerCode = callbacks(ast, ["parkUnreadableTranscriptSend", "runSend", "handleSend", "saveQueuedEdit"]);
+let pendingSubmissionEffect: ts.Expression | undefined;
+ast.forEachChild(function findPendingSubmissionEffect(node) {
+  if (ts.isCallExpression(node) && node.expression.getText(ast) === "useEffect" &&
+    node.arguments[0]?.getText(ast).includes('"CONSUME_CHAT_SUBMISSION"')) {
+    pendingSubmissionEffect = node.arguments[0];
+  }
+  node.forEachChild(findPendingSubmissionEffect);
+});
+if (!pendingSubmissionEffect) throw new Error("Missing pending submission effect");
+const pendingSubmissionCode = ts.transpileModule(`(${pendingSubmissionEffect.getText(ast)})();`, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
 const providerSource = readFileSync(new URL("../sessions-provider.tsx", import.meta.url), "utf8");
 const providerAst = ts.createSourceFile("provider.tsx", providerSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const providerCode = callbacks(providerAst, ["pauseQueue", "resumeQueue", "retryCloudQueuedPrompt", "markQueuedDelivery", "refreshQueuedAttachments", "flushQueuedPrompt", "drainNextQueued",
@@ -250,6 +262,29 @@ describe("cloud composer readiness queue", () => {
     expect(await deliverReply((onCommitted) => h.composer.actions.handleSend("> quote\n\nreply", { keepDraft: true, onCommitted }))).toBe(true);
     expect(h.dispatch).not.toHaveBeenCalledWith({ type: "CLEAR_CHAT_DRAFT", chatId: "chat" });
     expect(h.clear).not.toHaveBeenCalled();
+  });
+  it.each([true, false])("consumes a Cloud chat's pending submission only after a commit (committed: %s)", async (committed) => {
+    const h = harness(true, "ready");
+    const ready = deferred();
+    h.provider.cloudPrompts.available = () => true;
+    h.provider.cloudPrompts.send.mockImplementation(async (_chat: string, _input: unknown, options: { committed?(): void }) => {
+      await ready.promise;
+      if (committed) options.committed?.();
+      throw new Error(committed ? "delivery failed after commit" : "rejected before commit");
+    });
+    let sending: Promise<boolean> | undefined;
+    vm.runInNewContext(pendingSubmissionCode, {
+      ...h.composer, interactive: true, activeChatId: "chat", cloudWorkspaceExists: true,
+      pendingSub: { id: "first-turn", text: "Start this chat" },
+      handleSend: (...args: unknown[]) => (sending = h.composer.actions.handleSend(...args)),
+    });
+    const consume = { type: "CONSUME_CHAT_SUBMISSION", id: "first-turn" };
+    expect(sending).toBeDefined();
+    expect(h.dispatch).not.toHaveBeenCalledWith(consume);
+    ready.resolve();
+    await sending;
+    if (committed) expect(h.dispatch).toHaveBeenCalledWith(consume);
+    else expect(h.dispatch).not.toHaveBeenCalledWith(consume);
   });
   it("closes a Local transcript reply only once the session retains it", async () => {
     const h = harness(false, "ready");

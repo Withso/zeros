@@ -15,6 +15,17 @@ it("computes each Changes scope independently for staged-then-deleted files", as
   expect(await service.handle("git.status", {})).toMatchObject({ staged: [{ path: "added then deleted.txt", status: "added" }], unstaged: [{ path: "added then deleted.txt", status: "deleted" }], untracked: [], conflicted: [], conflictState: null, ahead: null, behind: null, upstream: null });
 });
 
+it("keeps Changes readable when Git reports an untracked directory beside a new attachment", async () => {
+  const { root, scope, git } = await repositoryFixture();
+  const service = new GitService(scope);
+  await mkdir(join(root, ".context", "attachments", "file"), { recursive: true });
+  await writeFile(join(root, ".context", "attachments", "file", "notes.txt"), "attachment\n");
+  await git("init", "-q", "nested-repository");
+  expect(await git("status", "--porcelain", "-uall")).toContain("?? nested-repository/");
+  expect(await service.handle("git.status", {})).toMatchObject({ untracked: [".context/attachments/file/notes.txt"] });
+  expect(await service.handle("git.changeLineCounts", {})).toEqual({ additions: 1, deletions: 0 });
+});
+
 it("commits both paths of a staged rename without including unrelated staged work", async () => {
   const { root, scope, git } = await repositoryFixture();
   const service = new GitService(scope);
@@ -78,6 +89,25 @@ it("determines whether first-push status needs a remote probe without contacting
   await git("symbolic-ref", "HEAD", "refs/heads/unborn");
   expect(await status()).toMatchObject({ firstPushProbeNeeded: true });
   expect(run.mock.calls.some(([program, args]) => program === "gh" || args[0] === "ls-remote")).toBe(false);
+});
+
+it("finds the first-push branch through a configured GitHub SSH alias", async () => {
+  const { root, scope } = await repositoryFixture();
+  const destination = `git@github-work:${scope.workspace.repository}.git`;
+  const commands = commandRunner(root);
+  const resolveSshAlias = vi.fn(async () => `ssh://git@github.com/${scope.workspace.repository}.git`);
+  const run = vi.fn<typeof commands>(async (program, args, options) => {
+    if (program === "gh") return { stdout: "trunk\n", code: 0 };
+    if (args[0] === "remote" && args[1] === "get-url") return { stdout: destination + "\n", code: 0 };
+    if (args[0] === "ls-remote") return { stdout: "", code: 0 };
+    return commands(program, args, options);
+  });
+  const service = new GitService(scope, { run, resolveSshAlias });
+  expect(await service.handle("git.status", { includeFirstPush: true })).toMatchObject({
+    firstPush: { branch: "trunk", committed: true },
+  });
+  expect(resolveSshAlias).toHaveBeenCalledWith(destination);
+  expect(run).toHaveBeenCalledWith("git", ["ls-remote", "--", destination, "HEAD"], expect.anything());
 });
 
 it.each(["GH006", "GH013"])("explains when GitHub rejects the first push with %s", async code => {

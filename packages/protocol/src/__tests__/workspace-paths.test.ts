@@ -4,8 +4,18 @@ import {
   workspacePathScore,
   normalizeWorkspacePathQuery,
   compareWorkspaceEntries,
+  rankCloudFilePaths,
   type WorkspaceEntry,
 } from "../workspace-paths";
+
+it("limits Cloud ranking work for a one-character query over a large ignored tree", () => {
+  const paths = Array.from({ length: 320_000 }, (_, i) => `node_modules/pkg-${i}/src/client.ts`);
+  paths.push("src/deep/client.ts", "src/client.ts", "client.ts", "lib.ts");
+  const start = performance.now();
+  const results = rankCloudFilePaths(paths, "c", 3);
+  expect(performance.now() - start).toBeLessThan(1_000);
+  expect(results).toEqual(["client.ts", "src/client.ts", "src/deep/client.ts"]);
+});
 
 describe("workspace path index", () => {
   const entries: WorkspaceEntry[] = [

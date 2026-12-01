@@ -34,6 +34,7 @@ function scorePath(
   full: string,
   base: string,
   kind: WorkspaceEntry["kind"],
+  fuzzy = true,
 ): number | null {
   if (!query) return kind === "file" ? 0 : 1;
   // A trailing slash gives the matching folder itself top rank.
@@ -48,6 +49,7 @@ function scorePath(
   if (bi >= 0) return 10 + bi;
   const fi = full.indexOf(query);
   if (fi >= 0) return 60 + fi;
+  if (!fuzzy) return null;
   if (isSubsequence(query, base)) return 200;
   if (isSubsequence(query, full)) return 400;
   return null;
@@ -65,12 +67,62 @@ export function compareWorkspaceEntries(
   if (a.score !== b.score) return a.score - b.score;
   const depth = a.entry.path.split("/").length - b.entry.path.split("/").length;
   if (depth) return depth;
-  const length = a.entry.path.length - b.entry.path.length;
+  return comparePathNames(a.entry.path, b.entry.path);
+}
+
+function comparePathNames(a: string, b: string): number {
+  const length = a.length - b.length;
   if (length) return length;
-  return (
-    a.entry.path.localeCompare(b.entry.path) ||
-    (a.entry.path < b.entry.path ? -1 : a.entry.path > b.entry.path ? 1 : 0)
-  );
+  return a.localeCompare(b) || (a < b ? -1 : a > b ? 1 : 0);
+}
+
+/** Rank project files ahead of saved dependencies before applying a Cloud result limit. */
+export function rankCloudFilePaths(paths: readonly string[], rawQuery: string, limit: number): string[] {
+  if (limit <= 0) return [];
+  const query = normalizeWorkspacePathQuery(rawQuery);
+  const fuzzy = query.length >= 2;
+  type Match = { path: string; dependency: number; score: number; depth: number };
+  const compareRank = (dependency: number, score: number, b: Match) => dependency - b.dependency || score - b.score;
+  const compare = (a: Match, b: Match) => compareRank(a.dependency, a.score, b) || a.depth - b.depth || comparePathNames(a.path, b.path);
+  // Reuse the candidate and evicted records. The max-heap keeps the worst retained match at its root.
+  const best: Match[] = [];
+  let candidate: Match = { path: "", dependency: 0, score: 0, depth: 0 };
+  for (const path of paths) {
+    const full = path.toLowerCase();
+    const score = scorePath(query, full, full.slice(full.lastIndexOf("/") + 1), "file", fuzzy);
+    if (score === null) continue;
+    const dependency = Number(/(?:^|\/)node_modules\//.test(path));
+    if (best.length === limit && compareRank(dependency, score, best[0]!) > 0) continue;
+    let depth = 0;
+    for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) depth++;
+    candidate.path = path;
+    candidate.dependency = dependency;
+    candidate.score = score;
+    candidate.depth = depth;
+    if (best.length < limit) {
+      let i = best.length;
+      while (i > 0) {
+        const parent = (i - 1) >>> 1;
+        if (compare(best[parent]!, candidate) >= 0) break;
+        best[i] = best[parent]!;
+        i = parent;
+      }
+      best[i] = candidate;
+      candidate = { path: "", dependency: 0, score: 0, depth: 0 };
+    } else if (compare(candidate, best[0]!) < 0) {
+      const evicted = best[0]!;
+      let i = 0;
+      for (let child = 1; child < best.length; child = i * 2 + 1) {
+        if (child + 1 < best.length && compare(best[child]!, best[child + 1]!) < 0) child++;
+        if (compare(candidate, best[child]!) >= 0) break;
+        best[i] = best[child]!;
+        i = child;
+      }
+      best[i] = candidate;
+      candidate = evicted;
+    }
+  }
+  return best.sort(compare).map(({ path }) => path);
 }
 
 /** Immutable, reusable name index. Normalize and sort tie-breaks once, then

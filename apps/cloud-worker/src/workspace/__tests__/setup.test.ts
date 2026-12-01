@@ -7,6 +7,7 @@ import { WorkspaceSetup, type SetupRunner } from "../setup";
 import { RepositorySetupSource } from "../repository-setup";
 import { WorkspaceScope } from "../scope";
 import { WorkspaceService } from "../service";
+import { operationEnvironment } from "../../sharing/operation-environment";
 import { config } from "../../__tests__/worker-fixtures";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -53,6 +54,22 @@ it("runs deferred setup once the checkout has a commit, including after a worker
   await restarted.done();
   expect(runner).toHaveBeenCalledTimes(1);
   expect(await restarted.outcome()).toBe("succeeded");
+});
+
+it("passes the triggering person's Git environment to deferred setup", async () => {
+  const runner = vi.fn<SetupRunner>(async () => 0);
+  const f = await fixture("echo configured", runner, true);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: f.directory });
+  git("init", "-q");
+  f.setup.start(true);
+  await f.setup.done();
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "First commit");
+  await operationEnvironment.run({ git: { GH_ZEROS_CONTEXT_SOCKET: "/tmp/fixture-person.sock" },
+    zeros: { ZEROS_EXECUTION_CONTEXT: "fixture-context" } }, () => f.setup.startDeferred());
+  await f.setup.done();
+  expect(runner.mock.calls[0]?.[2]).toMatchObject({
+    env: { GH_ZEROS_CONTEXT_SOCKET: "/tmp/fixture-person.sock", ZEROS_EXECUTION_CONTEXT: "fixture-context" },
+  });
 });
 
 it("waits for the configured script to appear at HEAD before running deferred setup once", async () => {

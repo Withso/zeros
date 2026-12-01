@@ -17,6 +17,7 @@ import { useResizeHint } from "../use-resize-hint";
 import { CloudTerminalIndicator } from "./cloud-terminal-indicator";
 import { Inline } from "@/renderer/shared/ui/layout/inline";
 import { WorkbenchTabToolbar, useWorkbenchStatusManaged } from "../workbench/tab-status";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 
 export interface TerminalNavigationEntry {
   id: string;
@@ -79,6 +80,9 @@ export function TerminalWorkbenchLayout({
   const firstShell = entries.findIndex((entry) => entry.kind === "terminal");
   const shellHeading = (
     <>
+      {isCloudWorkspace(folder) && !entries.some((entry) => entry.kind === "run") && (
+        <p className="px-2 py-1 text-xs text-fg3">Run actions aren’t available in Cloud yet.</p>
+      )}
       {entries.length > 0 && (
         <Separator
           decorative={false}

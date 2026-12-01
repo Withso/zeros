@@ -41,6 +41,9 @@ describe("SyncManager", () => {
     expect(copy).toHaveBeenCalledWith("/real/f", { workspaceId: WS, accountId: "acct-a", deviceId: "22222222-2222-4222-8222-222222222222" }, expect.any(Function));
     expect(f.manager.folderFor(WS)).toBeUndefined();
     expect(f.last()).toEqual([]);
+    expect(f.manager.archivedCleanups()).toEqual([{ workspaceId: WS, folder: "/real/f" }]);
+    f.setAccount({ accountId: "acct-b", deviceId: "22222222-2222-4222-8222-222222222222" });
+    expect(f.manager.archivedCleanups()).toEqual([]);
   });
 
   it("fences an archive while the account changes and preserves a failed copy for retry", async () => {
@@ -58,6 +61,18 @@ describe("SyncManager", () => {
     f.setAccount({ accountId: "acct-a", deviceId: "22222222-2222-4222-8222-222222222222" });
     expect(f.manager.folderFor(WS)).toBe("/real/f");
     await f.manager.stop();
+  });
+
+  it("keeps the archived folder on disk and records the choice across app launches", async () => {
+    const f = fixture();
+    await f.manager.enable(WS, "/f");
+    await f.manager.archive(WS, async () => {}, "My workspace");
+    expect(f.manager.archivedCleanups()).toEqual([{ workspaceId: WS, folder: "/real/f", workspaceName: "My workspace" }]);
+    f.manager.keepArchivedFiles(WS);
+    const reopened = fixture();
+    for (const [key, value] of f.settings) reopened.settings.set(key, value);
+    await reopened.manager.start();
+    expect(reopened.manager.archivedCleanups()).toEqual([]);
   });
 
   it("discards a held folder admission after A to B to A rather than registering it in the resumed account", async () => {

@@ -175,6 +175,8 @@ interface ToastOptions {
    *  is dismissed, so consumers can rely on the side effect (e.g.
    *  `window.location.reload()`) running synchronously. */
   action?: ToastAction;
+  actions?: React.ReactNode;
+  onDismiss?: () => void;
   /** Stable key: a re-emit with the same id REPLACES the visible toast
    *  instead of stacking an identical copy (sonner dedupe). Use for
    *  repeatable failures (e.g. one slot per chat's agent error). */
@@ -198,11 +200,16 @@ function emit(
         variant={variant}
         description={opts?.description}
         action={opts?.action}
+        actions={opts?.actions}
+        onDismiss={opts?.onDismiss}
       />
     ),
     {
       duration: opts?.duration ?? defaultDuration,
-      onDismiss: () => releaseToastOverlay(id),
+      onDismiss: () => {
+        releaseToastOverlay(id);
+        opts?.onDismiss?.();
+      },
       onAutoClose: () => releaseToastOverlay(id),
       ...(opts?.id !== undefined ? { id: opts.id } : {}),
     },

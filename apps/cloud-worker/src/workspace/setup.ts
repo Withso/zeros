@@ -140,7 +140,7 @@ export class WorkspaceSetup {
   private noop = false;
   private noopRecorded = false;
   private deferredStart?: Promise<void>;
-  private deferredRequested = false;
+  private deferredRequest?: { operation: OperationEnvironment | undefined };
 
   /** Whether this workspace has a setup to run (a selected script or command, or Git LFS). A workspace without one has
    * no setup admission, so its restore marker is cleared by the restored history delivery instead. */
@@ -173,20 +173,21 @@ export class WorkspaceSetup {
 
   /** Resume a setup skipped solely because this checkout started unborn. */
   startDeferred(): Promise<void> {
-    this.deferredRequested = true;
+    this.deferredRequest = { operation: operationEnvironment.getStore() };
     this.deferredStart ??= (async () => {
       try {
         // A newer HEAD can arrive while Git is still checking the previous one.
-        while (this.deferredRequested) {
-          this.deferredRequested = false;
-          await this.resumeDeferred();
+        while (this.deferredRequest) {
+          const { operation } = this.deferredRequest;
+          this.deferredRequest = undefined;
+          await this.resumeDeferred(operation);
         }
       } finally { this.deferredStart = undefined; }
     })();
     return this.deferredStart;
   }
 
-  private async resumeDeferred(): Promise<void> {
+  private async resumeDeferred(operation: OperationEnvironment | undefined): Promise<void> {
     await this.done();
     if (this.controller.signal.aborted || !(await this.readStatus())?.deferred) return;
     const run = commandRunner(this.options.workspace.checkoutPath, this.options.gitEnvironment);
@@ -202,7 +203,7 @@ export class WorkspaceSetup {
     this.lfs = usesGitLfs(this.options.workspace.checkoutPath);
     if (!this.selection && !this.lfs) return;
     this.noop = false;
-    this.bootstrap = undefined;
+    this.bootstrap = operation;
     this.running = true; this.options.activity();
     // Read the script from the commit we checked even if HEAD moves during admission.
     this.operation = this.execute(head).finally(() => { this.running = false; this.options.activity(); });

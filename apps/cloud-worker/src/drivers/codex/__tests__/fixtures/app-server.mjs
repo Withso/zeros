@@ -8,6 +8,7 @@ const notify = (method, params) => output({ method, params });
 let threadId = "native-chat";
 let threadEffort;
 let threadConfig;
+let developerInstructions;
 let threadPermissions;
 let turnId;
 let nextTurn = 0;
@@ -38,6 +39,7 @@ input.on("line", async (line) => {
     case "thread/resume":
       threadId = params.threadId ?? threadId;
       threadConfig = params.config;
+      developerInstructions = params.developerInstructions;
       threadPermissions = { approvalPolicy: params.approvalPolicy, sandbox: params.sandbox };
       if (!(params.approvalPolicy === "never" && params.sandbox === "danger-full-access") && !(params.approvalPolicy === "on-request" && params.sandbox === "read-only")) {
         output({ id: frame.id, error: { code: -32602, message: "Expected full VM permissions" } });
@@ -115,6 +117,10 @@ input.on("line", async (line) => {
       }
       if (mode === "mcp-configuration") {
         text(JSON.stringify({ config: threadConfig, secretInArgs: process.argv.some(arg => arg.includes("fixture-mcp-secret")) }));
+        complete(); return;
+      }
+      if (mode === "machine-instructions") {
+        text(JSON.stringify({ developerInstructions }));
         complete(); return;
       }
       if (mode === "cost-configuration" || mode === "settings-configuration") {

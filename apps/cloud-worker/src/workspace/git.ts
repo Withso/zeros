@@ -6,6 +6,7 @@ import { bucketPorcelain, parseNameStatus, parseNumstat, parseUnifiedDiff, type 
 import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./scope";
 import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
+import { githubSshAliasUrl } from "@zeros/protocol/github-ssh-alias";
 import { validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
@@ -16,6 +17,7 @@ interface GitOptions {
   setBaseBranch?: (branch: string) => Promise<void>;
   changed?: () => void;
   historyDiff?: (params: Record<string, unknown>) => Promise<unknown>;
+  resolveSshAlias?: (url: string) => Promise<string | null>;
 }
 const WRITE_OPS = new Set(["git.prepareGithub", "git.stage", "git.unstage", "git.discard", "git.clean", "git.commit", "git.push", "git.pull", "git.rebase", "git.fetch", "git.stashSave", "git.stashPop", "git.stashApply", "git.stashDrop", "git.checkoutBranch", "git.createBranch", "git.renameBranch", "git.changeTarget", "git.merge", "git.cherryPick", "git.revert", "git.continue", "git.abort", "git.deleteBranch", "git.tagCreate", "git.tagDelete"]);
 export const isGitMutation = (op: string, params: Record<string, unknown> = {}): boolean => WRITE_OPS.has(op) || op === "git.reset" || op === "git.restore" || op === "git.repoBranchCatalog" && params.fetch === true;
@@ -79,7 +81,7 @@ export class GitService {
     return this.probe(["remote", "get-url", remote]);
   }
 
-  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false, bestEffort = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null } | null> {
+  private async pushDestination(remote: string, { localRefsFirst = false, allowMultiple = false, bestEffort = false } = {}): Promise<{ url: string; empty: boolean; branch: string | null; repository?: string } | null> {
     try {
       const urls = (await this.probe(["remote", "get-url", "--push", "--all", remote]))?.split("\n") ?? [];
       const url = urls[0];
@@ -98,13 +100,17 @@ export class GitService {
         if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null };
         return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null } : null;
       }
-      if (await hasRefs(url)) return { url, empty: false, branch: null };
-      const repository = githubRemoteRepository(url);
+      const direct = githubRemoteRepository(url);
+      const alias = direct ? null : await (this.options.resolveSshAlias?.(url) ??
+        githubSshAliasUrl(url, () => this.git(["config", "--get", "--default", "", "core.sshCommand"], { readOnly: true, timeout: 2_000 })));
+      const normalizedAlias = alias?.replace(/^ssh:\/\/git@(?:www\.|ssh\.)github\.com\//, "ssh://git@github.com/");
+      const repository = direct ?? (normalizedAlias ? githubRemoteRepository(normalizedAlias) : null) ?? undefined;
+      if (await hasRefs(url)) return { url, empty: false, branch: null, repository };
       if (!repository) return { url, empty: true, branch: null };
       try {
         const branch = await this.validBranch((await this.run("gh", ["api", "--hostname", "github.com", `repos/${repository}`, "--jq", ".default_branch"], { readOnly: true, timeout: bestEffort ? 1_000 : 5_000 })).stdout.trim());
-        return { url, empty: true, branch };
-      } catch { return { url, empty: true, branch: null }; }
+        return { url, empty: true, branch, repository };
+      } catch { return { url, empty: true, branch: null, repository }; }
     } catch { return null; }
   }
 
@@ -145,7 +151,7 @@ export class GitService {
     const destination = params.includeFirstPush === true
       ? await this.pushDestination("origin", { localRefsFirst: true, allowMultiple: true }) : undefined;
     const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
-    const firstPush = destination?.branch && githubRemoteRepository(destination.url)?.toLowerCase() === repository.toLowerCase()
+    const firstPush = destination?.branch && destination.repository?.toLowerCase() === repository.toLowerCase()
       ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
       : null;
     return { ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
@@ -475,7 +481,7 @@ export class GitService {
           const unavailable = "The remote is no longer empty or its default branch changed. Refresh Git and try again.";
           const destination = await this.pushDestination("origin");
           const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
-          if (!destination || githubRemoteRepository(destination.url)?.toLowerCase() !== repository.toLowerCase() ||
+          if (!destination || destination.repository?.toLowerCase() !== repository.toLowerCase() ||
               (destination.empty && destination.branch !== params.firstCommitTo) || (params.remote !== undefined && params.remote !== "origin"))
             throw invalid(unavailable);
           const target = await this.validBranch(params.firstCommitTo);

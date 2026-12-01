@@ -5,6 +5,7 @@ import type { SyncManager } from "./manager";
 export const ArchiveWorkspaceReplySchema = z.object({ workspace: z.object({
   id: z.string().uuid(), organizationId: z.string().uuid(), repository: z.string().regex(/^[^/]+\/[^/]+$/),
   number: z.number().int().positive().nullable().optional(), name: z.string().min(1).max(200),
+  title: z.string().nullable().optional(),
   archivedAt: z.string().datetime({ offset: true }).nullable().optional(),
 }) });
 
@@ -61,7 +62,7 @@ export class CloudContextArchiver {
       workspace: workspace.number ? `w-${workspace.number}` : workspace.name,
       identity: JSON.stringify(["cloud", identity.accountId, workspace.organizationId, workspaceId]),
       archivedAt: Date.parse(workspace.archivedAt!), isCurrent: () => current() && stillCurrent(),
-    }));
+    }), workspace.title?.trim() || workspace.name);
     if (!current()) throw new Error("Context archive owner changed.");
     return true;
   }

@@ -41,6 +41,7 @@
     "./version": "./src/version.ts",
     "./schemas": "./src/schemas.ts",
     "./github-auth": "./src/github-auth.ts",
+    "./github-ssh-alias": "./src/github-ssh-alias.ts",
     "./github-review": "./src/github-review.ts",
     "./cloud-github-pr": "./src/cloud-github-pr.ts",
     "./cloud-github-connection": "./src/cloud-github-connection.ts",
@@ -82,6 +83,7 @@
     "@noble/ciphers": "^2.2.0",
     "@noble/curves": "^2.2.0",
     "@noble/hashes": "^2.2.0",
+    "tinyglobby": "^0.2.17",
     "zod": "^4.6.7"
   },
   "devDependencies": {

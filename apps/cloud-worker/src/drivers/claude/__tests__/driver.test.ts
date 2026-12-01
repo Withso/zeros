@@ -129,11 +129,15 @@ it("reserves a new UUID and only resumes after that native process has started",
   const { driver, queries } = setup(); const opened = await driver.open({ ...input, nativeSessionId: undefined });
   const first = driver.prompt(text("first")); const query = queries[0]; await query.read();
   expect(query.args.options.sessionId).toBe(opened.nativeSessionId); expect(query.args.options).not.toHaveProperty("resume");
+  const systemPrompt = { type: "preset", preset: "claude_code",
+    append: "This Zeros Cloud workspace runs Linux. Use apt-get for system packages." };
+  expect(query.args.options.systemPrompt).toEqual(systemPrompt);
   query.push({ type: "system", subtype: "init", session_id: opened.nativeSessionId });
   query.push(result(undefined, { session_id: opened.nativeSessionId })); await first;
   query.end(); await tick(); const next = driver.prompt(text("resume"));
   const resumed = queries[1]; await resumed.read(); expect(resumed.args.options.resume).toBe(opened.nativeSessionId);
   resumed.push(result(undefined, { session_id: opened.nativeSessionId })); await next;
+  expect(resumed.args.options.systemPrompt).toEqual(systemPrompt);
 });
 
 it("resolves the pinned SDK's platform executable without a PATH fallback", async () => {

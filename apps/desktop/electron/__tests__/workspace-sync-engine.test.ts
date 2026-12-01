@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -64,6 +64,59 @@ describe("sync root", () => {
 });
 
 describe("sync engine", () => {
+  async function replaceWithSameContents(path: string, temporary: string) {
+    const original = await openFile(path, "r");
+    const { mode, atime, mtime } = await original.stat().finally(() => original.close());
+    const replacement = await openFile(temporary, "wx", mode & 0o777);
+    try {
+      await replacement.writeFile("cloud");
+      await replacement.utimes(atime, mtime);
+    } finally { await replacement.close(); }
+    await rename(temporary, path);
+  }
+
+  it("removes only unchanged sync files on archive, preserving local files and edits", async () => {
+    const s = await sandbox();
+    const engine = await open(s.root);
+    await engine.pull(cloud({ "synced.txt": "cloud", "edited.txt": "cloud", "docs/old.txt": "cloud", "replaced.txt": "cloud", "legacy.txt": "cloud" }).source);
+    const statePath = join(s.root, ".zeros-sync", "state.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    delete state.files["legacy.txt"].localIdentity;
+    await writeFile(statePath, JSON.stringify(state));
+    const replacedPath = join(s.root, "replaced.txt");
+    await replaceWithSameContents(replacedPath, join(s.root, "new.txt"));
+    await writeFile(join(s.root, "edited.txt"), "edited on this Mac");
+    await writeFile(join(s.root, "docs", "mine.txt"), "created on this Mac");
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 2, kept: 3 });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 0, kept: 3 });
+    await expect(lstat(join(s.root, "synced.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(lstat(join(s.root, "docs", "old.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readFile(join(s.root, "edited.txt"), "utf8")).toBe("edited on this Mac");
+    expect(await readFile(join(s.root, "docs", "mine.txt"), "utf8")).toBe("created on this Mac");
+    const kept = await openFile(replacedPath, "r");
+    expect(await kept.readFile("utf8").finally(() => kept.close())).toBe("cloud");
+    expect(await readFile(join(s.root, "legacy.txt"), "utf8")).toBe("cloud");
+  });
+
+  it("does not claim a locally replaced file after a permission-only sync", async () => {
+    const s = await sandbox(), c = cloud({ "synced.txt": "cloud", "replaced.txt": "cloud" });
+    const engine = await open(s.root);
+    await engine.pull(c.source);
+    const replaced = join(s.root, "replaced.txt"), temporary = join(s.root, "new.txt");
+    await replaceWithSameContents(replaced, temporary);
+    const executable = { text: "cloud", mode: 0o755 };
+    c.set({ "synced.txt": executable, "replaced.txt": executable });
+    await engine.pull(c.source);
+    await (await open(s.root, { archivedCleanup: true })).removeArchivedFiles(() => true);
+    await expect(lstat(join(s.root, "synced.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    const kept = await openFile(replaced, "r");
+    try {
+      expect((await kept.stat()).mode & 0o777).toBe(0o755);
+      expect(await kept.readFile("utf8")).toBe("cloud");
+    } finally { await kept.close(); }
+  });
+
   it("mirrors files, permission bits and inside links; reports outside links, case twins and traversal; writes nothing outside the root", async () => {
     const s = await sandbox(), c = cloud({ "README.md": "hi\n", "bin/run": { text: "#!/bin/sh\n", mode: 0o755 }, "docs/link": { symlink: "../README.md" } });
     const bad = (path: string, extra: Partial<SyncEntry> = {}): SyncEntry => ({ path, size: 1, mode: 0o644, mtimeMs: 1, sha256: sha("x"), ...extra });

@@ -12,6 +12,7 @@ import { PlaceLabel, SettingsActions, SettingsField, SettingsGroup, SettingsRow,
 import { cloudEnvironmentCache, cloudEnvironmentError, cloudEnvironmentKey, readCloudEnvironment,
   saveCloudEnvironment, saveCloudEnvironmentFile } from "./cloud-environment-api";
 import { readEnvironmentSelection, saveEnvironmentSelection } from "./environment-selection";
+import { subscribeUserSettingsSection } from "./settings-navigation";
 import { editMultilineValue, secretOffset, textareaValue } from "./environment-secret-value";
 import "./environment-panel.css";
 
@@ -35,6 +36,12 @@ function EnvironmentScope({ userId, organizationId, active, unified }: { userId:
     if (lifetime.current.signal.aborted) { lifetime.current = new AbortController(); setSelection(current => ({ ...current })); }
     return () => lifetime.current.abort();
   }, []);
+  useLayoutEffect(() => subscribeUserSettingsSection(section => {
+    if (section !== "environment") return;
+    lifetime.current.abort();
+    lifetime.current = new AbortController();
+    setSelection(readEnvironmentSelection(userId, organizationId));
+  }), [userId, organizationId]);
   // The unified page has no tabs; keep the saved tab so the tabbed page reopens where it was.
   const select = (scope: "local" | "cloud", repository = selection.repository) => {
     lifetime.current.abort(); lifetime.current = new AbortController();

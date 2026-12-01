@@ -70,6 +70,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
   const repositoryUrl = /^[\w.-]+$/.test(workspace.repository.owner) && /^[\w.-]+$/.test(workspace.repository.name)
     ? `https://github.com/${encodeURIComponent(workspace.repository.owner)}/${encodeURIComponent(workspace.repository.name)}` : null;
   const createdAge = formatCompactAge(Date.parse(workspace.createdAt), Date.now());
+  const diskAlmostFull = resources !== null && resources.disk.usedPercent >= 90;
   const rows: Array<{ Icon: LucideIcon; label: string; value: ReactNode }> = [
     { Icon: Cloud, label: "Environment", value: "Zeros Cloud" },
     { Icon: FolderGit2, label: "Repository", value: <span className="inline-flex min-w-0 items-center justify-end gap-1">
@@ -105,7 +106,9 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
     ...(resources ? [
       { Icon: Cpu, label: "CPU", value: `${resources.cpu.cores} ${resources.cpu.cores === 1 ? "core" : "cores"} · ${formatPercent(resources.cpu.usedPercent)}` },
       { Icon: MemoryStick, label: "Memory", value: `${formatBytes(resources.memory.totalBytes)} · ${formatPercent(resources.memory.usedPercent)}` },
-      { Icon: HardDrive, label: "Disk", value: `${formatBytes(resources.disk.totalBytes)} · ${formatPercent(resources.disk.usedPercent)}` },
+      { Icon: HardDrive, label: "Disk", value: <span className={diskAlmostFull ? "text-yellow-text" : undefined}>
+        {formatBytes(resources.disk.totalBytes)} · {formatPercent(resources.disk.usedPercent)}
+      </span> },
     ] : []),
   ];
   return (
@@ -119,6 +122,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
           </div>
         ))}
       </dl>
+      {diskAlmostFull && <p className="mt-2 text-xs text-yellow-text">Disk almost full. Agents may fail soon.</p>}
       {workspace.capabilities.canStart && ["stopped", "failed"].includes(workspace.status) && (
         <Button className="mt-3" disabled={changing} onClick={() => onChange(cloudStartOperation(workspace))}>
           {changing ? "Starting…" : "Start workspace"}

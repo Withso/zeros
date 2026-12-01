@@ -46,6 +46,14 @@ describe("Codex driver with an offline app-server process", () => {
     expect(JSON.parse(prose(events))).toMatchObject({ effort: "high", serviceTierForTurn: "fast" });
   });
 
+  it.each([undefined, "native-chat"])("passes OS and package manager in the native thread instructions (%s)", async (nativeSessionId) => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, nativeSessionId });
+    await driver.prompt(content("machine-instructions"));
+    const native = JSON.parse(prose(events));
+    expect(native.developerInstructions).toMatch(/Linux.*apt-get/);
+  });
+
   it("keeps a lost settings reply from closing the process or failing the active turn", async () => {
     const { driver, events } = setup({ requestTimeoutMs: 1000 });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

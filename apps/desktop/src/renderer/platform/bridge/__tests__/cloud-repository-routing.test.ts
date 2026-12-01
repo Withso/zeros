@@ -38,6 +38,15 @@ describe("requests on a workspace of several repositories", () => {
     expect(ignored.merge([{ entries: ["node_modules/x"] }])).toEqual({ entries: ["web/node_modules/x"] });
   });
 
+  it("ranks Cloud mention results across repositories before cutting the window", () => {
+    const route = cloudRepositoryRoute("file.tree", { workspaceId: key, query: "bttn", limit: 2 }, several);
+    if (route.kind !== "each") throw new Error("expected a fan-out");
+    expect(route.merge([
+      { files: ["node_modules/a/Button.tsx", "node_modules/b/Button.tsx"] },
+      { files: ["src/Button.tsx", "node_modules/a/Button.tsx"] },
+    ])).toEqual({ files: ["web/src/Button.tsx", "api/node_modules/a/Button.tsx"] });
+  });
+
   it("sends a Git request about paths in a repository's folder to that repository, and reads the project folder's status from every one", () => {
     // One repository, asked in the project folder: its request relative to it, its reply back in the project folder.
     const one = (op: string, params: Record<string, unknown>) => {
