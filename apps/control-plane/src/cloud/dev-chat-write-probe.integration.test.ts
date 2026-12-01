@@ -67,6 +67,21 @@ suite("Dev accepted history frame counts", () => {
     expect(await observation()).toEqual({ writes: 3 });
   });
 
+  it("audits successful starts and reads without recording the chat or session", async () => {
+    const { scope, token, bootId } = await workspace();
+    await store.writeWorkerHistory(token, bootId, 1, target);
+    const opened = await probe.start(scope, actor, session);
+    expect(await probe.read(scope, actor, "another-session", opened!.observationId)).toBeNull();
+    expect(await probe.read(scope, actor, session, opened!.observationId)).toEqual({ writes: 0 });
+    const { rows } = await pool.query(
+      "SELECT action, actor_id, subject FROM audit_log WHERE org_id=$1 ORDER BY action", [organizationId]);
+    expect(rows).toEqual(["read", "start"].map(action => ({
+      action: `dev_acceptance.chat_writes_${action}`,
+      actor_id: actor,
+      subject: { workspaceId: scope.workspaceId, observationId: opened!.observationId },
+    })));
+  });
+
   it.each(["access epoch", "worker boot"])("refuses a changed %s and binds reads to session, chat, workspace and lease", async change => {
     const { scope, token, bootId } = await workspace();
     await store.writeWorkerHistory(token, bootId, 1, target);

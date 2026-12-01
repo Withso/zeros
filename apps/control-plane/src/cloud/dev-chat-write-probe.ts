@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import type pg from "pg";
 import { z } from "zod";
+import { audit } from "../audit.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { PREVIEW_LEASE_HEADER, type PreviewDevelopmentIdentity } from "../development-environment.js";
 import { CLOUD_V2_CREATOR_ACCESS_SQL } from "./workspace-access.js";
@@ -37,7 +38,8 @@ export class DevChatWriteProbe {
 
   async start(scope: Scope, actorId: string, sessionId: string): Promise<{ observationId: string; writes: number } | null> {
     const observationId = randomUUID();
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ writes: number }>(`
+    return withSystemTx(this.pool, async tx => {
+      const { rows: [result] } = await tx.query<{ writes: number }>(`
       INSERT INTO dev_chat_write_observations AS p
         (workspace_id,org_id,chat_id,actor_id,preview_key,session_hash,observation_id,worker_boot_id,access_epoch,expires_at)
       SELECT w.id,w.org_id,$3,$4,$5,$6,$7,w.worker_boot_id,w.access_epoch,clock_timestamp()+interval '2 minutes'
@@ -50,19 +52,26 @@ export class DevChatWriteProbe {
         (excluded.org_id,excluded.chat_id,excluded.actor_id,excluded.preview_key,excluded.session_hash,excluded.observation_id,
          excluded.worker_boot_id,excluded.access_epoch,excluded.expires_at,0)
         WHERE p.expires_at<=clock_timestamp()
-      RETURNING writes`, this.bindings(scope, actorId, sessionId, observationId)));
-    return rows[0] ? { observationId, writes: rows[0].writes } : null;
+      RETURNING writes`, this.bindings(scope, actorId, sessionId, observationId));
+      if (!result) return null;
+      await audit(tx, scope.organizationId, actorId, "dev_acceptance.chat_writes_start", { workspaceId: scope.workspaceId, observationId });
+      return { observationId, writes: result.writes };
+    });
   }
 
   async read(scope: Scope, actorId: string, sessionId: string, observationId: string): Promise<{ writes: number } | null> {
-    const { rows } = await withSystemTx(this.pool, tx => tx.query<{ writes: number }>(`
+    return withSystemTx(this.pool, async tx => {
+      const { rows: [result] } = await tx.query<{ writes: number }>(`
       SELECT p.writes FROM dev_chat_write_observations p JOIN cloud_v2_workspaces w ON w.id=p.workspace_id
       WHERE ${fixtureWorkspace}
         AND p.org_id=w.org_id AND p.chat_id=$3 AND p.actor_id=$4 AND p.preview_key=$5 AND p.session_hash=$6 AND p.observation_id=$7
         AND p.worker_boot_id=w.worker_boot_id AND p.access_epoch=w.access_epoch AND p.expires_at>clock_timestamp()
         AND EXISTS (SELECT 1 FROM cloud_v2_chats h WHERE h.workspace_id=w.id AND h.chat_id=$3 AND h.deleted_at IS NULL)
-      `, this.bindings(scope, actorId, sessionId, observationId)));
-    return rows[0] ?? null;
+      `, this.bindings(scope, actorId, sessionId, observationId));
+      if (!result) return null;
+      await audit(tx, scope.organizationId, actorId, "dev_acceptance.chat_writes_read", { workspaceId: scope.workspaceId, observationId });
+      return result;
+    });
   }
 
   /** Once per accepted frame containing the chat, committed with the history and sequence. */
