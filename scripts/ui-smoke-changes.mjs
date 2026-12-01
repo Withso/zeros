@@ -208,9 +208,14 @@ try {
       .poll(() => diffScroller.evaluate((node) => node.scrollTop))
       .toBeCloseTo(before, 0);
   }
-  await diffScroller.evaluate((node) => {
-    node.scrollTop = 1800;
-  });
+  // Wait for scroll memory to capture the offset before switching views.
+  await diffScroller.evaluate(
+    (node) =>
+      new Promise((resolve) => {
+        node.addEventListener("scroll", () => resolve(), { once: true });
+        node.scrollTop = 1800;
+      }),
+  );
   await expectPositionRetained();
   const beforeRemount = await diffScroller.evaluate((node) => node.scrollTop);
   await page.evaluate(() => window.__remountChanges());
