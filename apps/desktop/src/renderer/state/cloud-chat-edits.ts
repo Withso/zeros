@@ -51,6 +51,7 @@ export function editChat(dispatch: (action: Action) => void, chatId: string, cha
    * exactly as before; the route would refuse it as session_busy. */
   options: { busy?: boolean } = {}): void {
   const generation = getOrganizationStoreGeneration();
+  const closing = "archived" in change && change.archived;
   const reopen = "archived" in change && !change.archived;
   const pending = "title" in change ? titles : archives;
   const previous = pending.get(chatId);
@@ -58,9 +59,11 @@ export function editChat(dispatch: (action: Action) => void, chatId: string, cha
   clearTimeout(previous?.timer);
   const before = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId);
   const scoped = parseCloudScopedId(chatId);
+  const priorTitle = closing ? titles.get(chatId) : undefined;
   if (!before || !scoped || cloudWorkspaceDocument(scoped)?.capabilities.chatEdits !== 1 ||
-      options.busy && "archived" in change && change.archived) {
+      options.busy && closing) {
     pending.delete(chatId);
+    if (options.busy && closing) titles.delete(chatId);
     dispatch(actionFor(chatId, change));
     return;
   }
@@ -89,8 +92,10 @@ export function editChat(dispatch: (action: Action) => void, chatId: string, cha
     });
   };
   const refuse = (error: unknown) => {
-    if ((error as { code?: unknown } | null)?.code === "session_busy" && "archived" in change && change.archived) {
+    if ((error as { code?: unknown } | null)?.code === "session_busy" && closing) {
       pending.delete(chatId);
+      // The fallback writes the whole row. Supersede the held rename that preceded this close.
+      if (titles.get(chatId) === priorTitle) titles.delete(chatId);
       for (const listener of fallbacks) listener(chatId);
       return;
     }

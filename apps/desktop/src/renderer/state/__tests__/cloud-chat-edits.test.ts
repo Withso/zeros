@@ -156,6 +156,44 @@ describe("chat rename and archive through the control plane", () => {
     expect(hasPendingCloudChatEdit(id(ws, "a"))).toBe(false);
   });
 
+  it.each(["known busy", "route reports busy"] as const)("hands a %s close to the mirror while a prior rename is outstanding", async mode => {
+    const chatId = id(ws, "a");
+    const persist = vi.fn(async () => {});
+    const mirror = new ChatEngineMirror({
+      hasPendingEdit: hasPendingCloudChatEdit, canSyncCloud: () => true, persist,
+      deleteChat: vi.fn(), metrics: { pushed: vi.fn() }, warn: vi.fn(),
+    });
+    mirror.reconcile([row(chatId)], {
+      chats: [threadToRow(row(chatId))], chatDeletions: [], confirmedCloudWorkspaces: [folder(ws)],
+    });
+    const stop = onCloudChatEditFallback(id => mirror.push([row(id)]));
+    try {
+      editChat(dispatch, chatId, { title: "Renamed" });
+      expect(control.replies).toHaveLength(1);
+      expect(hasPendingCloudChatEdit(chatId)).toBe(true);
+      editChat(dispatch, chatId, { archived: true }, { busy: mode === "known busy" });
+      mirror.pushAhead([row(chatId)]);
+      if (mode === "route reports busy") {
+        expect(persist).not.toHaveBeenCalled();
+        control.replies[1]!.reject(refused("session_busy", "Stop the agent first."));
+        await settle();
+      } else {
+        expect(control.replies).toHaveLength(1);
+      }
+      expect(row(chatId).archived).toBe(true);
+      expect(persist).toHaveBeenCalledExactlyOnceWith(
+        [expect.objectContaining({ id: chatId, archived: true })], expect.any(Map),
+      );
+    } finally {
+      control.replies[0]!.reject(refused("worker_update_required", "Late rename refusal."));
+      await settle();
+      stop();
+    }
+    expect(persist).toHaveBeenCalledOnce();
+    expect(row(chatId)).toMatchObject({ title: "Renamed", archived: true });
+    expect(control.toasts).toEqual([]);
+  });
+
   it("keeps a close the route calls busy, without a toast, and hands the row back to the worker mirror", async () => {
     const fallbacks: string[] = [];
     const stop = onCloudChatEditFallback(chatId => fallbacks.push(chatId));
