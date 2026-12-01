@@ -279,7 +279,8 @@ describe("durable cloud environment seeds", () => {
       expect(await reloadSeededEnvironment(f.scope, f.state, { ...f.environment, files: [updated, other!] }, new AbortController().signal)).toBe(0);
       expect((await shell.stat()).nlink).toBe(0);
       await shell.writeFile("VALUE=late-shell-write\n");
-      expect(await readFile(path, "utf8")).toBe(updated.content);
+      const published = await new FileService(f.scope).handle("file.read", { path: updated.path });
+      expect(published).toMatchObject({ kind: "text", content: updated.content });
     } finally { await shell.close(); }
   });
 
