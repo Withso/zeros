@@ -8,6 +8,9 @@ import { PREVIEW_API_ORIGIN, PREVIEW_APP_ORIGIN } from "./development-environmen
 import { workosTestAuth } from "./test-workos-env.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 import { AUTH_CLAIM_NAMESPACE } from "./auth-token-contract.js";
+import { Hono } from "hono";
+import { createGithubPublicRoutes } from "./github.js";
+import { previewGithubRouter } from "./github-preview-oauth.js";
 
 const lease = "0123456789ab";
 const slot = "zd-2";
@@ -77,6 +80,32 @@ describe("sealed Dev GitHub receivers", () => {
     const res = await post(app, "start", seal("start", { input, expiresAt: Date.now() + 5000 }),
       { authorization: "Bearer outer", cookie: "session=outer" });
     expect(res.status).toBe(400);
+  });
+
+  it("routes only sealed cloud OAuth starts to the authenticated connection mutation", async () => {
+    const app = makeApp();
+    const fields = { ...startFields(), kind: "cloud", input: { action: "oauth",
+      organizationId: "12345678-1234-4123-8123-123456789abc", expected: "b".repeat(64) } };
+    expect((await post(app, "start", seal("start", fields))).status).toBe(401);
+    expect((await post(app, "start", seal("start", { ...fields, input: { ...fields.input, action: "pat" } }))).status).toBe(400);
+  });
+
+  it("delivers a bound installation update to the cloud owner and rejects mixed callback namespaces", async () => {
+    const finish = vi.fn(async () => "updated" as const);
+    const app = new Hono();
+    app.onError((_error, c) => c.body(null, 400));
+    app.route("/", createGithubPublicRoutes({} as pg.Pool, github, { cloudCallback: finish }, previewGithubRouter(config, app)));
+    const state = "zcg_" + "s".repeat(43);
+    const fields = { kind: "cloud", state, expiresAt: Date.now() + 5000, setupAction: "update" };
+    for (const invalid of [{ ...fields, kind: undefined }, { ...fields, state: "s".repeat(43) },
+      { ...fields, code: "fixture" }, { ...fields, setupAction: "other" }]) {
+      expect((await post(app, "callback", seal("callback", invalid))).status).toBe(400);
+    }
+    expect(finish).not.toHaveBeenCalled();
+    const result = await post(app, "callback", seal("callback", fields));
+    expect(result.status).toBe(204);
+    expect(result.headers.get("X-Zeros-Github-Callback")).toBe("sealed-v1");
+    expect(finish).toHaveBeenCalledWith(state, undefined, false, "update");
   });
 
   it("advertises neither receiver outside a configured Dev GitHub preview", async () => {

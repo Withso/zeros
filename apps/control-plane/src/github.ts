@@ -1156,7 +1156,7 @@ export function createGithubPublicRoutes(
     }
   }
 
-  if (previewRouter) mountPreviewGithubReceivers(app, previewRouter, finishDesktopCallback);
+  if (previewRouter) mountPreviewGithubReceivers(app, previewRouter, finishDesktopCallback, dependencies.cloudCallback);
 
   return app;
 }
