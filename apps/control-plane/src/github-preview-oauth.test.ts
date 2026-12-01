@@ -11,6 +11,8 @@ import { AUTH_CLAIM_NAMESPACE } from "./auth-token-contract.js";
 import { Hono } from "hono";
 import { createGithubPublicRoutes } from "./github.js";
 import { previewGithubRouter } from "./github-preview-oauth.js";
+import { createCloudGithubConnectionRoutes } from "./cloud/github-connection-routes.js";
+import type { CloudGithubConnections } from "./cloud/github-connections.js";
 
 const lease = "0123456789ab";
 const slot = "zd-2";
@@ -83,11 +85,26 @@ describe("sealed Dev GitHub receivers", () => {
   });
 
   it("routes only sealed cloud OAuth starts to the authenticated connection mutation", async () => {
-    const app = makeApp();
     const fields = { ...startFields(), kind: "cloud", input: { action: "oauth",
       organizationId: "12345678-1234-4123-8123-123456789abc", expected: "b".repeat(64) } };
-    expect((await post(app, "start", seal("start", fields))).status).toBe(401);
-    expect((await post(app, "start", seal("start", { ...fields, input: { ...fields.input, action: "pat" } }))).status).toBe(400);
+    expect((await post(makeApp(), "start", seal("start", fields))).status).toBe(401);
+    expect((await post(makeApp(), "start", seal("start", { ...fields, input: { ...fields.input, action: "pat" } }))).status).toBe(400);
+
+    const userId = "12345678-1234-4123-8123-123456789abd";
+    const response = { generation: "c".repeat(64), url: "https://github.com/login/oauth/authorize" };
+    const begin = vi.fn(async () => response);
+    const app = new Hono();
+    app.route("/", createGithubPublicRoutes({} as pg.Pool, github, {}, previewGithubRouter(config, app)));
+    app.use("/v1/cloud-v2/*", async (c, next) => {
+      if (c.req.header("authorization") !== fields.authorization || c.req.header("cookie")) return c.body(null, 401);
+      c.set("user", { id: userId } as never);
+      await next();
+    });
+    app.route("/", createCloudGithubConnectionRoutes({ begin } as unknown as CloudGithubConnections));
+    const started = await post(app, "start", seal("start", fields), { authorization: "Bearer outer", cookie: "outer=unused" });
+    expect(started.status).toBe(200);
+    expect(await started.json()).toEqual(response);
+    expect(begin).toHaveBeenCalledWith({ userId, organizationId: fields.input.organizationId }, fields.input.expected, false);
   });
 
   it("delivers a bound installation update to the cloud owner and rejects mixed callback namespaces", async () => {
