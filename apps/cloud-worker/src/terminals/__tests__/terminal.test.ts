@@ -68,13 +68,12 @@ it("preserves live keyboard modes but omits them from a replacement shell's save
   }
 });
 
-it("auto-starts a visible Run PTY that can be reattached and stopped without keeping the VM awake", async () => {
+it("auto-starts a visible Run PTY and counts it in the runtime census until stopped", async () => {
   const { scope } = await repositoryFixture();
   const native = new FakeProcess();
   const spawn = vi.fn(async (_options: TerminalSpawnOptions) => native);
   const service = new Terminals(scope, { spawn });
   services.push(service);
-  service.personActivity();
   const action = { id: "dev", name: "Dev", command: "npm run dev" };
   await service.startRun(scope.root, action);
   const sessionId = runSessionId(scope.root, action.id);
@@ -82,7 +81,6 @@ it("auto-starts a visible Run PTY that can be reattached and stopped without kee
   await service.handle(viewer.client, frame("PTY_LIST"));
   expect(viewer.frames.at(-1)).toMatchObject({ terminals: [{ sessionId }] });
   expect(spawn.mock.calls[0]?.[0].args).toEqual(["-lc", action.command]);
-  expect(service.busy).toBe(false);
   expect(service.runtimeBusy).toBe(true);
   native.emit("Listening on port 3000");
   await service.flush();
@@ -99,7 +97,7 @@ it("shares one shell, survives detach, and reattaches with a screen snapshot", a
   const service = new Terminals(scope, { spawn: async () => { spawns++; return native; }, broadcast: message => { notices.push(message); } }); services.push(service);
   const a = client("a"), b = client("b");
   await Promise.all([service.handle(a.client, frame("PTY_CREATE", { sessionId: "shared" })), service.handle(b.client, frame("PTY_CREATE", { sessionId: "shared" }))]);
-  expect(spawns).toBe(1); expect(service.busy).toBe(true);
+  expect(spawns).toBe(1); expect(service.runtimeBusy).toBe(true);
   expect(b.frames.find(message => message.type === "PTY_CREATED")).toMatchObject({ reattached: true, pid: 1234, cwd: scope.root });
   native.emit("old frame\r\n\x1b[1A\x1b[2K\rnew frame\r\n"); await service.flush();
   service.detach(a.client); const before = a.frames.length;
@@ -110,21 +108,6 @@ it("shares one shell, survives detach, and reattaches with a screen snapshot", a
   if (created?.type !== "PTY_CREATED") throw new Error("Missing create reply");
   expect(created.replay).not.toContain("old frame"); expect(spawns).toBe(1); expect(notices.some(message => message.type === "PTY_TERMINALS_CHANGED")).toBe(true);
   await service.handle(again.client, frame("PTY_WRITE", { sessionId: "shared", data: "pwd\n" })); expect(native.written).toEqual(["pwd\n"]);
-});
-
-it("lets a quiet shell become idle after one minute and wakes on native input or output", async () => {
-  const { scope } = await repositoryFixture(); const native = new FakeProcess();
-  vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
-  const service = new Terminals(scope, { spawn: async () => native }); services.push(service);
-  const a = client("a"); await service.handle(a.client, frame("PTY_CREATE", { sessionId: "quiet" }));
-  native.emit("$ "); await service.flush(); service.detach(a.client);
-  vi.setSystemTime(new Date("2026-01-01T00:00:59Z")); expect(service.busy).toBe(true);
-  vi.setSystemTime(new Date("2026-01-01T00:01:00Z")); expect(service.busy).toBe(false); expect(native.killed).toBe(false);
-  native.emit("background log\r\n"); await service.flush(); expect(service.busy).toBe(true);
-  vi.setSystemTime(new Date("2026-01-01T00:02:00Z")); expect(service.busy).toBe(false);
-  const b = client("b"); await service.handle(b.client, frame("PTY_CREATE", { sessionId: "quiet" }));
-  expect(service.busy).toBe(false);
-  await service.handle(b.client, frame("PTY_WRITE", { sessionId: "quiet", data: "pwd\n" })); expect(service.busy).toBe(true);
 });
 
 it("orders snapshot and concurrent live bytes without replaying or dropping a chunk", async () => {
@@ -147,13 +130,12 @@ it("keeps exited shared rows, removes killed rows, and isolates ephemeral termin
   const service = new Terminals(scope, { spawn: async () => { const child = new FakeProcess(); children.push(child); return child; }, broadcast: message => { notices.push(message); } }); services.push(service);
   const a = client("a"), b = client("b");
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "kept" })); children[0].finish(3); await service.flush();
-  expect(service.busy).toBe(false);
   await service.handle(a.client, frame("PTY_LIST")); expect(a.frames.at(-1)).toMatchObject({ terminals: [{ sessionId: "kept", exited: true }] });
   await service.handle(a.client, frame("PTY_KILL", { sessionId: "kept" }));
   await service.handle(a.client, frame("PTY_CREATE", { sessionId: "private", ephemeral: true }));
   await service.handle(b.client, frame("PTY_WRITE", { sessionId: "private", data: "foreign\n" })); expect(children[1].written).toEqual([]);
   await service.handle(b.client, frame("PTY_LIST")); expect(b.frames.at(-1)).toMatchObject({ terminals: [] });
-  service.detach(a.client); await service.flush(); expect(children[1].killed).toBe(true); expect(service.busy).toBe(false);
+  service.detach(a.client); await service.flush(); expect(children[1].killed).toBe(true); expect(service.runtimeBusy).toBe(false);
 });
 
 it("checks native cwd and login exclusions and gives a terminal only runtime/broker env", async () => {
@@ -264,27 +246,6 @@ it.skipIf(process.platform !== "linux")("shows that name in a real shell's promp
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "echo done\r" }));
   await vi.waitFor(() => expect(output()).toMatch(/done\r\ncustom-hook\r\nmine> $/), { timeout: 10_000 });
   expect(rawOutput().slice(rawOutput().lastIndexOf("\x1b]133;C\x07"))).toContain("\x1b]133;A\x07");
-  vi.useFakeTimers({ toFake: ["Date"] });
-  const commandStart = rawOutput().length;
-  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "read -r line\r" }));
-  await vi.waitFor(() => expect(rawOutput().slice(commandStart)).toContain("\x1b]133;C\x07"), { timeout: 10_000 });
-  vi.setSystemTime(Date.now() + 60_000);
-  expect(service.busy).toBe(true);
-  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "ready\r" }));
-  await vi.waitFor(() => expect(rawOutput().slice(commandStart)).toContain("\x1b]133;A\x07"), { timeout: 10_000 });
-  vi.setSystemTime(Date.now() + 60_000);
-  expect(service.busy).toBe(false);
-
-  const overrideStart = rawOutput().length;
-  await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "PS1='array> '; PROMPT_COMMAND=('echo custom-array')\r" }));
-  await vi.waitFor(() => expect(output()).toMatch(/custom-array\r\narray> $/), { timeout: 10_000 });
-  expect(rawOutput().slice(overrideStart)).toContain("\x1b]133;C\x07");
-  expect(rawOutput().slice(overrideStart)).not.toContain("\x1b]133;A\x07");
-  vi.setSystemTime(Date.now() + 60_000);
-  expect(service.busy).toBe(true);
-  await service.sampleCommandActivity();
-  expect(service.busy).toBe(false);
-
   await service.handle(a.client, frame("PTY_WRITE", { sessionId: "named", data: "exit 0\r" }));
   await vi.waitFor(() => expect(a.frames.some(message => message.type === "PTY_EXIT" && message.sessionId === "named")).toBe(true), { timeout: 10_000 });
   await service.flush();
@@ -297,7 +258,7 @@ it("honors kill while native spawn is pending", async () => {
   const a = client("a"); const create = service.handle(a.client, frame("PTY_CREATE", { sessionId: "cancel" }));
   await expect.poll(() => entered).toBe(true); const kill = service.handle(a.client, frame("PTY_KILL", { sessionId: "cancel" }));
   release(); await Promise.all([create, kill]); await service.flush();
-  expect(native.killed).toBe(true); expect(service.busy).toBe(false); expect(a.frames.some(message => message.type === "PTY_CREATED")).toBe(false);
+  expect(native.killed).toBe(true); expect(service.runtimeBusy).toBe(false); expect(a.frames.some(message => message.type === "PTY_CREATED")).toBe(false);
 });
 
 it("drains accepted output before disposing an exited ephemeral mirror", async () => {
@@ -349,7 +310,7 @@ it("runs the real native PTY through write, resize, disconnect, reattach and exi
   const b = client("b"); await service.handle(b.client, frame("PTY_CREATE", { sessionId: "native" }));
   expect(b.frames[0]).toMatchObject({ type: "PTY_CREATED", reattached: true, cols: 100, rows: 30, replay: expect.stringContaining("WORKER_PTY_FIXTURE") });
   await service.handle(b.client, frame("PTY_WRITE", { sessionId: "native", data: "exit 0\n" }));
-  await expect.poll(() => service.busy).toBe(false); await service.flush(); expect(b.frames.some(message => message.type === "PTY_EXIT")).toBe(true);
+  await expect.poll(() => b.frames.some(message => message.type === "PTY_EXIT")).toBe(true); await service.flush();
 });
 
 it("reads the newest lines of the most recently active shared terminal, bounded and scrubbed, for agent tools", async () => {

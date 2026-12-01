@@ -797,9 +797,7 @@ it.each([false, true])("refreshes the sleep clock once after work ends (push sig
   await f.transport.send({ t: "idle", idle: false });
   await expect.poll(reports).toEqual([false]);
   await f.transport.send({ t: "idle", idle: true });
-  await expect.poll(reports).toEqual([false, true]);
-  await vi.advanceTimersByTimeAsync(30_000);
-  await expect.poll(() => reports().filter(idle => !idle)).toHaveLength(2);
+  await expect.poll(reports).toEqual([false, false]);
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   expect(reports().at(-1)).toBe(true);
   expect(reports().filter(idle => !idle)).toHaveLength(2);

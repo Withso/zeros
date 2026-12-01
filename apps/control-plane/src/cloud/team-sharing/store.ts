@@ -170,14 +170,15 @@ export class CloudTeamSharing {
     if (view.role === "member") throw teamManagementDenied();
   }
 
-  async activity(id: string, user: AuthedUser): Promise<{ running: boolean }> {
+  async activity(id: string, user: AuthedUser, editAgeMs?: number): Promise<{ running: boolean }> {
     const proof = await this.authority.admit(id,user);
     return withSystemTx(this.pool,async tx => {
       const view = await this.authority.assert(proof,tx);
-      if (view.workspace.state !== "running") return { running: false };
-      await tx.query(`UPDATE cloud_v2_workspaces SET active_at=clock_timestamp()
-        WHERE id=$1 AND state='running' AND access_epoch=$2
-          AND (active_at IS NULL OR active_at<clock_timestamp()-interval '30 seconds')`,[id,view.epoch]);
+      if (editAgeMs === undefined || view.workspace.state !== "running") return { running: view.workspace.state === "running" };
+      await tx.query(`UPDATE cloud_v2_workspaces SET active_at=greatest(active_at,input.at), machine_person_activity_at=greatest(machine_person_activity_at,input.at)
+        FROM (SELECT statement_timestamp() - $4::double precision * interval '1 millisecond' AS at) input
+        WHERE id=$1 AND state='running' AND access_epoch=$2 AND
+          (execution_mode='active' AND worker_boot_id=ANY(acting_user_boot_ids) OR execution_mode<>'active' AND creator_user_id=$3)`,[id,view.epoch,user.id,editAgeMs]);
       const current = await this.authority.assert(proof,tx);
       return { running: current.workspace.state === "running" };
     });

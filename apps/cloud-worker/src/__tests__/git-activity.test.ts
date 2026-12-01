@@ -1,11 +1,10 @@
 import { expect, it, vi } from "vitest";
 import { CloudWorker } from "../worker";
-import { RECENT_ACTIVITY_MS } from "../activity";
 import { commandRunner } from "../workspace/commands";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
 
-it("keeps catalog fetch active across the worker dispatcher while catalog reads stay passive", async () => {
+it("fences runtime adoption during a catalog fetch without reporting agent work", async () => {
   const fixture = await repositoryFixture();
   await fixture.git("remote", "add", "origin", ".");
   let release!: () => void, entered!: () => void;
@@ -17,8 +16,6 @@ it("keeps catalog fetch active across the worker dispatcher while catalog reads 
       if (command === "git" && args[0] === "fetch") { entered(); await hold; return { code: 0, stdout: "", stderr: "" }; }
       return run(command, args, options);
     } } });
-  let now = Date.now();
-  vi.spyOn(Date, "now").mockImplementation(() => now);
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   let pending: Promise<void> | undefined;
   try {
@@ -31,17 +28,16 @@ it("keeps catalog fetch active across the worker dispatcher while catalog reads 
     expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: true });
     const fetch = browserFrame("WORKSPACE_REQUEST", { op: "git.repoBranchCatalog", params: { fetch: true } });
     pending = relay.request(CLIENT_A, fetch); await started;
-    expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: false });
-    now += RECENT_ACTIVITY_MS + 1;
+    expect(worker.runtimeCensus.requests).toBe(true);
+    expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: true });
     await vi.advanceTimersByTimeAsync(55_000);
-    expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: false });
+    expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: true });
     const concurrent = browserFrame("WORKSPACE_REQUEST", { op: "git.repoBranchCatalog", params: {} });
     await relay.request(CLIENT_A, concurrent);
     expect(relay.response(concurrent.id)?.type).toBe("WORKSPACE_RESPONSE");
     expect(relay.response(fetch.id)).toBeUndefined();
     release(); await pending;
     expect(relay.response(fetch.id)?.type).toBe("WORKSPACE_RESPONSE");
-    now += RECENT_ACTIVITY_MS + 1;
     await vi.advanceTimersByTimeAsync(55_000);
     await expect.poll(() => relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: true });
   } finally {

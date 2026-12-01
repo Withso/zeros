@@ -245,38 +245,33 @@ describe("cloud v2 relay", () => {
     expect(deps.retireLocalSender).toHaveBeenCalledExactlyOnceWith(workspaceId, workspaceId, "0", ticketSession);
   });
 
-  it("records attach, legacy steer and disconnect on the control plane", async () => {
+  it("marks explicit work and ignores attach, disconnect and passive Git reads", async () => {
+    let now = Date.now();
+    deps.now = () => now;
     const mark = vi.fn(async () => {});
     deps.store.markMachinePersonActivity = mark;
-    const client = await app();
-    await vi.waitFor(() => expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0"));
-    client.send(JSON.stringify({ type: "AGENT_STEER", id: "legacy-steer", sessionId: "native-execution" }));
-    await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(2));
-    client.close();
-    await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(3));
-    expect(mark).toHaveBeenLastCalledWith(workspaceId, "0");
-  });
-
-  it("opens each client once and forwards its frames while the attach activity write is pending", async () => {
-    const writing = Promise.withResolvers<void>();
-    const mark = vi.fn(() => writing.promise);
-    deps.store.markMachinePersonActivity = mark;
     const frames: any[] = [];
-    workerServer.on("connection", carrier => carrier.on("message", raw => frames.push(JSON.parse(String(raw)))));
-    try {
-      const first = await app();
-      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "open")).toHaveLength(1));
-      const second = await app();
-      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "open")).toHaveLength(2));
-      for (const [index, socket] of [first, second].entries()) {
-        const frame = { type: "WORKSPACE_REQUEST", id: `read-${index}`, op: "file.read", params: { path: "a" } };
-        socket.send(JSON.stringify(frame));
-        await vi.waitFor(() => expect(frames.some(item => item.t === "frame" && item.frame.id === frame.id)).toBe(true));
-      }
-      expect(mark).toHaveBeenCalledTimes(2);
-      const opens = frames.filter(frame => frame.t === "open").map(frame => frame.clientId);
-      expect(new Set(opens).size).toBe(opens.length);
-    } finally { writing.resolve(); }
+    workerServer.on("connection", ws => ws.on("message", data => frames.push(JSON.parse(String(data)))));
+    const client = await app();
+    await vi.waitFor(() => expect(frames.some(frame => frame.t === "open")).toBe(true));
+    expect(mark).not.toHaveBeenCalled();
+    for (const [type, op, params, count] of [
+      ["WORKSPACE_REQUEST", "git.status", {}, 0],
+      ["WORKSPACE_REQUEST", "git.repoBranchCatalog", { fetch: false }, 0],
+      ["WORKSPACE_REQUEST", "file.write", {}, 1],
+      ["WORKSPACE_REQUEST", "git.stage", {}, 2],
+      ["WORKSPACE_REQUEST", "git.repoBranchCatalog", { fetch: true }, 3],
+      ["AGENT_STEER", undefined, {}, 4],
+    ] as const) {
+      now += 60_000;
+      const id = String(now);
+      client.send(JSON.stringify({ type, op, params, id, source: "browser", timestamp: now, sessionId: "chat" }));
+      await vi.waitFor(() => expect(frames.at(-1)?.frame?.id).toBe(id));
+      expect(mark).toHaveBeenCalledTimes(count);
+    }
+    client.close();
+    await vi.waitFor(() => expect(frames.at(-1)?.t).toBe("close"));
+    expect(mark).toHaveBeenCalledTimes(4);
   });
 
   it("records user and legacy PTY writes at the relay and forwards all three byte sequences", async () => {
@@ -290,11 +285,10 @@ describe("cloud v2 relay", () => {
       if (item.frame?.type === "PTY_WRITE") frames.push(item.frame);
     }));
     const client = await app();
-    await vi.waitFor(() => expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0"));
     for (const [fields, count] of [
-      [{ id: "auto", data: "\x1b[1;1R", inputSource: "auto" }, 1],
-      [{ id: "user", data: "入力", inputSource: "user" }, 2],
-      [{ id: "legacy", data: "x" }, 3],
+      [{ id: "auto", data: "\x1b[1;1R", inputSource: "auto" }, 0],
+      [{ id: "user", data: "入力", inputSource: "user" }, 1],
+      [{ id: "legacy", data: "x" }, 2],
     ] as const) {
       now += 60_000;
       const frame = { source: "browser", timestamp: 1, type: "PTY_WRITE", sessionId: "terminal", ...fields };
@@ -325,19 +319,23 @@ describe("cloud v2 relay", () => {
       type: "PTY_WRITE", sessionId: "terminal", id: `key-${i}`, data: String(i), inputSource: "user", source: "browser", timestamp: now,
     });
     try {
-      await vi.waitFor(() => expect(mark).toHaveBeenCalledTimes(2)); // Both attaches.
-      mark.mockClear();
       mark.mockImplementation(() => writing.promise);
       await forward(client, write(0));
       now += 59_999;
       for (let i = 1; i < 5; i++) await forward(i % 2 ? second : client, write(i));
       await forward(second, { type: "AGENT_PROMPT", id: "within-window", sessionId: "native-execution" });
-      expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0");
+      expect(mark).toHaveBeenCalledExactlyOnceWith(workspaceId, "0", 0);
 
       now += 1;
       await forward(second, { type: "AGENT_STEER", id: "next-window", sessionId: "native-execution" });
       await forward(client, write(5));
       expect(mark).toHaveBeenCalledTimes(2);
+      now += 35_000;
+      await forward(client, write(6));
+      now += 25_000;
+      (relay as unknown as { heartbeat(): void }).heartbeat();
+      expect(mark).toHaveBeenCalledTimes(3);
+      expect(mark).toHaveBeenLastCalledWith(workspaceId, "0", 25_000);
     } finally { writing.resolve(); }
   });
 
@@ -354,7 +352,6 @@ describe("cloud v2 relay", () => {
       if (item.t === "frame") frames.push(item.frame);
     }));
     const client = await app();
-    await vi.waitFor(() => expect(mark).toHaveBeenCalledOnce());
     mark.mockRejectedValue(new Error("fixture database unavailable"));
     for (const frame of [
       { type: "PTY_WRITE", id: "typing", sessionId: "terminal", data: "x", source: "browser", timestamp: now },
@@ -365,7 +362,7 @@ describe("cloud v2 relay", () => {
       expect(client.readyState).toBe(WebSocket.OPEN);
       now += 60_000;
     }
-    expect(mark).toHaveBeenCalledTimes(3);
+    expect(mark).toHaveBeenCalledTimes(2);
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
@@ -384,7 +381,7 @@ describe("cloud v2 relay", () => {
     client.send("not-json");
     expect(await closed).toBe(4003);
     await detached.promise;
-    expect(mark).toHaveBeenCalledTimes(1);
+    expect(mark).not.toHaveBeenCalled();
   });
 
   it("does not forward legacy work when sender retirement fails", async () => {

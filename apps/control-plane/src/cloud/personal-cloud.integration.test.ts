@@ -152,9 +152,9 @@ suite("cloud in a Personal organization", () => {
     return { workspaceId: id, bootId, accessEpoch: row.access_epoch, workerTokenHash: row.hash };
   }
 
-  it("stops a running machine by the idle stop, 20 minutes after its last activity, which stops advancing when Pro ends", async () => {
-    expect(CLOUD_V2_IDLE_STOP_MS).toBe(20 * 60_000);
-    const fixture = await setup(), binding = await runningWithEndedPro(fixture, 19);
+  it("stops a running machine by the idle stop, 15 minutes after its last activity, which stops advancing when Pro ends", async () => {
+    expect(CLOUD_V2_IDLE_STOP_MS).toBe(15 * 60_000);
+    const fixture = await setup(), binding = await runningWithEndedPro(fixture, 14);
     // The worker's relay is refused at once and records no activity.
     const before = (await pool.query("SELECT active_at FROM cloud_v2_workspaces WHERE id=$1", [binding.workspaceId])).rows[0].active_at;
     for (const idle of [false, true]) expect(await fixture.cp.store.relayActivity(binding, idle)).toBeNull();
@@ -162,7 +162,7 @@ suite("cloud in a Personal organization", () => {
     const cutoff = () => new Date(Date.now() - CLOUD_V2_IDLE_STOP_MS);
     expect((await fixture.cp.store.idleSince(cutoff())).map(row => row.id)).not.toContain(binding.workspaceId);
     // Past the bound, the lifecycle's sweep stops it.
-    await pool.query("UPDATE cloud_v2_workspaces SET active_at=clock_timestamp()-interval '21 minutes' WHERE id=$1", [binding.workspaceId]);
+    await pool.query("UPDATE cloud_v2_workspaces SET active_at=clock_timestamp()-interval '15 minutes 1 second' WHERE id=$1", [binding.workspaceId]);
     expect((await fixture.cp.store.idleSince(cutoff())).map(row => row.id)).toContain(binding.workspaceId);
     await fixture.cp.store.stopIdle(binding.workspaceId, cutoff());
     expect((await pool.query("SELECT state FROM cloud_v2_workspaces WHERE id=$1", [binding.workspaceId])).rows[0].state).toBe("stopping");

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import type { SDKUserMessage } from "@cursor/sdk";
 import type { ContentBlock, PromptResponse, SessionNotification, TurnUsage } from "@zeros/protocol/agent-events";
@@ -11,6 +12,7 @@ import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environme
 import { normalizeProviderError } from "../shared/provider-error";
 import { retainProviderFailure } from "../../provider-failure";
 import { CursorProcess } from "./host-process";
+import { CursorBackgroundShells } from "./background-shells";
 import { CURSOR_VERSION, type CursorAgentUsage, type HostEvent } from "./native-types";
 import { CursorSdkTranslator } from "./translator";
 import { CursorSubagentTranscriptReader } from "./subagent-transcript-reader";
@@ -44,6 +46,8 @@ export class CursorDriver implements Driver {
   private effort?: string;
   private fast = false;
   private process?: CursorProcess;
+  private backgroundShells?: CursorBackgroundShells;
+  get backgroundWork(): boolean { return this.backgroundShells?.busy ?? false; }
   private opening?: Promise<void>;
   private active?: Turn;
   private stopping?: Promise<void>;
@@ -122,14 +126,30 @@ export class CursorDriver implements Driver {
     return stopping;
   }
 
+  async stopRoute(): Promise<void> {
+    const host = this.process;
+    const retire = !!this.active || this.backgroundWork;
+    if (retire) this.backgroundShells?.close();
+    await this.interrupt();
+    if (retire && this.process === host) await this.retireHost();
+  }
+
   onEvent(emit: (event: SessionNotification) => void): () => void { this.listeners.add(emit); return () => this.listeners.delete(emit); }
 
   async dispose(): Promise<void> {
     if (this.disposed) return; this.disposed = true;
-    const turn = this.active, process = this.process; this.process = undefined;
+    const turn = this.active, process = this.retireHost();
     if (turn) { turn.stopped = true; await this.settle(turn); }
-    await process?.dispose(); await this.stopping;
+    await process; await this.stopping;
     this.listeners.clear(); this.input = undefined;
+  }
+
+  private async retireHost(): Promise<void> {
+    const host = this.process;
+    this.process = undefined;
+    this.backgroundShells?.close();
+    this.backgroundShells = undefined;
+    await host?.dispose();
   }
 
   private async ensureProcess(): Promise<void> {
@@ -137,12 +157,20 @@ export class CursorDriver implements Driver {
     if (this.process) return;
     this.ready();
     const input = this.input!;
+    const env = agentEnvironment({ agent: "cursor", apiKey: input.apiKey! }, this.options.environment,
+      input.gitEnvironment ? mergeGitEnvironment(this.options.gitEnvironment, input.gitEnvironment) : this.options.gitEnvironment,
+      input.application?.variables, input.zerosEnvironment);
+    const shells = process.platform === "linux" && input.onBackgroundWorkChange
+      ? new CursorBackgroundShells(env.HOME ?? homedir(), input.cwd, env.CURSOR_DATA_DIR, input.onBackgroundWorkChange)
+      : undefined;
+    this.backgroundShells = shells;
     const host = new CursorProcess({ path: this.options.hostPath ?? fileURLToPath(new URL("./cursor-host.mjs", import.meta.url)),
-      cwd: input.cwd, env: agentEnvironment({ agent: "cursor", apiKey: input.apiKey! }, this.options.environment, input.gitEnvironment ? mergeGitEnvironment(this.options.gitEnvironment, input.gitEnvironment) : this.options.gitEnvironment, input.application?.variables, input.zerosEnvironment),
+      cwd: input.cwd, env: { ...env, ...shells?.environment },
       timeoutMs: this.options.requestTimeoutMs ?? 30_000, redact: message => this.redact(message),
       onEvent: event => { if (this.process === host) this.event(event); },
       onClose: error => {
-        if (this.process !== host) return; this.process = undefined;
+        if (this.process !== host) return;
+        void this.retireHost();
         if (this.active) void this.settle(this.active, error);
       } });
     this.process = host;
@@ -155,7 +183,11 @@ export class CursorDriver implements Driver {
             (this.nativeSessionId && result.nativeSessionId !== this.nativeSessionId)) throw new Error("Cursor returned a different or closed native session.");
         this.nativeSessionId = result.nativeSessionId;
         driverTiming(this.input, "process_ready");
-      } catch (error) { if (this.process === host) this.process = undefined; await host.dispose(); throw this.error(error); }
+      } catch (error) {
+        if (this.process === host) await this.retireHost();
+        else await host.dispose();
+        throw this.error(error);
+      }
     })();
     this.opening = opening;
     try { await opening; } finally { if (this.opening === opening) this.opening = undefined; }
@@ -176,7 +208,7 @@ export class CursorDriver implements Driver {
       if (this.active === turn && (!result.runId || result.runId !== turn.runId)) throw new Error("Cursor returned a different native run.");
     } catch (error) {
       if (this.active === turn) {
-        const host = this.process; this.process = undefined; void host?.dispose();
+        void this.retireHost();
         await this.settle(turn, error);
       }
     }
@@ -191,7 +223,7 @@ export class CursorDriver implements Driver {
         throw new Error("Invalid Cursor run identity.");
       turn.runId = value.runId; turn.mapper.bindRunIdentity(this.nativeSessionId!, turn.runId);
     } else if (event.kind === "error") {
-      const host = this.process; this.process = undefined; void host?.dispose();
+      void this.retireHost();
       void this.settle(turn, event.value);
     } else if (event.kind === "result") {
       const result = record(value.result);
@@ -216,6 +248,7 @@ export class CursorDriver implements Driver {
     try {
       await turn.mapper.flushSubagents({ readFinal: !turn.stopped, canReadFinal: () => !turn.stopped,
         ownsUpdates: () => this.active === turn && !this.disposed });
+      await this.backgroundShells?.afterTurn();
       const status = typeof result.status === "string" ? result.status.toLowerCase() : undefined;
       const tokens = cursorTokenUsage(result.usage) ?? turn.streamedUsage ?? turn.callbackUsage;
       const snapshot = record(billed);
@@ -249,8 +282,8 @@ export class CursorDriver implements Driver {
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("Cursor interrupt timed out.")), this.options.interruptTimeoutMs ?? 10_000); }),
       ]);
     } catch {
-      if (this.process === host) this.process = undefined;
-      await host?.dispose(); await this.settle(turn); await turn.done;
+      if (this.process === host) await this.retireHost();
+      await this.settle(turn); await turn.done;
     } finally { clearTimeout(timer); }
   }
   private ready(): void { if (!this.input || this.disposed) throw new Error("Cursor driver is not ready."); }

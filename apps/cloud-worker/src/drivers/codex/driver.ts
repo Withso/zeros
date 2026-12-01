@@ -17,6 +17,7 @@ import { driverTiming } from "../../agent-timings";
 import { JsonRpcProcess, RpcError } from "../shared/json-rpc-process";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
 import { CodexEventMapper } from "./event-mapper";
+import { CodexBackgroundWork } from "./background-work";
 
 export const CODEX_VERSION = "0.166.0";
 
@@ -60,6 +61,10 @@ const record = (value: unknown): Record<string, unknown> =>
 export class CodexDriver implements Driver {
   private readonly listeners = new Set<(event: SessionNotification) => void>();
   private rpc?: JsonRpcProcess;
+  private inventory?: CodexBackgroundWork;
+  get backgroundWork(): boolean { return this.inventory?.busy ?? false; }
+  get backgroundWorkPending(): boolean { return !this.closed && (this.inventory?.checking ?? false); }
+  get closed(): boolean { return this.state === "closed"; }
   private mapper?: CodexEventMapper;
   private input?: DriverOpen;
   private nativeSessionId?: string;
@@ -74,6 +79,7 @@ export class CodexDriver implements Driver {
   private fastCatalogAvailable = false;
   private loggedFastCatalogUnavailable = false;
   private active?: Turn;
+  private prompting = false;
   private lastTurnId?: string;
   private state: "new" | "opening" | "ready" | "closed" = "new";
 
@@ -121,7 +127,7 @@ export class CodexDriver implements Driver {
       requestTimeoutMs: this.options.requestTimeoutMs ?? 30_000,
       onNotification: (method, params) => this.notification(method, params),
       onRequest: (method, params, id) => this.nativeRequest(method, params, id),
-      onClose: (error) => { this.state = "closed"; this.mapper?.endAgentActivity(); this.settle(error); },
+      onClose: (error) => { this.state = "closed"; this.inventory?.close(); this.mapper?.endAgentActivity(); this.settle(error); },
       redact: (message) => this.redact(message),
     });
     try {
@@ -150,6 +156,7 @@ export class CodexDriver implements Driver {
       if (input.nativeSessionId && input.nativeSessionId !== response.thread.id)
         throw new Error("Codex resumed a different native session.");
       this.nativeSessionId = response.thread.id;
+      if (input.onBackgroundWorkChange) this.inventory = new CodexBackgroundWork(this.rpc, response.thread.id, input.onBackgroundWorkChange);
       this.model = response.model ?? input.model;
       this.fastModels = await fastModels;
       if (this.state !== "opening") throw new Error("Codex session closed during startup.");
@@ -168,7 +175,7 @@ export class CodexDriver implements Driver {
 
   async prompt(content: ContentBlock[]): Promise<PromptResponse> {
     this.assertReady();
-    if (this.active) throw new Error("Codex already has an active turn.");
+    if (this.prompting) throw new Error("Codex already has an active turn.");
     let resolve!: Turn["resolve"], reject!: Turn["reject"], acknowledge!: Turn["acknowledge"], finish!: Turn["finish"];
     const promise = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const ack = new Promise<void>((yes) => { acknowledge = yes; });
@@ -176,9 +183,14 @@ export class CodexDriver implements Driver {
     const review = content.length === 1 && content[0]?.type === "text" && content[0].text.trim() === "/review";
     const turn: Turn = { review, input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
       fastTier: this.selectedFastTier(this.model), stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
-    this.active = turn;
-    this.dispatchTurn(turn, true);
-    return promise;
+    this.active = turn; this.prompting = true;
+    try {
+      this.dispatchTurn(turn, true);
+      const response = await promise;
+      // Native cancellation can leave independent work. Stop closes inventory before interrupting.
+      await this.inventory?.afterTurn();
+      return response;
+    } finally { this.prompting = false; }
   }
 
   private dispatchTurn(turn: Turn, allowRetry: boolean): void {
@@ -296,6 +308,14 @@ export class CodexDriver implements Driver {
     return turn.settingsPending;
   }
 
+  async stopRoute(): Promise<void> {
+    // The foreground turn may already have spawned work before its first inventory.
+    const retire = this.prompting || this.backgroundWork || this.backgroundWorkPending;
+    if (retire) this.inventory?.close();
+    await this.interrupt();
+    if (retire) await this.dispose();
+  }
+
   async interrupt(): Promise<void> {
     const turn = this.active;
     if (!turn) return;
@@ -337,6 +357,7 @@ export class CodexDriver implements Driver {
 
   async dispose(): Promise<void> {
     this.state = "closed"; this.lifetime.abort();
+    this.inventory?.close();
     this.fileEditPathsByItemId.clear();
     this.mapper?.endAgentActivity();
     this.settle(new Error("Codex driver was disposed."));

@@ -104,14 +104,10 @@ const MACHINE_PERSON_CAP_REACHED = `coalesce(greatest(w.running_at, w.machine_pe
 const IDLE_STOP_UNBLOCKED = `
   -- Pending work only holds the idle stop while it can still be reported.
   (NOT ${LIVE_ACCESS} OR NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
-    AND p.state IN ('queued','inboxed','dispatching','accepted') AND p.access_epoch=w.access_epoch)
-  AND NOT EXISTS (SELECT 1 FROM local_command_requests r WHERE r.workspace_id=w.id AND r.phase IN ('pending','claimed')))
+    AND p.state IN ('queued','inboxed','dispatching','accepted') AND p.access_epoch=w.access_epoch))
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.workspace_id=w.id AND w.execution_mode='active'
-    AND e.state='active' AND e.expires_at>clock_timestamp() AND e.worker_boot_id=w.worker_boot_id
-    AND e.access_epoch=w.access_epoch AND e.stop_generation=w.stop_generation
-    AND (e.kind='bootstrap' OR e.kind='client' AND (e.operation IS NOT NULL
-      OR e.client_id IS NOT NULL AND e.parent_context_id IS NULL AND e.sync_device_id IS NULL
-        AND e.client_token_expires_at>clock_timestamp() AND e.worker_token_hash=w.worker_token_hash)))`;
+    AND e.kind='bootstrap' AND e.state='active' AND e.expires_at>clock_timestamp() AND e.worker_boot_id=w.worker_boot_id
+    AND e.access_epoch=w.access_epoch AND e.stop_generation=w.stop_generation)`;
 export type CloudV2AppGrant = { userId: string; accessEpoch: string; wake: boolean; sessionId: string | null; execution?: ExecutionConnectAuthority };
 
 export type CloudV2Workspace = {
@@ -1481,7 +1477,7 @@ export class CloudV2Store {
         // Membership and boot are read in a fresh statement after the row lock.
         await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [binding.workspaceId]);
         return tx.query<ActivityRow>(`UPDATE cloud_v2_workspaces w SET active_at=CASE
-          WHEN state='running' AND coalesce(active_at,'-infinity')<clock_timestamp()-interval '30 seconds'
+          WHEN state='running'
           THEN clock_timestamp() ELSE active_at END
           WHERE id=$1 AND worker_boot_id=$2 AND access_epoch=$3::bigint AND worker_token_hash=decode($4,'hex')
             AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}
@@ -1612,14 +1608,14 @@ export class CloudV2Store {
 
   async markActive(id: string): Promise<void> {
     await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'
-       AND coalesce(active_at,'-infinity') < clock_timestamp() - interval '30 seconds'`, [id]));
+      `UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'`, [id]));
   }
 
-  async markMachinePersonActivity(id: string, accessEpoch: string): Promise<void> {
+  async markMachinePersonActivity(id: string, accessEpoch: string, ageMs = 0): Promise<void> {
     await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_workspaces w SET machine_person_activity_at=clock_timestamp()
-       WHERE id=$1 AND access_epoch=$2::bigint AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}`, [id, accessEpoch]));
+      `UPDATE cloud_v2_workspaces w SET active_at=greatest(active_at,input.at), machine_person_activity_at=greatest(machine_person_activity_at,input.at)
+       FROM (SELECT statement_timestamp() - $3::double precision * interval '1 millisecond' AS at) input
+       WHERE id=$1 AND access_epoch=$2::bigint AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}`, [id, accessEpoch, ageMs]));
   }
 
   /** Running workspaces due for either stop deadline. */

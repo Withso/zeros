@@ -120,20 +120,15 @@ database("local command requests through real routers and PostgreSQL", () => {
     expect(await (await worker("", "POST", input())).json()).toMatchObject({ state: "pending", mac: mac.device.name });
   });
 
-  it("keeps pending and claimed local work out of idle-stop admission", async () => {
+  it.each(["pending", "claimed"])("stops after the turn has completed with %s work on the Mac", async phase => {
     const call = input(); expect((await worker("", "POST", call)).status).toBe(201);
+    if (phase === "claimed") {
+      await device(call.requestId, "received");
+      await device(call.requestId, "claim", { decision: "approve" });
+    }
     await pool.query("UPDATE cloud_v2_prompt_outbox SET state='completed',terminal_at=now() WHERE workspace_id=$1", [f.workspaceId]);
     await pool.query("UPDATE cloud_v2_workspaces SET active_at=now()-interval '1 hour' WHERE id=$1", [f.workspaceId]);
-    const before = new Date(Date.now()-60_000);
-    expect(await f.store.idleSince(before)).toEqual([]);
-    await f.store.stopIdle(f.workspaceId, before);
-    expect((await f.store.get(f.workspaceId, f.owner.id)).state).toBe("running");
-    await device(call.requestId, "received"); await device(call.requestId, "claim", { decision: "approve" });
-    await pool.query("UPDATE cloud_v2_workspaces SET active_at=now()-interval '1 hour' WHERE id=$1", [f.workspaceId]);
-    await f.store.stopIdle(f.workspaceId, before);
-    expect((await f.store.get(f.workspaceId, f.owner.id)).state).toBe("running");
-    await worker(`/${call.requestId}/cancel`, "POST");
-    await f.store.stopIdle(f.workspaceId, before);
+    await f.store.stopIdle(f.workspaceId, new Date(Date.now()-15*60_000));
     expect((await f.store.get(f.workspaceId, f.owner.id)).state).toBe("stopping");
   });
 

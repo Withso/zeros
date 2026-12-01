@@ -157,6 +157,15 @@ describe("activated relay read admission", () => {
       resume.resolve();
       second.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "second-ready", op: "git.status", params: {} }));
       await expect.poll(() => forwarded("second-ready")).toBe(true);
+      expect(markPersonActivity).not.toHaveBeenCalled();
+      second.send(JSON.stringify({ type: "WORKSPACE_REQUEST", id: "person-edits", op: "file.write", params: {} }));
+      await expect.poll(() => forwarded("person-edits")).toBe(true);
+      const open = new Set<string>();
+      for (const message of frames) {
+        if (message.t === "open") open.add(message.clientId);
+        if (message.t === "frame") expect(open.has(message.clientId)).toBe(true);
+      }
+      expect(markPersonActivity).toHaveBeenCalledExactlyOnceWith(workspaceId, "0", 0);
       expect(frames.filter(frame => frame.t === "open")).toHaveLength(2);
     } finally { resume.resolve(); second.terminate(); }
   });
@@ -421,7 +430,7 @@ describe("activated relay read admission", () => {
     await expect.poll(writes).toEqual([
       ["user", "a"], ["auto", "\x1b[1;1R\x1b[?1;2c"], ["user", "bc"], [undefined, "d"],
     ]);
-    expect(markPersonActivity).toHaveBeenCalledTimes(2); // Attach and one mark across the typing batches.
+    expect(markPersonActivity).toHaveBeenCalledOnce(); // One mark across the typing batches.
   });
 
   it("does not refresh person activity for a refused execution client", async () => {
@@ -432,6 +441,6 @@ describe("activated relay read admission", () => {
     expect(await closed).toBe(1013);
     await expect.poll(() => frames.some(frame => frame.t === "close")).toBe(true);
     expect(forwarded("refused")).toBe(false);
-    expect(markPersonActivity).toHaveBeenCalledOnce();
+    expect(markPersonActivity).not.toHaveBeenCalled();
   });
 });

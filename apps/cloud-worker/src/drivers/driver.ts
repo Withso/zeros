@@ -6,6 +6,7 @@ import type { DriverMcpServers } from "../mcp/gateway";
 import type { ApplicationEnvironment } from "../credentials/application-environment";
 
 export const CLOUD_MACHINE_INSTRUCTIONS = "This Zeros Cloud workspace runs Linux. Use apt-get for system packages.";
+export const BACKGROUND_WORK_POLL_MS = 5_000;
 
 interface DriverSession {
   sessionId: string;
@@ -22,6 +23,7 @@ interface DriverSession {
   /** Team sharing: this turn's person as Git author and committer, over the worker's shared Git environment. */
   gitEnvironment?: Readonly<Record<string, string>>;
   onTiming?: (stage: DriverTimingStage) => void;
+  onBackgroundWorkChange?: () => void;
   onLog?: (message: string) => void;
   mcpServers?: DriverMcpServers;
   modeId?: string;
@@ -80,6 +82,11 @@ export interface Driver {
   updateConfig?(config: { model?: string; effort?: string; fast: boolean }): Promise<void>;
   /** The next prompt would replace the process that owns background work. */
   readonly promptRequiresRestart?: boolean;
+  readonly closed?: boolean;
+  readonly backgroundWork?: boolean;
+  /** Bounded provider discovery can retain a context without counting as machine activity. */
+  readonly backgroundWorkPending?: boolean;
+  stopRoute?(): Promise<void>;
   interrupt(): Promise<void>;
   onEvent(emit: (event: SessionNotification) => void): () => void;
   dispose(): Promise<void>;
