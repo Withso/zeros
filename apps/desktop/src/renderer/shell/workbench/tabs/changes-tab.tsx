@@ -60,6 +60,7 @@ import {
   type TreeNode,
 } from "./changes-parse";
 import {
+  CHANGE_ROW_HEIGHT,
   LARGE_CHANGE_FILE_LIMIT,
   eagerUntrackedPaths,
   visibleChangeWindow,
@@ -1269,11 +1270,65 @@ export function ChangesList({
     view === "flat" &&
     flatFileCount > LARGE_CHANGE_FILE_LIMIT &&
     sections.every((section) => section.title == null);
+  const { viewedKey, viewedVersion } = rowActions;
+  const virtualFiles = useMemo(() => {
+    if (!virtualizeFlat) return [];
+    return sections.flatMap((section) => section.files).sort(
+      (left, right) =>
+        Number(isFileViewed(viewedKey, left.path)) -
+        Number(isFileViewed(viewedKey, right.path)),
+    );
+    // The viewed registry is mutable; its published version invalidates the sort.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sections, virtualizeFlat, viewedKey, viewedVersion]);
+  const pendingFocus = useRef<string | null>(null);
+
+  function handleFileKey(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    const list = event.currentTarget;
+    const target = event.target;
+    if (!(target instanceof HTMLElement) || (target !== list && !target.hasAttribute("data-change-file"))) return;
+    if (!["ArrowUp", "ArrowDown", "Home", "End", "Enter", " "].includes(event.key)) return;
+
+    const rows = Array.from(list.querySelectorAll<HTMLElement>("[data-change-file]"));
+    const count = virtualizeFlat ? virtualFiles.length : rows.length;
+    if (count === 0) return;
+    const currentPath = target.dataset.changeFile ?? rowActions.selected;
+    const current = virtualizeFlat
+      ? virtualFiles.findIndex((file) => file.path === currentPath)
+      : rows.findIndex((row) => row.dataset.changeFile === currentPath);
+    let index = Math.max(0, current);
+    switch (event.key) {
+      case "ArrowUp": index = current < 0 ? count - 1 : Math.max(0, current - 1); break;
+      case "ArrowDown": index = Math.min(count - 1, current + 1); break;
+      case "Home": index = 0; break;
+      case "End": index = count - 1; break;
+    }
+    event.preventDefault();
+    const file = virtualizeFlat ? virtualFiles[index] : undefined;
+    const row = file ? rows.find((item) => item.dataset.changeFile === file.path) : rows[index];
+    if (row) {
+      row.click();
+      row.scrollIntoView({ block: "nearest" });
+    } else if (file) {
+      // Focus the row once scrolling brings it into the virtual window.
+      pendingFocus.current = file.path;
+      list.focus({ preventScroll: true });
+      list.scrollTop = index * CHANGE_ROW_HEIGHT;
+      rowActions.onSelect(file);
+    }
+  }
   return (
     <div
       ref={listScrollRef}
       className="min-h-0 flex-1 overflow-auto"
+      role="group"
+      aria-label="Changed files"
+      data-zeros-arrow-navigation=""
       aria-busy={loading || undefined}
+      tabIndex={flatFileCount > 0 ? 0 : undefined}
+      onKeyDown={handleFileKey}
     >
       {error && showError && (
         <div className="bg-red-bg text-red-on-bg m-3 rounded-md px-3 py-2 text-xs">
@@ -1287,8 +1342,9 @@ export function ChangesList({
         </SharedEmptyState>
       ) : virtualizeFlat ? (
         <VirtualizedFlatFiles
-          sections={sections}
+          files={virtualFiles}
           scrollElement={scrollElement}
+          pendingFocus={pendingFocus}
           {...rowActions}
         />
       ) : view === "flat" ? (
@@ -1315,27 +1371,17 @@ export function ChangesList({
  * complete in the model (selection, counts, and tree mode stay authoritative);
  * only offscreen DOM is elided. */
 function VirtualizedFlatFiles({
-  sections,
+  files,
   scrollElement,
+  pendingFocus,
   selected,
   viewedKey,
-  viewedVersion,
   ...actions
 }: {
-  sections: Section[];
+  files: ChangedFile[];
   scrollElement: HTMLElement | null;
+  pendingFocus: React.MutableRefObject<string | null>;
 } & RowActions) {
-  const files = useMemo(() => {
-    const ordered = sections.flatMap((section) => section.files);
-    return ordered.sort(
-      (left, right) =>
-        Number(isFileViewed(viewedKey, left.path)) -
-        Number(isFileViewed(viewedKey, right.path)),
-    );
-    // The viewed registry is external mutable state; its published version is
-    // the deliberate invalidation dependency (same contract as FileSection).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sections, viewedKey, viewedVersion]);
   const [viewport, setViewport] = useState({ scrollTop: 0, height: 700 });
   useLayoutEffect(() => {
     if (!scrollElement) return;
@@ -1369,6 +1415,19 @@ function VirtualizedFlatFiles({
     viewportHeight: viewport.height,
   });
   const visible = files.slice(window.start, window.end);
+  useLayoutEffect(() => {
+    const path = pendingFocus.current;
+    if (!path || !scrollElement) return;
+    const focused = scrollElement.ownerDocument.activeElement;
+    if (!scrollElement.contains(focused)) {
+      pendingFocus.current = null;
+      return;
+    }
+    const row = scrollElement.querySelector<HTMLElement>(`[data-change-file="${CSS.escape(path)}"]`);
+    if (!row) return;
+    pendingFocus.current = null;
+    row.focus({ preventScroll: true });
+  }, [pendingFocus, scrollElement, window.start, window.end]);
   return (
     <div className="relative" style={{ height: window.totalHeight }}>
       <div
@@ -1521,11 +1580,20 @@ const FileRow = React.memo(function FileRow({
     file.status === "renamed" && !!file.oldPath && file.oldPath !== file.path;
   return (
     <div
-      onClick={() => onSelect(file)}
+      data-change-file={file.path}
+      data-zeros-arrow-navigation=""
+      role="group"
+      aria-label={file.path}
+      aria-current={isSelected || undefined}
+      tabIndex={-1}
+      onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        onSelect(file);
+      }}
       onPointerEnter={() => onPrefetch?.(file)}
       onFocus={() => onPrefetch?.(file)}
       className={cn(
-        "group/change-row flex min-h-7 cursor-pointer items-center gap-2 py-1 pr-3 text-xs leading-4.5 transition-colors",
+        "group/change-row focus-visible:inset-ring focus-visible:inset-ring-accent flex min-h-7 cursor-pointer items-center gap-2 py-1 pr-3 text-xs leading-4.5 transition-colors focus-visible:outline-none",
         // Selection is a step above the surface's hover.
         isSelected ? "bg-selected-bg" : "hover:bg-bg1-hover",
       )}

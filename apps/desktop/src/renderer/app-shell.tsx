@@ -113,6 +113,7 @@ import {
   saveStickyDefaults,
 } from "./shell/sticky-defaults";
 import { isEditableHotkeyTarget } from "./shell/editable-target";
+import { handleShortcutLetter } from "./shared/lib/shortcut-letter";
 import { getSetting, setSetting } from "./platform/settings";
 import {
   useInviteDeepLink,
@@ -676,37 +677,35 @@ function ShellRouter() {
     [updateWorkbenchColumn],
   );
 
-  // ⌥⌘B toggles Workbench. Match `e.code`: on macOS, Option remaps `e.key` to a
-  // glyph (Option+B → "∫").
+  // ⌥⌘B toggles Workbench.
   React.useEffect(() => {
+    const controller = new AbortController();
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-      if (e.code !== "KeyB") return;
       // Skipped inside editable surfaces — but NOT inside a focused
       // terminal (xterm's hidden textarea would otherwise swallow this
       // global chord). See apps/desktop/src/renderer/shell/editable-target.ts.
       if (isEditableHotkeyTarget(e.target)) return;
-      e.preventDefault();
-      toggleWorkbench();
+      handleShortcutLetter(e, "b", toggleWorkbench, controller.signal);
     };
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    return () => {
+      controller.abort();
+      window.removeEventListener("keydown", handler);
+    };
   }, [toggleWorkbench]);
 
   // ⇧⌥⌘T flips the resolved variant, not the stored mode: with the OS in dark
   // mode, "system" and "dark" look identical, so cycling modes could look dead.
-  // `e.code` for the same Option reason as ⌥⌘B.
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey || !e.shiftKey) return;
-      if (e.code !== "KeyT") return;
       // Skipped inside editable surfaces, but pass through a focused
       // terminal (see apps/desktop/src/renderer/shell/editable-target.ts).
       if (isEditableHotkeyTarget(e.target)) return;
-      e.preventDefault();
-      // Flip what's on screen — getVariant() is the store's already-resolved
-      // variant (honoring "system").
-      setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" });
+      handleShortcutLetter(e, "t", () => {
+        setPrefs({ mode: getVariant() === "dark" ? "light" : "dark" });
+      });
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
@@ -723,10 +722,8 @@ function ShellRouter() {
   React.useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || !e.altKey || e.shiftKey) return;
-      if (e.code !== "KeyF") return;
       if (!isFeedbackConfigured()) return;
-      e.preventDefault();
-      setFeedbackOpen(true);
+      handleShortcutLetter(e, "f", () => setFeedbackOpen(true));
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);

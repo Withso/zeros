@@ -1,9 +1,11 @@
 import { useEffect } from "react";
+import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
 
 export function matchesCommandPaletteHotkey(
   event: Pick<
     KeyboardEvent,
     | "code"
+    | "key"
     | "metaKey"
     | "ctrlKey"
     | "altKey"
@@ -18,7 +20,7 @@ export function matchesCommandPaletteHotkey(
     !event.shiftKey &&
     !event.repeat &&
     !event.isComposing &&
-    event.code === "KeyK"
+    matchesShortcutLetter(event, "k")
   );
 }
 

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { handleCopyPathKey } from "../copy-path-shortcut";
 
 const key = (over: Partial<Parameters<typeof handleCopyPathKey>[0]> = {}) => ({
-  code: "KeyC", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, defaultPrevented: false, ...over,
+  code: "KeyC", key: "c", metaKey: true, ctrlKey: false, altKey: false, shiftKey: false, defaultPrevented: false, ...over,
 });
 
 describe("the workspace Command-C shortcut", () => {
@@ -32,7 +32,7 @@ describe("the workspace Command-C shortcut", () => {
     handleCopyPathKey(key(), { ...env, editable: true });
     handleCopyPathKey(key(), { ...env, active: false });
     handleCopyPathKey(key({ shiftKey: true }), env);
-    handleCopyPathKey(key({ code: "KeyV" }), env);
+    handleCopyPathKey(key({ key: "v" }), env);
     handleCopyPathKey(key({ defaultPrevented: true }), env);
     expect(defer).not.toHaveBeenCalled();
   });

@@ -20,11 +20,13 @@ vi.mock("../../features/team/team-store", () => ({
 
 import { useWorkspaceNavigationHotkeys } from "../use-workspace-navigation-hotkeys";
 import { claimShortcutPriority } from "../../features/agent/shortcut-priority";
-import { resolveNavigationShortcut } from "../../shared/lib/navigation-shortcuts";
+import { navigationShortcutBlocked, resolveNavigationShortcut } from "../../shared/lib/navigation-shortcuts";
 
 class Target {
-  constructor(readonly overlay = false) {}
-  closest() { return this.overlay ? this : null; }
+  constructor(readonly overlay = false, readonly composer = false) {}
+  closest(selector: string) {
+    return (this.composer ? selector.includes(".composer-pm") : this.overlay) ? this : null;
+  }
 }
 // Node's EventTarget does not mirror Chromium's boolean capture removal.
 // Keep capture in the assertion surface and normalize only the fake transport.
@@ -38,7 +40,8 @@ class KeyboardWindow extends EventTarget {
 }
 function key(code: string, options: Partial<KeyboardEvent> = {}, target = new Target()) {
   const event = Object.assign(new Event("keydown", { cancelable: true }), {
-    code, key: code, metaKey: true, ctrlKey: false, altKey: false,
+    code, key: code.startsWith("Key") ? code.slice(-1).toLowerCase() : code,
+    metaKey: true, ctrlKey: false, altKey: false,
     shiftKey: false, isComposing: false, ...options,
   });
   Object.defineProperty(event, "target", { value: target });
@@ -97,6 +100,14 @@ describe("workspace navigation from the current sidebar projection", () => {
     expect(onCreate).toHaveBeenCalledOnce();
   });
 
+  it("creates a workspace using the layout's N and leaves the physical QWERTY N alone", () => {
+    const onCreate = vi.fn();
+    useWorkspaceNavigationHotkeys({ workspaces: [], onSelect: vi.fn(), onCreate });
+    expect(key("KeyL", { key: "n" }).defaultPrevented).toBe(true);
+    expect(key("KeyN", { key: "b" }).defaultPrevented).toBe(false);
+    expect(onCreate).toHaveBeenCalledOnce();
+  });
+
   it("leaves overlay keys, Control terminal bindings, IME input, and extra modifiers alone", () => {
     const onCreate = vi.fn();
     const onSelect = vi.fn();
@@ -127,6 +138,17 @@ describe("workspace navigation from the current sidebar projection", () => {
 });
 
 describe("arrow shortcut ownership", () => {
+  it.each(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"])(
+    "leaves Command+%s to the focused message editor",
+    (code) => {
+      const target = new Target(false, true);
+      const composer = key(code, {}, target);
+      expect(navigationShortcutBlocked(composer)).toBe(true);
+      expect(navigationShortcutBlocked(key(code))).toBe(false);
+      expect(navigationShortcutBlocked(key(code, { altKey: true }, target))).toBe(false);
+    },
+  );
+
   it.each([
     ["ArrowLeft", false, "chat-tab", -1], ["ArrowRight", false, "chat-tab", 1],
     ["BracketLeft", false, "parent-session", -1], ["BracketRight", false, "parent-session", 1],

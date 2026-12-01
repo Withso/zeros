@@ -1,4 +1,7 @@
+import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
+
 export interface CopyPathKey {
+  key: string;
   code: string;
   metaKey: boolean;
   ctrlKey: boolean;
@@ -17,7 +20,7 @@ export function handleCopyPathKey(
   env: { active: boolean; editable: boolean; textSelected: boolean; defer(work: () => void): void; copy(): void },
 ): void {
   if (!env.active || event.defaultPrevented) return;
-  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.code !== "KeyC") return;
+  if (!event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !matchesShortcutLetter(event, "c")) return;
   if (env.editable || env.textSelected) return;
   env.defer(() => {
     if (!event.defaultPrevented) env.copy();

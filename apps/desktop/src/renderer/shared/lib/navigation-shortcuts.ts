@@ -1,3 +1,5 @@
+import { matchesShortcutLetter } from "./shortcut-letter";
+
 export type NavigationDirection = -1 | 1;
 export type MessageNavigation = "previous" | "next" | "first" | "last";
 
@@ -11,9 +13,8 @@ export type NavigationShortcut =
 type NavigationKey = Pick<KeyboardEvent,
   "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing">;
 
-/** Match physical digit/letter keys: Option and keyboard layouts can change
- * their text. Control remains available to terminal applications; only the
- * existing message-navigation bindings retain their Control alias. */
+/** Control remains available to terminal applications; only the existing
+ * message-navigation bindings retain their Control alias. */
 export function resolveNavigationShortcut(event: NavigationKey): NavigationShortcut | null {
   if (event.isComposing || (event.metaKey && event.ctrlKey)) return null;
   if (event.shiftKey) {
@@ -42,7 +43,7 @@ export function resolveNavigationShortcut(event: NavigationKey): NavigationShort
   if (/^Digit[1-9]$/.test(event.code)) {
     return { kind: "workspace-number", index: Number(event.code.slice(-1)) - 1 };
   }
-  if (event.code === "KeyN") return { kind: "create-workspace" };
+  if (matchesShortcutLetter(event, "n")) return { kind: "create-workspace" };
   if (event.code === "BracketLeft" || event.code === "BracketRight") {
     return { kind: "parent-session", direction: event.code === "BracketLeft" ? -1 : 1 };
   }
@@ -66,13 +67,16 @@ export function adjacentNavigationIndex(
   return wrap ? (next + count) % count : Math.max(0, Math.min(count - 1, next));
 }
 
-/** Global navigation must leave an overlay's search, selections and forms
- * with that overlay. Editable content outside an overlay is intentionally
- * eligible, including the chat composer and terminal input. */
-export function navigationShortcutBlocked(event: KeyboardEvent): boolean {
+/** Navigation leaves overlays and the composer's native caret movement alone. */
+export function navigationShortcutBlocked(
+  event: Pick<KeyboardEvent, "defaultPrevented" | "target" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "key">,
+): boolean {
   if (event.defaultPrevented) return true;
   const target = event.target;
-  return target instanceof Element && !!target.closest(
-    '[inert], [aria-hidden="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-zeros-native-overlay]',
-  );
+  if (!(target instanceof Element)) return false;
+  if (target.closest('[inert], [aria-hidden="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-zeros-native-overlay]')) {
+    return true;
+  }
+  return event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+    event.key.startsWith("Arrow") && !!target.closest(".composer-pm");
 }

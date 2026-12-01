@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ChatThread } from "../../../state/store";
 import type { TranscriptSnapshot } from "../chat-transcript-attach";
 import { addChildSession, canAddChildSession, createChildChat, hasParentContext } from "../add-child-session";
-import { childSessionParentFor, isAddChildSessionShortcut } from "../../../shell/use-add-child-session-hotkey";
+import { childSessionParentFor, handleAddChildSessionShortcut } from "../../../shell/use-add-child-session-hotkey";
 
 const parent: ChatThread = {
   id: "parent",
@@ -108,10 +108,12 @@ describe("Add child session", () => {
   });
 
   it("answers ⌥⌘T only", () => {
-    const key = { metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "KeyT" };
-    expect(isAddChildSessionShortcut(key)).toBe(true);
-    expect(isAddChildSessionShortcut({ ...key, shiftKey: true })).toBe(false);
-    expect(isAddChildSessionShortcut({ ...key, altKey: false })).toBe(false);
-    expect(isAddChildSessionShortcut({ ...key, ctrlKey: true })).toBe(false);
+    const key = { metaKey: true, altKey: true, ctrlKey: false, shiftKey: false, code: "KeyK", key: "t" };
+    const add = vi.fn();
+    for (const modifiers of [{}, { shiftKey: true }, { altKey: false }, { ctrlKey: true }, { repeat: true }]) {
+      const event = Object.assign(new Event("keydown", { cancelable: true }), key, modifiers) as KeyboardEvent;
+      handleAddChildSessionShortcut(event, add);
+    }
+    expect(add).toHaveBeenCalledTimes(1);
   });
 });

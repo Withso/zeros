@@ -4,13 +4,17 @@ import { useEffect } from "react";
 
 import { addChildSession } from "../features/agent/add-child-session";
 import { sessionViewChatId } from "../features/agent/side-chat";
+import { handleShortcutLetter } from "../shared/lib/shortcut-letter";
 import { useWorkspaceDispatch, useWorkspaceStore, type ChatThread } from "../state/store";
 
-/** `code`, not `key`: Option rewrites the character on macOS. */
-export function isAddChildSessionShortcut(
-  event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code">,
-): boolean {
-  return event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && event.code === "KeyT";
+export function handleAddChildSessionShortcut(
+  event: KeyboardEvent,
+  add: () => void,
+  signal?: AbortSignal,
+): void {
+  if (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && !event.repeat) {
+    handleShortcutLetter(event, "t", add, signal);
+  }
 }
 
 /** The session ⌥⌘T adds a child to: the focused chat, or, while a side chat
@@ -26,15 +30,21 @@ export function useAddChildSessionHotkey(enabled: boolean): void {
   const dispatch = useWorkspaceDispatch();
   useEffect(() => {
     if (!enabled) return;
+    const controller = new AbortController();
     const handler = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || !isAddChildSessionShortcut(event)) return;
-      const { activeChatId, chats } = useWorkspaceStore.getState();
-      const parent = childSessionParentFor(chats, activeChatId);
-      if (!parent) return;
-      event.preventDefault();
-      addChildSession(parent, { publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }) });
+      const { activeChatId } = useWorkspaceStore.getState();
+      if (!activeChatId) return;
+      handleAddChildSessionShortcut(event, () => {
+        const current = useWorkspaceStore.getState();
+        if (current.activeChatId !== activeChatId) return;
+        const parent = childSessionParentFor(current.chats, activeChatId);
+        if (parent) addChildSession(parent, { publishChat: (chat) => dispatch({ type: "ADD_CHAT", chat }) });
+      }, controller.signal);
     };
     window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    return () => {
+      controller.abort();
+      window.removeEventListener("keydown", handler);
+    };
   }, [dispatch, enabled]);
 }

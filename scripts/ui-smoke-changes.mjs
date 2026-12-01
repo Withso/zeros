@@ -132,6 +132,37 @@ try {
   const page = await context.newPage();
   await page.goto("http://127.0.0.1:5201/changes-layout-preview");
   await expect(page.getByTestId("changes-diff-header").first()).toBeVisible();
+  const fileSearch = page.getByPlaceholder("Search files");
+  if (!(await fileSearch.isVisible())) {
+    await page.getByRole("button", { name: "Show changes list" }).click();
+  }
+  const fileRows = page.locator('[class~="group/change-row"]');
+  const packageRow = fileRows.filter({ hasText: "package.json" });
+  await packageRow.click();
+  await expect(packageRow).toHaveClass(/bg-selected-bg/);
+  await expect(packageRow).toBeFocused();
+  await expect(packageRow).toHaveAttribute("data-zeros-focus-visible", "false");
+  await expect(packageRow).not.toHaveCSS("box-shadow", /inset/);
+  const packageIndex = await fileRows.evaluateAll((rows) =>
+    rows.findIndex((row) => row.getAttribute("aria-current") === "true"),
+  );
+  expect(packageIndex).toBeGreaterThan(0);
+  await page.keyboard.press("ArrowUp");
+  await expect(fileRows.nth(packageIndex - 1)).toHaveAttribute("aria-current", "true");
+  await expect(fileRows.nth(packageIndex - 1)).toBeFocused();
+  await expect(fileRows.nth(packageIndex - 1)).toHaveAttribute("data-zeros-focus-visible", "true");
+  await expect(fileRows.nth(packageIndex - 1)).toHaveCSS("box-shadow", /inset/);
+  await page.keyboard.press("ArrowDown");
+  await expect(packageRow).toHaveAttribute("aria-current", "true");
+  await expect(packageRow).toBeFocused();
+  await expect(packageRow).toHaveAttribute("data-zeros-focus-visible", "true");
+  await expect(packageRow).toHaveCSS("box-shadow", /inset/);
+  await page.keyboard.press("End");
+  await expect(fileRows.last()).toHaveAttribute("aria-current", "true");
+  await expect(fileRows.last()).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(fileRows.first()).toHaveAttribute("aria-current", "true");
+  await expect(fileRows.first()).toBeFocused();
   // Scrolling must expose the entire final file, including after folding has
   // changed the virtual layout. A visible sliver is not a reachable header.
   const diffScroller = page.locator('div[style*="overflow-anchor: none"]');
@@ -415,10 +446,8 @@ try {
   await page.getByRole("button", { name: "Split diff" }).click();
   await expectFinalHeaderReachable(singleHeader);
   await page.getByRole("button", { name: "Unified diff" }).click();
-  await page
-    .locator('[class~="group/change-row"]')
-    .filter({ has: page.getByText("package.json", { exact: true }) })
-    .click();
+  await packageRow.focus();
+  await page.keyboard.press("Enter");
   await expect(singleHeader).toContainText("package.json");
   await expectFinalHeaderReachable(singleHeader);
   await diffScroller.focus();
@@ -435,10 +464,8 @@ try {
     )
     .toBeLessThanOrEqual(1);
   await expectFinalHeaderReachable(singleHeader);
-  await page
-    .locator('[class~="group/change-row"]')
-    .filter({ has: page.getByText("changes-surface.tsx", { exact: true }) })
-    .click();
+  await fileRows.filter({ has: page.getByText("changes-surface.tsx", { exact: true }) }).focus();
+  await page.keyboard.press("Space");
   await expect(
     page
       .getByTestId("changes-diff-header")

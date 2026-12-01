@@ -18,8 +18,7 @@
 // ⇧⌘L is free app-wide (⌘L alone belongs to the browser-tab element
 // picker, a different chord). Like ⌥⌘/ and ⌥⌘F this fires inside
 // editable surfaces too — the chord types nothing, and logs are most
-// often wanted mid-conversation with a composer focused. Matches on
-// `e.code === "KeyL"` (physical key, layout-agnostic).
+// often wanted mid-conversation with a composer focused.
 
 import { useEffect } from "react";
 
@@ -27,6 +26,7 @@ import { nativeInvoke } from "../platform/runtime";
 import { useInternalFeatureActive } from "../features/settings/internal-features";
 import { toast } from "../shared/ui/primitives/elements";
 import { copyToClipboardWithFallback } from "../shared/lib/clipboard";
+import { matchesShortcutLetter } from "../shared/lib/shortcut-letter";
 
 /** Pure matcher for the "copy logs" chord (⇧⌘L / Ctrl+Shift+L), kept
  *  separate from the effect for regression tests. Option/Alt is rejected
@@ -34,12 +34,12 @@ import { copyToClipboardWithFallback } from "../shared/lib/clipboard";
 export function matchesCopyLogsHotkey(
   event: Pick<
     KeyboardEvent,
-    "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code"
+    "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "code" | "key"
   >,
 ): boolean {
   if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey)
     return false;
-  return event.code === "KeyL";
+  return matchesShortcutLetter(event, "l");
 }
 
 /** Dedupes overlapping copies while the IPC round-trip is in flight

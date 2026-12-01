@@ -22,11 +22,10 @@
 
 import { cn } from "../../shared/ui/cn";
 import { DOCK_CARD_CLS } from "./composer-shell";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Check, ClipboardList, Copy } from "lucide-react";
 
 import { Button } from "@/renderer/shared/ui/primitives/button";
-import { ButtonShortcut } from "@/renderer/shared/ui/primitives/kbd";
 import { isInFocusedPane } from "./pane-focus";
 
 interface PlanReviewCardProps {
@@ -45,11 +44,6 @@ export function PlanReviewCard({
 }: PlanReviewCardProps) {
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  // Bind the keyboard shortcut once; read the latest onApprove via a ref so the
-  // listener effect doesn't re-subscribe on every parent render.
-  const onApproveRef = useRef(onApprove);
-  onApproveRef.current = onApprove;
 
   const copy = useCallback(() => {
     if (!planText) return;
@@ -66,26 +60,20 @@ export function PlanReviewCard({
     [],
   );
 
-  // ⌘/Ctrl+Shift+Enter = Approve (matches the hint on the card). Capture phase
-  // so it wins over the composer editor's own Enter handling.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === "Enter") {
-        // Split panes: only the focused pane's card approves — two
-        // pending plans must not both approve on one ⌘⇧↵.
-        if (!isInFocusedPane(rootRef.current)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        onApproveRef.current();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  function handleApprovalKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing ||
+        event.metaKey === event.ctrlKey || event.altKey || !event.shiftKey || event.key !== "Enter") return;
+    const card = event.currentTarget;
+    const focused = card.ownerDocument.activeElement;
+    if (!focused || event.target !== focused || !card.contains(focused) || !isInFocusedPane(card)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) onApprove();
+  }
 
   return (
     <div
-      ref={rootRef}
+      onKeyDown={handleApprovalKey}
       className={cn(DOCK_CARD_CLS, "flex min-h-11 items-center gap-2 py-1.5 pr-2 pl-3.5")}
     >
       <ClipboardList className="text-fg2 size-3.5 shrink-0" aria-hidden="true" />
@@ -118,7 +106,6 @@ export function PlanReviewCard({
         className="shrink-0"
       >
         Approve
-        <ButtonShortcut keys="⌘⇧↵" />
       </Button>
     </div>
   );

@@ -284,6 +284,7 @@ import { useAgentSessions } from "./sessions-hooks";
 import type { LocalQueuedPrompt } from "./local-prompt-admission";
 import { useStickyBottom } from "./use-sticky-bottom";
 import { navigationShortcutBlocked, resolveNavigationShortcut, type MessageNavigation } from "../../shared/lib/navigation-shortcuts";
+import { matchesShortcutLetter } from "../../shared/lib/shortcut-letter";
 import { hasShortcutPriorityClaim } from "./shortcut-priority";
 import {
   groupMessagesIntoTurns,
@@ -1904,7 +1905,7 @@ function AgentChatBody({
     if (!designFrameAttachAvailable || !surfaceActive || readOnly || editingQueuedId) return;
     const handler = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.altKey) return;
-      if (event.code !== "KeyF" || hasShortcutPriorityClaim()) return;
+      if (!matchesShortcutLetter(event, "f") || hasShortcutPriorityClaim()) return;
       if (!designFrameContext.canAttach) return;
       if (!(event.target instanceof Element)) return;
       const designSurface = event.target.closest("[data-design-workspace-surface]");
