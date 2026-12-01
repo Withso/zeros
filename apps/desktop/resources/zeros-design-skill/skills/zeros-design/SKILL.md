@@ -15,7 +15,7 @@ This file is the core contract. The reference pages beside it, under `reference/
 
 Zeros injects the facts for the current conversation. Read them before acting:
 
-- **Composer mode.** `Design` means the user wants Design source edited by default. `Code` means an attached frame is a reference for implementing application code; edit Design source only when the user asks.
+- **Task intent.** Follow the user's request. Design work belongs in the active Design directory and page. Send automatically attaches the selected frames or layers while that workspace's Design tab is active and visible. Attached frames default to Design source edits unless the user asks to implement application code.
 - **Active Design directory** (path relative to the workspace) and its registration ID.
 - **Pages** (`id`, `title`, `folder`) and the page the user is viewing. Add new frames to that page unless the user says otherwise.
 - **Native verification command** and a URL for `design list|styles|validate|capture|preview` (see `reference/verify.md`).

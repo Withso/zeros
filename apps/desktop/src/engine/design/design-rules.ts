@@ -16,7 +16,7 @@ Keep existing IDs and unrelated metadata. Patch existing source; canvas dimensio
 Use Zeros Settings or Design mode lifecycle tools for directory registration and design.toml. Design API inspect, styles, validate and capture are optional helpers; visual controls edit the same source.
 Save sources before canvas references. Re-read changed files before edits; do not overwrite concurrent work. Normal authorized Git operations publish these checkout files; saving never auto-commits.
 `;
-export const ROOT_DESIGN_RULES = `# Zeros Design
+export const PREVIOUS_COMPOSER_ROOT_DESIGN_RULES = `# Zeros Design
 design.toml registers this directory; canvas.json owns its canvas metadata. Commit this folder together. Do not gitignore it.
 For authorized local Design edits, use normal Read, Write, Edit, patch or Bash tools to author HTML, CSS, assets and canvas.json. No API apply, publish or mode switch is required. Cloud executions follow their composer authoring policy.
 Code agents may inspect or edit this folder when the user's request calls for it. The Design tag sets the default editing target; an attached frame in Code context is normally a reference for application implementation. Provider permissions and Plan still apply.
@@ -68,7 +68,7 @@ Authoring contract. design validate warns when a frame breaks rule 3, 4 or 8; wa
 7. Mark markup captured or pasted from a site or an app with data-zd-captured on its root, optionally naming its source, and do not adopt its classes as this directory's vocabulary; a title such as "Settings — captured" tells people. The contract checks skip marked markup, so mark only markup that really came from elsewhere, never this directory's own. Example: <main data-zd-captured="zeros renderer">.
 8. Markup repeated three or more times becomes a component: components/<name>.html with <slot> and data-zd-attr. Example: <zd-card title="Plans">Body</zd-card>.
 `;
-export const DESIGN_RULES = `# Zeros Design
+export const PREVIOUS_COMPOSER_DESIGN_RULES = `# Zeros Design
 meta/design.toml registers this directory; meta/canvas.json owns its pages and canvas metadata. Commit this folder together. Do not gitignore it.
 For authorized local Design edits, use normal Read, Write, Edit, patch or Bash tools to author HTML, CSS, assets and meta/canvas.json. No API apply, publish or mode switch is required. Cloud executions follow their composer authoring policy.
 Code agents may inspect or edit this folder when the user's request calls for it. The Design tag sets the default editing target; an attached frame in Code context is normally a reference for application implementation. Provider permissions and Plan still apply.
@@ -129,7 +129,17 @@ Authoring contract. design validate warns when a frame breaks rule 3, 4 or 8; wa
 8. Markup repeated three or more times becomes a component: a main frame whose meta/canvas.json record adds "component":"card". Declare its options in <head><template data-zd-options>, one per line, and use them as {{ name }}. Example: <zd-option name="heading" type="text" default="Untitled"></zd-option> with <h2 data-oid="heading">{{ heading }}</h2>. A slot is a frame marked data-zd-slot="body"; what it holds is the default. Other frames place <zd-card data-oid="plans" heading="Plans"><p data-oid="plans-copy" slot="body">Body</p></zd-card>. Never add components/<name>.html; Move main to canvas turns an existing one into a main.
 `;
 
+const currentAuthoringIntent = "Follow the user's request. Design work belongs in the active Design directory and page. When this workspace's Design tab is active and visible, Send attaches the selected frames or layers. Attached frames default to Design source edits unless the user asks for application code. Provider permissions and Plan still apply.";
+export const ROOT_DESIGN_RULES = PREVIOUS_COMPOSER_ROOT_DESIGN_RULES
+  .replace("Code agents may inspect or edit this folder when the user's request calls for it. The Design tag sets the default editing target; an attached frame in Code context is normally a reference for application implementation. Provider permissions and Plan still apply.", currentAuthoringIntent)
+  .replace("Design mode lifecycle tools", "Design lifecycle tools");
+export const DESIGN_RULES = PREVIOUS_COMPOSER_DESIGN_RULES
+  .replace("Code agents may inspect or edit this folder when the user's request calls for it. The Design tag sets the default editing target; an attached frame in Code context is normally a reference for application implementation. Provider permissions and Plan still apply.", currentAuthoringIntent)
+  .replace("Design mode lifecycle tools", "Design lifecycle tools");
+
 export const GENERATED_DESIGN_RULES = [
+  PREVIOUS_COMPOSER_DESIGN_RULES,
+  PREVIOUS_COMPOSER_ROOT_DESIGN_RULES,
   DESIGN_RULES,
   PREVIOUS_GLOBAL_CLASSES_DESIGN_RULES,
   PREVIOUS_MAIN_FRAME_DESIGN_RULES,
