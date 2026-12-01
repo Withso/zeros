@@ -701,6 +701,7 @@ export class CloudWorker {
     if (!this.scope) {
       if (!await this.initialize(scope, config, timing)) return;
     } else {
+      this.application!.protect([this.fixture?.capability]);
       if (!changed || changed.includes("api")) { this.application!.protect([config.api?.token]); this.workspaceApi!.configure(config.api); }
       if (!changed || changed.some(key => key.startsWith("workspace.")))
         await measureStartup("worker_reconfigure_workspace", () => this.workspace!.configure(config.workspace), timing);
@@ -852,7 +853,7 @@ export class CloudWorker {
       }
       if (this.disposed || this.stopping) return false;
       const application = new ApplicationEnvironment(config.environment && { variables: config.environment.variables, files: config.environment.files });
-      application.protect([config.api?.token]);
+      application.protect([config.api?.token, config.workspace.devFixture?.capability]);
       const workspaceApi = new WorkspaceApiEnvironment(scope.workspace.id);
       workspaceApi.configure(config.api);
       const restoreMarker = join(this.options.directory, "restored-from-checkpoint");
@@ -913,9 +914,11 @@ export class CloudWorker {
         onFailure: (executionId, failure) => agents?.mcpFailure(executionId, failure) });
       await measureStartup("worker_services_mcp", () => mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
       if (this.disposed || this.stopping) return false;
+      const currentGitEnvironment = () => this.workspaceGitEnvironment(config.workspace.repository);
       agents = new Agents(store, rootScope, this.options.drivers ?? {
-        codex: () => new CodexDriver({ gitEnvironment: this.gitEnvironment }), claude: () => new ClaudeDriver({ gitEnvironment: this.gitEnvironment, checkNativeSessions: true }),
-        cursor: () => new CursorDriver({ gitEnvironment: this.gitEnvironment }),
+        codex: () => new CodexDriver({ gitEnvironment: currentGitEnvironment() }),
+        claude: () => new ClaudeDriver({ gitEnvironment: currentGitEnvironment(), checkNativeSessions: true }),
+        cursor: () => new CursorDriver({ gitEnvironment: currentGitEnvironment() }),
       }, config,
         (frame) => this.broadcast(frame), () => { this.runtimeGate.activity(); void this.reportIdle(); }, this.options.onTiming, this.options.modelDiscovery,
         (executionId, context) => context ? this.contextGateway(context, rootScope.root, agents!).then(gateway => gateway.providers(executionId)) : mcp!.providers(executionId),
@@ -940,7 +943,7 @@ export class CloudWorker {
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
         publish: (executionId, update) => agents!.attention(executionId, update),
         ...(this.options.transport.notifyUser ? { deliver: (request, signal) => this.options.transport.notifyUser!(request, signal) } : {}) });
-      terminals = new Terminals(rootScope, { gitEnvironment: this.gitEnvironment, currentApplicationEnvironment: cwd => {
+      terminals = new Terminals(rootScope, { currentGitEnvironment, currentApplicationEnvironment: cwd => {
         if (this.acting) return application.variables;
         const repository = [...repositories.values()].find(entry => {
           const path = relative(entry.checkoutRoot, cwd);
