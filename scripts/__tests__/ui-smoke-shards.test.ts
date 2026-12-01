@@ -16,8 +16,8 @@ import {
 import { checkPageErrors, runSmokeScenarios } from "../ui-smoke/runner.mjs";
 import { parseSmokeArgs } from "../ui-smoke/cli.mjs";
 
-// Frozen from the serial runner, including the design-workspace dispatcher's
-// children. Core's later phases stay after file-prefetch in the execution plan.
+// Existing serial order is preserved when adding scenarios, including the
+// design-workspace dispatcher's children. Core's later phases follow file-prefetch.
 const originalOrder = [
   "full-disk-access",
   "local-storage",
@@ -102,6 +102,7 @@ const originalOrder = [
   "terminal-workbench",
   "workspace-archives",
   "pr-actions",
+  "queued-design-frame",
   "cloud-projects",
   "activity-disclosure",
   "sticky-bottom",
