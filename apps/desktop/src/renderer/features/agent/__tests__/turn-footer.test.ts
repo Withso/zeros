@@ -637,6 +637,10 @@ describe("turn footer first paint after a reopen", () => {
     expect(renderFooter(props)).not.toContain("STOPPED BY USER");
     expect(renderFooter({ ...props, events: [] })).toContain("STOPPED BY USER");
     if (props.presentation) expect(renderFooter({ ...props, presentation: { ...props.presentation, source: "stop" } })).toContain("STOPPED BY USER");
+    expect(renderFooter({
+      ...props, presentation: undefined, receiptState: undefined, fallbackStopReason: null,
+      recordedSummary: { ...summary, status: "completed", stopReason: null }, fallbackStatusLabel: "STOPPED BY USER",
+    })).toContain("STOPPED BY USER");
   });
 
   it("dates a stopped turn from the row, not from its (absent) events", () => {

@@ -5672,7 +5672,7 @@ export function AgentSessionsProvider({
   reconcileChatMessagesRef.current = reconcileChatMessages;
 
   const hydrateChat = useCallback<SessionsActions["hydrateChat"]>(
-    (chatId) => {
+    (chatId, options) => {
       const existingRequest = hydrateInFlightRef.current.get(chatId);
       if (existingRequest) return existingRequest;
       // Same self-identity guard as reconcileChatMessages above.
@@ -5692,7 +5692,8 @@ export function AgentSessionsProvider({
         // Local Personal or organization-local: never a cloud-scoped id or a
         // slot bound to a cloud workspace.
         const localChat = !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd);
-        if (!localChat && transcriptRereadsRef.current.waiting(chatId)) return;
+        const rereads = transcriptRereadsRef.current;
+        if (!localChat && rereads.waiting(chatId) && !(options?.retry && rereads.takeScheduledRetry(chatId))) return;
         if (slot?.transcriptState === "resident") {
           // A paced retry already owns this transcript's next read; hover, focus and reopen wait for it.
           if (!transcriptRereadsRef.current.waiting(chatId)) void reconcileChatMessages(chatId);
@@ -5717,7 +5718,7 @@ export function AgentSessionsProvider({
         if (slot) {
           getStore().patchSession(chatId, {
             transcriptState: "loading",
-            transcriptReadError: null,
+            transcriptReadError: !localChat && rereads.shouldSurfaceFailure(chatId) ? slot.transcriptReadError : null,
             transcriptDirty: false,
           });
         } else {
@@ -5840,9 +5841,12 @@ export function AgentSessionsProvider({
           // the provider's request map is pruned. Never recreate it on failure.
           if (getStore().sessions[chatId]?.transcriptState !== "loading") return;
           if (!localChat && retryableCloudRequest(err)) {
-            transcriptRereadsRef.current.failed(chatId, () => {
+            rereads.failed(chatId, () => {
               void retryHydrateRef.current(chatId, () => !!getStore().sessions[chatId]).catch(() => {});
             }, cloudRetryAfterMs(err));
+            if (rereads.shouldSurfaceFailure(chatId)) {
+              getStore().patchSession(chatId, { transcriptReadError: "Chat history isn’t available yet." });
+            }
             pendingHydratesRef.current.add(chatId);
             return;
           }

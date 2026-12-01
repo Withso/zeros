@@ -731,16 +731,17 @@ export const TurnFooter = memo(function TurnFooter({
   });
   // A failure card belongs to the latest turn; older turns keep one line.
   const settledFailure = settledTurnFailurePresentation(cardFailure, !!isLastTurn || durablePrompt);
-  const label = turnFooterStatusLabel(
-    presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn,
+  const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn;
+  // The worker can cancel the provider call during sleep while preserving the review.
+  const parkedCancellation = isInterruptedTurn(footerTurn, fallbackStopReason) &&
+    presentation?.source !== "stop" && readParkedCloudPlan(folder ?? null, events);
+  const statusLabel = parkedCancellation ? null : turnFooterStatusLabel(
+    footerTurn,
     fallbackStopReason,
     fallbackStatusLabel ?? settledFailure.label,
     retrying,
     turnFailureRecovered(events, turnId),
   );
-  // The worker can cancel the provider call during sleep while preserving the review.
-  const statusLabel = label === "STOPPED BY USER" && presentation?.source !== "stop" &&
-    readParkedCloudPlan(folder ?? null, events) ? null : label;
   // The below-footer Continue row (last turn only).
   const continueReason =
     !readOnly && isLastTurn && onContinue

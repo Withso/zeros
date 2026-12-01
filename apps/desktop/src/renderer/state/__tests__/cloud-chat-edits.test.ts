@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 const control = vi.hoisted(() => ({
   generation: 1,
   documents: new Map<string, { capabilities: { chatEdits?: 1 } }>(),
-  calls: [] as Array<{ workspaceId: string; chatId: string; change: unknown }>,
+  calls: [] as Array<{ workspaceId: string; chatId: string; change: unknown; signal?: AbortSignal }>,
   replies: [] as Array<{ resolve(value: unknown): void; reject(error: unknown): void }>,
   toasts: [] as Array<{ title: string; description?: string }>,
 }));
@@ -16,14 +16,17 @@ vi.mock("../cloud-workspace-catalog", async original => ({
 }));
 vi.mock("../../platform/cloud-v2", async original => ({
   ...await original<typeof import("../../platform/cloud-v2")>(),
-  editCloudV2Chat: (target: { workspaceId: string }, chatId: string, change: unknown) => {
-    control.calls.push({ workspaceId: target.workspaceId, chatId, change });
+  editCloudV2Chat: (target: { workspaceId: string }, chatId: string, change: unknown, _key: string, signal?: AbortSignal) => {
+    control.calls.push({ workspaceId: target.workspaceId, chatId, change, ...(signal ? { signal } : {}) });
     return new Promise((resolve, reject) => { control.replies.push({ resolve, reject }); });
   },
 }));
 vi.mock("../../shared/ui/primitives/elements", async original => ({
   ...await original<typeof import("../../shared/ui/primitives/elements")>(),
-  toast: { error: (title: string, options?: { description?: string }) => { control.toasts.push({ title, description: options?.description }); } },
+  toast: {
+    error: (title: string, options?: { description?: string }) => { control.toasts.push({ title, description: options?.description }); },
+    info: (title: string) => { control.toasts.push({ title }); },
+  },
 }));
 import { useWorkspaceStore } from "../workspace-store";
 import { editChat, hasPendingCloudChatEdit, hasPendingCloudChatReopen, onCloudChatEditFallback } from "../cloud-chat-edits";
@@ -123,6 +126,44 @@ describe("chat rename and archive through the control plane", () => {
       expect(control.toasts).toEqual([]);
     } finally { vi.useRealTimers(); }
   });
+
+  it.each(["repeated failures", "long Retry-After", "pending request"] as const)(
+    "expires a Cloud reopen after two minutes during %s", async outage => {
+      vi.useFakeTimers();
+      try {
+        const chatId = id(ws, "a");
+        dispatch({ type: "ARCHIVE_CHAT", id: chatId });
+        editChat(dispatch, chatId, { archived: false });
+        const error = Object.assign(new Error("Gateway detail"), {
+          status: 503, retryAfterMs: outage === "long Retry-After" ? 180_000 : 0,
+        });
+        let elapsed = 0;
+        if (outage === "repeated failures") {
+          for (const [index, delay] of [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000].entries()) {
+            control.replies[index]!.reject(error);
+            await vi.advanceTimersByTimeAsync(delay);
+            elapsed += delay;
+          }
+          control.replies.at(-1)!.reject(error);
+        } else if (outage === "long Retry-After") {
+          control.replies[0]!.reject(error);
+        }
+        await vi.advanceTimersByTimeAsync(119_999 - elapsed);
+        expect(row(chatId).archived).toBe(false);
+        expect(hasPendingCloudChatEdit(chatId)).toBe(true);
+        expect(control.toasts).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(row(chatId).archived).toBe(true);
+        expect(hasPendingCloudChatEdit(chatId)).toBe(false);
+        expect(control.toasts).toEqual([{ title: "Couldn't reopen the chat. Try again." }]);
+        expect(control.calls.at(-1)?.signal?.aborted).toBe(true);
+        if (outage === "pending request") control.replies[0]!.reject(error);
+        await vi.advanceTimersByTimeAsync(180_000);
+        expect(control.calls).toHaveLength(outage === "repeated failures" ? 8 : 1);
+        expect(control.toasts).toHaveLength(1);
+      } finally { vi.useRealTimers(); }
+    },
+  );
 
   it("fences a late refusal behind a newer edit of the same chat, and keeps other chats apart", async () => {
     editChat(dispatch, id(ws, "a"), { title: "First" });
