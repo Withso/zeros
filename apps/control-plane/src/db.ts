@@ -13,7 +13,7 @@
 // ──────────────────────────────────────────────────────────
 
 import pg from "pg";
-import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
+import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
 import { observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
 import { SqlFragment } from "./sql-fragment.js";
@@ -161,7 +161,7 @@ export function createMigrationPool(
 ): pg.Pool {
   const role = validateMigrationRole(options.role ?? process.env.DATABASE_MIGRATION_ROLE);
   const pool = new pg.Pool({
-    connectionString: parseDatabaseTarget(databaseUrl).toString(),
+    connectionString: migrationDriverConnectionString(parseDatabaseTarget(databaseUrl)),
     options: `-c role=${role ?? "none"}`,
     max: options.maxConnections ?? 1,
     application_name: options.applicationName ?? "zeros-migrator",

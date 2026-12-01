@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import pg from "pg";
 import {
+  migrationDriverConnectionString,
   parseDatabaseTarget,
   validateMigrationRole,
 } from "./database-target.js";
@@ -57,6 +58,15 @@ it("requires an explicit route login and rejects pooler roles and insecure Plane
   expect(() =>
     parseDatabaseTarget(url.replace("verify-full", "require")),
   ).toThrow(/verify-full/);
+});
+it("passes an exact IPv6 literal to the migration driver", () => {
+  vi.stubEnv("PGHOST", "unexpected.test");
+  const target = parseDatabaseTarget("postgresql://fixture@[::1]:55590/local_test");
+  const driver = new pg.Client({ connectionString: migrationDriverConnectionString(target) });
+  expect(driver.host).toBe("::1");
+  expect(driver.port).toBe(55590);
+  expect(target.hostname).toBe("[::1]");
+  expect(target.search).toBe("");
 });
 it("canonicalizes encoded login and database without including password in target fields", () => {
   const parsed = parseDatabaseTarget(

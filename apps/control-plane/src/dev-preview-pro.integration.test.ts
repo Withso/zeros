@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { expect, inject, it } from "vitest";
+import { migrationDriverConnectionString } from "./database-target.js";
 import { runDevPreviewPro, type ResolveDevProAuthority } from "./dev-preview-pro.js";
 import { resetMigratedTestDatabase } from "./test-database.js";
 
@@ -59,7 +60,7 @@ it.skipIf(!testUrl)("binds the guarded Pro mutation and replay to the locked fix
   if (!url.username && defaults.user) url.username = encodeURIComponent(defaults.user);
   // Resolve local fixture credentials before starting the empty-environment child.
   if (!url.password && defaults.password) url.password = encodeURIComponent(defaults.password);
-  const setup = new pg.Pool({ connectionString: url.toString(), max: 2 });
+  const setup = new pg.Pool({ connectionString: migrationDriverConnectionString(url), max: 2 });
   try {
     const database = (await setup.query(`SELECT current_database() AS name,
       current_setting('server_version_num')::int AS version, current_user AS principal`)).rows[0];
