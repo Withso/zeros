@@ -1,3 +1,4 @@
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { HARNESS_SWITCH_TOOL_KIND } from "../harness-switch";
 import { placeholderTitle } from "./tool-readiness";
 import { generatedImagePath, isImageGenerationTool } from "./tool-artifacts";
@@ -166,7 +167,7 @@ export function metaForEvent(message: AgentMessage, options: { streaming?: boole
     // so a retry burst reads as a quiet stack of rows instead of prose glued
     // into the agent's answer.
     const m = message as any;
-    const text = modelRejectionDisplayText((m.message as string) ?? "");
+    const text = modelRejectionDisplayText(sanitizeProviderDisplayText((m.message as string) ?? ""));
     // An api_retry burst reads as "Reconnecting agent", not a warning. While
     // live it renders as a shimmer row (see
     // EventRowRenderer); once settled this is its static record. The

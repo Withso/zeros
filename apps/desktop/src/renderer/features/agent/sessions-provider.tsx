@@ -101,6 +101,7 @@ import {
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cloudRetryAfterMs, retryableCloudRequest } from "../../platform/cloud-request-retry";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
+import { isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
 import {
   classifyRpcError,
   isRecoverable,
@@ -991,7 +992,7 @@ export function AgentSessionsProvider({
       }
       // Time-to-first-token: measured at receive time, before the frame buffer, so
       // batching does not skew it. trackAgentFirstResponse emits once per turn.
-      if (chatId) {
+      if (chatId && !isQuietProviderUpdate(msg.notification.update)) {
         promptActivityRef.current.get(chatId)?.();
         const su = (msg.notification.update as { sessionUpdate?: string })
           .sessionUpdate;

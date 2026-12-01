@@ -78,6 +78,11 @@ export function fromPersistedMessage(
 ): AgentMessage | null {
   if (!p.msgId || !Number.isFinite(p.createdAt)) return null;
   const message = decodeStoredAgentMessage(p, source);
+  if (source === "cloud" && message.kind === "error_notice" && message.rawMessage !== undefined) {
+    // Older workers kept provider diagnostics in the notice payload.
+    const { rawMessage: _rawMessage, ...displayNotice } = message;
+    return displayNotice;
+  }
   return source === "local" ? inspectOrphanedLocalTool(message, () => JSON.parse(p.payload)) : message;
 }
 

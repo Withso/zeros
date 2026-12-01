@@ -1,3 +1,6 @@
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
+import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+
 import { claudePermissionMode as toSdkPermissionMode, claudeRequiresExplicitApproval } from "@zeros/protocol/agent-events";
 import { buildClaudeQuestionRequest, buildAskUserQuestionOutput, claudeQuestionHookOutput, formatAnswerForClaude } from "@zeros/protocol/agent-events";
 import { TurnUsageLedger } from "../shared/turn-usage";
@@ -846,6 +849,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
 
   private readonly ctx: AgentAdapterContext;
   private readonly sessions = new Map<string, SdkSession>();
+  private readonly providerLogs = new Map<string, (message: string) => void>();
   private readonly permissionModeRevisions = new WeakMap<SdkSession, number>();
   private readonly queryPlugins = new WeakMap<Query, SessionToolGroup>();
 
@@ -1306,6 +1310,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       containedProcesses: new Set(),
       translator: new ClaudeStreamTranslator({
         sessionId: zerosSessionId,
+        onLog: this.providerLog(zerosSessionId),
         emit: (n) => {
           const update = n.update;
           const state = this.sessions.get(zerosSessionId);
@@ -1322,7 +1327,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
             // next send and narrate the fallback as response-local.
             const selected = state.model ?? state.env?.ANTHROPIC_MODEL?.trim();
             if (selected && selected !== update.toModel) state.pendingModelReapply = { model: selected };
-            this.ctx.emit.onSessionUpdate(this.agentId, { ...n, update: { ...update, scope: "local" } });
+            const message = `Claude switched models (${update.reason}): ${update.fromModel ?? "default"} → ${update.toModel}`;
+            this.providerLog(zerosSessionId)(message);
+            this.ctx.emit.onSessionUpdate(this.agentId, { ...n,
+              update: { ...update, scope: "local", ...(update.reason === "refusal" ? {} : { display: "quiet" }) } });
             return;
           }
           if (state && update.sessionUpdate === "model_fallback" && update.scope === "session" && !update.parentToolId) {
@@ -2375,7 +2383,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
                 const failure = providerErrorFailure(
                   "claude", normalizeProviderError("claude", error), "prompt",
                 ).failure;
-                reportContinuation("claude-background-failed", failure.message, false, failure.kind);
+                reportContinuation("claude-background-failed", sanitizeProviderDisplayText(failure.message) || "Claude could not finish its background work.", false, failure.kind);
                 continuationFailure = true;
               } else if (continuationFailure && state.translator.stopReason === "end_turn") {
                 reportContinuation("claude-background-recovered", "Claude continued successfully.", true);
@@ -2489,8 +2497,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           if (actionFailure) {
             reportContinuation("claude-background-failed", actionFailure.message, false, actionFailure.failure.kind);
           } else {
-            reportContinuation("claude-background-transport-closed",
-              streamError ? `Claude disconnected during background work: ${streamError}` : "Claude disconnected before its background work finished.");
+            reportContinuation("claude-background-transport-closed", "Claude disconnected before its background work finished.");
           }
         }
         if (unfinished) {
@@ -4144,6 +4151,15 @@ export class ClaudeSdkAdapter implements AgentAdapter {
 
   // ── dispose ───────────────────────────────────────────
 
+  private providerLog(sessionId: string): (message: string) => void {
+    let onLog = this.providerLogs.get(sessionId);
+    if (!onLog) {
+      onLog = distinctProviderLog(message => this.ctx.emit.onAgentStderr(this.agentId, redactLogSecrets(message)));
+      this.providerLogs.set(sessionId, onLog);
+    }
+    return onLog;
+  }
+
   async disposeSession(sessionId: string): Promise<void> {
     const state = this.sessions.get(sessionId);
     if (!state) return;
@@ -4155,6 +4171,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   }
 
   async dispose(): Promise<void> {
+    this.providerLogs.clear();
     const states = Array.from(this.sessions.values());
     this.sessions.clear();
     await Promise.all(states.map((s) => this.teardown(s)));

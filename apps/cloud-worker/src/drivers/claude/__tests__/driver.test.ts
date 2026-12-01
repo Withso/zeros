@@ -242,6 +242,8 @@ it.each(logins)("ends a 401 turn cleanly and redacts $name from events and error
   const error = await failure;
   expect(error instanceof Error && /401|authentication/i.test(error.message)).toBe(true);
   expect(error instanceof Error && error.message.includes(secret)).toBe(false);
+  expect(error).toMatchObject({ rawMessage: expect.stringContaining("401 unauthorized") });
+  expect((error as { rawMessage: string }).rawMessage).not.toContain(secret);
   expect(JSON.stringify(events).includes(secret)).toBe(false); expect(queries).toHaveLength(1);
 });
 

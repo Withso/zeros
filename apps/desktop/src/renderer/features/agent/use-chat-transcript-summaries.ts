@@ -2,6 +2,7 @@
 // Local presentation is device-owned; cloud presentation belongs to the exact
 // account/backend lifetime and never authorizes a send or a VM wake.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { listChatSummariesForFolder, type ChatSummaryWire } from "./agent-history-client";
 import { onActiveBridgeConnected } from "../../platform/bridge/active-bridge";
 import { useBridge } from "../../platform/bridge/use-bridge";
@@ -73,7 +74,8 @@ function knownCloudSummaries(folder: string, rows: readonly ChatSummaryWire[]): 
     const count = prompts.length + (opening && !prompts.some(prompt => prompt.id === opening.id) ? 1 : 0);
     added.push({ chatId: chat.id, folder, title: chat.title, summary: first.text.slice(0, PERSIST_SUMMARY_CHARS), summaryAt: 0,
       agentId: chat.agentId, agentName: chat.agentName, userMessageCount: count,
-      lastMessageAt: window.messages.reduce((at, message) => Math.max(at, message.createdAt), first.createdAt) });
+      lastMessageAt: window.messages.reduce((at, message) =>
+        isQuietTranscriptNotice(message) ? at : Math.max(at, message.createdAt), first.createdAt) });
   }
   return added.length ? [...added, ...rows] : rows;
 }

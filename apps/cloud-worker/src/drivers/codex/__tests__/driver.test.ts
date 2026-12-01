@@ -11,10 +11,12 @@ const openInput = {
   sessionId: "execution-1", cwd: process.cwd(), model: "fixture-model",
   proxy: { baseUrl: "http://127.0.0.1:1/v1", token: "offline-placeholder" },
 };
-function setup(options: { requestTimeoutMs?: number; interruptTimeoutMs?: number; environment?: NodeJS.ProcessEnv } = {}) {
+function setup({ modelListUnavailable, ...options }: {
+  requestTimeoutMs?: number; interruptTimeoutMs?: number; environment?: NodeJS.ProcessEnv; modelListUnavailable?: boolean;
+} = {}) {
   const driver = new CodexDriver({
     command: process.execPath,
-    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url))],
+    args: [fileURLToPath(new URL("./fixtures/app-server.mjs", import.meta.url)), ...(modelListUnavailable ? ["--fixture-model-list-unavailable"] : [])],
     environment: {},
     ...options,
   });
@@ -27,6 +29,35 @@ const prose = (events: SessionNotification[]) => events.flatMap(({ update }) =>
   update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" ? [update.content.text] : []).join("");
 
 describe("Codex driver with an offline app-server process", () => {
+  it("sends default and logs once when Fast is selected and the catalog is unavailable", async () => {
+    const { driver, events } = setup({ modelListUnavailable: true });
+    const onLog = vi.fn();
+    await driver.open({ ...openInput, fast: true, onLog });
+    for (const prompt of ["settings-configuration", "settings-configuration"]) {
+      events.length = 0;
+      await driver.prompt(content(prompt));
+      expect(JSON.parse(prose(events))).toMatchObject({ serviceTierForTurn: "default" });
+    }
+    expect(onLog.mock.calls.filter(([line]) => line === "[codex] Codex Fast is using the default tier because the model catalog is unavailable.")).toHaveLength(1);
+  });
+
+  it.each([
+    ["blocked", "preToolUse", "The preToolUse hook blocked this action."],
+    ["failed", "postToolUse", "The postToolUse hook failed."],
+    ["stopped", "stop", "The stop hook stopped the agent."],
+  ])("reports a %s hook by name and keeps its native detail in logs", async (status, eventName, message) => {
+    const { driver, events } = setup();
+    const onLog = vi.fn();
+    await driver.open({ ...openInput, onLog });
+    const hook = { method: "hook/completed", params: { run: { id: "hook-1", status, eventName, statusMessage: "Native hook detail" } } };
+    await driver.prompt(content(`fixture:${JSON.stringify([hook, { method: "turn/completed", params: { turn: { status: "completed" } } }])}`));
+    const update = events.find(event => event.update.sessionUpdate === "error_notice")?.update;
+    expect(update).toMatchObject({ message });
+    expect(update).not.toHaveProperty("display");
+    expect(update).not.toHaveProperty("rawMessage");
+    expect(onLog).toHaveBeenCalledWith(`[codex] Codex hook ${eventName}: ${status}: Native hook detail`);
+  });
+
   it("keeps reconnecting through one extra attempt and suppresses the superseded failure", async () => {
     const { driver, events } = setup();
     await driver.open(openInput);
@@ -197,18 +228,24 @@ describe("Codex driver with an offline app-server process", () => {
     await expect(driver.prompt(content("complete"))).resolves.toMatchObject({ stopReason: "end_turn" });
   });
 
-  it.each(["error", "turn/completed", "rpc"])("keeps model refusal diagnostics out of %s replies and transcript rows", async method => {
+  it.each(["error", "turn/completed", "rpc"])("keeps model refusal diagnostics separate from %s display copy", async method => {
     const { driver, events } = setup();
+    const onLog = vi.fn();
     const message = "unexpected status 403 Forbidden: Project `proj_fixture` does not have access to model `gpt-6.1-sol`, url: https://proxy.example.test/v2/cloud/proxy/openai/responses, cf-ray: fixture-ray, request id: fixture-request";
     const error = { message, codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } };
-    await driver.open({ ...openInput, model: "gpt-6.1-sol" });
+    await driver.open({ ...openInput, model: "gpt-6.1-sol", onLog });
     const frames = [{ method, params: method === "error" ? { error, willRetry: false } : { turn: { status: "failed", error } } }];
     const prompt = method === "rpc" ? `refusal:${JSON.stringify(error)}` : `fixture:${JSON.stringify(frames)}`;
     const failure = await driver.prompt(content(prompt)).catch((value: unknown) => value);
     expect(failure).toMatchObject({ code: "model-unavailable", message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
-    expect(JSON.stringify(events)).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
-    if (method === "error") expect(events.find(event => event.update.sessionUpdate === "error_notice")?.update)
-      .toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
+    expect((failure as Error).message).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
+    expect(JSON.stringify(failure)).not.toContain("proj_fixture");
+    if (method === "error") {
+      const notice = events.find(event => event.update.sessionUpdate === "error_notice")?.update;
+      expect(notice).toMatchObject({ message: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
+      expect(notice).not.toHaveProperty("rawMessage");
+      expect(onLog).toHaveBeenCalledWith(`[codex] ${message}`);
+    }
   });
 
   it("reports native process and turn timing boundaries for cold and reused sends", async () => {

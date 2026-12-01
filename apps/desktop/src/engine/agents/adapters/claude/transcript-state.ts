@@ -24,7 +24,7 @@ type Message = {
 type StreamEvent = {
   type?: string;
   index?: number;
-  message?: { id?: string };
+  message?: { id?: string; model?: string };
   content_block?: Block;
   delta?: { type?: string; text?: string; thinking?: string; stop_reason?: string | null };
 };
@@ -78,8 +78,10 @@ export class ClaudeTranscriptState {
 
   /** Remember a native synthetic error without making it model output or
    * changing the active response. Replays/retractions still use its identity. */
-  rememberSuppressed(nativeId: string | undefined, parent = "", frameId?: string): void {
+  rememberSuppressed(nativeId: string | undefined, parent = "", frameId?: string): string[] {
     const message = this.message(nativeId, parent);
+    const messageIds = [...message.blocks.values()].filter(block => !block.retracted).map(block => block.id);
+    message.blocks.clear();
     message.completed = true;
     message.snapshotCompleted = true;
     if (frameId) {
@@ -87,6 +89,7 @@ export class ClaudeTranscriptState {
       this.frames.set(frameId, { parent, message, indices: [] });
       if (this.frames.size > MAX_RETAINED_MESSAGES) this.frames.delete(this.frames.keys().next().value!);
     }
+    return messageIds;
   }
 
   isStreamReplay(event: StreamEvent, parent = ""): boolean {
@@ -125,6 +128,7 @@ export class ClaudeTranscriptState {
   stream(event: StreamEvent, parent = "", parentToolId?: string): void {
     if (event.type === "message_start") {
       const message = this.message(event.message?.id, parent);
+      if (!parent && event.message?.model === "<synthetic>") message.completed = true;
       if (!message.completed) this.resumeOutput(parent);
       this.active.set(parent, message);
       return;

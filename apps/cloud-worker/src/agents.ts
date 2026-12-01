@@ -10,6 +10,8 @@ import { agentTiming, type TimingObserver, type TimingSpan } from "./agent-timin
 import { recordUser, userMessage, type InboxEntry, type SessionStore, type SteerReceipt } from "./sessions/session-store";
 import { WorkspaceError, type WorkerConfig, type WorkspaceScope } from "./workspace/scope";
 import { CodexModelAvailability, creatorModelMetadata, type ModelDiscoveryOptions } from "./credentials/model-availability";
+import { distinctProviderLog, isQuietProviderUpdate } from "@zeros/protocol/provider-notice-policy";
+import { redactLogSecrets, sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { preparePromptFiles } from "./prompt-files";
 import type { DriverMcpServers } from "./mcp/gateway";
 import type { WorkspaceToolFactory, WorkspaceToolGrant } from "./mcp/workspace-tools";
@@ -93,6 +95,7 @@ export class Agents {
   readonly turns: TurnService;
   private readonly routes = new Map<string, Runtime>();
   private readonly chats = new Map<string, Runtime>();
+  private readonly providerLogs = new WeakMap<Runtime, (message: string) => void>();
   private config: WorkerConfig;
   private reviewConfig: WorkerConfig["codeReview"];
   private reviewConfiguration = 0;
@@ -861,6 +864,20 @@ export class Agents {
         if (event.update.sessionUpdate === "current_mode_update" && this.provisionalPlanModes.has(route)) return;
         if (event.update.sessionUpdate === "current_mode_update" &&
             cloudPermissionMode(route.agentId, event.update.currentModeId) !== route.activePermissionMode) route.activePermissionMode = undefined;
+        const notification = { ...(this.application?.value(event) ?? event), sessionId: route.id };
+        if (notification.update.sessionUpdate === "error_notice" && notification.update.rawMessage !== undefined) {
+          // Worker logs own provider diagnostics. History and relay share the display notice.
+          const { rawMessage, ...update } = notification.update;
+          this.providerLogs.get(route)?.(`[${route.agentId}] ${redactLogSecrets(rawMessage)}`);
+          notification.update = update;
+        }
+        if (isQuietProviderUpdate(notification.update)) {
+          route.events = route.events.then(async () => {
+            if (this.chats.get(route.chatId) !== route) return;
+            if (await this.store.fold(route.chatId, notification) !== false) await this.update(route, notification);
+          }).catch(() => { if (!route.closed) this.cancelForInput(route, INPUT_CANCELLED); });
+          return;
+        }
         const active = route.active;
         // Controls and automatic wake-ups can arrive after a user prompt
         // starts. Neither proves that prompt was accepted; native size hints
@@ -871,12 +888,11 @@ export class Agents {
           active.outbox.accepted = true;
           void this.store.acceptOutbox(route.chatId, active.requestId).catch(() => this.stop(route));
         }
-        const notification = { ...(this.application?.value(event) ?? event), sessionId: route.id };
         if (notification.update.sessionUpdate === "error_notice" && notification.update.severity === "error" && !notification.update.recoverable) {
           const update = notification.update;
           const failure = providerFailure(route.agentId, { code: update.code, message: update.message, cloud: update.cloud }, "prompt", update.turnFailure?.kind ?? update.failureKind);
           const code = update.code === "claude-background-failed" || update.code === "claude-background-transport-closed" ? update.code : failure.kind;
-          notification.update = { ...update, message: failure.message, code, failureKind: failure.kind,
+          notification.update = { ...update, message: sanitizeProviderDisplayText(failure.message) || "The turn failed.", code, failureKind: failure.kind,
             ...(failure.cloud ? { cloud: failure.cloud } : {}),
             ...(active && !update.parentToolId && !update.turnFailure ? { turnFailure: { turnId: active.userMessageId, kind: failure.kind } } : {}) };
         }
@@ -973,7 +989,10 @@ export class Agents {
         assertToolsCurrent();
         this.assertCurrent(route);
         const interactions = route.interactions;
+        const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
+        this.providerLogs.set(route, onLog);
         const native = await driver.open({ sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast,
+          onLog,
           ...(this.application ? { application: context?.lease.environment ? this.personalApplication(context.lease.environment, context.env) : this.application } : {}),
           ...(context ? { zerosEnvironment: this.actingVariables(route.chatId, context), gitEnvironment: this.commitIdentity?.(context.lease.contextId, context.lease.gitIdentity) ?? gitIdentityEnvironment(context.lease.gitIdentity) }
             : this.zeros ? { zerosEnvironment: this.zeros.variables(route.chatId) } : {}),
@@ -1341,6 +1360,9 @@ export class Agents {
           }
         } catch (error) {
           failure = providerFailure(route.agentId, error, "prompt");
+          const raw = error instanceof Error && "rawMessage" in error ? error.rawMessage : undefined;
+          // Only provider drivers can identify which detail came from a native failure.
+          if (typeof raw === "string") this.providerLogs.get(route)?.(`[${route.agentId}] ${redactLogSecrets(raw)}`);
           if (stage) this.log?.(failureLine("turn", classOf(error) ?? new ClosedFailure(stage, errorCode(error))));
         }
         finally { route.nativeRunning = false; }
@@ -1354,13 +1376,15 @@ export class Agents {
           await Promise.all([...route.steers.values()]);
           await route.outboxSteering;
           failure = route.turnFailureNotice ?? failure;
-          const error = failure?.message;
+          const error = failure ? sanitizeProviderDisplayText(failure.message) || "The turn failed." : undefined;
           const notice: SessionNotification | undefined = failure && !route.turnFailureNotice && !entry.cancelRequested && response?.stopReason !== "cancelled"
             ? { sessionId: route.id, update: { sessionUpdate: "error_notice", noticeId: `failure:${entry.userMessageId}`,
-                severity: "error", message: failure.message, ...(failure.cloud ? { cloud: failure.cloud } : {}),
+                severity: "error", message: error ?? failure.message,
+                ...(failure.cloud ? { cloud: failure.cloud } : {}),
                 turnFailure: { turnId: entry.userMessageId, kind: failure.kind }, at: Date.now() } }
             : undefined;
-          await this.store.finish(route.chatId, entry.requestId, response ? { ...response, userMessageId: entry.userMessageId } : undefined, error, notice, failure);
+          await this.store.finish(route.chatId, entry.requestId, response ? { ...response, userMessageId: entry.userMessageId } : undefined, error, notice,
+            failure && error ? { ...failure, message: error } : failure);
           const receipt = this.store.receipt(route.chatId, entry.requestId)!;
           const recordedPrompt = await this.turns.finish(route.chatId, entry.userMessageId, {
             status: receipt.state === "cancelled" ? "cancelled" : receipt.state === "failed" ? "failed" : "completed",

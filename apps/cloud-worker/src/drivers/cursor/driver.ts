@@ -3,7 +3,9 @@ import { fileURLToPath } from "node:url";
 import type { SDKUserMessage } from "@cursor/sdk";
 import type { ContentBlock, PromptResponse, SessionNotification, TurnUsage } from "@zeros/protocol/agent-events";
 import type { SteerOutcome } from "@zeros/protocol/messages";
-import { redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { logProviderDiagnostic, redactDriverMessage, redactDriverValue, type Driver, type DriverOpen } from "../driver";
+import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
 import { driverTiming } from "../../agent-timings";
 import { agentEnvironment, mergeGitEnvironment } from "../shared/agent-environment";
 import { normalizeProviderError } from "../shared/provider-error";
@@ -33,6 +35,7 @@ const record = (value: unknown): Record<string, unknown> => value && typeof valu
 /** The native conversation survives turns; each run gets fresh mapping state.
  * The worker stays outside the SDK process and never inherits its login. */
 export class CursorDriver implements Driver {
+  private readonly onLog = distinctProviderLog(message => logProviderDiagnostic("cursor", this.input!, message));
   private readonly listeners = new Set<(event: SessionNotification) => void>();
   private input?: DriverOpen;
   private nativeSessionId?: string;
@@ -71,6 +74,7 @@ export class CursorDriver implements Driver {
     const done = new Promise<void>(yes => { finish = yes; });
     const turn: Turn = { id, modeId: this.modeId, model: this.model, effort: this.effort, fast: this.fast, stopped: false, closing: false, resolve, reject, done, finish, transcripts,
       controls: new AbortController(), mapper: new CursorSdkTranslator({ sessionId: this.input!.sessionId,
+        onLog: this.onLog,
         emit: event => { if (this.active === turn && !this.disposed) this.emit(event); },
         readSubagentTranscript: (child, final) => transcripts.read(child, final) }) };
     this.active = turn;
@@ -224,7 +228,8 @@ export class CursorDriver implements Driver {
       }
       if (error) throw this.error(error);
       if (result.error || status === "error" || status === "expired" || turn.mapper.sawError)
-        throw this.error(result.error ?? turn.mapper.terminalFailure ?? `Cursor run ${status ?? "failed"}.`);
+        throw this.error(result.error ?? turn.mapper.terminalFailure ??
+          { message: "Cursor stopped without reporting an error.", ...(status === "expired" ? { code: "session_expired" } : {}) }, true);
       if (status !== "finished" && !(status === undefined && turn.mapper.sawTerminal))
         throw new Error("Cursor disconnected before confirming that the turn finished.");
       turn.mapper.recoverFinalAnswer(result.result);
@@ -249,9 +254,15 @@ export class CursorDriver implements Driver {
     } finally { clearTimeout(timer); }
   }
   private ready(): void { if (!this.input || this.disposed) throw new Error("Cursor driver is not ready."); }
-  private error(error: unknown): Error {
+  private error(error: unknown, terminalStatus = false): Error {
+    if (error instanceof Error && "rawMessage" in error) return error;
     const native = normalizeProviderError("cursor", error);
-    return retainProviderFailure("cursor", error, this.redact(native.message));
+    const detail = this.redact(native.message);
+    if (terminalStatus) {
+      return Object.assign(retainProviderFailure("cursor", error,
+        sanitizeProviderDisplayText(detail) || "Cursor stopped without reporting an error."), { rawMessage: detail });
+    }
+    return retainProviderFailure("cursor", error, detail);
   }
   private redact(message: string): string { return redactDriverMessage(message, this.input); }
   private emit(event: SessionNotification): void {
