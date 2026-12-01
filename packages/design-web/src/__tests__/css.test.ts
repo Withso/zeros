@@ -58,6 +58,47 @@ describe("CSS provenance and mutation", () => {
     expect(result.files["index.html"]).toMatch(/style="[^"]*border-radius:\s*12px/);
   });
 
+  it("clears an inline corner without changing CSS owned by another frame", () => {
+    const html = '<main data-oid="card" style="border-bottom-right-radius:16px"></main>';
+    const other = '<link rel="stylesheet" href="cards.css"><main data-oid="card"></main>';
+    const css = '[data-oid="card"] { border-radius: 6px; border-bottom-right-radius: 24px; }';
+    const state = createDesignWebDocumentState({ documentId: "a", entryFile: "a.html",
+      files: { "a.html": html, "b.html": other, "cards.css": css } });
+    const result = mutateDesignNodeStyles(state, { nodeId: "card", styles: { "border-bottom-right-radius": null, "border-radius": "12px" } });
+    expect(result.files["cards.css"]).toBe(css);
+    expect(result.files["b.html"]).toBe(other);
+    expect(result.files["a.html"]).not.toContain("16px");
+    expect(result.files["a.html"]).toMatch(/border-radius:\s*12px/);
+  });
+
+  it("keeps shared linked corner rules read-only when two frames use the same layer ID", () => {
+    const css = '[data-oid="card"] { border-bottom-right-radius:24px; }';
+    const html = '<link rel="stylesheet" href="../cards.css"><main data-oid="card"></main>';
+    const state = createDesignWebDocumentState({ documentId: "a", entryFile: "pages/a.html",
+      files: { "pages/a.html": html, "pages/b.html": html, "cards.css": css } });
+    expect(() => mutateDesignNodeStyles(state, { nodeId: "card", styles: { "border-bottom-right-radius": null, "border-radius": "12px" } }))
+      .toThrow(DesignStyleAmbiguityError);
+    expect(state.files["cards.css"]).toBe(css);
+  });
+
+  it.each(["", ":hover"])("updates an existing inline radius while retaining already-overridden corners (%s)", pseudo => {
+    const rule = '.featured[data-oid="card"]' + pseudo + ' { border-bottom-right-radius:24px; }';
+    const html = '<style>' + rule + '</style><main class="featured" data-oid="card" style="border-radius:8px;border-bottom-right-radius:16px"></main>';
+    const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
+    const result = mutateDesignNodeStyles(state, { nodeId: "card", styles: { "border-bottom-right-radius": null, "border-radius": "12px" } });
+    expect(result.files["index.html"]).toContain(rule);
+    expect(result.files["index.html"]).not.toContain("16px");
+    expect(result.files["index.html"]).toMatch(/border-radius:\s*12px/);
+  });
+
+  it("refuses an important stylesheet corner that would override the new normal inline radius", () => {
+    const html = '<style>.featured[data-oid="card"] {border-bottom-right-radius:24px!important}</style>' +
+      '<main class="featured" data-oid="card" style="border-radius:8px;border-bottom-right-radius:16px"></main>';
+    const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
+    expect(() => mutateDesignNodeStyles(state, { nodeId: "card", styles: { "border-bottom-right-radius": null, "border-radius": "12px" } }))
+      .toThrow(DesignStyleAmbiguityError);
+  });
+
   it("leaves an empty inline style attribute intact when all radius edits belong to CSS", () => {
     const html = '<style>[data-oid="card"] { border-radius: 8px; }</style><main style="" data-oid="card"></main>';
     const state = createDesignWebDocumentState({ documentId: "radius", entryFile: "index.html", files: { "index.html": html } });
