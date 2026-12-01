@@ -33,6 +33,7 @@ import { type CloudSourceTarget, type CloudSourceContinuation, type CloudSourceP
 import { CloudGithubPrService } from "./github-pr-service.js";
 import type { CloudGithubConnections } from "./github-connections.js";
 import { createCloudGithubConnectionRoutes } from "./github-connection-routes.js";
+import type { DevGithubChooser } from "./dev-github-chooser.js";
 import type { CloudGithubUnavailableReason } from "./github-connection-contract.js";
 import type { CloudEnvironments } from "./environment-store.js";
 import { createCloudEnvironmentRoutes } from "./environment-routes.js";
@@ -44,6 +45,7 @@ import { createCloudTeamRoutes } from "./team-sharing/routes.js";
 import type { CloudTeamSharing } from "./team-sharing/store.js";
 import { TEAM_SHARING_HEADER, TEAM_OWNERSHIP_HEADER, teamOwnershipRequired } from "./team-sharing/contract.js";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "./workspace-display-name.js";
+import { createDevChatWriteProbeRoutes, type DevChatWriteProbe } from "./dev-chat-write-probe.js";
 
 export type CloudGithubWorkspaceDocument = CloudV2Workspace & {
   checkoutPath?: string;
@@ -80,6 +82,7 @@ const ChatEditSchema = z.object({ title: CloudV2SessionNameSchema.transform(valu
   .strict().refine(value => value.title !== undefined || value.archived !== undefined);
 
 export type CloudV2RouteDeps = {
+  devChatWrites?: { lease: string; probe: DevChatWriteProbe };
   connectReady?: boolean;
   actingUserDefault?: boolean;
   activeCreateRuntime?(canary?: RuntimeCanaryAdmission): Promise<RuntimeCapabilities>;
@@ -139,6 +142,7 @@ export type CloudV2RouteDeps = {
   github?: { service: Pick<CloudGithubPrService, "execute">; documents(workspaces: readonly CloudV2Workspace[]): Promise<CloudGithubWorkspaceDocument[]> };
   githubConnections?: CloudGithubConnections;
   environments?: CloudEnvironments;
+  repositoryBehavior?: Hono;
   runtimeCanary?: RuntimeCanaryAuthority;
   runtimeCanaryStatus?(userId: string, grantId: string): Promise<RuntimeCanaryStatus | null>;
 };
@@ -159,8 +163,9 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
 /** A person's pull request writes, which count as workspace activity; syncs, lists, checks and reads do not. */
 const GITHUB_WRITES = new Set(["gh.prCreate", "gh.prUpdate", "gh.prMarkReady", "gh.prMerge", "gh.prComment", "gh.prRerunFailed"]);
 
-export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
+export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: DevGithubChooser): Hono {
   const app = new Hono();
+  if (deps.devChatWrites) app.route("/", createDevChatWriteProbeRoutes(deps.devChatWrites.lease, deps.devChatWrites.probe));
   const chatEdits = deps.store.chatEdits;
   const connections = new WeakMap<Context, Promise<Awaited<ReturnType<CloudExecutionContexts["connectionWorkspace"]>>>>();
   const activeWorkspaces = new WeakMap<Context, Promise<boolean>>();
@@ -193,8 +198,9 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync));
   if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens));
+  if (deps.repositoryBehavior) app.route("/", deps.repositoryBehavior);
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));
-  if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections));
+  if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections, devGithubChooser));
   if (deps.projectRoutes) app.route("/", createProjectRoutes(deps.projectRoutes));
   const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>
     (deps.github ? await deps.github.documents(workspaces) : workspaces).map(workspace => toWorkspaceDocument(c, workspace));

@@ -996,7 +996,7 @@ export class Agents {
         const interactions = route.interactions;
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
-        const native = await driver.open({ sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast,
+        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast,
           onLog,
           onBackgroundWorkChange: () => {
             if (route.closed || route.driver !== driver) return;

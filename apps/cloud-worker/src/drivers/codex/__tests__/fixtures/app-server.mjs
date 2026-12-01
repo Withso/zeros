@@ -105,6 +105,13 @@ input.on("line", async (line) => {
       reply(frame.id, { thread: { id: threadId } });
       return;
     }
+    case "review/start": {
+      turnId = `review-${++nextTurn}`;
+      reply(frame.id, { turn: { id: turnId, status: "inProgress" } });
+      notify("turn/started", { threadId, turn: { id: turnId, status: "inProgress" } });
+      text(JSON.stringify({ config: process.argv.find(arg => arg.startsWith("review_model=")), target: params.target }));
+      complete(); return;
+    }
     case "turn/start": {
       // turn/start overrides persist on the native thread. Local clears them
       // through the complete default collaboration settings on the next turn.

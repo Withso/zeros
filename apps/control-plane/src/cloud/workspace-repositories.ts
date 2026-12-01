@@ -1,3 +1,4 @@
+import { RepositoryBehaviorSchema, type RepositoryBehavior } from "./contract.js";
 // A project workspace's repositories as its worker is configured with them.
 import type pg from "pg";
 import { withSystemTx, type Tx } from "../db.js";
@@ -7,7 +8,7 @@ import { CLOUD_V2_HOME_PATH, workspaceCheckoutPath } from "./workspace-layout.js
 export type WorkerRepositoryConfig = {
   repository: string; checkoutPath: string; branch: string; baseBranch: string; baseCommit?: string;
   github?: { repositoryId: string; repository: string; previousRepositories: string[] };
-  setup?: string; setupScript?: string;
+  setup?: string; setupScript?: string; behavior?: RepositoryBehavior;
 };
 type Row = { position: number; repository: string; repository_id: string | null; folder: string | null; branch: string; base_branch: string;
   base_commit: string | null; setup: string | null; setup_script: string | null;
@@ -23,9 +24,9 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
   if (!workspace.checkoutFolder) return {};
   // The submodules ride in this same statement: a workspace's hello costs no more for them (and a workspace with
   // none costs nothing at all). Removed projects leave their setup on the workspace checkout rows.
-  type SetupRow = Row & { empty_in_copy: boolean };
+  type SetupRow = Row & { empty_in_copy: boolean; behavior?: unknown };
   const { rows } = await tx.query<SetupRow>(`SELECT r.position, r.repository, coalesce(r.repository_id, s.repository_id)::text AS repository_id, r.folder,
-      r.branch, r.base_branch, r.base_commit, coalesce(p.setup, r.setup) AS setup, coalesce(p.setup_script, r.setup_script) AS setup_script,
+      (b.settings - 'run') AS behavior, r.branch, r.base_branch, r.base_commit, coalesce(p.setup, r.setup) AS setup, coalesce(p.setup_script, r.setup_script) AS setup_script,
       coalesce(coalesce(r.repository_id, s.repository_id)::text=ANY(restored.ready_copy_restore_empty_repository_ids), false)
       OR EXISTS (SELECT 1 FROM jsonb_array_elements(c.result) AS built(entry)
         WHERE built.entry->>'repositoryId'=coalesce(r.repository_id, s.repository_id)::text
@@ -35,11 +36,12 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
         FROM cloud_v2_workspace_submodules m WHERE m.workspace_id=r.workspace_id AND m.position=r.position AND m.status='fetch') AS submodules
     FROM cloud_v2_workspace_repositories r
     LEFT JOIN cloud_v2_github_sources s ON s.workspace_id=r.workspace_id AND s.source_repository=lower(r.repository)
+    LEFT JOIN cloud_repository_behavior b ON b.org_id=$4 AND b.owner_user_id=(SELECT creator_user_id FROM cloud_v2_workspaces WHERE id=r.workspace_id) AND b.repository_id=coalesce(r.repository_id,s.repository_id)
     LEFT JOIN cloud_project_repositories p ON p.project_id=$2 AND p.repository_id=coalesce(r.repository_id, s.repository_id)::text
     LEFT JOIN cloud_v2_ready_copy_forks f ON f.workspace_id=r.workspace_id AND f.sandbox_id=$3
     LEFT JOIN cloud_v2_ready_copies c ON c.id=f.copy_id
     LEFT JOIN cloud_v2_workspaces restored ON restored.id=r.workspace_id AND restored.ready_copy_restore_sandbox_id=$3
-    WHERE r.workspace_id=$1 ORDER BY r.position`, [workspace.id, workspace.projectId ?? null, options.forked ? workspace.boatSandboxId ?? null : null]);
+    WHERE r.workspace_id=$1 ORDER BY r.position`, [workspace.id, workspace.projectId ?? null, options.forked ? workspace.boatSandboxId ?? null : null, workspace.organizationId]);
   const setupOf = (row: SetupRow) => options.forked && !row.empty_in_copy ? {}
     : { ...(row.setup ? { setup: row.setup } : {}), ...(row.setup_script ? { setupScript: row.setup_script } : {}) };
   const planned: WorkerSubmodule[] = rows.flatMap(row => (row.submodules ?? []).slice(0, 32).map(({ public: isPublic, ...entry }) =>
@@ -57,7 +59,7 @@ export async function workerRepositories(tx: Tx, workspace: CloudV2Workspace, op
       ...(row.base_commit ? { baseCommit: row.base_commit } : {}),
       ...(row.repository_id && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(row.repository)
         ? { github: { repositoryId: row.repository_id, repository: row.repository, previousRepositories: [row.repository] } } : {}),
-      ...setupOf(row),
+      ...setupOf(row), ...(row.behavior ? { behavior: RepositoryBehaviorSchema.parse(row.behavior) } : {}),
     })),
   };
 }

@@ -33,6 +33,7 @@ interface CodexOptions {
 
 interface Turn {
   input: ReturnType<typeof nativeInput>;
+  review?: boolean;
   retryTimer?: ReturnType<typeof setTimeout>;
   observed?: boolean;
   abort: AbortController;
@@ -110,6 +111,7 @@ export class CodexDriver implements Driver {
     const command = this.options.command ?? process.execPath;
     const args = this.options.args ?? [this.pinnedEntry()];
     const config = {
+      ...(input.reviewModel && !input.reviewModel.startsWith("claude-") ? { review_model: input.reviewModel } : {}),
       model_provider: "zeros_proxy",
       "model_providers.zeros_proxy.name": "Zeros proxy",
       "model_providers.zeros_proxy.base_url": input.proxy.baseUrl,
@@ -178,7 +180,8 @@ export class CodexDriver implements Driver {
     const promise = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
     const ack = new Promise<void>((yes) => { acknowledge = yes; });
     const done = new Promise<void>((yes) => { finish = yes; });
-    const turn: Turn = { input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
+    const review = content.length === 1 && content[0]?.type === "text" && content[0].text.trim() === "/review";
+    const turn: Turn = { review, input: nativeInput(content), abort: new AbortController(), model: this.model, effort: this.effort,
       fastTier: this.selectedFastTier(this.model), stopping: false, promise, resolve, reject, ack, acknowledge, done, finish, buffered: [] };
     this.active = turn; this.prompting = true;
     try {
@@ -195,7 +198,9 @@ export class CodexDriver implements Driver {
     this.fileEditPathsByItemId.clear();
     this.mapper!.startTurn({ allowRetryBeforeOutput: allowRetry, retrying: !allowRetry });
     if (allowRetry) driverTiming(this.input, "turn_sent");
-    void this.rpc!.request<{ turn: { id: string; status?: string } }>("turn/start", {
+    void this.rpc!.request<{ turn: { id: string; status?: string } }>(turn.review ? "review/start" : "turn/start", turn.review ? {
+      threadId: this.nativeSessionId, target: { type: "uncommittedChanges" }, delivery: "inline",
+    } : {
       threadId: this.nativeSessionId, input: turn.input, ...(turn.model ? { model: turn.model } : {}),
       ...(turn.effort ? { effort: turn.effort } : {}),
       serviceTierForTurn: turn.fastTier ?? "default",

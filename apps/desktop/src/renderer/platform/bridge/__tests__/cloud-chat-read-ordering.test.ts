@@ -74,6 +74,33 @@ it("never lets an older read's late reply replace a newer one", async () => {
   expect(titles(await client.chatSnapshot([folder]))).toEqual(["Newer read"]);
 });
 
+it("updates read freshness when a numbered list confirms the retained revision", async () => {
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
+  let sequence = 2;
+  const request = vi.fn(async () => ({ type: "WORKSPACE_RESPONSE", op: "chats.list", result: {
+    chats: [{ id: "chat", folder: scope.root, title: "Confirmed", updatedAt: 1 }],
+    chatDeletions: [], chatFeed: { epoch: "a".repeat(32), sequence },
+  } }));
+  const peer = { client: { request, status: "connected", on: () => () => {}, onStatusChange: () => () => {} }, scope, release: () => {} } as unknown as CloudPeer;
+  const client = new WorkspaceRuntimeClient({ open: async () => peer, workspaces: () => [] });
+  clients.push(client);
+  await client.warmWorkspace(scope);
+  expect((await client.chatSnapshot("retained")).cloudReadAt).toEqual({ [folder]: 1000 });
+
+  now = 2000;
+  await client.chatSnapshot([folder]);
+  await settle();
+  expect((await client.chatSnapshot("retained")).cloudReadAt).toEqual({ [folder]: 2000 });
+
+  now = 3000;
+  sequence = 1;
+  await client.chatSnapshot([folder]);
+  await settle();
+  expect((await client.chatSnapshot("retained")).cloudReadAt).toEqual({ [folder]: 2000 });
+});
+
 it("shows the chat row a change notification carries before any list read completes", async () => {
   vi.spyOn(RuntimeClient.prototype, "request").mockRejectedValue(new Error("Local engine is not running"));
   const fixture = peerWithHeldReads();

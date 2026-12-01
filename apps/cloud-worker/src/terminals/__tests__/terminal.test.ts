@@ -1,6 +1,7 @@
 import { realpath, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { runSessionId } from "@zeros/protocol/run-actions";
 import type { BridgeMessage } from "@zeros/protocol/messages";
 import type { AppClient } from "../../agents";
 import { browserFrame } from "../../__tests__/worker-fixtures";
@@ -65,6 +66,30 @@ it("preserves live keyboard modes but omits them from a replacement shell's save
   } finally {
     worker.dispose(); local.dispose();
   }
+});
+
+it("auto-starts a visible Run PTY and counts it in the runtime census until stopped", async () => {
+  const { scope } = await repositoryFixture();
+  const native = new FakeProcess();
+  const spawn = vi.fn(async (_options: TerminalSpawnOptions) => native);
+  const service = new Terminals(scope, { spawn });
+  services.push(service);
+  const action = { id: "dev", name: "Dev", command: "npm run dev" };
+  await service.startRun(scope.root, action);
+  const sessionId = runSessionId(scope.root, action.id);
+  const viewer = client("viewer");
+  await service.handle(viewer.client, frame("PTY_LIST"));
+  expect(viewer.frames.at(-1)).toMatchObject({ terminals: [{ sessionId }] });
+  expect(spawn.mock.calls[0]?.[0].args).toEqual(["-lc", action.command]);
+  expect(service.runtimeBusy).toBe(true);
+  native.emit("Listening on port 3000");
+  await service.flush();
+  await service.handle(viewer.client, frame("PTY_CREATE", { sessionId }));
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(viewer.frames.at(-1)).toMatchObject({ type: "PTY_CREATED", reattached: true, replay: expect.stringContaining("Listening") });
+  await service.handle(viewer.client, frame("PTY_KILL", { sessionId }));
+  expect(native.killed).toBe(true);
+  expect(service.runtimeBusy).toBe(false);
 });
 
 it("shares one shell, survives detach, and reattaches with a screen snapshot", async () => {

@@ -36,6 +36,7 @@ export function CloudRepositoryPicker({
   multiple = false,
   disabled = false,
   active = true,
+  requiresRepositoryConfiguration = false,
   onManageConnections,
 }: {
   userId: string;
@@ -48,6 +49,7 @@ export function CloudRepositoryPicker({
   multiple?: boolean;
   disabled?: boolean;
   active?: boolean;
+  requiresRepositoryConfiguration?: boolean;
   onManageConnections?: () => void;
 }) {
   const dispatch = useWorkspaceDispatch();
@@ -63,6 +65,7 @@ export function CloudRepositoryPicker({
     { enabled: active && open, maxAgeMs: 60_000 },
   );
   const selectedMethod = catalog.data?.selectedMethod;
+  const fixtureConfigurationUnavailable = requiresRepositoryConfiguration && catalog.data?.fixtureOnly;
   const connected =
     !!selectedMethod &&
     catalog.data?.methods[selectedMethod].health === "connected";
@@ -130,7 +133,12 @@ export function CloudRepositoryPicker({
               Loading GitHub connections…
             </p>
           )}
-          {connected && catalog.data && (
+          {fixtureConfigurationUnavailable && (
+            <p className="text-fg2 text-xs">
+              Dev fixture GitHub provides repository metadata only. Cloud Environment settings require a full GitHub connection.
+            </p>
+          )}
+          {connected && catalog.data && !fixtureConfigurationUnavailable && (
             <RepositoryPage
               key={`${scope}:${catalog.data.generation}`}
               userId={userId}
@@ -141,7 +149,7 @@ export function CloudRepositoryPicker({
               active={active && open}
             />
           )}
-          {!catalog.loading && !connected && (
+          {!catalog.loading && !connected && !fixtureConfigurationUnavailable && (
             <p className="text-fg2 text-xs">
               {
                 cloudGithubHealthCopy[

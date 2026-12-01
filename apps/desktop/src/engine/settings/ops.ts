@@ -1,5 +1,6 @@
 
 import { existsSync } from "node:fs";
+import { validateWorkspacesPath } from "./workspaces-path";
 import { validateDesignSettings } from "../design/metadata";
 import path from "node:path";
 import { parse as parseToml } from "smol-toml";
@@ -178,6 +179,15 @@ export function opSettingsResolve(
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
+function validateWorkspacesSelection(doc: RawSettingsDoc, repoRoot?: string): void {
+  if (!isPlainObject(doc.workspaces)) return;
+  try {
+    validateWorkspacesPath(doc.workspaces.path, repoRoot);
+  } catch (error) {
+    throw new SettingsOpError("VALIDATION_FAILED", error instanceof Error ? error.message : "Invalid workspaces path.");
+  }
+}
+
 function validateDesignSelection(
   root: string | undefined,
   doc: RawSettingsDoc,
@@ -316,6 +326,7 @@ function prepareSettingsWrite(
     );
   }
   const doc = applySettingsPatch(current.doc, patch);
+  if (Object.hasOwn(patch, "workspaces") && layer !== "workspace-local") validateWorkspacesSelection(doc, repoRoot);
   // Validate design selection even without an open workspace; stored text must not grant path authority.
   validateDesignSelection(
     repoRoot ? path.dirname(path.dirname(filePath)) : undefined,
@@ -449,6 +460,7 @@ export function opSettingsWriteRaw(
     );
   }
   const filePath = layerPath(layer, repoRoot);
+  if (layer !== "workspace-local") validateWorkspacesSelection(doc, repoRoot);
   validateDesignSelection(
     repoRoot ? path.dirname(path.dirname(filePath)) : undefined,
     doc,

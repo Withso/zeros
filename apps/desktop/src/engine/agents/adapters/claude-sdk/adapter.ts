@@ -644,6 +644,7 @@ interface SdkSession {
   model?: string;
   modelSelection: FallbackModelSelection;
   pendingModelReapply: { model: string } | null;
+  reviewModelActive?: boolean;
   pendingModelControlStop: (() => void) | null;
   /** The SDK's own session id, captured from `system/init`. Used for
    *  `resume`; null until the first turn has started. Persisted to the
@@ -1647,6 +1648,18 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
       this.ensureQuery(state);
 
+      const review = opts.prompt.length === 1 && opts.prompt[0]?.type === "text" && opts.prompt[0].text.trim() === "/review"
+        ? state.env?.ZEROS_REVIEW_MODEL?.trim() : undefined;
+      if (review?.startsWith("claude-")) {
+        state.pendingModelReapply = { model: review };
+        state.reviewModelActive = true;
+      } else if (state.reviewModelActive) {
+        const previous = state.model ?? state.env?.ANTHROPIC_MODEL?.trim();
+        if (previous) state.pendingModelReapply = { model: previous };
+        else if (state.query) await this.setQueryModelWithinDeadline(state.query);
+        state.reviewModelActive = false;
+      }
+
       while (state.pendingModelReapply && state.query) {
         const pending = state.pendingModelReapply;
         const query = state.query;
@@ -1709,7 +1722,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // sorted priciest-first for the usage popover and can lead with an
         // expensive subagent/fallback instead of the foreground turn model.
         const effectiveModel =
-          state.model ||
+          (state.reviewModelActive ? review : undefined) || state.model ||
           usage?.perModel?.find((entry) => entry.model)?.model ||
           undefined;
         // (The context-gauge usage refresh fires in runConsumer on every
@@ -3069,7 +3082,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
   }
 
-  private async setQueryModelWithinDeadline(query: NonNullable<SdkSession["query"]>, model: string): Promise<void> {
+  private async setQueryModelWithinDeadline(query: NonNullable<SdkSession["query"]>, model?: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([query.setModel(model), new Promise<never>((_, reject) => {

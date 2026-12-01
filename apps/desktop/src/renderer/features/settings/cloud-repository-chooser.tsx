@@ -145,12 +145,12 @@ export function CloudRepositoryChooser({ userId, organizationId, active, disable
                     </Button>
                   ))}
                 </div>
-                <div className="border-border2 border-t p-1">
+                {!connection.data?.fixtureOnly && <div className="border-border2 border-t p-1">
                   <Button variant="ghost" className="w-full justify-start" disabled={!!connecting} onClick={() => void connectOrganization()}>
                     <GithubIcon className="size-3.5 shrink-0" aria-hidden />
                     {connecting ? "Finish on GitHub…" : "Connect organization"}
                   </Button>
-                </div>
+                </div>}
               </div>
               <div className="flex min-w-0 flex-1 flex-col">
                 <div className="flex items-center justify-between gap-2 px-3 pt-2">
@@ -171,7 +171,9 @@ export function CloudRepositoryChooser({ userId, organizationId, active, disable
                   ))}
                   {listing.data && rows.length === 0 && (
                     <p className="text-fg2 m-0 text-xs">
-                      {query ? "No repository matches. Use Connect organization to grant Zeros access." : "No repositories yet."}
+                      {query && !connection.data?.fixtureOnly
+                        ? "No repository matches. Use Connect organization to grant Zeros access."
+                        : query ? "No repository matches." : "No repositories yet."}
                     </p>
                   )}
                   {listing.data && !listing.data.complete && (

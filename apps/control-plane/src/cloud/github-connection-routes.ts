@@ -4,6 +4,7 @@ import { z } from "zod";
 import { HttpError } from "../authz.js";
 import { rateLimit } from "../ratelimit.js";
 import type { CloudGithubConnections } from "./github-connections.js";
+import type { DevGithubChooser } from "./dev-github-chooser.js";
 import {
   CloudGithubConnectionMutationSchema as request,
   CloudGithubConnectionStatusSchema,
@@ -14,6 +15,7 @@ import {
 const query = z.object({ organizationId: z.string().uuid() });
 export function createCloudGithubConnectionRoutes(
   service: CloudGithubConnections,
+  fixture?: DevGithubChooser,
 ): Hono {
   const app = new Hono();
   app.use("/v1/cloud-v2/github/*", async (c, next) => {
@@ -30,7 +32,9 @@ export function createCloudGithubConnectionRoutes(
         throw new HttpError(422, "invalid_input", "Choose an organization.");
       return c.json(
         CloudGithubConnectionStatusSchema.parse(
-          await service.status({ ...parsed.data, userId: c.get("user").id }),
+          fixture
+            ? await fixture.status({ ...parsed.data, userId: c.get("user").id }, c.req.header("Authorization"))
+            : await service.status({ ...parsed.data, userId: c.get("user").id }),
         ),
       );
     },
@@ -52,6 +56,18 @@ export function createCloudGithubConnectionRoutes(
           organizationId: input.organizationId,
           userId: c.get("user").id,
         };
+      if (fixture) {
+        if (input.action === "oauth") {
+          await fixture.admit(scope);
+          // The lease router uses the admitted request to begin OAuth itself.
+          return c.json({ fixtureBroker: true });
+        }
+        if (input.action !== "cancel" && !(input.action === "disconnect" && input.method === "github-app"))
+          throw new HttpError(422, "github_fixture_only", "Use the assigned Dev fixture GitHub App.");
+        const authorization = c.req.header("Authorization");
+        await fixture.mutate(scope, input.action, input.expected, authorization);
+        return c.json(CloudGithubConnectionStatusSchema.parse(await fixture.status(scope, authorization)));
+      }
       switch (input.action) {
         case "oauth":
           return c.json(
@@ -89,17 +105,11 @@ export function createCloudGithubConnectionRoutes(
         .safeParse(c.req.query());
       if (!parsed.success)
         throw new HttpError(422, "invalid_input", "Invalid repository page.");
-      return c.json(
-        CloudGithubRepositoryPageSchema.parse(
-          await service.repositories(
-            {
-              organizationId: parsed.data.organizationId,
-              userId: c.get("user").id,
-            },
-            parsed.data.page,
-          ),
-        ),
-      );
+      const scope = { organizationId: parsed.data.organizationId, userId: c.get("user").id };
+      const page = parsed.data.page;
+      return c.json(CloudGithubRepositoryPageSchema.parse(fixture
+        ? await fixture.repositories(scope, page, c.req.header("Authorization"))
+        : await service.repositories(scope, page)));
     },
   );
   return app;

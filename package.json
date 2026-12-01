@@ -55,6 +55,7 @@
     "electron:rename-dev": "node scripts/rename-electron-dev-binary.cjs",
     "electron:dev:prep": "node scripts/check-deps-installed.mjs && pnpm electron:rebuild && node scripts/build-notification-permission.cjs && pnpm build:ripgrep && pnpm build:engine && pnpm electron:compile",
     "electron:dev": "node scripts/electron-cloud.mjs",
+    "dev:acceptance": "node scripts/dev-acceptance.mjs",
     "electron:local": "node scripts/electron-local.mjs",
     "electron:cloud": "node scripts/electron-cloud.mjs",
     "electron:run": "node scripts/electron-cloud.mjs --run-only",

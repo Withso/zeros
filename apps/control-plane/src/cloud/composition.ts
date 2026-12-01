@@ -1,3 +1,4 @@
+import { repositoryBehaviorRoutes } from "./repository-behavior.js";
 import { z } from "zod";
 import { githubRepositoryAccess } from "./github-repository-access.js";
 import { otherRepositories, lifecycleCheckouts, workerRepositories, workspaceTokenSource, type WorkerRepositoryConfig } from "./workspace-repositories.js";
@@ -55,6 +56,7 @@ import { LiveRecoverySignals } from "./live-recovery-signals.js";
 import { LiveRecoveryStore } from "./live-recovery-store.js";
 import { cloudV2Runtime } from "./runtime.js";
 import type { CloudV2RouteDeps } from "./routes.js";
+import { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { CloudV2Store, cloudV2WorkspaceFromRow, setCloudV2RetentionDocuments, type CloudV2LifecycleWorkspace, type CloudV2WorkerSession, type CloudV2Workspace } from "./store.js";
 import { CloudV2WorkerSigner } from "./worker-auth.js";
 import { openPortToken, sealPortToken } from "./worker-port-token.js";
@@ -147,7 +149,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const previewScope = preview ? cloudV2PreviewResourceScope(preview) : undefined;
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
-  const store = new CloudV2Store(pool, keys);
+  const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
+  const store = new CloudV2Store(pool, keys, devChatWrites?.probe);
   const recoveryStore = new CloudRecoveryStore(pool);
   const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
   const activeCreateRuntime = activeRuntimeQualification(config.deploymentChannel, v2.runtime, preview);
@@ -394,7 +397,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
             // bounded retry around the complete database-only configuration.
             const availability = await execution.deps.logins.refreshPresentation(workspace.id, tx);
             // A relay room can retain its workspace snapshot across Reassign.
-            const { setup, target, baseCommit, creatorUserId, localCommandsEnabled: commandsAllowed } = await workerSourceConfiguration(tx, workspace);
+            const { setup, target, baseCommit, creatorUserId, localCommandsEnabled: commandsAllowed, behavior } = await workerSourceConfiguration(tx, workspace);
             const gitIdentity = creatorUserId ? await storedGitIdentity(tx, { organizationId: workspace.organizationId, userId: creatorUserId })
               .catch(error => {
                 // An N-1 membership writer can leave the old Creator until maintenance.
@@ -410,6 +413,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
               ...(localCommandsEnabled ? { localCommands: 1 } : {}),
               workspace: { id: workspace.id, organizationId: workspace.organizationId, repository: workspace.repository,
                 checkoutPath: workspaceCheckoutPath(workspace), branch: workspace.branch, baseBranch: workspace.baseBranch,
+                ...(behavior ? { behavior } : {}),
                 github: { ...target, previousRepositories: [workspace.repository] }, ...(setup ?? layout.firstSetup ?? {}), ...(baseCommit ? { baseCommit } : {}),
                 ...repositoriesConfig(layout, { ...target, previousRepositories: [workspace.repository] }), ...workerSubmodules(layout) } } satisfies ConfigFrame;
           }, { serializable: true }));
@@ -427,7 +431,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The stored Git identity is read last so its final membership and
     // configuration fence also covers login, environment and tool reads.
     const [access, setup] = await Promise.all([github.workerConfiguration(workspace), github.workspaceSetup(workspace, computers)]);
-    const { repositoryBinding } = access;
+    const { repositoryBinding, behavior } = access;
     const forked = await readyCopies?.isForkSandbox(workspace) ?? false;
     const { selectedLogins, baseCommit, environment, mcpServers, layout, repositoryEnvironments } = await withSystemTx(pool, async tx => ({
       layout: await workerRepositories(tx, workspace, { forked }),
@@ -455,6 +459,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         id: workspace.id, organizationId: workspace.organizationId, repository: workspace.repository,
         checkoutPath: workspaceCheckoutPath(workspace), branch: workspace.branch, baseBranch: workspace.baseBranch,
         github: repositoryBinding,
+        ...(behavior ? { behavior } : {}),
         ...(setup ?? layout.firstSetup ?? {}),
         ...(baseCommit ? { baseCommit } : {}),
         ...repositoriesConfig(layout, repositoryBinding, repositoryEnvironments),
@@ -471,6 +476,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const asyncCreateFrom = Date.now() + (v2.asyncCreateDelayMs ?? (config.deploymentChannel === "development" ? 0 : CLOUD_V2_ASYNC_CREATE_DELAY_MS));
   const teamSharing = new CloudTeamSharing(pool,store,github,listenerPool,undefined,{ ownership: v2.teamOwnership === true });
   const routes: CloudV2RouteDeps = {
+    ...(devChatWrites ? { devChatWrites } : {}),
     retention: v2.retention === true,
     actingUserDefault: v2.actingUserDefault === true,
     activeCreateRuntime,
@@ -494,6 +500,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     github: { service: github.service, documents: github.documents },
     githubConnections: github.connections,
     environments,
+    repositoryBehavior: repositoryBehaviorRoutes(pool, github.connections.authorizeRepositoryConfiguration.bind(github.connections)),
     ...(runtimeCanary ? { runtimeCanary, runtimeCanaryStatus: (userId: string, grantId: string) => readRuntimeCanary(pool, runtimeCanary.policy, userId, grantId) } : {}),
     bridgeBaseUrl: v2.realtimeUrl,
     promptOutbox: v2.promptOutbox === true,

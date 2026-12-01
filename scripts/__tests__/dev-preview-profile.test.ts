@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -145,5 +148,49 @@ describe("Zeros Dev preview desktop instance", () => {
     expect(preview).toContain('"--preview"');
     expect(preview).toContain('ZEROS_ISOLATE: "1"');
     expect(preview).not.toMatch(/ensureDevAuthEnvironment|prepareAlphaLaunch|electron-alpha|process\.env/);
+  });
+
+  it("passes the acceptance directory and exact lease to both isolated copies through electron:dev", () => {
+    const checkout = mkdtempSync(join(tmpdir(), "zeros-preview-launcher-"));
+    try {
+      cpSync("scripts", join(checkout, "scripts"), { recursive: true });
+      for (const directory of ["apps", "node_modules"])
+        symlinkSync(resolve(directory), join(checkout, directory), "dir");
+      const bin = join(checkout, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "pnpm"), '#!/bin/sh\n[ "$1" = electron:dev:prep ] && [ "$#" -eq 1 ]\n', { mode: 0o700 });
+      const preload = join(checkout, "preview-config.cjs");
+      writeFileSync(preload, `globalThis.fetch = async (url, options) => {
+        if (url !== ${JSON.stringify(`${target.controlPlaneUrl}/auth/desktop/dev-config`)} || options.credentials !== "omit")
+          throw new Error("Unexpected network request");
+        return Response.json(${JSON.stringify({ version: 1, environment: "preview",
+          env: { ...PREVIEW, ZEROS_TEST_PRIVATE_VALUE: "config-only" } })});
+      };`);
+      // Exercise the shared CLI and supervisor with real child processes. Replace
+      // the build and Electron process so this test runs without providers or a UI.
+      writeFileSync(join(checkout, "scripts/dev-instance.mjs"), `
+        import { previewInstanceAuthEnvironment } from "./dev-preview-profile.mjs";
+        if (process.argv[2] !== "--run-only" || process.argv[3] !== "--preview") throw new Error("Unexpected launch");
+        const { target } = previewInstanceAuthEnvironment(process.argv[4], process.env);
+        if (process.env.ZEROS_TEST_PRIVATE_VALUE !== undefined) throw new Error("Unexpected inherited value");
+        console.log(JSON.stringify([process.env.ZEROS_INSTANCE, target.value, process.env.ZEROS_DEV_ACCEPTANCE_DIR]));
+      `);
+      const acceptance = join(checkout, "acceptance");
+      mkdirSync(acceptance, { mode: 0o700 });
+      const output = execFileSync(process.execPath, ["scripts/electron-cloud.mjs", "--env", target.value, "--instances", "2"], {
+        cwd: checkout, encoding: "utf8", timeout: 4000,
+        env: { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), HOME: checkout,
+          NODE_OPTIONS: `--require ${JSON.stringify(preload)}`, ZEROS_DEV_ACCEPTANCE_DIR: acceptance,
+          ZEROS_TEST_PRIVATE_VALUE: "parent-only" },
+      });
+      const copies = output.split("\n").filter(line => line.startsWith('["preview-')).sort().map(line => JSON.parse(line));
+      expect(copies).toEqual([
+        ["preview-0123456789ab-a", target.value, acceptance],
+        ["preview-0123456789ab-b", target.value, acceptance],
+      ]);
+      expect(existsSync(join(checkout, ".context/zeros-local/launcher.lock"))).toBe(false);
+    } finally {
+      rmSync(checkout, { recursive: true, force: true });
+    }
   });
 });

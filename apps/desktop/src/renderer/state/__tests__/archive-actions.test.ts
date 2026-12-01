@@ -7,7 +7,7 @@ import {
   undoArchiveInFlight,
   useArchiveWorkspace,
 } from "../archive-actions";
-import { createElement } from "react";
+import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { cloudWorkspaceLifecycleTask, manageCloudWorkspace } from "../cloud-workspace-catalog";
 import { loadProjects } from "../projects-store";
@@ -36,13 +36,14 @@ import {
   type Workspace,
 } from "../../platform/git";
 import { toast } from "../../shared/ui/primitives/elements";
+import { WorkspaceOpError } from "../../platform/bridge/workspace-bridge";
 import {
   codeReviewCache,
   codeReviewCacheKey,
 } from "../../features/code-review/review-cache";
 
 vi.mock("../../shared/ui/primitives/elements", () => ({
-  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  toast: { success: vi.fn(), info: vi.fn(), error: vi.fn(), warning: vi.fn(), dismiss: vi.fn() },
 }));
 vi.mock("../cloud-workspace-catalog", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cloud-workspace-catalog")>()),
@@ -158,6 +159,35 @@ afterEach(() => {
 });
 
 describe("sidebar archive presentation", () => {
+  it("leaves a busy workspace live and schedules the merged archive retry", async () => {
+    const onDeferred = vi.fn();
+    vi.mocked(workspaceArchive).mockRejectedValueOnce(new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Busy",
+      context: { archiveInUse: true },
+    }));
+    await archiveWorkspaceWithFeedback(target, dispatch, { mergedPullRequest: { number: 1, head: "a".repeat(40) }, onDeferred });
+    expect(onDeferred).toHaveBeenCalledOnce();
+    expect(visible()).toContainEqual(target);
+  });
+
+  it.each([true, false])("confirms the unpublished tip and honors the keep-branch choice (%s)", async (keepBranch) => {
+    const unpushedHead = "b".repeat(40);
+    vi.mocked(workspaceArchive).mockRejectedValueOnce(new WorkspaceOpError({
+      type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Unpublished",
+      context: { unpushedHead },
+    })).mockResolvedValueOnce(result());
+    await archiveWorkspaceWithFeedback(target, dispatch);
+    const actions = vi.mocked(toast.info).mock.lastCall?.[1]?.actions as ReactElement<{
+      children: ReactElement<{ children: string; onClick(): void }>[];
+    }>;
+    expect(actions.props.children.map(button => button.props.children)).toEqual(["Archive and keep branch", "Archive and delete branch"]);
+    actions.props.children[keepBranch ? 0 : 1].props.onClick();
+    expect(workspaceArchive).toHaveBeenLastCalledWith({
+      workspaceId: target.id, stashUncommitted: true, confirmedUnpushedHead: unpushedHead, ...(keepBranch ? { keepBranch: true } : {}),
+    });
+    await vi.waitFor(() => expect(visible()).not.toContainEqual(target));
+  });
+
   it.each(["updated", "created"] as const)("repoints using the selected %s order", async sort => {
     setSidebarWorkspaceSort(sort);
     const updatedLeft = { ...left, lastActiveAt: 200 };

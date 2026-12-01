@@ -57,6 +57,7 @@ export const CloudGithubConnectionStatusSchema = z.object({
     pat: method(),
   }),
   appAvailable: z.boolean(),
+  fixtureOnly: z.literal(true).optional(),
   sharedDesktopApp: z.boolean().optional(),
   /** Deselect, and a shared App exchange that leaves Cloud's selection alone. */
   workspaceSelection: z.boolean().optional(),
