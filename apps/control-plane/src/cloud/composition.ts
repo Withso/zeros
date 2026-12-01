@@ -619,7 +619,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     runtimeUpdates, runtimeHandoffs,
     runtimeSha256ForWorkspace: async workspace => {
       const selected = await runtimeForWorkspace(workspace);
-      return { sha256: selected.sha256, channel: selected === runtime };
+      return { sha256: selected.sha256, channel: selected === runtime && !isDevFixture(workspace) };
     },
     environmentReport: (token, bootId, value) => environments.report(token, bootId, value),
     environmentReload: {

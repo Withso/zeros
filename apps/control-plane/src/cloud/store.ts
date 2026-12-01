@@ -1955,7 +1955,7 @@ export class CloudV2Store {
   /** Boat lost the VM. Pins the organization's active Cloud Computer and
    * records the restore before any replacement exists, so a stop or deletion
    * that wins the race still finds the replacement. */
-  async beginRestore(id: string, lostSandboxId: string | null, request: { attempt: string } & Omit<CloudV2RestoreCreate, "from" | "requestedAt">): Promise<{ attempt: string; create: CloudV2RestoreCreate } | "no_computer" | null> {
+  async beginRestore(id: string, lostSandboxId: string | null, request: { attempt: string; stockFixture?: true } & Omit<CloudV2RestoreCreate, "from" | "requestedAt">): Promise<{ attempt: string; create: CloudV2RestoreCreate } | "no_computer" | null> {
     const extra = request.fork && SANDBOX.test(request.fork) ? { fork: request.fork } : {};
     return withSystemTx(this.pool, async tx => {
       const { rows } = await tx.query<{ org_id: string; execution_transition_id: string | null; computer_build_id: string | null; restore_create: unknown; repository: string; source_repositories: string[] }>(
@@ -1967,16 +1967,16 @@ export class CloudV2Store {
         return null;
       }
       // As at creation: activation and cleanup wait for this pin.
-      const active = await restoreBuild(tx, rows[0].org_id);
-      if (!active) return "no_computer";
-      const setup = originalSetupBuild(rows[0].computer_build_id, rows[0].restore_create);
-      const image = restoreImage(active, rows[0]);
+      const active = request.stockFixture ? null : await restoreBuild(tx, rows[0].org_id);
+      if (!request.stockFixture && !active) return "no_computer";
+      const setup = request.stockFixture ? {} : originalSetupBuild(rows[0].computer_build_id, rows[0].restore_create);
+      const image = active ? restoreImage(active, rows[0]) : { from: null, prune: [] };
       const recorded = await tx.query<{ restore_attempt: string; restore_create: CloudV2RestoreCreate }>(
         `UPDATE cloud_v2_workspaces SET restore_pending=true, restore_attempt=$3, boat_sandbox_id=NULL, computer_build_id=$2, execution_restore_claimed_at=NULL,
            restore_create=jsonb_build_object('from',$4::text,'name',$5::text,'env',$6::jsonb,'requestedAt',clock_timestamp(),'prune',$8::jsonb) || $7::jsonb || $9::jsonb,
            worker_route_url=NULL, worker_port_token=NULL, worker_token_hash=NULL, worker_boot_id=NULL
          WHERE id=$1 RETURNING restore_attempt, restore_create`,
-        [id, active.id, request.attempt, image.from, request.name, JSON.stringify(request.env), JSON.stringify(setup), JSON.stringify(image.prune), JSON.stringify(extra)]);
+        [id, active?.id ?? null, request.attempt, image.from, request.name, JSON.stringify(request.env), JSON.stringify(setup), JSON.stringify(image.prune), JSON.stringify(extra)]);
       return { attempt: recorded.rows[0]!.restore_attempt, create: restoreCreate(recorded.rows[0]!.restore_create)! };
     });
   }

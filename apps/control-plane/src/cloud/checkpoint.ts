@@ -957,6 +957,8 @@ export function checkpointCommand(input: ArchiveInput & { uploadUrl: string }): 
 }
 
 export type RestoreInput = CheckpointPaths & { key: Buffer; sha256: string; githubToken?: string; repositoryUrl?: string; active?: boolean; recovery?: boolean;
+  /** The Dev fixture broker already populated this single checkout. Replaying its archive stays offline. */
+  sourcePreloaded?: true;
   /** A workspace of several repositories: every one after the first, each with its own token and clone URL. */
   repositories?: readonly { checkoutPath: string; githubToken?: string; repositoryUrl?: string }[];
   /** C4: the submodules the workspace plans now, parents first. Absent or empty, the restore is exactly as before. */
@@ -983,7 +985,11 @@ export function checkpointRestoreSteps(input: RestoreInput, fetch: readonly stri
   const remote = input.active ? input.repositoryUrl ?? "" : input.repositoryUrl === undefined ? "" : https(input.repositoryUrl);
   return [
     ...prologue("restore", paths(input), input.active),
-    ...(input.active ? activeRestoreFetchSteps(token, remote) : []),
+    ...(input.sourcePreloaded ? [
+      "export GIT_ALLOW_PROTOCOL='' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0",
+      "unset GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES",
+      "git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= \"$@\"; }",
+    ] : input.active ? activeRestoreFetchSteps(token, remote) : []),
     // A workspace of several repositories: every other repository's objects are
     // fetched with its own token here too, so every credential is gone before
     // any checkpoint content exists.
@@ -1003,7 +1009,7 @@ export function checkpointRestoreSteps(input: RestoreInput, fetch: readonly stri
     "tar -xzf \"$work/plain\" -C \"$c\" --no-same-owner || fail checkpoint_corrupt",
     "rm -f \"$work/plain\"; m=\"$c/manifest\"",
     "[ \"$(head -n 1 \"$m\")\" = 'zeros-checkpoint 1' ] || fail checkpoint_corrupt",
-    ...restoreHelpers(!!input.active, token),
+    ...restoreHelpers(!!input.active || input.sourcePreloaded === true, token),
     "step=sessions",
     "if [ -f \"$c/home.tar\" ]; then tar -xf \"$c/home.tar\" -C \"$home\" --no-same-owner; fi",
     ...repositoryRestore(input, remote),

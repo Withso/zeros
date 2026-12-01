@@ -563,6 +563,26 @@ d("cloud v2 store", () => {
       .toEqual({ checkpoint_object: saved.object, source_repositories: ["withso/zeros"] });
   });
 
+  it("admits only one concurrent workspace for a Dev fixture receipt and restores it without a Computer", async () => {
+    const input = { organizationId: org, creatorUserId: creator, name: "Dev fixture",
+      repository: "zeros-dev-tester-1/zd-fixture-1", branch: `zd-ghfix001-${"a".repeat(32)}`, baseBranch: "main",
+      computerBuildId: null, sourceRepositoryId: "19", devFixture: true as const };
+    const results = await Promise.allSettled([1, 2].map(() => store.createWorkspace({ ...input, id: randomUUID() })));
+    const workspaces = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+    expect(workspaces).toHaveLength(1);
+    const refused = results.find(result => result.status === "rejected");
+    expect(refused?.reason).toMatchObject({ code: "idempotency_conflict" });
+    const w = workspaces[0]!;
+    await store.transition(w.id, ["creating"], "running", { boatSandboxId: "bx_fixture" });
+    await store.transition(w.id, ["running"], "stopping");
+    await save(w.id, "bx_fixture", checkpoint(w.id));
+    await store.transition(w.id, ["stopping"], "stopped");
+    await store.transition(w.id, ["stopped"], "starting");
+    const request = attemptRequest();
+    expect(await store.beginRestore(w.id, "bx_fixture", { ...request, stockFixture: true }))
+      .toMatchObject({ attempt: request.attempt, create: { from: null, name: request.name, env: request.env } });
+  });
+
   it("refuses a late save from an earlier stop, so it can never replace a newer checkpoint", async () => {
     const w = await stopping("bx_gen"), first = await generation(w.id);
     // Stop 1's save is held; its retry completes the stop without it.
