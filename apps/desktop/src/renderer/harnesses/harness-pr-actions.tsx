@@ -8,8 +8,8 @@ import "/styles/globals.css";
 import { AgentSessionsProvider } from "../features/agent/sessions-provider";
 import { AgentChat } from "../features/agent/agent-chat";
 import { useAgentSessions, useChatSession } from "../features/agent/sessions-hooks";
-import { useSessionsStore } from "../features/agent/sessions-store";
-import type { AgentTextMessage } from "../features/agent/use-agent-session";
+import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
+import { BLANK_USAGE, type AgentTextMessage, type SessionStatus } from "../features/agent/use-agent-session";
 import { registerAgentPreferencesFlush } from "../platform/agent-preferences";
 import { BridgeProvider } from "../platform/bridge/use-bridge";
 import { RuntimeClient } from "../platform/bridge/ws-client";
@@ -170,6 +170,12 @@ Object.assign(window, {
     historyReads,
     promptTranscripts,
     hasParkedDraft: () => !!useWorkspaceStore.getState().chatComposerDrafts[chat.id],
+    setCompactSession: (status: SessionStatus, sessionId: string | null) => {
+      useSessionsStore.getState().setSession(chat.id, {
+        ...BLANK, agentId: chat.agentId, cwd: chat.folder, status, sessionId,
+        usage: { ...BLANK_USAGE, size: 100, used: 40 },
+      });
+    },
     prepareSession: () => sessionActions?.ensureSession(chat.id, "codex", { cwd: chat.folder }),
     startRunningPrompt: () => { void sessionActions?.sendPrompt(chat.id, "Start running turn"); },
     completePrompt: () => completePrompt?.(),

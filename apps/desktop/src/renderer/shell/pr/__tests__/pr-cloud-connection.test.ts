@@ -59,6 +59,25 @@ beforeEach(() => {
   });
 });
 describe("PR action connection ownership", () => {
+  it("clears the Cloud draft when the FIFO accepts without an outbox commit", async () => {
+    fixture.cloudComputerV2 = true;
+    const draft = { text: "Draft forwarded to the Cloud FIFO", attachments: [] };
+    setLiveChatDraft("chat", draft);
+    fixture.sendPrompt.mockImplementationOnce(async (...args) => {
+      expect(getLiveChatDraft("chat")).toBe(draft);
+      expect(args[1]).toContain(draft.text);
+      const accept = args[7] as (() => void) | undefined;
+      accept?.();
+    });
+    const finished = vi.fn();
+    expect(useSendToActiveChat(folder)({
+      text: "Create a pull request", autoAction: "create-pr", onSettled: finished,
+    })).toBe(true);
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledOnce());
+    expect(fixture.sendPrompt).toHaveBeenCalledOnce();
+    expect(getLiveChatDraft("chat")).toBeNull();
+  });
+
   it.each(["/local/personal", "/local/organization", folder])("clears the exact %s draft at the placement's queue-ownership event", async target => {
     fixture.cloudComputerV2 = target === folder;
     fixture.chats = [
@@ -76,6 +95,7 @@ describe("PR action connection ownership", () => {
       if (target === folder) {
         saved?.();
         expect(getLiveChatDraft("preview-chat")).toBeNull();
+        setLiveChatDraft("preview-chat", selected);
       }
       accept?.();
     });
@@ -89,7 +109,7 @@ describe("PR action connection ownership", () => {
       "preview-chat", expect.stringContaining(draft.text), "Create a PR", undefined, undefined,
       [{ type: "text", text: draft.text }], "create-pr",
     ]);
-    expect(getLiveChatDraft("preview-chat")).toBeNull();
+    expect(getLiveChatDraft("preview-chat")).toBe(target === folder ? selected : null);
     expect(getLiveChatDraft("chat")).toBe(selected);
   });
 

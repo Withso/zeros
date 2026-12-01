@@ -28,6 +28,16 @@ describe("selection text", () => {
     range.selectNodeContents(root);
     expect(chatSelectionMarkdown(range)).toBe("\\# Heading as text\n1\\. List as text\nA # hashtag and 1. point\n\n## Real heading\n\n1. Real item");
   });
+  it("renders deeply nested blocks separated by whitespace without repeated traversal", () => {
+    const root = document.createElement("div");
+    const depth = 19;
+    root.innerHTML = "<div>\n  ".repeat(depth) + "<p># Nested prose</p>" + "</div>".repeat(depth);
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    const started = performance.now();
+    expect(chatSelectionMarkdown(range)).toBe("\\# Nested prose");
+    expect(performance.now() - started).toBeLessThan(300);
+  });
   it("preserves headings, blockquotes and thematic breaks in a selection", () => {
     const root = document.createElement("div");
     root.innerHTML = "<h1>One</h1><h2>Two</h2><blockquote><p>First</p><p>Second</p></blockquote><hr><p>After</p>";

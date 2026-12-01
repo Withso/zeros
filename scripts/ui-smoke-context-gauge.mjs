@@ -166,8 +166,33 @@ export async function runContextGaugeSmoke({ page, harnessBase }) {
   await expect(panel.getByRole("button", { name: "Compact now" })).toHaveCount(
     0,
   );
-  expect(errors).toEqual([]);
   console.log(
     "  [ok] context categories: native/legacy IDs and kinds, MCP shares/disclosures, stable focus, reserve, deferred hiding, live refresh and compaction",
   );
+
+  for (const [placement, query] of [
+    ["Personal Local", "composer"],
+    ["organization Local", "composer&organization"],
+    ["organization Cloud", "composer&organization&chatFolder=cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"],
+  ]) {
+    await page.goto(`${harnessBase}/harness-pr-actions.html?${query}`);
+    const setSession = (status, sessionId = "loaded-session") =>
+      page.evaluate(([status, sessionId]) => window.prActionsFixture.setCompactSession(status, sessionId), [status, sessionId]);
+    await setSession("ready");
+    await expect(page.locator(".composer-pm")).toHaveText("");
+    await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeDisabled();
+    await page.getByRole("button", { name: /^Context ·/ }).click();
+    const compact = panel.getByRole("button", { name: "Compact now", exact: true });
+    await expect(compact).toBeEnabled();
+    await setSession("streaming");
+    await expect(compact).toBeDisabled();
+    await setSession("warming");
+    await expect(compact).toBeDisabled();
+    await setSession("ready", null);
+    await expect(compact).toBeDisabled();
+    await setSession("ready");
+    await expect(compact).toBeEnabled();
+    console.log(`  [ok] ${placement}: Compact now follows readiness even with an empty composer`);
+  }
+  expect(errors).toEqual([]);
 }

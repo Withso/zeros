@@ -263,9 +263,9 @@ export function useSendToChat(
               }));
               sendArgs[5] = toMessageSegments([...snapshot.segments, ...frameSegments], attachments, encoded?.bubbleAttachmentById);
             }
-            // The Cloud outbox owns the draft after its durable save, before the delivery receipt.
+            // The FIFO has only an acceptance callback. A durable outbox save can consume the draft sooner.
+            sendArgs[7] = consume;
             if (wakeIntent) sendArgs[11] = consume;
-            else sendArgs[7] = consume;
           }
         }
         await sessions.sendPrompt(...sendArgs);
