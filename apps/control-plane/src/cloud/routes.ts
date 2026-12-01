@@ -32,6 +32,7 @@ import { type CloudSourceTarget, type CloudSourceContinuation, type CloudSourceP
 import { CloudGithubPrService } from "./github-pr-service.js";
 import type { CloudGithubConnections } from "./github-connections.js";
 import { createCloudGithubConnectionRoutes } from "./github-connection-routes.js";
+import type { DevGithubChooser } from "./dev-github-chooser.js";
 import type { CloudGithubUnavailableReason } from "./github-connection-contract.js";
 import type { CloudEnvironments } from "./environment-store.js";
 import { createCloudEnvironmentRoutes } from "./environment-routes.js";
@@ -158,7 +159,7 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
 /** A person's pull request writes, which count as workspace activity; syncs, lists, checks and reads do not. */
 const GITHUB_WRITES = new Set(["gh.prCreate", "gh.prUpdate", "gh.prMarkReady", "gh.prMerge", "gh.prComment", "gh.prRerunFailed"]);
 
-export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
+export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: DevGithubChooser): Hono {
   const app = new Hono();
   const chatEdits = deps.store.chatEdits;
   const connections = new WeakMap<Context, Promise<Awaited<ReturnType<CloudExecutionContexts["connectionWorkspace"]>>>>();
@@ -193,7 +194,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync));
   if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens));
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));
-  if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections));
+  if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections, devGithubChooser));
   if (deps.projectRoutes) app.route("/", createProjectRoutes(deps.projectRoutes));
   const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>
     (deps.github ? await deps.github.documents(workspaces) : workspaces).map(workspace => toWorkspaceDocument(c, workspace));

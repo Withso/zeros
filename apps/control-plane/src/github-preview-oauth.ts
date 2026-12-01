@@ -32,17 +32,20 @@ const cloudCallback = z.union([
 ]);
 const callbackPayload = z.union([callback, cloudCallback]);
 
-export function previewGithubRouter(config: Config, app: Hono) {
+export function previewGithubRouter(config: Config, app: Hono, fixtureCloud = false) {
   const identity = config.development;
   if (!identity || !("kind" in identity) || identity.kind !== "preview" || !config.previewRouterProof ||
-      !/^[a-f0-9]{64}$/.test(config.previewRouterProof) || !config.github ||
-      config.github.oauthCallbackUrl !== PREVIEW_API_ORIGIN + "/v1/github/oauth/callback" ||
-      config.github.completionPageUrl !== PREVIEW_APP_ORIGIN + "/github/connected" ||
-      config.github.webBaseUrl !== "https://github.com" || config.github.apiBaseUrl !== "https://api.github.com") return;
+      !/^[a-f0-9]{64}$/.test(config.previewRouterProof)) return;
+  const github = config.github;
+  const configured = github?.oauthCallbackUrl === PREVIEW_API_ORIGIN + "/v1/github/oauth/callback" &&
+      github.completionPageUrl === PREVIEW_APP_ORIGIN + "/github/connected" &&
+      github.webBaseUrl === "https://github.com" && github.apiBaseUrl === "https://api.github.com";
+  if (!configured && !fixtureCloud) return;
 
   const proof = Buffer.from(config.previewRouterProof, "hex");
   return {
     lease: identity.lease,
+    cloudOnly: !configured,
     aad: Buffer.from(identity.slot + "." + identity.lease),
     key: (operation: "start" | "callback") => createHmac("sha256", proof)
       .update(`zeros-dev/github-oauth-${operation}/v1`).digest(),
@@ -83,19 +86,21 @@ async function open(c: Context, router: Router, operation: "start" | "callback")
 }
 
 export function mountPreviewGithubReceivers(app: Hono, router: Router,
-  finish: (c: Context, state: string, code?: string, error?: string) => Promise<Response>,
+  finish?: (c: Context, state: string, code?: string, error?: string) => Promise<Response>,
   finishCloud?: CloudGithubConnections["callback"]) {
   const limit = bodyLimit({ maxSize: 64 * 1024 });
   app.post("/v1/github/oauth/router-start", limit, async c => {
     const payload = start.safeParse(await open(c, router, "start"));
     if (!payload.success) throw invalid();
     const { authorization, input, kind } = payload.data;
+    if (router.cloudOnly && kind !== "cloud") throw invalid();
     if (kind === "cloud" && (input.action !== "oauth" || !CloudGithubConnectionMutationSchema.safeParse(input).success)) throw invalid();
     const result = await router.start(authorization, input, kind);
     const headers = new Headers(result.headers);
     headers.set("X-Zeros-Github-Callback", "sealed-v1");
     return new Response(result.body, { status: result.status, headers });
   });
+  if (router.cloudOnly || !finish) return;
   app.post("/v1/github/oauth/router-callback", limit, async c => {
     const payload = callbackPayload.safeParse(await open(c, router, "callback"));
     if (!payload.success) throw invalid();
