@@ -14,7 +14,7 @@ export interface ContextsDeps {
 }
 type Lease = CloudV2TurnLease | CloudV2TerminalLease | CloudV2ClientLease | CloudV2BootstrapLease;
 type RetirementReason = "outcome" | "stop" | "revoked" | "generation_changed" | "terminal_closed" | "operation_done" | "expired" | "setup_done";
-interface Entry { lease: Lease; expiresAt: number; background?: { until: number; blocked?: () => boolean }; ended?: CloudV2ContextReason; listeners: Set<(reason: CloudV2ContextReason) => void>; retirementId?: string; retired?: boolean;
+interface Entry { lease: Lease; expiresAt: number; background?: { until: number; foreground?: true; blocked?: () => boolean }; ended?: CloudV2ContextReason; listeners: Set<(reason: CloudV2ContextReason) => void>; retirementId?: string; retired?: boolean;
   /** Ends the context at its own deadline, between renewal ticks (J-3A1). */
   deadline?: ReturnType<typeof setTimeout> }
 
@@ -160,14 +160,24 @@ export class ExecutionContexts {
   /** A live context: leased, not ended, before its deadline. One found past its deadline ends here, so a late timer never admits a use. */
   live(contextId: string): boolean {
     const entry = this.entries.get(contextId);
-    if (entry && !entry.ended && this.now() >= entry.expiresAt) this.end(contextId, "expired");
+    if (entry && !entry.ended && this.now() >= this.deadline(entry)) this.end(contextId, "expired");
     return !!entry && !entry.ended;
   }
-  expiresAt(contextId: string): number | undefined { return this.entries.get(contextId)?.expiresAt; }
+  expiresAt(contextId: string): number | undefined {
+    const entry = this.entries.get(contextId);
+    return entry && this.deadline(entry);
+  }
   retainBackground(contextId: string, until: number, blocked?: () => boolean): void {
     const entry = this.entries.get(contextId);
-    if (!entry || entry.ended || entry.background) return;
-    entry.background = { until, ...(blocked ? { blocked } : {}) };
+    if (!entry || entry.ended) return;
+    const shouldRetire = blocked ?? entry.background?.blocked;
+    entry.background = { until, ...(shouldRetire ? { blocked: shouldRetire } : {}) };
+    this.expire(contextId, entry, entry.expiresAt);
+  }
+  startBackgroundFollowUp(contextId: string): void {
+    const entry = this.entries.get(contextId);
+    if (!entry?.background || entry.ended) return;
+    entry.background.foreground = true;
     this.expire(contextId, entry, entry.expiresAt);
   }
   userOf(contextId: string): string | undefined { const entry = this.entries.get(contextId); return entry && !entry.ended ? entry.lease.userId : undefined; }
@@ -196,8 +206,8 @@ export class ExecutionContexts {
     const now = this.now();
     for (const [contextId, entry] of this.entries) {
       if (entry.ended) continue;
-      if (now >= entry.expiresAt) this.end(contextId, "expired");
-      else if (entry.background?.blocked?.()) this.end(contextId, "actor_changed");
+      if (now >= this.deadline(entry)) this.end(contextId, "expired");
+      else if (!entry.background?.foreground && entry.background?.blocked?.()) this.end(contextId, "actor_changed");
     }
   }
 
@@ -268,12 +278,15 @@ export class ExecutionContexts {
     if (this.messageAuthority) this.unchecked.add(contextId);
     this.expire(contextId, entry, entry.expiresAt);
   }
+  private deadline(entry: Entry): number {
+    return entry.background && !entry.background.foreground ? Math.min(entry.expiresAt, entry.background.until) : entry.expiresAt;
+  }
   /** The control plane's latest accepted deadline, exactly: it may clamp one shorter (token or source horizon); a failed renewal never calls this. */
   private expire(contextId: string, entry: Entry, expiresAt: number): void {
-    entry.expiresAt = Math.min(expiresAt, entry.background?.until ?? Infinity);
+    entry.expiresAt = expiresAt;
     clearTimeout(entry.deadline);
     if (entry.ended) return;
-    entry.deadline = setTimeout(() => { if (this.entries.get(contextId) === entry) this.live(contextId); }, Math.max(0, entry.expiresAt - this.now()));
+    entry.deadline = setTimeout(() => { if (this.entries.get(contextId) === entry) this.live(contextId); }, Math.max(0, this.deadline(entry) - this.now()));
     entry.deadline.unref?.();
   }
 

@@ -9,6 +9,7 @@ import type { CodeReviewThread } from "@zeros/protocol/code-review";
 import { brokerRequest } from "../credentials/client";
 import { operationEnvironment } from "../sharing/operation-environment";
 import { CloudWorker } from "../worker";
+import { WORKSPACE_IDLE_KEEP_AWAKE_MS } from "../activity";
 import { turnLeaseRetry } from "../agents";
 import { CLOUD_INPUT_TIMEOUT_MS } from "../drivers/shared/native-input";
 import type { CloudV2PromptDelivery } from "@zeros/protocol/cloud-v2-prompts";
@@ -41,6 +42,7 @@ class ActingRelay extends FakeRelay {
   beginReply?: (body: any, reuseContextId?: string) => unknown;
   leaseReply?: (body: any) => unknown;
   renewalRefusals = new Set<string>();
+  leaseLifetime = 30_000;
   waiting?: (batch: { prompts: Delivery[]; stops: [] }) => void;
   authorizations: unknown[][] = [];
   clientUsers = new Map<string, string>();
@@ -78,7 +80,7 @@ class ActingRelay extends FakeRelay {
     if (path === "turn-lease") {
       if (this.leaseReply) return this.leaseReply(body);
       const userId = this.senders.get(body.userMessageId)!;
-      return { contextId: body.contextId, userId, generation: body.generation, expiresAt: Date.now() + 30_000,
+      return { contextId: body.contextId, userId, generation: body.generation, expiresAt: Date.now() + this.leaseLifetime,
         agents: { claude: { apiKey: `${userId === ALEX ? "alex" : "sam"}-personal-key-0000` } },
         gitIdentity: { name: userId === ALEX ? "Alex" : "Sam", email: `${userId === ALEX ? "1" : "2"}+person@users.noreply.github.com` },
         api: { url: "https://api.example.test", token: `zw2x_${(userId === ALEX ? "a" : "s").repeat(43)}` } };
@@ -100,7 +102,7 @@ class ActingRelay extends FakeRelay {
       return { retired: 0 };
     }
     if (path === "execution-leases/renew") return { leases: body.contextIds.map((contextId: string) => this.renewalRefusals.has(contextId)
-      ? { contextId, refused: "actor_changed" } : { contextId, expiresAt: Date.now() + 30_000 }) };
+      ? { contextId, refused: "actor_changed" } : { contextId, expiresAt: Date.now() + this.leaseLifetime }) };
     if (/^execution-leases\/.+\/retired$/.test(path)) return { retired: true };
     throw new Error(`unexpected ${path}`);
   }
@@ -851,10 +853,13 @@ it.each(["different person", "different binding", "different model", "different 
 it.each([
   { drainsDuringBegin: false }, { drainsDuringBegin: true }, { mode: "steer" as const, drainsDuringBegin: false },
   { outcome: "failed", drainsDuringBegin: false }, { outcome: "cancelled", drainsDuringBegin: false },
-])("runs a same-person follow-up on the existing lease ($mode, background drains: $drainsDuringBegin, outcome: $outcome)", async ({ drainsDuringBegin, mode, outcome }) => {
+  { whileRunning: "other sender", drainsDuringBegin: false }, { whileRunning: "idle cap", drainsDuringBegin: false },
+])("runs a same-person follow-up on the existing lease ($mode, drain: $drainsDuringBegin, outcome: $outcome, during turn: $whileRunning)", async ({ drainsDuringBegin, mode, outcome, whileRunning }) => {
   const f = await setup();
+  if (whileRunning === "idle cap") f.relay.leaseLifetime += WORKSPACE_IDLE_KEEP_AWAKE_MS;
   const opening = delivery(ALEX);
   const followUp = delivery(ALEX, "chat", "2");
+  const waiting = whileRunning === "other sender" ? delivery(SAM, "chat", "3") : undefined;
   followUp.payload.mode = mode;
   f.relay.deliver(opening);
   await until(() => f.drivers[0]?.prompts.length).toBe(1);
@@ -866,16 +871,22 @@ it.each([
   ], waiting: true, activity: { state: "idle", startedAt: 1 } });
   f.drivers[0]!.complete();
   await until(() => f.relay.calls.some(call => call.op === "outcome" && call.body.userMessageId === opening.payload.userMessageId)).toBe(true);
-  f.relay.beginReply = async (request, reuseContextId) => {
+  f.relay.beginReply = (request, reuseContextId) => {
+    if (waiting && request.userMessageId === waiting.payload.userMessageId) {
+      if (reuseContextId) throw Object.assign(new Error("busy"), { status: 409, contextCode: "actor_busy" });
+      return undefined;
+    }
     expect(request.userMessageId).toBe(followUp.payload.userMessageId);
     expect(reuseContextId).toBe(contextId);
-    if (drainsDuringBegin) {
+    const assigned = { dispatch: true, state: "dispatching", actingUser: { userId: ALEX, generation: "1", userMessageId: request.userMessageId },
+      contextId, parentContextId: contextId, mode: "follow-up" };
+    if (!drainsDuringBegin) return assigned;
+    return (async () => {
       drain();
       await new Promise(resolve => setImmediate(resolve));
       expect(retired()).toBe(false);
-    }
-    return { dispatch: true, state: "dispatching", actingUser: { userId: ALEX, generation: "1", userMessageId: request.userMessageId },
-      contextId, parentContextId: contextId, mode: "follow-up" };
+      return assigned;
+    })();
   };
   f.relay.deliver(followUp);
   await until(() => f.drivers[0]?.prompts.length).toBe(2);
@@ -883,10 +894,32 @@ it.each([
   expect(f.drivers[0]!.disposed).toBe(false);
   expect(retired()).toBe(false);
   expect(f.relay.calls.filter(call => call.op === "turn-lease")).toHaveLength(1);
-  if (outcome === "failed") f.drivers[0]!.fail();
-  else f.drivers[0]!.complete({ stopReason: outcome === "cancelled" ? "cancelled" : "end_turn" });
-  await until(() => f.relay.calls.find(call => call.op === "outcome" && call.body.userMessageId === followUp.payload.userMessageId)?.body.state)
-    .toBe(outcome ?? "completed");
+  if (waiting) {
+    f.relay.deliver(waiting);
+    await until(() => f.relay.calls.some(call => call.op === "ack" && call.body.userMessageId === waiting.payload.userMessageId)).toBe(true);
+  }
+  const wallClock = Date.now.bind(Date);
+  const clock = whileRunning === "idle cap" ? vi.spyOn(Date, "now").mockImplementation(() => wallClock() + WORKSPACE_IDLE_KEEP_AWAKE_MS) : undefined;
+  try {
+    if (whileRunning) {
+      const renewals = () => f.relay.calls.filter(call => call.op === "execution-leases/renew").length;
+      const before = renewals();
+      await until(() => renewals() > before || f.drivers[0]!.interrupts > 0).toBe(true);
+      expect(f.drivers[0]!.interrupts).toBe(0);
+      expect(f.drivers).toHaveLength(1);
+    }
+    if (outcome === "failed") f.drivers[0]!.fail();
+    else f.drivers[0]!.complete({ stopReason: outcome === "cancelled" ? "cancelled" : "end_turn" });
+    await until(() => f.relay.calls.find(call => call.op === "outcome" && call.body.userMessageId === followUp.payload.userMessageId)?.body.state)
+      .toBe(outcome ?? "completed");
+  } finally { clock?.mockRestore(); }
+  if (waiting) {
+    await until(() => f.drivers[1]?.prompts.length).toBe(1);
+    expect(retired()).toBe(true);
+    expect(f.drivers[1]!.opened?.apiKey).toBe("sam-personal-key-0000");
+    f.drivers[1]!.complete();
+    return;
+  }
   if (!drainsDuringBegin) expect(retired()).toBe(false);
   if (!drainsDuringBegin) drain();
   await until(retired).toBe(true);

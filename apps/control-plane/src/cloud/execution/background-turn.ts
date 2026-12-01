@@ -1,7 +1,16 @@
 import type { Tx } from "../../db.js";
 
-/** The same idle window as the worker's terminal keep-awake period. */
-export const backgroundTurnBeforeDeadlineSql = (opening: string) => `${opening}.terminal_at > clock_timestamp() - interval '2 hours'`;
+export const backgroundTurnHasForegroundSql = (context: string) => `EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox running
+  WHERE running.workspace_id=${context}.workspace_id AND running.chat_id=${context}.chat_id
+    AND running.execution_context_id=${context}.id AND running.state IN ('dispatching','accepted'))`;
+
+/** Match the terminal keep-awake window and restart it after each turn on this context. */
+export const backgroundTurnBeforeDeadlineSql = (context: string, opening: string) => `(
+  ${opening}.terminal_at > clock_timestamp() - interval '2 hours' OR EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox finished
+    WHERE finished.workspace_id=${context}.workspace_id AND finished.chat_id=${context}.chat_id
+      AND finished.execution_parent_context_id=${context}.id AND finished.state IN ('completed','failed','cancelled')
+      AND finished.payload->>'mode' IS DISTINCT FROM 'steer' AND finished.terminal_at > clock_timestamp() - interval '2 hours')
+)`;
 
 // Compare persisted requests as well as the worker's live driver settings. A
 // missing profile (compacted receipt) cannot prove that a waiting turn fits.
@@ -20,7 +29,7 @@ export const reusableBackgroundPromptSql = (context: string, opening: string, ne
 )`;
 
 export const backgroundTurnCurrentSql = (context: string, opening: string) => `(
-  ${backgroundTurnBeforeDeadlineSql(opening)}
+  ${backgroundTurnBeforeDeadlineSql(context, opening)}
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox waiting
     WHERE waiting.workspace_id=${context}.workspace_id AND waiting.chat_id=${context}.chat_id
       AND waiting.epoch=${context}.chat_epoch AND waiting.access_epoch=${context}.access_epoch
@@ -30,14 +39,17 @@ export const backgroundTurnCurrentSql = (context: string, opening: string) => `(
 
 /** Both lease renewals and authority polls revoke the same completed turns. */
 export async function revokeStaleBackgroundTurns(tx: Tx, tokenHash: Buffer, bootId: string, ids: readonly string[]) {
-  await tx.query(`WITH candidates AS MATERIALIZED (
-    SELECT c.id FROM cloud_v2_workspaces w JOIN cloud_v2_execution_contexts c ON c.workspace_id=w.id
+  const idleAndStale = `c.state='active' AND p.state='completed' AND p.execution_context_id=c.id
+    AND NOT ${backgroundTurnHasForegroundSql("c")} AND ${backgroundTurnCurrentSql("c", "p")} IS NOT TRUE`;
+  const candidates = await tx.query<{ id: string }>(`SELECT c.id FROM cloud_v2_workspaces w JOIN cloud_v2_execution_contexts c ON c.workspace_id=w.id
     JOIN cloud_v2_prompt_chats chat ON chat.workspace_id=c.workspace_id AND chat.chat_id=c.chat_id AND chat.active_context_id=c.id
     JOIN cloud_v2_prompt_outbox p ON p.workspace_id=c.workspace_id AND p.user_message_id=c.user_message_id
     WHERE w.worker_token_hash=$1 AND w.worker_boot_id=$2::uuid AND c.worker_boot_id=$2::uuid AND c.id=ANY($3::uuid[])
-      AND c.kind='turn' AND c.state='active' AND p.state='completed' AND p.execution_context_id=c.id
-      AND ${backgroundTurnCurrentSql("c", "p")} IS NOT TRUE
-    ORDER BY c.id FOR UPDATE OF c)
-    UPDATE cloud_v2_execution_contexts c SET state='revoked',reason='actor_changed',revoked_at=clock_timestamp()
-    FROM candidates WHERE c.id=candidates.id`, [tokenHash, bootId, ids]);
+      AND c.kind='turn' AND ${idleAndStale}
+    ORDER BY c.id FOR UPDATE OF c`, [tokenHash, bootId, ids]);
+  if (!candidates.rows.length) return;
+  // Begin locks the same context before linking a follow-up. Recheck after any wait on that lock.
+  await tx.query(`UPDATE cloud_v2_execution_contexts c SET state='revoked',reason='actor_changed',revoked_at=clock_timestamp()
+    FROM cloud_v2_prompt_outbox p WHERE c.id=ANY($1::uuid[]) AND p.workspace_id=c.workspace_id AND p.user_message_id=c.user_message_id
+      AND ${idleAndStale}`, [candidates.rows.map(candidate => candidate.id)]);
 }

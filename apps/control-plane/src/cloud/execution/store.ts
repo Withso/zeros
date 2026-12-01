@@ -23,7 +23,7 @@ import { executionContextAuthority, matchesExecutionSignature, type VersionedExe
 import { openExecution, sealExecution } from "./envelope.js";
 import type { ExecutionAuthorizationCache } from "./authorization-cache.js";
 import { EXECUTION_MINIMUM_LIFETIME_MS, assertExecutionLifetime, withExecutionLifetimeRetry } from "./lifetime.js";
-import { backgroundTurnCurrentSql, reusableBackgroundPromptSql, revokeStaleBackgroundTurns } from "./background-turn.js";
+import { backgroundTurnCurrentSql, backgroundTurnHasForegroundSql, reusableBackgroundPromptSql, revokeStaleBackgroundTurns } from "./background-turn.js";
 
 export { EXECUTION_LEASE_MS } from "./lifetime.js";
 export const BOOTSTRAP_MINIMUM_LIFETIME_MS = EXECUTION_MINIMUM_LIFETIME_MS;
@@ -437,8 +437,7 @@ export class CloudExecutionContexts {
             JOIN cloud_v2_prompt_outbox next ON next.workspace_id=c.workspace_id AND next.user_message_id=$2
             WHERE c.id=$1 AND p.state='completed' AND ${reusableBackgroundPromptSql("c", "p", "next")}
               AND ${backgroundTurnCurrentSql("c", "p")}
-              AND NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox running WHERE running.workspace_id=c.workspace_id
-                AND running.chat_id=c.chat_id AND running.execution_context_id=c.id AND running.state IN ('dispatching','accepted'))`,
+              AND NOT ${backgroundTurnHasForegroundSql("c")}`,
             [active!.id, row.user_message_id])).rowCount;
         if ((active && !foreground && !reuse) || (input.reuseContextId && !reuse)) throw actorBusy("chat_busy", workspace.id);
         const older = (await tx.query(`SELECT 1 FROM cloud_v2_prompt_outbox WHERE workspace_id=$1 AND chat_id=$2 AND sequence<$3

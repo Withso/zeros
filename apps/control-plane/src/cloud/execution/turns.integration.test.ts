@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { CloudV2PromptPullReplySchema } from "@zeros/protocol/cloud-v2-prompts";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -172,5 +173,62 @@ database("begin-time actors through the real desktop and worker routes", () => {
     }
     expect(await check()).toEqual([authorityPull ? { contextId, reason: "actor_changed" } : { contextId, refused: "actor_changed" }]);
     expect((await pool.query("SELECT state FROM cloud_v2_execution_contexts WHERE id=$1", [contextId])).rows[0].state).toBe("revoked");
+  });
+
+  it.each([
+    { authority: "renewal", waits: true }, { authority: "poll", waits: true },
+    { authority: "renewal", waits: false }, { authority: "poll", waits: false },
+  ])("keeps a running follow-up through $authority (another sender waits: $waits)", async ({ authority, waits }) => {
+    await f.login();
+    await f.activate();
+    const poll = authority === "poll";
+    const features = `${f.features},shared-turn-follow-ups-v1${poll ? ",message-authority-v1" : ""}`;
+    expect((await f.hello(features)).status).toBe(200);
+    const first = await f.dispatch();
+    const contextId = first.begun.contextId;
+    const outcome = async (begin: typeof first.begin, state: "accepted" | "completed") => {
+      expect((await f.worker("prompts/outcome", { userMessageId: begin.userMessageId, dispatchId: begin.dispatchId, state }, { features })).status).toBe(200);
+    };
+    const claim = async (userMessageId: string) => {
+      const { prompts } = CloudV2PromptPullReplySchema.parse(await (await f.worker("prompts/pull", { waitMs: 0 })).json());
+      const deliveryId = prompts.find(prompt => prompt.payload.userMessageId === userMessageId)?.deliveryId;
+      if (!deliveryId) throw new Error("Expected the worker to be offered the queued prompt");
+      expect((await f.worker("prompts/ack", { userMessageId, deliveryId })).status).toBe(200);
+      return { userMessageId, deliveryId, dispatchId: randomUUID() };
+    };
+    const check = async () => poll
+      ? (await (await f.worker("execution-leases/authority", { acked: "0", contextIds: [contextId], check: true }, { features })).json()).ended
+      : (await (await f.worker("execution-leases/renew", { contextIds: [contextId] }, { features })).json()).leases;
+    const live = poll ? [] : [{ contextId, expiresAt: expect.any(Number) }];
+    const revoked = [poll ? { contextId, reason: "actor_changed" } : { contextId, refused: "actor_changed" }];
+    const age = (userMessageId: string) => pool.query(`UPDATE cloud_v2_prompt_outbox SET terminal_at=clock_timestamp()-interval '2 hours'
+      WHERE workspace_id=$1 AND user_message_id=$2`, [f.workspace.id, userMessageId]);
+    expect((await f.worker("turn-lease", first.lease, { features })).status).toBe(200);
+    await outcome(first.begin, "completed");
+    if (poll) await f.cp.authorityBarrier.tick();
+    const followUp = f.prompt();
+    expect((await f.send(followUp)).status).toBe(201);
+    const followUpBegin = await claim(followUp.userMessageId);
+    const reused = await f.worker("prompts/begin", followUpBegin, { features, reuseContextId: contextId });
+    expect(await reused.json()).toMatchObject({ mode: "follow-up", contextId });
+
+    const waiting = f.prompt();
+    if (waits) expect((await f.send(waiting, f.viewer)).status).toBe(201);
+    else await age(first.input.userMessageId);
+    expect(await check()).toEqual(live); // dispatching
+    await outcome(followUpBegin, "accepted");
+    expect(await check()).toEqual(live); // accepted
+    await outcome(followUpBegin, "completed");
+    if (!waits) {
+      expect(await check()).toEqual(live);
+      await age(followUp.userMessageId);
+    }
+    expect(await check()).toEqual(revoked);
+    if (waits) {
+      expect((await f.worker(`execution-leases/${contextId}/retired`, { retirementId: randomUUID(), reason: "revoked", processes: 0 }, { features })).status).toBe(200);
+      const begin = await claim(waiting.userMessageId);
+      const next = await f.worker("prompts/begin", begin, { features });
+      expect(await next.json()).toMatchObject({ mode: "prompt", actingUser: { userId: f.viewer.id } });
+    }
   });
 });

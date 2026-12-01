@@ -1070,6 +1070,7 @@ export class Agents {
       if (!context || !this.canReuseTurnContext(route, entry) || assigned.contextId !== context.id ||
           assigned.actingUser.userId !== context.lease.userId || assigned.actingUser.generation !== context.lease.generation)
         throw tagged(new WorkspaceError("session-expired", "This follow-up's execution is no longer current."), "context_not_live");
+      this.contexts?.startBackgroundFollowUp(assigned.contextId);
       return;
     }
     if (route.context) throw tagged(new WorkspaceError("session-expired", "The preceding turn is still retiring."), "context_not_live");
@@ -1374,6 +1375,7 @@ export class Agents {
           if (stage) this.log?.(failureLine("turn", classOf(error) ?? new ClosedFailure(stage, errorCode(error))));
         }
         finally { route.nativeRunning = false; }
+        const endedAt = Date.now();
         // Cancelled after begin, or its lease refused or rejected: no one will retire that context through route.context,
         // and the control plane keeps the chat busy until it is retired.
         if (begun && route.context?.id !== begun && this.contexts)
@@ -1393,10 +1395,10 @@ export class Agents {
           await this.store.finish(route.chatId, entry.requestId, response ? { ...response, userMessageId: entry.userMessageId } : undefined, error, notice, failure);
           const receipt = this.store.receipt(route.chatId, entry.requestId)!;
           const context = route.context;
-          if (receipt.state === "completed" && context && context.id === begun) {
+          if (context && (context === reusedContext || receipt.state === "completed" && context.id === begun)) {
             context.backgroundHeld = true;
             // The worker can also see settings changes and driver limits absent from the saved prompt.
-            this.contexts?.retainBackground(context.id, Date.now() + WORKSPACE_IDLE_KEEP_AWAKE_MS, () =>
+            this.contexts?.retainBackground(context.id, endedAt + WORKSPACE_IDLE_KEEP_AWAKE_MS, () =>
               route.context === context && !route.active && !route.pumping && !route.closed && this.hasBackground(route) &&
               this.store.hasQueued(route.chatId, entry => !!entry.outbox && !entry.cancelRequested && !this.canReuseTurnContext(route, entry)));
           }
