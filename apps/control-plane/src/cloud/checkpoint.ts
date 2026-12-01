@@ -297,6 +297,8 @@ function prologue(kind: "checkpoint" | "restore", lines: string[], activeRestore
  * holds, and the base commit whose objects it left out (null if none). */
 export type CheckpointReuse = { fingerprint: string; base: string | null };
 type ArchiveInput = CheckpointPaths & { baseBranch: string; key: Buffer; maxBytes?: number; reuse?: CheckpointReuse | null;
+  /** A fixture restore must work offline even after its remote base history is rewritten. */
+  includeBaseHistory?: true;
   /** A retention backup (CLOUD_V2_RETENTION_ENABLED): the same archive without
    * the providers' agent session files and ignored chat attachments. Restore
    * applies only the parts an archive holds, so it reads either kind unchanged. */
@@ -336,6 +338,7 @@ function archiveSteps(input: ArchiveInput, revision: string): string[] {
     // Digests of the parts outside Git; a part that cannot be read disables reuse.
     "have_repo='' tree='' staged_tree='' base_commit='' digests=1; : > \"$work/parts\"",
     ...repositoryCapture(`${CLOUD_V2_WORKER_STATE}/environment-seed/manifest.json`, !input.backup),
+    ...(input.includeBaseHistory ? ["base_commit=''"] : []),
     // Before the fingerprint, which then covers every repository.
     ...otherRepositoriesCapture(input.repositories ?? [], !input.backup),
     ...submodulesCapture(input.submodules ?? []),

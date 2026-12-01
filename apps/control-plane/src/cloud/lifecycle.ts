@@ -1407,6 +1407,7 @@ export class CloudV2Lifecycle {
       const { repositories: others, submodules } = await this.checkouts(workspace);
       const command = checkpointCommand({ checkoutPath: workspaceCheckoutPath(workspace), home: CLOUD_V2_HOME,
         baseBranch: workspace.baseBranch, key, uploadUrl: await checkpoints.storage.uploadUrl(workspace.id, object), ...(reuse ? { reuse } : {}),
+        ...(this.deps.fixtureImage?.(workspace) ? { includeBaseHistory: true } : {}),
         ...(this.retention && scope === "retry" ? { backup: true } : {}),
         ...(others.length ? { repositories: others.map(entry => ({ checkoutPath: `${CLOUD_V2_HOME}/${entry.checkoutFolder}`, baseBranch: entry.baseBranch })) } : {}),
         ...(submodules.length ? { submodules: checkpointSubmodules(submodules) } : {}) });
