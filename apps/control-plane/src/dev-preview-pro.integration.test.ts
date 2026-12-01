@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { expect, inject, it } from "vitest";
@@ -11,6 +12,31 @@ const target = {
 };
 const fixture = { email: "zd-test-7291@zeros.build", workos_user_id: "user_SyntheticProA" };
 const uuid = () => randomUUID();
+
+async function runFd(payload: string, authority?: Awaited<ReturnType<ResolveDevProAuthority>>) {
+  const program = `import {runDevPreviewProFromFd} from ${JSON.stringify(
+    new URL("./dev-preview-pro.ts", import.meta.url).href,
+  )}; await runDevPreviewProFromFd(async () => (${JSON.stringify(authority)}));`;
+  const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-"], {
+    cwd: "/", env: {}, stdio: ["pipe", "pipe", "ignore", "pipe"], timeout: 4000, killSignal: "SIGKILL",
+  });
+  const fd = child.stdio[3]!;
+  let output = "";
+  child.stdout!.setEncoding("utf8").on("data", chunk => { output += chunk; });
+  return new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+    child.once("error", reject);
+    // A rejecting child may close fd 3 while the parent is still writing.
+    fd.on("error", reject);
+    child.stdin!.on("error", reject);
+    child.once("close", code => resolve({ code, output }));
+    fd.end(payload);
+    child.stdin!.end(program);
+  });
+}
+
+it("refuses a malformed fd 3 request without writing stdout", async () => {
+  await expect(runFd("{")).resolves.toEqual({ code: 1, output: "" });
+});
 
 it.skipIf(!testUrl)("binds the guarded Pro mutation and replay to the locked fixture and exact lease", async ({ skip }) => {
   const url = new URL(testUrl!);
@@ -48,12 +74,15 @@ it.skipIf(!testUrl)("binds the guarded Pro mutation and replay to the locked fix
       (provider,provider_sub,user_id,email_at_link,email_verified_at) VALUES ('workos',$1,$2,$3,clock_timestamp())`,
     [fixture.workos_user_id, tester, fixture.email]);
     await insertIdentity();
+    const command = (change = {}, budget = 3800) => ({ version: 2, grant: "pro", ...scope, ...change,
+      deadline: new Date(Date.now() + budget).toISOString(), lease_expires_at: expires });
     const dispatch = (change = {}, resolve: ResolveDevProAuthority = async () => authority, budget = 3800) =>
-      runDevPreviewPro({ version: 2, grant: "pro", ...scope, ...change,
-        deadline: new Date(Date.now() + budget).toISOString(), lease_expires_at: expires }, resolve);
+      runDevPreviewPro(command(change, budget), resolve);
     const plan = await dispatch();
     expect(plan.state).toBe("planned");
     if (plan.state !== "planned") throw Error("Fixture plan unavailable");
+    const oversizedPlan = " ".repeat(4096) + JSON.stringify(command());
+    await expect(runFd(oversizedPlan, authority)).resolves.toEqual({ code: 1, output: "" });
 
     await setup.query("DELETE FROM user_identities WHERE provider_sub=$1", [fixture.workos_user_id]);
     await expect(dispatch({ approval: plan.approval })).rejects.toThrow();
@@ -82,7 +111,8 @@ it.skipIf(!testUrl)("binds the guarded Pro mutation and replay to the locked fix
     await expect(dispatch({ ...approved, lease_generation: nextLease },
       async () => ({ ...authority, scope: { ...scope, lease_generation: nextLease } }))).rejects.toThrow();
     const nextTarget = { ...target, branch_id: "replacementBranch" };
-    await expect(dispatch(approved)).resolves.toEqual({ state: "applied" });
+    await expect(runFd(JSON.stringify(command(approved)), authority))
+      .resolves.toEqual({ code: 0, output: '{"state":"applied"}\n' });
     await expect(dispatch(approved)).resolves.toEqual({ state: "replayed" });
     await expect(dispatch({ ...approved, target: nextTarget },
       async () => ({ ...authority, scope: { ...scope, target: nextTarget } }))).rejects.toThrow();
