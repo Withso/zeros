@@ -1440,9 +1440,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     snapshot = listed;
     const feed = chatFeed(rawFeed);
     if (feed) {
-      // Numbered: the reply is newer exactly when its number is past this copy's, whatever order reads started in.
       const current = entry.chatFeed;
-      if (entry.hasChatSnapshot && current?.epoch === feed.epoch && feed.sequence <= current.sequence) { this.acceptChats(entry, true); return entry.snapshot; }
+      if (entry.hasChatSnapshot && current?.epoch === feed.epoch && feed.sequence <= current.sequence) {
+        // An equal revision confirms the retained rows. An older reply cannot refresh their timestamp.
+        if (feed.sequence === current.sequence)
+          entry.snapshotReadAt = Math.max(entry.snapshotReadAt ?? readAt, readAt);
+        this.acceptChats(entry, true);
+        return entry.snapshot;
+      }
       if (!this.chatReplyTrusted(entry, feed)) {
         // It may predate a change no longer kept to re-apply over it: the shared, bounded catch-up reads again.
         void this.catchUpChats(entry);
