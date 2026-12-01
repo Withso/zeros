@@ -229,6 +229,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private closed = false;
   /** Allow one quiet retry per history key after temporary GitHub verification failures, backing off across failures. */
   private readonly historyRetries = new Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number }>();
+  /** Per list key: chats whose transcript changed after the list was read (mark number), so the list's revision for
+   * them no longer proves the transcript; a list read started after the mark clears it. */
+  private readonly staleChatRevisions = new Map<string, Map<string, number>>();
+  private revisionMarks = 0;
   private readonly history = new KeyedAsyncCache<WireRecord>({
     maxEntries: 64, maxWeight: 24 * 1024 * 1024,
     weightOf: value => JSON.stringify(value).length * 2,
@@ -643,7 +647,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (op !== "messages.window" || params.before !== undefined || typeof params.chatId !== "string") return undefined;
     const listKey = this.historyKey(target, "chats.list", {});
     // An invalidated list can still paint but cannot prove transcript revisions until re-read.
-    if (this.unconfirmedLists.has(listKey)) return undefined;
+    if (this.unconfirmedLists.has(listKey) || this.staleChatRevisions.get(listKey)?.has(params.chatId)) return undefined;
     const chats = this.history.peekSnapshot(listKey).data?.chats;
     const row = Array.isArray(chats) ? chats.find(chat => record(chat).id === params.chatId) : undefined;
     const known = CloudCacheKnownSchema.safeParse(record(row).historyCache);
@@ -655,7 +659,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
   /** `reuseMs`: a passive warm accepts a confirmed snapshot this old (an invalidation still forces a re-read). */
   private async readHistory(target: CloudWorkspaceTarget, op: string, params: WireRecord, reuseMs = 0): Promise<WireRecord> {
-    const epoch = this.accountEpoch, listGeneration = this.listInvalidations;
+    const epoch = this.accountEpoch, listGeneration = this.listInvalidations, marks = this.revisionMarks;
     const identity = this.identity(target);
     const assertAccess = () => {
       if (this.closed || epoch !== this.accountEpoch || identity !== this.identity(target) || (this.routing.canAccess && !this.routing.canAccess(target)))
@@ -716,7 +720,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       if (op === "chats.list") {
         const previous = this.history.peekSnapshot(this.historyKey(target, op, params)).data;
         const kept = previous && JSON.stringify(previous) === JSON.stringify(result) ? previous : result;
-        if (!peer) fetched = kept;
+        if (!peer) {
+          fetched = kept;
+          // A mirror list fetched now covers chats whose transcripts changed before this read started.
+          const listKey = this.historyKey(target, op, params), stale = this.staleChatRevisions.get(listKey);
+          if (stale) { for (const [chatId, mark] of stale) if (mark <= marks) stale.delete(chatId); if (!stale.size) this.staleChatRevisions.delete(listKey); }
+        }
         return kept;
       }
       return result;
@@ -739,6 +748,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (op === "chats.list") {
       // Only a list read started after the latest invalidation can confirm it.
       if (listGeneration === this.listInvalidations) this.unconfirmedLists.delete(this.historyKey(target, op, params));
+
       this.historyWorkspaces.delete(key);
       this.historyWorkspaces.set(key, target);
       while (this.historyWorkspaces.size > 32) this.historyWorkspaces.delete(this.historyWorkspaces.keys().next().value!);
@@ -832,6 +842,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         : op?.startsWith("messages.") ? messages && (!chats || chats.has(String(record(safeJson(params)).chatId)))
         : !scope;
       if (affected) this.history.invalidate(key);
+    }
+    if (messages && chats && !list) {
+      // The list stays usable, but its revision no longer proves these chats' transcripts.
+      const listKey = this.historyKey(target, "chats.list", {}), mark = ++this.revisionMarks;
+      const stale = this.staleChatRevisions.get(listKey) ?? new Map<string, number>();
+      for (const chatId of chats) stale.set(chatId, mark);
+      this.staleChatRevisions.set(listKey, stale);
+      while (stale.size > 1024) stale.delete(stale.keys().next().value!);
     }
     if (!list) return;
     this.listInvalidations++;
