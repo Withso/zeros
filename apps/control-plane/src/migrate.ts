@@ -198,6 +198,11 @@ const RENAMED_MIGRATION_ALIASES: Readonly<Record<string, readonly string[]>> = {
   "0270_cloud_v2_security_revoke_tokens.sql": [
     "0255_cloud_v2_security_revoke_tokens.sql",
   ],
+  // #1478 and #1492 both took 0281 on main. The repository-behavior migration merged second, so it moves to 0282.
+  // A database that already applied it under the 0281 name records this row instead of re-running CREATE TABLE.
+  "0282_cloud_repository_behavior.sql": [
+    "0281_cloud_repository_behavior.sql",
+  ],
 };
 
 const NO_MIGRATION_ALIASES: readonly string[] = Object.freeze([]);
