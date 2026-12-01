@@ -1,4 +1,5 @@
 import type { AgentErrorNoticeMessage, AgentMessage } from "@zeros/protocol/agent-messages";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { isLegacyEnvironmentConnection, isRoutineNativeSleep } from "./renderers/tool-readiness";
 
 const USAGE_PREFIX = "claude-rate-limit:";
@@ -69,6 +70,7 @@ export function usageStatusChanges(events: readonly AgentMessage[]): ReadonlyMap
 /** Root model work establishes progress after a failed attempt. Bookkeeping,
  * child activity and synthetic provider feedback cannot prove recovery. */
 export function isProviderWorkEvent(event: AgentMessage): boolean {
+  if (isQuietTranscriptNotice(event)) return false;
   if ("parentToolId" in event && event.parentToolId) return false;
   if (event.kind === "text") {
     return (event.role === "agent" || event.role === "thought") && !event.retracted && !event.wakeupNotice &&

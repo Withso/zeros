@@ -119,6 +119,8 @@ export type CreatedInvitation = {
 /** Structured API error — `code` mirrors the backend's error codes
  *  (last_owner, wrong_account, …) so UI can special-case. */
 export class ControlPlaneError extends Error {
+  retryAfterMs?: number;
+
   constructor(
     public status: number,
     public code: string,

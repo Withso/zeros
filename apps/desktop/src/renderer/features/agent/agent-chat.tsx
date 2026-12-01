@@ -366,7 +366,7 @@ interface AgentChatProps {
    *  pill (shared/ui/composer-ask.tsx). */
   composerCollapsed?: boolean;
   session: AgentSessionState &
-    AgentSessionControls & { hydrateChat(): Promise<void> };
+    AgentSessionControls & { hydrateChat(options?: { retry?: boolean }): Promise<void> };
   onBack: () => void;
   /** Optional right-aligned header slot; when provided it replaces the default back button. */
   headerActions?: React.ReactNode;
@@ -1526,8 +1526,26 @@ function AgentChatBody({
           effort={stagedConfiguration?.effort ?? chatThread.effort}
           fast={stagedConfiguration ? stagedConfiguration.fast : !!chatThread.fast}
           onSelectAgentModel={(sel) => {
-            if (conversationStarted) stagePick(sel);
-            else switchAgentModel(sel);
+            if (!conversationStarted) {
+              switchAgentModel(sel);
+              return;
+            }
+            if (
+              chatId && stagedPick &&
+              isHarnessChange(chatThread.agentId, stagedPick.agentId) &&
+              !isHarnessChange(chatThread.agentId, sel.agentId) &&
+              agentFamily(sel.agentId) === "claude"
+            ) {
+              const slot = useSessionsStore.getState().sessions[chatId];
+              const activity = agentSessions.getCloseActivity(chatId);
+              if (slot?.status === "ready" && !activity.running && activity.queuedCount === 0) {
+                setStagedPickState(null);
+                if (sel.model === chatThread.model) applyModelInPlace(sel.model);
+                else applyModelPick(sel);
+                return;
+              }
+            }
+            stagePick(sel);
           }}
           onConfigure={({ effort, fast }) => {
             // A staged pick's settings wait for it; the running harness keeps its own.
@@ -3075,6 +3093,7 @@ function AgentChatBody({
       return true;
     });
   }, [chatId, serializeComposerState, setComposerContent, readOnly, pinDesignFrame]);
+  const { capture: capturePrDesignFrame, consume: consumePrDesignFrame } = designFrameContext;
   useEffect(() => {
     if (readOnly || !chatId) return;
     return registerPrActionDraftOwner(chatId, {
@@ -3084,15 +3103,17 @@ function AgentChatBody({
         if (composerAttachmentsReading()) throw new Error("Wait for the draft attachments to finish loading.");
         return serializeComposerState();
       },
-      clear: (snapshot) => {
+      captureFrame: capturePrDesignFrame,
+      clear: (snapshot, designFrame) => {
         if (editingQueuedRef.current ||
             !isSubmittedComposerDocument(snapshot.json, serializeComposerState()?.json)) return false;
         clearComposerEditor();
+        consumePrDesignFrame(designFrame);
         composerLiveRef.current = { text: "", attachments: [], json: null, designFrame: composerLiveRef.current.designFrame };
         return true;
       },
     });
-  }, [chatId, clearComposerEditor, composerAttachmentsReading, readOnly, serializeComposerState]);
+  }, [chatId, capturePrDesignFrame, clearComposerEditor, composerAttachmentsReading, consumePrDesignFrame, readOnly, serializeComposerState]);
   useEffect(() => {
     return () => {
       if (readOnly || !chatId) return;
@@ -4831,7 +4852,7 @@ function AgentChatBody({
             {transcriptHistoryStatus === "unavailable" && (
               <div role="status" aria-label="Chat history unavailable" className={TRANSCRIPT_STATUS_ROW_CLS}>
                 <span>{session.transcriptReadError ?? "Chat history isn’t available yet."}</span>
-                <Button variant="ghost" size="compact" onClick={() => { void session.hydrateChat().catch(() => {}); }}>
+                <Button variant="ghost" size="compact" onClick={() => { void session.hydrateChat({ retry: true }).catch(() => {}); }}>
                   Retry
                 </Button>
               </div>

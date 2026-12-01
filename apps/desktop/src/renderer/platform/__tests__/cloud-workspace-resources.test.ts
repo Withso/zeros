@@ -24,8 +24,8 @@ import { readCloudWorkspaceResources, useCloudWorkspaceResources } from "../clou
 const a = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const b = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "33333333-3333-4333-8333-333333333333" };
 const key = (target: typeof a) => `cloud://${target.organizationId}/${target.workspaceId}`;
-const sample = (usedPercent: number) => ({ cpu: { cores: 4, usedPercent }, memory: { totalBytes: 8 * 2 ** 30, usedPercent: 50 },
-  disk: { totalBytes: 64 * 2 ** 30, usedPercent: 10 }, sampledAt: 1 });
+const sample = (usedPercent: number, diskUsed = 10) => ({ cpu: { cores: 4, usedPercent }, memory: { totalBytes: 8 * 2 ** 30, usedPercent: 50 },
+  disk: { totalBytes: 64 * 2 ** 30, usedPercent: diskUsed }, sampledAt: 1 });
 const roots: Array<{ unmount(): void }> = [];
 beforeEach(() => {
   vi.useFakeTimers(); bridge.supports = new Set([`workspace-resources-v1 ${key(a)}`, `workspace-resources-v1 ${key(b)}`]); bridge.requests = [];
@@ -34,10 +34,46 @@ beforeEach(() => {
 afterEach(() => { act(() => roots.splice(0).forEach(root => root.unmount())); vi.useRealTimers(); });
 
 describe("cloud workspace resources", () => {
+  it("checks once a minute with details closed and streams only while details are open", async () => {
+    bridge.supports.add(`workspace-resources-watch-v1 ${key(a)}`);
+    let seen: unknown;
+    function Probe({ mode }: { mode: "header" | "details" }) {
+      seen = useCloudWorkspaceResources(a, mode);
+      return null;
+    }
+    const root = createRoot(document.createElement("div")); roots.push(root);
+    const show = (mode: "header" | "details") => act(async () => root.render(createElement(Probe, { mode })));
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const requestParams = () => bridge.requests.map(({ message }) => (message as { params: unknown }).params);
+
+    await show("header");
+    expect(requestParams()).toEqual([{ workspaceId: key(a) }]);
+    expect(bridge.handlers.size).toBe(0);
+    expect(seen).toEqual(sample(12));
+    bridge.reply = async () => ({ type: "WORKSPACE_RESPONSE", op: "workspace.resources", result: sample(42, 95) });
+    await advance(59_999);
+    expect(bridge.requests).toHaveLength(1);
+    await advance(1);
+    expect(bridge.requests).toHaveLength(2);
+    expect(seen).toEqual(sample(42, 95));
+
+    await show("details");
+    expect(requestParams().at(-1)).toEqual({ workspaceId: key(a), watch: true });
+    expect(bridge.handlers.size).toBe(1);
+    await show("header");
+    expect(requestParams().slice(-2)).toEqual([{ workspaceId: key(a), watch: false }, { workspaceId: key(a) }]);
+    expect(bridge.handlers.size).toBe(0);
+    expect(seen).toEqual(sample(42, 95));
+    await advance(59_999);
+    expect(bridge.requests).toHaveLength(5);
+    await advance(1);
+    expect(bridge.requests).toHaveLength(6);
+  });
+
   it("R1: a watch-capable worker is asked once with watch:true, then its pushes update the sample; 60 s fallback; watch:false on close", async () => {
     bridge.supports.add(`workspace-resources-watch-v1 ${key(a)}`);
     let seen: unknown = null;
-    function Probe({ active }: { active: boolean }) { seen = useCloudWorkspaceResources(a, active); return null; }
+    function Probe({ active }: { active: boolean }) { seen = useCloudWorkspaceResources(a, active ? "details" : "off"); return null; }
     const root = createRoot(document.createElement("div")); roots.push(root);
     await act(async () => root.render(createElement(Probe, { active: true })));
     expect(bridge.requests).toEqual([{ message: { type: "WORKSPACE_REQUEST", op: "workspace.resources", params: { workspaceId: key(a), watch: true } }, timeout: 10_000 }]);
@@ -75,7 +111,10 @@ describe("cloud workspace resources", () => {
 
   it("asks only while active, refreshes while it stays active, and stops when it closes", async () => {
     let seen: unknown;
-    function Probe({ target, active }: { target: typeof a; active: boolean }) { seen = useCloudWorkspaceResources(target, active); return null; }
+    function Probe({ target, active }: { target: typeof a; active: boolean }) {
+      seen = useCloudWorkspaceResources(target, active ? "details" : "off");
+      return null;
+    }
     const root = createRoot(document.createElement("div")); roots.push(root);
     await act(async () => root.render(createElement(Probe, { target: a, active: false })));
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
@@ -93,7 +132,7 @@ describe("cloud workspace resources", () => {
 
   it("never shows one workspace's sample for another, including a late reply", async () => {
     let seen: unknown, release!: () => void;
-    function Probe({ target }: { target: typeof a }) { seen = useCloudWorkspaceResources(target, true); return null; }
+    function Probe({ target }: { target: typeof a }) { seen = useCloudWorkspaceResources(target, "details"); return null; }
     const root = createRoot(document.createElement("div")); roots.push(root);
     bridge.reply = () => new Promise(resolve => { release = () => resolve({ type: "WORKSPACE_RESPONSE", op: "workspace.resources", result: sample(99) }); });
     await act(async () => root.render(createElement(Probe, { target: a })));
@@ -102,5 +141,33 @@ describe("cloud workspace resources", () => {
     expect(seen).toEqual(sample(7));
     await act(async () => { release(); await Promise.resolve(); });
     expect(seen).toEqual(sample(7));
+  });
+
+  it("retains a same-generation sample on reconnect but drops it after stop or replacement", async () => {
+    let seen: unknown;
+    function Probe({ target, active, generation }: { target: typeof a | null; active: boolean; generation: number }) {
+      seen = useCloudWorkspaceResources(target, active ? "header" : "off", generation);
+      return null;
+    }
+    const root = createRoot(document.createElement("div")); roots.push(root);
+    const show = (target: typeof a | null, active: boolean, generation = 1) =>
+      act(async () => root.render(createElement(Probe, { target, active, generation })));
+    const full = sample(12, 95);
+    bridge.reply = async () => ({ type: "WORKSPACE_RESPONSE", op: "workspace.resources", result: full });
+    await show(a, true);
+    expect(seen).toEqual(full);
+    bridge.reply = () => new Promise(() => {});
+    await show(a, false);
+    await show(a, true);
+    expect(seen).toEqual(full);
+    await show(a, true, 2);
+    expect(seen).toBeNull();
+    bridge.reply = async () => ({ type: "WORKSPACE_RESPONSE", op: "workspace.resources", result: full });
+    await show(a, true, 1);
+    expect(seen).toEqual(full);
+    bridge.reply = () => new Promise(() => {});
+    await show(null, false);
+    await show(a, true);
+    expect(seen).toBeNull();
   });
 });

@@ -56,6 +56,7 @@ describe("normalizeProviderError", () => {
       advice: "Your OpenAI key can't use GPT-6.1 Sol. Pick another model." });
     expect(JSON.stringify(failure)).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
     expect(JSON.stringify(error)).not.toMatch(/proj_fixture|https:|fixture-ray|fixture-request/);
+    expect(error.rawMessage).toBe(message);
     expect(error.cause).toBe(native);
     expect(normalizeProviderError("codex", error).category).toBe("model-unavailable");
   });

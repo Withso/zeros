@@ -16,7 +16,9 @@ describe("Claude user-action error identities", () => {
       let messages: AgentMessage[] = [];
       const translator = new ClaudeStreamTranslator({ sessionId: "s", emit: (n) => { messages = applyUpdate(messages, n); } });
       translator.feed(assistant("native-failure", "Provider could not complete this request.", code));
-      expect(messages).toEqual([]);
+      expect(messages).toEqual([expect.objectContaining({
+        kind: "error_notice", display: "quiet", message: "Provider could not complete this request.",
+      })]);
       translator.feed({ type: "result", subtype: "error_during_execution", is_error: true, errors: ["Provider could not complete this request."] });
       expect(translator.terminalFailure).toEqual({ code, message: "Provider could not complete this request." });
     },
@@ -60,7 +62,8 @@ describe("Claude user-action error identities", () => {
     translator.feed(assistant("report", "First report"));
     const confirmed = messages;
     translator.feed(assistant("error", "Provider explanation", code));
-    expect(messages).toBe(confirmed);
+    expect(messages.filter(message => message.kind !== "error_notice")).toEqual(confirmed);
+    expect(messages.at(-1)).toMatchObject({ kind: "error_notice", display: "quiet", message: "Provider explanation" });
     expect(translator.pendingUserActionFailure?.code).toBe(code);
     translator.feed({ type: "system", subtype: "model_refusal_fallback", scope: "local", retracted_message_uuids: ["error"] });
     expect(translator.pendingUserActionFailure).toBeNull();

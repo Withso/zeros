@@ -17,7 +17,7 @@ import { CloudGithubUnavailableReasonSchema, type CloudGithubUnavailableReason }
 import { GITHUB_HTTP_TIMEOUT_MS } from "./credentials/github-failure";
 import { CloudEnvironmentReportSchema, CloudRepositoryEnvironmentReportSchema, CloudV2SetupStatusSchema, CloudV2RepositorySetupStatusSchema, EnvironmentReloadReplySchema, type CloudEnvironmentReport, type CloudV2SetupStatus } from "@zeros/protocol/cloud-v2-relay";
 import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdateReplySchema, type CloudRecoveryReply, type CloudRecoveryRequest, type CloudRuntimeUpdateRequest, type CloudRuntimeUpdateReply } from "@zeros/protocol/cloud-v2-relay";
-import { PUSH_SIGNALS_REPORT_MS } from "@zeros/protocol/cloud-v2-relay";
+import { PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER } from "@zeros/protocol/cloud-v2-relay";
 import { joinBasePath } from "./base-url";
 
 // The control plane deduplicates active_at writes inside this window.
@@ -284,7 +284,7 @@ export class HybridTransport implements Transport {
   async retireLocalCommandSender(request: { chatId: string; executionId: string }): Promise<void> {
     await this.request("local-commands/retire-sender", request, undefined, 5_000);
   }
-  async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal): Promise<unknown> {
+  async promptRequest(operation: PromptOperation, body: unknown, signal?: AbortSignal, reuseContextId?: string): Promise<unknown> {
     // turn-events-v1: an outcome rides in the next history batch (401 is handled where the batch settles).
     if (operation === "outcome" && this.eventsEnabled()) {
       const event = CloudV2TurnEventSchema.safeParse({ t: "outcome", outcome: body });
@@ -301,7 +301,8 @@ export class HybridTransport implements Transport {
       const pullMs = Math.min(CLOUD_V2_PROMPT_PUSH_POLL_MS, typeof waitMs === "number" && Number.isFinite(waitMs) ? Math.max(0, waitMs) : CLOUD_V2_PROMPT_POLL_MS) + 10_000;
       // begin (with its lease) runs several transactions: on a saturated database a 10 s deadline turned into a retry
       // that cost them all again (Alpha load, 2026-11-17). A retry is still safe; it is just rarer.
-      return await this.request(`prompts/${operation}`, body, lifetime, operation === "pull" ? pullMs : operation === "begin" ? BEGIN_TIMEOUT_MS : 10_000);
+      return await this.request(`prompts/${operation}`, body, lifetime, operation === "pull" ? pullMs : operation === "begin" ? BEGIN_TIMEOUT_MS : 10_000,
+        operation === "begin" ? reuseContextId : undefined);
     }
     catch (error) { if (error instanceof HttpFailure && error.status === 401) this.failed(error); throw error; }
     finally { this.promptPolls.delete(controller); }
@@ -703,7 +704,7 @@ export class HybridTransport implements Transport {
     this.retry = setTimeout(() => { this.retry = undefined; this.recover(); }, delay);
     this.retry.unref();
   }
-  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000): Promise<Record<string, unknown>> {
+  private async request(path: string, body?: unknown, signal?: AbortSignal, timeoutMs = 10_000, reuseContextId?: string): Promise<Record<string, unknown>> {
     const deadline = Date.now() + timeoutMs;
     if (this.stopped) throw new Error("Worker stopped.");
     const controller = new AbortController(); this.requests.add(controller);
@@ -729,6 +730,7 @@ export class HybridTransport implements Transport {
           // An HTTP header is ignored by older control planes; adding a JSON
           // field would break their strict hello schema before configuration.
           ...WORKER_FEATURES_HEADER,
+          ...(reuseContextId ? { [SHARED_TURN_CONTEXT_HEADER]: reuseContextId } : {}),
           ...(this.options.runtimeHandoff ? { "X-Zeros-Runtime-Handoff": this.options.runtimeHandoff.id } : {}) },
         ...(payload === undefined ? {} : { body: payload }), redirect: "error", signal: controller.signal,
       });

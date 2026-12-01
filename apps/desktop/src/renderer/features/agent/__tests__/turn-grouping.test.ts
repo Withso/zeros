@@ -11,6 +11,12 @@ import {
 import { stabilizeTurns } from "../stable-turns";
 import { isVisibleTranscriptEvent, partitionTurnSequence } from "../turn-partition";
 
+it("hides saved provider warnings before grouping", () => {
+  const prompt = user("turn-1", "Check the project");
+  const saved = { ...startupWarning("notice-turn-1-warning-0"), code: undefined };
+  expect(groupMessagesIntoTurns([prompt, saved])[0]?.events).toEqual([]);
+});
+
 function user(
   id: string,
   text: string,
@@ -310,4 +316,3 @@ describe("harness switch rows", () => {
     expect(turns[0].events.map((e) => e.id)).toEqual(["e1", "s1"]);
   });
 });
-

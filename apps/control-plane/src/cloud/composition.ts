@@ -118,9 +118,15 @@ export async function answerCloudV2Offline(store: HistoryStore,
   workspace: CloudV2Workspace, frame: unknown): Promise<unknown | null> {
   const request = frame as { type?: unknown; id?: unknown; op?: unknown; params?: Record<string, unknown> } | null;
   if (request?.type !== "WORKSPACE_REQUEST" || typeof request.id !== "string" || typeof request.op !== "string") return null;
-  if (!HISTORY_OPS.some(op => op === request.op)) return null;
   const reply = { id: randomUUID(), source: "engine", timestamp: Date.now(), requestId: request.id, op: request.op };
+  // A reader bounding its replies is told to read the mirror over HTTP instead of receiving one it cannot take:
+  // the mirror has no parts, and a later part of a worker read cannot be served without the worker.
+  const tooLarge = { ...reply, type: "WORKSPACE_ERROR", code: "history_too_large", message: "Read this transcript over HTTP." };
+  if (request.op === "messages.windowPart" || request.op === "messages.rowPart") return tooLarge;
+  if (!HISTORY_OPS.some(op => op === request.op)) return null;
   try {
+    // A bounded reader takes any window over HTTP, where the mirror's rows are labeled as the mirror's.
+    if (typeof request.params?.maxBytes === "number" && (request.op === "messages.window" || request.op === "messages.windowOlder")) return tooLarge;
     const result = await readCloudV2History(store, workspace.id, { op: request.op, params: request.params ?? {} });
     return { ...reply, type: "WORKSPACE_RESPONSE", result };
   } catch (error) {

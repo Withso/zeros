@@ -13,6 +13,7 @@ import {
 // Boot warms the shared probe asynchronously. Leave enough time for shell
 // startup hooks such as nvm to finish before giving launches inherited PATH.
 const RESOLVE_TIMEOUT_MS = 30_000;
+const REPEAT_TIMEOUT_MS = 5_000;
 
 /** `printf '%s\n'` prints PATH exactly. `echo` does not: zsh, dash and macOS
  *  /bin/sh expand backslash sequences, so one entry holding a literal `\n` (a
@@ -36,7 +37,7 @@ function probeArgs(shell: string): readonly string[] {
 const MAX_PROBE_ATTEMPTS = 3;
 
 let cached: string | null = null;
-let resolving: Promise<string> | null = null;
+let resolving: { promise: Promise<ProbeResult>; timeoutMs: number } | null = null;
 let failedAttempts = 0;
 let generation = 0;
 let consecutiveTimeouts = 0;
@@ -113,19 +114,27 @@ export async function getLoginShellPath(options: {
 
   if (!resolving) {
     const observedGeneration = generation;
-    const pending = resolveOnce().then(({ value, ok, timedOut }) => {
-      if (observedGeneration !== generation) return value;
+    // Try one short probe per timeout streak. A slow, functioning profile
+    // needs a full budget when the short probe cannot recover it.
+    const timeoutMs = !options.refresh && consecutiveTimeouts === 1 ? REPEAT_TIMEOUT_MS : RESOLVE_TIMEOUT_MS;
+    const pending = resolveOnce(timeoutMs).then(result => {
+      if (observedGeneration !== generation) return result;
+      const { value, ok, timedOut } = result;
       consecutiveTimeouts = timedOut ? consecutiveTimeouts + 1 : 0;
       failedAttempts = ok ? 0 : failedAttempts + 1;
       if (ok) lastConfirmed = value;
       if (options.refresh || ok || failedAttempts >= MAX_PROBE_ATTEMPTS) cached = value;
-      return value;
+      return result;
     }).finally(() => {
-      if (resolving === pending) resolving = null;
+      if (resolving?.promise === pending) resolving = null;
     });
-    resolving = pending;
+    resolving = { promise: pending, timeoutMs };
   }
-  const value = await resolving;
+  const probe = resolving;
+  const { value, ok } = await probe.promise;
+  if (options.refresh && probe.timeoutMs === REPEAT_TIMEOUT_MS && !ok) {
+    return getLoginShellPath(options);
+  }
   if (options.refresh && consecutiveTimeouts > 1) {
     throw new LoginShellPathUnavailableError();
   }
@@ -165,15 +174,13 @@ function pathFromProbeOutput(stdout: string): string | null {
     : null;
 }
 
-async function resolveOnce(): Promise<ProbeResult> {
+async function resolveOnce(timeoutMs: number): Promise<ProbeResult> {
   const shell = process.env.SHELL || "/bin/zsh";
   const args = probeArgs(shell);
   const fallback = lastConfirmed ?? process.env.PATH ?? "";
   if (configuredRunner) {
     try {
-      const result = await configuredRunner.run(shell, args, {
-        timeoutMs: RESOLVE_TIMEOUT_MS,
-      });
+      const result = await configuredRunner.run(shell, args, { timeoutMs });
       const value = pathFromProbeOutput(result.stdout);
       return value ? { value, ok: true } : { value: fallback, ok: false };
     } catch (error) {
@@ -222,7 +229,7 @@ async function resolveOnce(): Promise<ProbeResult> {
 
     const timer = setTimeout(() => {
       settle(fallback, false, true);
-    }, RESOLVE_TIMEOUT_MS);
+    }, timeoutMs);
 
     child.on("error", () => settle(fallback, false));
     child.on("close", (code) => {

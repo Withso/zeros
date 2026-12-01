@@ -8,8 +8,8 @@ import "/styles/globals.css";
 import { AgentSessionsProvider } from "../features/agent/sessions-provider";
 import { AgentChat } from "../features/agent/agent-chat";
 import { useAgentSessions, useChatSession } from "../features/agent/sessions-hooks";
-import { useSessionsStore } from "../features/agent/sessions-store";
-import type { AgentTextMessage } from "../features/agent/use-agent-session";
+import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
+import { BLANK_USAGE, type AgentTextMessage, type SessionStatus } from "../features/agent/use-agent-session";
 import { registerAgentPreferencesFlush } from "../platform/agent-preferences";
 import { BridgeProvider } from "../platform/bridge/use-bridge";
 import { RuntimeClient } from "../platform/bridge/ws-client";
@@ -43,6 +43,7 @@ const workspace: Workspace = {
   lastActiveAt: null,
   prNumber: params.get("action") === "resolve" ? 9 : null,
   prState: "ready",
+  ...(params.has("organization") ? { organizationId: "fixture-organization", placement: "local" } : {}),
 };
 const chat: ChatThread = {
   id: "chat-a",
@@ -99,6 +100,7 @@ useWorkspaceStore.setState({
         ...(draftRace === "frame" ? { designFrame: {
           workspaceId: workspace.id, directoryId: frameReference.directoryId,
           frame: frameReference.frame, intent: "code" as const, includeScreenshot: true,
+          organizationId: workspace.organizationId ?? null, placement: "local" as const,
         } } : {}),
       },
     },
@@ -131,6 +133,7 @@ let connected = true;
 const clients = new Set<RuntimeClient>();
 let runningPrompt: Request | null = null;
 let rejectPrompt: ((error: Error) => void) | undefined;
+let completePrompt: (() => void) | undefined;
 let turnFinished = false;
 function connectionStatus(value: boolean) {
   connected = value;
@@ -166,7 +169,16 @@ Object.assign(window, {
     requests,
     historyReads,
     promptTranscripts,
+    hasParkedDraft: () => !!useWorkspaceStore.getState().chatComposerDrafts[chat.id],
+    setCompactSession: (status: SessionStatus, sessionId: string | null) => {
+      useSessionsStore.getState().setSession(chat.id, {
+        ...BLANK, agentId: chat.agentId, cwd: chat.folder, status, sessionId,
+        usage: { ...BLANK_USAGE, size: 100, used: 40 },
+      });
+    },
     prepareSession: () => sessionActions?.ensureSession(chat.id, "codex", { cwd: chat.folder }),
+    startRunningPrompt: () => { void sessionActions?.sendPrompt(chat.id, "Start running turn"); },
+    completePrompt: () => completePrompt?.(),
     holdHistory: (count: number) => { historyReadsToHold = count; },
     releaseHistory: (index: number) => historyReads[index]?.(),
     reconcileHistory: () => sessionActions?.hydrateChat(chat.id),
@@ -252,7 +264,10 @@ RuntimeClient.prototype.request = async function <
       .flatMap((message) => message.kind === "text" ? [message.text] : []));
     if (params.has("holdPrompt")) {
       runningPrompt = request;
-      return await new Promise<T>((_resolve, reject) => { rejectPrompt = reject; });
+      await new Promise<void>((resolve, reject) => {
+        completePrompt = resolve;
+        rejectPrompt = reject;
+      });
     }
     response = {
       type: "AGENT_PROMPT_COMPLETE",

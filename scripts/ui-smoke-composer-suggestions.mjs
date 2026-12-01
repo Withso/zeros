@@ -125,6 +125,36 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
   ];
   for (const [label, cwd] of owners) {
     await page.setViewportSize({ width: 1200, height: 800 });
+    await page.goto(`${harnessBase}/harness-composer-editor.html?suggestions&codex-slash-collision&workspace=${encodeURIComponent(cwd)}`);
+    const editor = page.locator(".composer-pm");
+    const menu = page.locator('[data-composer-suggestions="/"]');
+    const prompt = menu.getByRole("button", { name: /review-agent.*File prompt/i });
+    const skill = menu.getByRole("button", { name: /review-agent.*\bskill\b/i });
+
+    await editor.fill("Use /review-agent");
+    await expect(menu.getByRole("button", { name: /^review-agent/ })).toHaveCount(2);
+    await expect(prompt).toContainText("Review the diff from a file prompt");
+    await expect(skill).toContainText("Review the source");
+    await menu.getByRole("button", { name: /^Commands/ }).click();
+    await expect(skill).toHaveCount(0);
+    await prompt.click();
+    await expect(editor).toHaveText("Use /review-agent ");
+    await expect(editor.locator("[data-skill-pill]")).toHaveCount(0);
+
+    await editor.fill("Use /review-agent");
+    await menu.getByRole("button", { name: /^Skills/ }).click();
+    await expect(prompt).toHaveCount(0);
+    await expect(skill).toBeVisible();
+    await editor.press("Enter");
+    const skillPill = editor.locator("[data-skill-pill]");
+    await expect(skillPill).toBeVisible();
+    await expect(skillPill.getByRole("button", { name: /^Open / })).toBeEnabled();
+    const content = await page.evaluate(() => window.__composerHarness.serialize());
+    expect(content.displayText).toBe("Use /review-agent ");
+    check(`${label}: a same-name Codex file prompt inserts text and its skill inserts a source pill`, true);
+  }
+  for (const [label, cwd] of owners) {
+    await page.setViewportSize({ width: 1200, height: 800 });
     await page.goto(`${harnessBase}/harness-composer-editor.html?suggestions&workspace=${encodeURIComponent(cwd)}`);
     await page.waitForFunction(() => window.__composerHarness?.editor);
     const editor = page.locator(".composer-pm");

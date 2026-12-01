@@ -86,6 +86,9 @@ export function SlashCommandPicker({
   // The visible list for the active tab — must match the store's slashVisible()
   // so highlightIndex (kept by the store) lines up with what's rendered.
   const visible = commands.filter((c) => matchesSlashTab(c, slashTab));
+  const codexSkillNames = agentId === "codex"
+    ? new Set(commands.filter((c) => c.kind === "skill").map((c) => c.name))
+    : null;
 
   const tabBar = (
     <div className={PICKER_TABS_CLS}>
@@ -136,7 +139,7 @@ export function SlashCommandPicker({
             const isSkill = cmd.kind === "skill";
             return (
               <Button
-                key={cmd.name}
+                key={`${cmd.kind ?? "command"}:${cmd.name}`}
                 variant="ghost"
                 type="button"
                 data-selected={active || undefined}
@@ -167,6 +170,7 @@ export function SlashCommandPicker({
                     can tell a skill from a command at a glance, mirroring the
                     "takes input" affordance. */}
                 {isSkill && <Badge variant="outline">skill</Badge>}
+                {!isSkill && codexSkillNames?.has(cmd.name) && <Badge variant="outline">File prompt</Badge>}
               </Button>
             );
           })}

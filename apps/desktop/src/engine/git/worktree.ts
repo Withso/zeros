@@ -82,7 +82,6 @@ import {
   updateWorkspace,
   worktreesRoot,
   legacyWorktreesRoot,
-  isManagedWorktreePath,
   hasManagedWorkspaceLocation,
   LOCATED_WORKSPACE_PATH,
   WORKSPACE_OWNERSHIP_META_KEY,

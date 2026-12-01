@@ -1,4 +1,4 @@
-import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -128,11 +128,58 @@ describe("native Local terminal history file", () => {
     }
     time++;
     expect(store.read({ folder, id: "0" })?.text).toBe(output.text);
+    store.flushRecency();
     const reopened = await openStore();
     time++;
     reopened.save({ folder, id: "50" }, output);
     expect(reopened.read({ folder, id: "0" })?.text).toBe(output.text);
     expect(reopened.read({ folder, id: "1" })).toBeUndefined();
+  });
+
+  it("returns consecutive non-latest reads without synchronously re-encrypting history", async () => {
+    const { TerminalHistoryStore } = await import("../terminal-history-store");
+    const encryptString = vi.fn(codec.encryptString);
+    const store = new TerminalHistoryStore(join(directory, "terminal-history"), { ...codec, encryptString }, () => ++time);
+    const output = { text: "fixture", prefixLength: 0, pid: 1, hasInput: false };
+    const keys = ["one", "two", "three"].map(id => ({ folder, id }));
+    for (const key of keys) store.save(key, output);
+    encryptString.mockClear();
+    expect(store.read(keys[0])?.text).toBe("fixture");
+    expect(store.read(keys[1])?.text).toBe("fixture");
+    expect(encryptString).not.toHaveBeenCalled();
+    store.flushRecency();
+    expect(encryptString).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])("removes all desktop history while encryption is available: %s", async (encrypt) => {
+    const key = { folder, id: "personal" };
+    const organization = { folder: "/fixtures/organization", id: "managed" };
+    const output = { text: "fixture history", prefixLength: 0, pid: 1, hasInput: true };
+    const original = await openStore();
+    original.save(key, output);
+    original.save(organization, output);
+    const store = await openStore(encrypt);
+    const file = join(directory, "terminal-history");
+    writeFileSync(`${file}.tmp`, "fixture");
+    const clearGeneration = store.clear([key, organization]);
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(`${file}.tmp`)).toBe(false);
+    expect((await openStore()).read(key)).toBeUndefined();
+    expect((await openStore()).read(organization)).toBeUndefined();
+    store.save(key, output);
+    store.save(organization, output);
+    expect(existsSync(file)).toBe(false);
+    store.saveAll([{ key, output: { ...output, text: "after clear" }, clearGeneration }]);
+    expect((await openStore(encrypt)).read(key)?.text).toBe("after clear");
+    store.save(key, output);
+    expect(store.read(key)?.text).toBe("after clear");
+    const nextGeneration = store.clear([key, organization]);
+    store.saveAll([{ key, output, clearGeneration }]);
+    expect(store.read(key)).toBeUndefined();
+    store.saveAll([{ key, output: { ...output, text: "after second clear" }, clearGeneration: nextGeneration }]);
+    expect(store.read(key)?.text).toBe("after second clear");
+    store.save({ folder, id: "new-tab" }, { ...output, text: "new history" });
+    expect((await openStore(encrypt)).read({ folder, id: "new-tab" })?.text).toBe("new history");
   });
 
   it("does not make an expired observation fresh when a live mirror saves it on quit", async () => {

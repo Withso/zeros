@@ -214,7 +214,7 @@ function changeSummaryInputs(ws: Workspace, remote: string): Promise<ChangeSumma
   const read = async (): Promise<ChangeSummaryInputs> => {
     const [{ stdout }, resolvedFloor] = await Promise.all([
       runGitRead(ws.path, ["status", "--porcelain=v1", "-z", "-uall"]),
-      forkPoint(ws.path, ws.baseBranch, remote),
+      forkPoint(ws.path, ws.baseBranch, remote).then(point => worktreeFloor(ws.path, point)),
     ]);
     return { parsed: parsePorcelain(stdout), resolvedFloor };
   };
@@ -326,7 +326,8 @@ class LocalChangeSnapshot {
 
   async inputs(): Promise<ChangeSummaryInputs> {
     const observed = await this.readStatus();
-    this.floorFlight ??= workspaceForkPoint(this.workspace, this.workspace.baseBranch, this.remote, observed);
+    this.floorFlight ??= workspaceForkPoint(this.workspace, this.workspace.baseBranch, this.remote, observed)
+      .then(point => worktreeFloor(this.workspace.path, point));
     return { parsed: observed.parsed, resolvedFloor: await this.floorFlight };
   }
 
@@ -558,7 +559,7 @@ export async function changeCounts(
   const { remote } = resolveRepoGit(ws.repoRoot, ws);
   const read = async (snapshot?: LocalChangeSnapshot): Promise<ChangeCounts> => {
     const { parsed, resolvedFloor } = await (snapshot ? snapshot.inputs() : changeSummaryInputs(ws, remote));
-    const head = snapshot ? await snapshot.head() : resolvedFloor ? "HEAD" : await headOrEmptyTree(ws.path);
+    const head = snapshot ? await snapshot.head() : await headOrEmptyTree(ws.path);
     const floor = resolvedFloor ?? head;
     const [allTracked, uncommittedTracked, stagedTracked, unstagedTracked] =
       await Promise.all([
@@ -1125,7 +1126,7 @@ async function resolveBaseRef(
   base: string,
   remote: string,
   failed?: () => void,
-): Promise<string | null> {
+): Promise<string | null | undefined> {
   // Only trust `base` as a candidate if it's a safe, non-empty ref name (no
   // leading "-" = no flag injection into the argv); else lean on the trunk.
   const safe =
@@ -1136,6 +1137,7 @@ async function resolveBaseRef(
       ? remote
       : "origin";
   const seen = new Set<string>();
+  let missing = true;
   for (const ref of [
     safe,
     safe ? `${safeRemote}/${safe}` : null,
@@ -1155,12 +1157,12 @@ async function resolveBaseRef(
         `${ref}^{commit}`,
       ]);
       return ref;
-    } catch {
+    } catch (error) {
       failed?.();
-      /* not resolvable — try the next candidate */
+      missing &&= isGitError(error) && error.context?.exitCode === 1 && !error.context.stderr;
     }
   }
-  return null;
+  return missing ? undefined : null;
 }
 
 /** Run git, returning trimmed stdout or null on any failure (read-only probes). */
@@ -1251,9 +1253,16 @@ async function forkPoint(
   remote: string,
   observed?: Pick<LocalStatus, "head" | "branch">,
   failed?: () => void,
-): Promise<string | null> {
+): Promise<string | null | undefined> {
   const resolved = await resolveBaseRef(worktreePath, base, remote, failed);
-  if (!resolved) return null;
+  if (!resolved) {
+    if (resolved === null) return null;
+    // This comparison depends on every tracking ref, outside the graph cache's fingerprint.
+    failed?.();
+    const trackingRefs = await runGitRead(worktreePath, ["for-each-ref", "--count=1", "--format=%(refname)", `refs/remotes/${remote}`])
+      .then(({ stdout }) => stdout.trim(), () => null);
+    return trackingRefs === "" ? undefined : null;
+  }
   const head = observed ? observed.head : await gitTry(worktreePath, ["rev-parse", "HEAD"], failed);
   if (!head) return null;
   let floor = await bestMergeBase(worktreePath, resolved, base, remote, failed);
@@ -1306,7 +1315,7 @@ async function forkPoint(
   return floor && floor !== head ? floor : null;
 }
 
-function workspaceForkPoint(workspace: Workspace, base: string, remote: string, observed?: Pick<LocalStatus, "head" | "branch">): Promise<string | null> {
+function workspaceForkPoint(workspace: Workspace, base: string, remote: string, observed?: Pick<LocalStatus, "head" | "branch">): Promise<string | null | undefined> {
   if (workspace.placement === "cloud") return forkPoint(workspace.path, base, remote);
   return readLocalGitGraph({ ...workspace, baseBranch: base }, remote,
     observed ?? { head: null, branch: workspace.branch }, async () => {
@@ -1379,7 +1388,15 @@ export function parseUnifiedDiff(raw: string): Hunk[] {
  * empty tree without writing an object, so these remain read-only probes. */
 async function headOrEmptyTree(worktreePath: string): Promise<string> {
   const head = await gitTry(worktreePath, ["rev-parse", "--verify", "HEAD"]);
-  if (head) return head;
+  return head ?? emptyTree(worktreePath);
+}
+
+// undefined is the empty-remote case; null is a resolved base with no distinct floor, or an unavailable base.
+function worktreeFloor(worktreePath: string, point: string | null | undefined): string | null | Promise<string> {
+  return point === undefined ? emptyTree(worktreePath) : point;
+}
+
+async function emptyTree(worktreePath: string): Promise<string> {
   const { stdout } = await runGitRead(worktreePath, [
     "rev-parse",
     "--show-object-format",
@@ -1434,10 +1451,9 @@ export async function diff(opts: DiffOptions): Promise<DiffResult> {
   } else if (mode === "worktree-vs-base") {
     // Anchor at the fork point and diff it against the WORKING TREE, so "All
     // changes" lists this branch's whole contribution — committed AND
-    // uncommitted — in one pass. Before the first commit, the empty tree is
-    // the baseline. A fresh branch with commits uses its current HEAD.
+    // uncommitted — in one pass. An empty remote has no fork commit.
     baseBranch =
-      (await workspaceForkPoint(ws, comparisonBase, remote)) ??
+      (await worktreeFloor(ws.path, await workspaceForkPoint(ws, comparisonBase, remote))) ??
       (await headOrEmptyTree(ws.path));
   } else if (mode === "worktree-vs-head") {
     baseBranch = await headOrEmptyTree(ws.path);
@@ -1750,10 +1766,11 @@ async function logRange(
   // Anchor to the worktree's FORK POINT (the commit it diverged from its base),
   // recovered robustly even when the base is remote-only, was deleted, or has
   // since absorbed this branch — that's what lets the list show the commits this
-  // worktree added regardless of how/where the base moved. null = nothing added.
+  // worktree added regardless of how/where the base moved.
   const floor = await workspaceForkPoint(workspace, base, remote);
-  if (!floor) return [];
+  if (floor === null) return [];
   assertSafeGitRef(ref, "log.ref");
+  if (floor === undefined && !await gitTry(worktreePath, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])) return [];
   const args = [
     "log",
     "--topo-order",
@@ -1763,7 +1780,7 @@ async function logRange(
     `--format=${LOG_FORMAT}`,
   ];
   if (since) args.push(`--since=${new Date(since).toISOString()}`);
-  args.push(`${floor}..${ref}`);
+  args.push(floor === undefined ? ref : `${floor}..${ref}`);
   const { stdout } = await runGitRead(worktreePath, args);
   return stdout
     .split("\0")

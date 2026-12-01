@@ -321,6 +321,35 @@ it("keeps provider acceptance separate from the inbox ACK and publishes it once"
   await until(() => relay.calls.filter(call => call.op === "outcome" && call.body.state === "completed").length).toBe(1);
 });
 
+it("saves quiet provider notices without accepting the prompt or failing its turn", async () => {
+  const f = await setup();
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  await f.relay.receive({ t: "open", clientId: CLIENT_A });
+  const item = delivery();
+  f.relay.enqueue({ prompts: [item], stops: [] });
+  await until(() => f.driver.prompts.length).toBe(1);
+  for (const noticeId of ["quiet-fixture-1", "quiet-fixture-2"]) {
+    f.driver.emit({ sessionUpdate: "error_notice", noticeId, display: "quiet", severity: "error",
+      message: "Routine status.", rawMessage: "Private provider detail token=fixture_raw_value" });
+  }
+  const outcomes = () => f.relay.calls.filter(call => call.op === "outcome");
+  const savedNotices = async () => (await persisted(f.directory)).flatMap(session =>
+    session.rows.map((row: { payload: string }) => JSON.parse(row.payload)).filter((row: { display?: string }) => row.display === "quiet"));
+  await until(async () => (await savedNotices()).length).toBe(2);
+  expect(await savedNotices()).toMatchObject([{ message: "Routine status." }, { message: "Routine status." }]);
+  expect(JSON.stringify(await savedNotices())).not.toContain("rawMessage");
+  const liveNotices = () => f.relay.bridge("AGENT_SESSION_UPDATE").flatMap(({ frame }) => frame.type === "AGENT_SESSION_UPDATE" &&
+    frame.notification.update.sessionUpdate === "error_notice" ? [frame.notification.update] : []);
+  await until(() => liveNotices().length).toBe(2);
+  expect(JSON.stringify(liveNotices())).not.toContain("rawMessage");
+  expect(warn.mock.calls.filter(([line]) => line === "[codex] Private provider detail token=[redacted]")).toHaveLength(1);
+  expect(outcomes()).toEqual([]);
+  f.driver.emit({ sessionUpdate: "agent_message_chunk", messageId: "answer", content: { type: "text", text: "ok" } });
+  await until(() => outcomes().map(call => call.body.state)).toEqual(["accepted"]);
+  f.driver.complete();
+  await until(() => outcomes().map(call => call.body.state)).toEqual(["accepted", "completed"]);
+});
+
 it("reports a turn's outcomes without re-pulling on every store edit (one pull per server signal)", async () => {
   const relay = new PullRelay(), item = delivery(); relay.enqueue({ prompts: [item], stops: [] });
   const f = await setup({ relay });

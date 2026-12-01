@@ -4,6 +4,7 @@ import { useLocalCommandApprovals } from "../../../platform/local-commands";
 import { parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { CloudMcpFailureSchema } from "@zeros/protocol/cloud-v2-relay";
 import { modelRejectionDisplayText } from "@zeros/protocol/model-rejection";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { generatedImageInputPaths, generatedImagePath, isCodexImageGenerationTool, isImageGenerationTool, structuredToolOutput } from "./tool-artifacts";
 import { FileTag } from "./file-tag";
 import { filePillPath, openFilePill, warmFilePill } from "@/renderer/shell/workbench/file-pill-navigation";
@@ -122,6 +123,8 @@ function readPathOf(tool: AgentToolMessage): string | null {
 
 export const EventRowRenderer: Renderer<AgentMessage> = memo(
   function EventRowRenderer({ message, ctx }) {
+    if (isQuietTranscriptNotice(message)) return null;
+    if (message.kind === "error_notice" && message.code === "claude-background-recovered") return null;
     if (message.kind === "tool" && !toolPresentationReady(message)) return null;
     // A streaming thought appears as one unit, name and description together,
     // once its opening line has settled (or when it finishes).
@@ -167,7 +170,7 @@ export const EventRowRenderer: Renderer<AgentMessage> = memo(
         return <div role="status" className="text-fg2 py-1 text-reading leading-5" data-provider-notice=""
           data-provider-usage-notice={usage ? "" : undefined}
           data-chrome-setup-notice={chromeSetup ? "" : undefined}>
-          <AgentNoticeText message={message.message} />
+          <AgentNoticeText message={message.code === "model_safety_buffering" ? "Verifying response…" : message.message} />
           {chromeSetup && ctx.openBrowserSettings ? <Button type="button" variant="ghost" className="-mx-1.5 mt-1" onClick={ctx.openBrowserSettings}>
             <Settings className="size-3.5" aria-hidden="true" /> Open Settings
           </Button> : null}
@@ -750,13 +753,20 @@ function ToolText({ tool, text: rawText }: { tool: AgentToolMessage; text: strin
 }
 
 // eslint-disable-next-line no-control-regex -- Match terminal OSC and CSI escape sequences.
-const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x1b[\x20-\x2f]*[\x30-\x7e]/g;
+const TERMINAL_ESCAPE = /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c|(?=[\x1b\r\n]|$))|(?:\x1b\[|\x9b)[\x30-\x3f]*[\x20-\x2f]*[\x40-\x7e]|\x1b[\x20-\x2f]*[\x30-\x7e]/g;
 
 function cleanCommandOutput(text: string): string {
   const plain = text.replace(TERMINAL_ESCAPE, "").replaceAll("\r\n", "\n");
-  if (!plain.includes("\r")) return plain;
+  if (!plain.includes("\r") && !plain.includes("\b")) return plain;
   return plain.split("\n").map((line) => {
     const end = line.endsWith("\r") ? line.length - 1 : line.length;
-    return line.slice(line.lastIndexOf("\r", end - 1) + 1, end);
+    const latest = line.slice(line.lastIndexOf("\r", end - 1) + 1, end);
+    if (!latest.includes("\b")) return latest;
+    const characters = [];
+    for (const character of latest) {
+      if (character === "\b") characters.pop();
+      else characters.push(character);
+    }
+    return characters.join("");
   }).join("\n");
 }

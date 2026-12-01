@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { beforeEach, expect, it, vi } from "vitest";
 import { NOTIFY_USER_KINDS, type NotifyUserEvent } from "@zeros/protocol/notify-user";
+import type { LocalCommandApprovalView } from "../local-commands/service";
 
 const h = vi.hoisted(() => ({
   account: "account-a" as string | null,
@@ -12,7 +14,18 @@ const h = vi.hoisted(() => ({
   commands: new Map<string, (args: Record<string, unknown>, event: unknown) => unknown>(),
   open: [] as Array<{ title: string; body?: string; id?: string; groupId?: string; click?: () => void; closed: boolean }>,
   window: null as null | { isDestroyed(): boolean; webContents: { mainFrame: object } },
+  localCommands: null as null | { notify(approval: LocalCommandApprovalView): void },
 }));
+vi.mock("../local-commands/service", () => ({
+  LocalCommandService: class {
+    constructor(deps: NonNullable<typeof h.localCommands>) { h.localCommands = deps; }
+    start() {}
+    stop() {}
+    approvals() { return [approval]; }
+  },
+}));
+vi.mock("../control-plane-fetch", () => ({ controlPlaneFetch: vi.fn() }));
+vi.mock("../workos-desktop-account", () => ({ controlPlaneBaseUrl: () => "https://fixture.invalid" }));
 vi.mock("../ipc/commands/app", () => ({
   getAppSetting: (key: string) => h.settings.get(key) ?? "",
   setAppSetting: (key: string, value: string) => h.settings.set(key, value),
@@ -34,10 +47,15 @@ vi.mock("../ipc/events", () => ({ emitEvent: vi.fn(), getMainWindow: () => h.win
 vi.mock("../ipc/router", () => ({ setCommand: (name: string, run: (args: Record<string, unknown>, event: unknown) => unknown) => { h.commands.set(name, run); } }));
 vi.mock("../ipc/commands/auth-session", () => ({
   getSessionUserForMain: () => h.account ? { accountId: h.account, sessionId: `${h.account}-session` } : null,
+  getValidAccessTokenForMain: vi.fn(),
+  onBeforeMainSignOut: () => () => {},
   onMainAuthSessionChanged: (listener: () => void) => { h.listeners.add(listener); return () => h.listeners.delete(listener); },
 }));
 
 import { installNotifyUser } from "../notify-user/install";
+import { installLocalCommands } from "../local-commands/install";
+
+const approval = { requestId: "0f0e0d0c-0b0a-4908-8706-050403020112", workspaceName: "Fixture workspace", macName: "Fixture Mac" } as LocalCommandApprovalView;
 
 const event = (notificationId: string): NotifyUserEvent => ({
   notificationId, kind: NOTIFY_USER_KINDS[0], createdAt: new Date().toISOString(), title: "Ready for review",
@@ -109,6 +127,46 @@ it("defaults on and persists off for automatic, bridge and device notifications 
   h.open[0]!.click!();
   expect(takeOpen()).toEqual({ chatId: "local-chat" });
   restarted.dispose();
+});
+
+it("silences native Run a command banners from both entry points while leaving the approval available", async () => {
+  const notify = installNotifyUser();
+  const commands = installLocalCommands();
+  try {
+    invoke("notify_user_enabled", { enabled: false });
+    h.localCommands!.notify(approval);
+    invoke("local_commands_notify", { requestId: approval.requestId });
+    expect(invoke("local_commands_approvals")).toEqual([approval]);
+    expect(h.open).toEqual([]);
+    invoke("notify_user_enabled", { enabled: true });
+    invoke("local_commands_notify", { requestId: approval.requestId });
+    expect(h.open.map(alert => alert.title)).toEqual(["Run a command on Fixture Mac?"]);
+    invoke("notify_user_enabled", { enabled: false });
+    expect(h.open[0]?.closed).toBe(true);
+  } finally {
+    await commands.dispose();
+    notify.dispose();
+  }
+});
+
+it("shows only the approval already sent for that turn while a new turn can notify", async () => {
+  const notify = installNotifyUser();
+  try {
+    const turnKey = (id: string) => createHash("sha256").update(id).digest("base64url");
+    const earlier = { ...event("0f0e0d0c-0b0a-4908-8706-050403020105"), turnKey: turnKey("turn-a") };
+    const later = { ...event("0f0e0d0c-0b0a-4908-8706-050403020106"), turnKey: turnKey("turn-b") };
+    const target = { workspaceId: earlier.workspace.id, organizationId: "22222222-2222-4222-8222-222222222222",
+      chatId: earlier.chat.id, workspaceName: earlier.workspace.name };
+    expect(await invoke("notify_user_agent", { ...target, turnId: "turn-a", kind: "approval" })).toBe(true);
+    notify.receiveDevice(earlier);
+    // Wait for this arrival to settle before observing a distinct turn.
+    await Promise.resolve();
+    await Promise.resolve();
+    notify.receiveDevice(later);
+    await vi.waitFor(() => expect(h.open.map(row => row.body)).toEqual(["Needs your approval", "Ready for review"]));
+  } finally {
+    notify.dispose();
+  }
 });
 
 it("reads the denied state without requesting permission and can open System Settings", async () => {

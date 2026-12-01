@@ -32,7 +32,7 @@ it("shows saved metadata and empty write-only inputs for the selected cloud repo
   expect(html).toContain("30 bytes"); expect(html).toContain("40 bytes");
   expect(html).toMatch(/<textarea[^>]*class="[^"]*cloud-environment-secret[^"]*"[^>]*><\/textarea>/);
   expect(html).toContain("Save variable"); expect(html).toContain("Save file"); expect(html).toContain("Clear cloud defaults");
-  expect(html).toContain("Private defaults for your cloud workspaces. Changes to variables apply right away; new env files apply to new workspaces. Restart open terminals and servers to use the new values.");
+  expect(html).toContain("Private defaults for your cloud workspaces. Changes apply right away; restart open terminals and servers to use them.");
   expect(f.local).not.toHaveBeenCalled();
 });
 it.each(["personal", "organization-local", "paused", "withdrawn"])("retains the Local vault without cloud reads for %s", mode => {

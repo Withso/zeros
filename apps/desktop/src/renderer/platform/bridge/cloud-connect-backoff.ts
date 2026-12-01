@@ -9,11 +9,11 @@ export function cloudConnectBackoffKey(target: { organizationId: string; workspa
   return `${workspaceAccessScope() ?? ""}|${target.organizationId}|${target.workspaceId}`;
 }
 
-export function recordCloudConnectFailure(key: string, now = Date.now()): number {
+export function recordCloudConnectFailure(key: string, now = Date.now(), retryAfterMs = 0): number {
   const previous = records.get(key);
   const failures = (previous?.failures ?? 0) + 1;
   const ceiling = Math.min(CAP_MS, BASE_MS * 2 ** (failures - 1));
-  const delay = Math.round(ceiling / 2 + Math.random() * (ceiling / 2));
+  const delay = Math.max(retryAfterMs, Math.round(ceiling / 2 + Math.random() * (ceiling / 2)));
   records.delete(key);
   records.set(key, { failures, notBefore: now + delay, firstFailureAt: previous?.firstFailureAt ?? now });
   while (records.size > MAX_RECORDS) records.delete(records.keys().next().value!);

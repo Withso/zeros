@@ -678,6 +678,12 @@ describe("app assembly — tracing", () => {
     expect(response.status).toBe(204);
     expect(response.headers.get("access-control-allow-headers")).toContain("traceparent");
   });
+
+  it("exposes Retry-After to cross-origin Cloud clients", async () => {
+    const app = createApp(config(null), pool, emailConfig as never);
+    const response = await app.request("/v1/cloud-v2/workspaces", { headers: { origin: "app://zeros" } });
+    expect(response.headers.get("access-control-expose-headers")).toContain("Retry-After");
+  });
 });
 
 describe("app assembly — request body limits", () => {

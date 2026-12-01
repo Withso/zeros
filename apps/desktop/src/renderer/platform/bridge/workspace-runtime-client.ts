@@ -2,6 +2,7 @@ import { CloudCacheKnownSchema, type CloudCacheKnown } from "../../../../shared/
 import type { CloudHistoryReadOptions } from "../cloud-v2";
 import type { BridgeMessage } from "./messages";
 import { CloudWorkspaceReadOnlyError } from "../cloud-workspace-read-only";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../cloud-request-retry";
 import { RuntimeClient, runtimeExecutionKey, type ConnectionStatus } from "./ws-client";
 import { CloudRuntimeAccessError } from "./cloud-runtime-access-error";
 import { KeyedAsyncCache } from "../../shared/lib/keyed-async-cache";
@@ -37,6 +38,15 @@ type RequestOptions = Exclude<
   Parameters<RuntimeClient["request"]>[1],
   number | undefined
 >;
+/** A window part's budget, well below the relay's 4 MiB output queue (which holds replies while it rechecks access)
+ * and the 16 MiB frame, so a slow link still makes progress on each part. */
+const WINDOW_PART_BYTES = 1024 * 1024;
+/** How long one bounded window read may take across all its parts. */
+const WINDOW_READ_MS = 60_000;
+
+/** The relay could not serve a bounded read (the worker is between connections): read the mirror over HTTP. */
+class BoundedHistoryUnavailable extends Error {}
+
 export interface CloudPeer {
   client: RuntimeClient;
   scope: CloudRuntimeScope;
@@ -202,12 +212,6 @@ interface RefusedAdmission {
   error: CloudRuntimeAccessError;
 }
 
-/** The control plane's closed temporary GitHub outcomes (github-availability.ts isGithubTemporary), read by shape. */
-function temporaryGithubFailure(error: unknown): boolean {
-  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
-  return typeof code === "string" && (status === 503 && code.startsWith("github_") || status === 429 && code === "github_rate_limited");
-}
-
 // Unscoped host operations stay Local; cloud requests carry their owner so focus changes cannot redirect them.
 export class WorkspaceRuntimeClient extends RuntimeClient {
   private readonly peers = new Map<string, PeerEntry>();
@@ -227,8 +231,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private accountEpoch = 0;
   private workspaceStatusListeners = new Map<string, Set<() => void>>();
   private closed = false;
-  /** Allow one quiet retry per history key after temporary GitHub verification failures, backing off across failures. */
-  private readonly historyRetries = new Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number }>();
+  /** The exact history key keeps its last confirmed data and next retry deadline. */
+  private readonly historyRetries = new Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number; error: unknown }>();
   /** Per list key: chats whose transcript changed after the list was read (mark number), so the list's revision for
    * them no longer proves the transcript; a list read started after the mark clears it. */
   private readonly staleChatRevisions = new Map<string, Map<string, number>>();
@@ -674,8 +678,12 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const rows = op === "chats.list" ? "chats" : op === "messages.search" ? "hits" : "messages";
     const cacheKey = this.historyKey(target, op, params) + (peer ? `\0runtime:${peer.runtimeId}` : "");
     // Serve the confirmed transcript during the quiet retry window.
-    const kept = this.historyRetries.get(cacheKey)?.timer ? this.history.peekSnapshot(cacheKey).data : undefined;
-    if (kept) return kept;
+    const retry = this.historyRetries.get(cacheKey);
+    if (retry?.timer) {
+      const kept = this.history.peekSnapshot(cacheKey).data;
+      if (kept) return kept;
+      throw retry.error;
+    }
     let snapshot: WireRecord;
     // A mirror list this call fetched; it orders against worker copies only if the cache published this fetch, and is
     // stamped in the same step as that publication so no worker acceptance can fall in between.
@@ -693,34 +701,44 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     try { snapshot = await this.history.load(cacheKey, async () => {
       assertAccess();
       let result: WireRecord;
+      let fromMirror = false;
+      const readMirror = async () => {
+        const scope = this.mirrorScope(target);
+        const native = record(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params }).params);
+        const known = await this.knownHistoryReady(target, op, params);
+        const reply = await (known ? this.routing.readHistory!(target, op, native, known) : this.routing.readHistory!(target, op, native));
+        return record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
+      };
       if (peer) {
         this.assertCurrent(peer);
         const patched = op === "messages.window" && params.before === undefined
           ? await this.windowChanges(peer, params, this.history.peekSnapshot(cacheKey).data) : undefined;
         if (patched) result = patched;
         else {
-          const response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, {
-            type: "WORKSPACE_REQUEST", op, params,
-          }) as Message);
-          this.assertCurrent(peer);
-          if (response.type !== "WORKSPACE_RESPONSE" || !Array.isArray(record(record(response).result)[rows]))
-            throw cloudHistoryReadError(response, "Could not read the current cloud transcript");
-          result = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
+          let response: BridgeMessage | undefined;
+          try {
+            response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, {
+              type: "WORKSPACE_REQUEST", op, params,
+            }) as Message);
+          } catch (error) {
+            // The worker is between connections and the relay cannot send this in parts: read the mirror.
+            if (!(error instanceof BoundedHistoryUnavailable) || !this.routing.readHistory) throw error;
+          }
+          if (response) {
+            this.assertCurrent(peer);
+            if (response.type !== "WORKSPACE_RESPONSE" || !Array.isArray(record(record(response).result)[rows]))
+              throw cloudHistoryReadError(response, "Could not read the current cloud transcript");
+            result = record(cloudIncoming(peer.scope, response as unknown as WireRecord).result);
+          } else { result = await readMirror(); fromMirror = true; }
         }
-      } else {
-        const scope = this.mirrorScope(target);
-        const native = record(cloudOutgoing(scope, { type: "WORKSPACE_REQUEST", op, params }).params);
-        const known = await this.knownHistoryReady(target, op, params);
-        const reply = await (known ? this.routing.readHistory!(target, op, native, known) : this.routing.readHistory!(target, op, native));
-        result = record(cloudIncoming(scope, { type: "WORKSPACE_RESPONSE", op, result: reply }).result);
-      }
+      } else { result = await readMirror(); fromMirror = true; }
       assertAccess();
       if (op === "chats.list" && "chatFeed" in result) {
         // A change number differs on every read; it must not make an unchanged list look new.
         const { chatFeed: _feed, ...listed } = result;
         result = listed;
       }
-      this.historySources.set(result, peer ? "worker" : "control-plane");
+      this.historySources.set(result, fromMirror ? "control-plane" : "worker");
       if (op === "chats.list") {
         const previous = this.history.peekSnapshot(this.historyKey(target, op, params)).data;
         const kept = previous && JSON.stringify(previous) === JSON.stringify(result) ? previous : result;
@@ -731,11 +749,22 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }, { maxAgeMs: Math.max(reuseMs, (this.historyIntents.get(cacheKey) ?? -1) >= performance.now() ? 15_000 : 1000),
       onCommit: stampMirror }); }
     catch (error) {
-      // Only a temporary GitHub verification failure can reuse a confirmed transcript and retry quietly.
-      const confirmed = temporaryGithubFailure(error) ? this.history.peekSnapshot(cacheKey).data : undefined;
-      if (!confirmed || this.closed) throw error;
-      this.retryHistoryQuietly(cacheKey, () => this.readHistory(target, op, params));
-      snapshot = confirmed;
+      assertAccess();
+      const confirmed = this.history.peekSnapshot(cacheKey).data;
+      if (!retryableCloudRequest(error) || (!confirmed && op !== "chats.list")) {
+        this.historyRetries.delete(cacheKey);
+        throw error;
+      }
+      this.retryHistoryQuietly(cacheKey, error, async () => {
+        assertAccess();
+        if (op === "chats.list" && !peer) return this.warmHistorySnapshot(target);
+        const fresh = await this.readHistory(target, op, params);
+        if (fresh !== confirmed && op === "messages.window" && typeof params.chatId === "string")
+          this.changed(key, ["messages"], { ...chatChange("read"), chatIds: [params.chatId] });
+        return fresh;
+      });
+      if (!confirmed) throw error;
+      return confirmed;
     }
     if (!this.historyRetries.get(cacheKey)?.timer) this.historyRetries.delete(cacheKey);
     assertAccess();
@@ -765,7 +794,9 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     let response: BridgeMessage;
     try {
       response = await this.readNativeHistory(peer, cloudOutgoing(peer.scope, { type: "WORKSPACE_REQUEST", op: "messages.changes",
-        params: { chatId: params.chatId, epoch: feed.epoch, after: feed.sequence, ...(params.limit !== undefined ? { limit: params.limit } : {}) } }) as Message);
+        // Bounded like a window part: a larger delta resets, and the window is then read in parts.
+        params: { chatId: params.chatId, epoch: feed.epoch, after: feed.sequence, maxBytes: WINDOW_PART_BYTES,
+          ...(params.limit !== undefined ? { limit: params.limit } : {}) } }) as Message);
     } catch { return undefined; }
     this.assertCurrent(peer);
     if (response.type !== "WORKSPACE_RESPONSE") return undefined;
@@ -793,15 +824,17 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     return { ...rest, messages, messageFeed: next, ...(turnOpening !== undefined ? { turnOpening } : {}), ...history };
   }
 
-  private retryHistoryQuietly(cacheKey: string, read: () => Promise<unknown>): void {
-    const entry = this.historyRetries.get(cacheKey) ?? { failures: 0 };
+  private retryHistoryQuietly(cacheKey: string, error: unknown, read: () => Promise<unknown>): void {
+    const entry = this.historyRetries.get(cacheKey) ?? { failures: 0, error };
     if (entry.timer) return;
     const ceiling = Math.min(300_000, 30_000 * 2 ** entry.failures);
     entry.failures += 1;
+    entry.error = error;
+    const delay = Math.max(cloudRetryAfterMs(error), Math.round(ceiling / 2 + Math.random() * (ceiling / 2)));
     entry.timer = setTimeout(() => {
       entry.timer = undefined;
       if (!this.closed) void read().catch(() => {});
-    }, Math.round(ceiling / 2 + Math.random() * (ceiling / 2)));
+    }, Math.min(2_147_483_647, delay));
     this.historyRetries.delete(cacheKey);
     this.historyRetries.set(cacheKey, entry);
     while (this.historyRetries.size > 64) {
@@ -1358,7 +1391,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
 
   /** Publishes this client's own copy changing. By default that is a finished
    * read: any change it shows was already reported by its own notification. */
-  private changed(key: string, kinds = ["chats", "messages", "workspaces", "git", "files"], change = chatChange("read")): void {
+  private changed(key: string, kinds = ["chats", "messages", "workspaces", "git", "files"],
+    change: ReturnType<typeof chatChange> & { chatIds?: string[] } = chatChange("read")): void {
     this.emit("DB_CHANGED", {
       type: "DB_CHANGED",
       kinds,
@@ -1459,8 +1493,85 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   }
 
   /** Retry only acknowledged history conflicts, within the same elapsed budget and authority fences. */
+  /** A worker history read. A window read asks for parts of at most WINDOW_PART_BYTES and joins them (a row too
+   * large for a part arrives in pieces), so a window of any size arrives whole; a worker that predates parts
+   * answers in one. Rows that change mid-read start it over, a bounded number of times. */
   private async readNativeHistory(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000): Promise<BridgeMessage> {
-    const deadline = performance.now() + 8_000;
+    const wire = message as unknown as WireRecord;
+    if (wire.type !== "WORKSPACE_REQUEST" || (wire.op !== "messages.window" && wire.op !== "messages.windowOlder"))
+      return this.readNativeOnce(entry, message, options);
+    const params = record(wire.params), deadline = performance.now() + WINDOW_READ_MS;
+    // The deadline cancels a part still waiting for a transport slot or in flight, and no reply is taken after it.
+    const expiry = new AbortController(), expiring = setTimeout(() => expiry.abort(), WINDOW_READ_MS);
+    const given = typeof options === "number" ? { timeoutMs: options } : options;
+    const signal = given.signal ? AbortSignal.any([given.signal, expiry.signal]) : expiry.signal;
+    try { return await this.readBoundedWindow(entry, message, wire, params, deadline, { ...given, signal }); }
+    finally { clearTimeout(expiring); }
+  }
+
+  private async readBoundedWindow(entry: PeerEntry, message: Message, wire: WireRecord, params: WireRecord, deadline: number,
+    options: RequestOptions): Promise<BridgeMessage> {
+    let raw: BridgeMessage | undefined;
+    const request = async (op: string, values: WireRecord): Promise<WireRecord | BridgeMessage> => {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) throw new Error("Could not read the current cloud transcript in time");
+      // Each part has at most what is left of the whole read's time.
+      const response = raw = await this.readNativeOnce(entry, { type: "WORKSPACE_REQUEST", op, params: { ...values, maxBytes: WINDOW_PART_BYTES } } as unknown as Message,
+        { ...options, timeoutMs: Math.min(options.timeoutMs ?? 5000, remaining) }, deadline);
+      if (performance.now() > deadline) throw new Error("Could not read the current cloud transcript in time");
+      if (response.type === "WORKSPACE_ERROR" && (response as unknown as WireRecord).code === "history_too_large") throw new BoundedHistoryUnavailable();
+      return response.type === "WORKSPACE_RESPONSE" ? record(record(response).result) : response;
+    };
+    const isReply = (value: WireRecord | BridgeMessage): value is WireRecord => !("type" in value && typeof value.type === "string");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const first = await request(String(wire.op), params);
+      if (!isReply(first)) return first;
+      if (!first.continuation && !first.at) return raw!;
+      const parts: unknown[][] = [Array.isArray(first.messages) ? first.messages : []];
+      let next = first.continuation === undefined ? undefined : record(first.continuation), restarted = false;
+      const at = record(first.at ?? first.continuation);
+      while (next) {
+        const part = await request("messages.windowPart", { chatId: params.chatId, ...next });
+        if (!isReply(part)) return part;
+        if (part.reset === true) { restarted = true; break; }
+        const following = part.continuation === undefined ? undefined : record(part.continuation);
+        // Each part moves toward the start of the same range, or the read cannot finish.
+        if (!Array.isArray(part.messages) || (following && (following.start !== next.start || Number(following.end) >= Number(next.end))))
+          throw new Error("Could not read the current cloud transcript");
+        parts.unshift(part.messages);
+        next = following;
+      }
+      if (restarted) continue;
+      // A row sent without its payload arrives in pieces.
+      const fill = async (value: unknown): Promise<unknown> => {
+        const row = record(value);
+        if (typeof row.payloadLength !== "number") return value;
+        let payload = "";
+        for (;;) {
+          const piece = await request("messages.rowPart", { chatId: params.chatId, msgId: row.msgId, offset: payload.length, epoch: at.epoch, after: at.after });
+          if (!isReply(piece)) throw new Error("Could not read the current cloud transcript");
+          if (piece.reset === true) return undefined;
+          if (typeof piece.chunk !== "string" || (!piece.chunk && piece.done !== true)) throw new Error("Could not read the current cloud transcript");
+          payload += piece.chunk;
+          if (piece.done === true) break;
+        }
+        if (payload.length !== row.payloadLength) return undefined;
+        const { payloadLength: _length, ...rest } = row;
+        return { ...rest, payload };
+      };
+      const messages: unknown[] = [];
+      for (const value of parts.flat()) messages.push(await fill(value));
+      const turnOpening = first.turnOpening === undefined ? undefined : await fill(first.turnOpening);
+      if (messages.includes(undefined) || (first.turnOpening !== undefined && turnOpening === undefined)) continue;
+      const { continuation: _continuation, at: _at, ...whole } = first;
+      return { type: "WORKSPACE_RESPONSE", op: wire.op, result: { ...whole, messages, ...(turnOpening !== undefined ? { turnOpening } : {}) } } as unknown as BridgeMessage;
+    }
+    throw new Error("Could not read the current cloud transcript");
+  }
+
+  /** `until`: an absolute deadline (performance.now) that also bounds conflict retries and their backoff. */
+  private async readNativeOnce(entry: PeerEntry, message: Message, options: number | RequestOptions = 5000, until = Number.POSITIVE_INFINITY): Promise<BridgeMessage> {
+    const deadline = Math.min(performance.now() + 8_000, until);
     const requestOptions = typeof options === "number" ? { timeoutMs: options } : options;
     const current = () => {
       this.assertCurrent(entry);
@@ -1694,6 +1805,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     this.opening.clear();
     this.refusedAdmissions.clear();
     this.historyWarmups.clear();
+    for (const entry of this.historyRetries.values()) clearTimeout(entry.timer);
+    this.historyRetries.clear();
     this.historyIntents.clear();
     for (const key of this.history.keys()) this.history.forget(key);
     this.historyWorkspaces.clear();

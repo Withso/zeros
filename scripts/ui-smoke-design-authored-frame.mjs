@@ -128,8 +128,21 @@ export async function runDesignAuthoredFrameSmoke({ page, waitFor, check }) {
   );
   await row.click();
   const height = layout.getByLabel("H", { exact: true });
+  const heightReady = await waitFor(
+    async () => (await row.getAttribute("aria-selected")) === "true" &&
+      (await height.inputValue()) === "64",
+    "authored-frame-height-input",
+  );
+  check("the inspector targets the authored frame before resizing", heightReady);
+  if (!heightReady) return;
   await height.fill("900");
   await committed(() => height.press("Enter"));
+  const heightApplied = await waitFor(
+    () => red.evaluate((el) => el.style.height === "900px"),
+    "authored-frame-height-committed",
+  );
+  check("the authored frame grows to 900px before hit testing", heightApplied);
+  if (!heightApplied) return;
   await page.getByLabel("Design canvas", { exact: true }).focus();
   await page.keyboard.press("Escape");
   const fullBounds = await frame.boundingBox();

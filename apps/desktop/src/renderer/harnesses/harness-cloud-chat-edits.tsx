@@ -22,8 +22,10 @@ async function main() {
   const { TooltipProvider } = await import("../shared/ui/primitives/tooltip");
   const { Toaster } = await import("../shared/ui/primitives/elements");
   const { ChatTabs } = await import("../shell/conversation/chat-tabs");
+  const { SessionSwitcher } = await import("../shell/conversation/session-switcher");
   const { useWorkspaceStore } = await import("../state/workspace-store");
   const { editChat } = await import("../state/cloud-chat-edits");
+  const { openSession } = await import("../state/open-session");
   const { acceptCloudWorkspaceDocument } = await import("../state/cloud-workspace-catalog");
   const { cloudV2Document } = await import("../platform/cloud-v2");
   const { cloudScopedId, cloudWorkspaceKey } = await import("../platform/bridge/cloud-workspace-key");
@@ -36,10 +38,13 @@ async function main() {
   acceptOrganizationSnapshot({ user: { id: userId, email: "fixture@example.test", displayName: "Fixture", staffRole: null }, organizations: membership, teams: membership });
   setActiveOrganizationSelection(organizationId, false);
   const target = { organizationId, workspaceId }, folder = cloudWorkspaceKey(target);
-  acceptCloudWorkspaceDocument(cloudV2Document({ id: workspaceId, organizationId, creatorUserId: userId, name: "w-7", number: 7, title: "Fix login",
+  const durable = new URLSearchParams(location.search).get("mode") === "durable";
+  const workspace = { id: workspaceId, organizationId, creatorUserId: userId, name: "w-7", number: 7, title: "Fix login",
     repository: "example/repo", branch: "zeros/fix", baseBranch: "main", state: "stopped", errorCode: null, createdAt: "2026-11-01T00:00:00.000Z",
     updatedAt: "2026-11-01T00:00:00.000Z", version: 2, chatEdits: 1,
-    capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["codex"] } }));
+    capabilities: { design: false, browser: false, simulators: false, terminal: true, files: true, git: true, agents: ["codex"],
+      ...(durable ? { promptOutbox: 1 } : {}) } } satisfies Parameters<typeof cloudV2Document>[0];
+  acceptCloudWorkspaceDocument(cloudV2Document(workspace));
   // Any bridge use here would mean the edit tried to reach (and wake) the VM.
   setActiveBridge(new Proxy({ executionIdentity: { kind: "local", sidecar: "active" }, status: "connected" } as Record<string, unknown>, {
     get: (object, key) => key in object ? object[key as string] : (...args: unknown[]) => {
@@ -53,16 +58,18 @@ async function main() {
   (window as unknown as { __chatEdits: unknown }).__chatEdits = {
     chats: () => useWorkspaceStore.getState().chats.map(({ id, title, archived }) => ({ id, title, archived: archived === true })),
     bridgeCalls: () => [...bridgeCalls],
+    setRunning: () => acceptCloudWorkspaceDocument(cloudV2Document({ ...workspace, state: "running", updatedAt: "2026-11-01T00:00:01.000Z" })),
   };
   function Harness() {
     const chats = useWorkspaceStore(state => state.chats), activeChatId = useWorkspaceStore(state => state.activeChatId);
     const dispatch = useWorkspaceStore(state => state.dispatch);
     return <main className="bg-bg1 min-h-screen p-8"><div className="max-w-2xl">
+      <SessionSwitcher folder={folder} placement="cloud" fallback={null} />
       <ChatTabs workspaceFolder={folder} paneId="main" chats={chats.filter(row => !row.archived)} historyChats={chats.filter(row => row.archived)}
         activeChatId={activeChatId} showSyntheticUntitled={false} onSelectUntitled={() => {}} onPrefetchChat={() => {}}
         onSelectChat={id => dispatch({ type: "SET_ACTIVE_CHAT", id })}
         onCloseTab={(row, event) => { event?.stopPropagation(); editChat(dispatch, row.id, { archived: true }); }}
-        onRestoreChat={row => editChat(dispatch, row.id, { archived: false })} onSplit={() => {}} canSplitRight={false} canSplitDown={false} />
+        onRestoreChat={row => openSession(dispatch, row.id)} onSplit={() => {}} canSplitRight={false} canSplitDown={false} />
     </div></main>;
   }
   createRoot(document.getElementById("root")!).render(<ActionsCtx.Provider value={{ hydrateChat: async () => {} } as never}>

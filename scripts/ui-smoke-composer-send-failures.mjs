@@ -6,7 +6,7 @@ import { checkCloudTranscriptPaint } from "./ui-smoke-cloud-transcript-paint.mjs
 import { checkEmptyChatTranscriptRow } from "./ui-smoke-transcript-row.mjs";
 import { checkTranscriptResumePresentation } from "./ui-smoke-transcript-resume.mjs";
 import { checkAgentPreparationFailures } from "./ui-smoke-agent-preparation.mjs";
-import { checkCloudTurnFeedback } from "./ui-smoke-cloud-turn-feedback.mjs";
+import { checkCloudTurnFeedback, checkRestoredCloudPlan } from "./ui-smoke-cloud-turn-feedback.mjs";
 import { checkComposerDockFade } from "./ui-smoke-composer-dock-fade.mjs";
 import { checkPromptFold } from "./ui-smoke-composer-prompt-fold.mjs";
 
@@ -26,6 +26,7 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   await checkLocalTranscriptPaint({ page, check, screenshotDir });
   await checkCloudTranscriptPaint({ page, check, harnessBase, screenshotDir });
   await checkCloudTurnFeedback({ page, check, harnessBase, screenshotDir });
+  await checkRestoredCloudPlan({ page, check, harnessBase });
   await checkEmptyChatTranscriptRow({ page, check, harnessBase, screenshotDir });
   await open();
   await checkOptimisticSendPresentation({ page, check, screenshotDir });
@@ -84,14 +85,23 @@ async function checkClaudeModelSwitch({ page, check, harnessBase }) {
     await expect(model).toHaveAccessibleName(/Haiku 4\.5/);
     expect(await controls()).toEqual([]);
     await expect(page.getByRole("button", { name: "Context · 8% used" })).toBeVisible();
+    await pick("GPT-6.1 Sol");
+    await expect(model).toHaveAccessibleName(/Sol/);
+    await pick("Haiku 4.5");
+    await expect(model).toHaveAccessibleName(/Haiku 4\.5/);
+    expect(await controls()).toEqual([]);
+
+    await open();
+    await selectChat();
+    await pick("GPT-6.1 Sol");
+    await expect(model).toHaveAccessibleName(/Sol/);
+    expect(await controls()).toEqual([]);
+    await pick("Haiku 4.5");
+    await expect(model).toHaveAccessibleName(/Haiku 4\.5/);
+    expect(await controls()).toEqual([{ chatId, model: "claude-haiku-4-5" }]);
+    expect(await page.evaluate(() => window.composerSendFailureFixture.sends)).toBe(0);
   }
-  await open();
-  await pick("GPT-6.1 Sol");
-  await expect(model).toHaveAccessibleName(/Sol/);
-  await pick("Haiku 4.5");
-  await expect(model).toHaveAccessibleName(/Haiku 4\.5/);
-  expect(await controls()).toEqual([]);
-  check("Idle Claude picks refresh confirmed context across all three placements while busy and staged cross-agent picks stay deferred", true);
+  check("Across all three placements, idle Claude picks refresh confirmed context and apply on pick-back, while busy and cross-agent picks stay deferred", true);
 }
 
 export async function runFollowUpBehaviorSmoke({ page, check, harnessBase }) {

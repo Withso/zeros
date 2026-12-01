@@ -30,6 +30,7 @@ export interface AgentTextMessage {
   retracted?: true;
   retractedToolCallId?: string;
   modelFallback?: ModelFallbackInfo;
+  display?: "quiet";
   /** Optional so older persisted transcripts remain readable. */
   wakeupNotice?: WakeupNoticeInfo;
   createdAt: number;
@@ -217,6 +218,7 @@ export interface AgentToolMessage {
   id: string;
   kind: "tool";
   toolCallId: string;
+  display?: "quiet";
   /** The vendor's own id for this call (Claude tool_use id, Codex itemId) —
    *  see ToolCall.nativeToolCallId. Blocking-question requests reference the
    *  native id, so renderers match `toolCallId` OR this when correlating. */
@@ -369,6 +371,8 @@ export interface AgentErrorNoticeMessage {
   kind: "error_notice";
   severity: "warning" | "error";
   message: string;
+  display?: "quiet";
+  rawMessage?: string;
   turnFailure?: { turnId: string; kind: string };
   failureKind?: string;
   /** True while the provider is retrying automatically within the live turn. */
@@ -510,6 +514,7 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
       (message.authRecovery == null || isRecord(message.authRecovery) && isString(message.authRecovery.text)) &&
       (message.recoveryFailure == null || isRecord(message.recoveryFailure) && isString(message.recoveryFailure.kind) && isString(message.recoveryFailure.message)) &&
       (message.modelFallback == null || isModelFallback(message.modelFallback)) &&
+      (message.display === undefined || message.display === "quiet") &&
       (message.wakeupNotice == null || isRecord(message.wakeupNotice) && optionalStrings(message.wakeupNotice, ["source", "reason"]) &&
         (message.wakeupNotice.scheduledFor == null || isNumber(message.wakeupNotice.scheduledFor))) &&
       (message.turnSummary == null || isTurnSummary(message.turnSummary)) &&
@@ -520,6 +525,7 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
       (source === "local" ? optionalStrings(message, ["toolCallId", "status"]) :
         isString(message.toolCallId) && isString(message.status) && ["pending", "in_progress", "completed", "failed"].includes(message.status)) &&
       optionalStrings(message, ["toolKind", "nativeToolCallId", "mergeKey"]) && optionalArray(message.content, isToolContent) &&
+      (message.display === undefined || message.display === "quiet") &&
       optionalArray(message.locations, location => isRecord(location) && isString(location.path) && (location.line == null || isNumber(location.line))) &&
       optionalArray(message.resourceLinks, link => isRecord(link) && link.type === "resource_link" && isContent(link)) &&
       hasValidQuestionStamp(message.rawOutput);
@@ -530,7 +536,7 @@ function isStoredMessageShape(message: unknown, source: StoredAgentMessageSource
     case "subagent": return isString(message.subagentId) && isString(message.parentToolId) &&
       isString(message.marker) && ["start", "end"].includes(message.marker) && optionalStrings(message, ["description", "summary"]);
     case "error_notice": return isString(message.message) && isString(message.severity) && ["warning", "error"].includes(message.severity) &&
-      typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind"]);
+      typeof message.recoverable === "boolean" && optionalStrings(message, ["code", "failureKind", "rawMessage"]);
     case "unknown": return Object.hasOwn(message, "rawPayload") &&
       (message.userTurn == null || isRecord(message.userTurn) && optionalStrings(message.userTurn, ["steeredTurnId"]));
     // Local caches historically kept future/legacy kinds for registry fallback.
@@ -733,13 +739,14 @@ export function applyUpdate(
       const index = messages.findIndex((m) => m.kind === "text" && m.messageId === messageId);
       if (index >= 0) {
         const previous = messages[index] as AgentTextMessage;
-        if (previous.retracted || (JSON.stringify(previous.modelFallback) === JSON.stringify(info) && (!upd.parentToolId || upd.parentToolId === previous.parentToolId))) return messages;
+        if (previous.retracted || (previous.display === upd.display && JSON.stringify(previous.modelFallback) === JSON.stringify(info) && (!upd.parentToolId || upd.parentToolId === previous.parentToolId))) return messages;
         const next = [...messages];
-        next[index] = { ...previous, text: modelFallbackText(info), modelFallback: info, updatedAt: Date.now(), parentToolId: upd.parentToolId ?? previous.parentToolId };
+        next[index] = { ...previous, text: modelFallbackText(info), modelFallback: info, display: upd.display, updatedAt: Date.now(), parentToolId: upd.parentToolId ?? previous.parentToolId };
         return next;
       }
       return [...messages, { id: messageId, messageId, kind: "text", role: "agent", phase: "commentary",
-        text: modelFallbackText(info), modelFallback: info, parentToolId: upd.parentToolId, createdAt: Date.now() }];
+        text: modelFallbackText(info), modelFallback: info, ...(upd.display ? { display: upd.display } : {}),
+        parentToolId: upd.parentToolId, createdAt: Date.now() }];
     }
     case "user_message_chunk": {
       // Speculative dedup: sendPrompt() adds the user's bubble before the round-trip,
@@ -801,6 +808,7 @@ export function applyUpdate(
         id: `tool-${tc.toolCallId}`,
         kind: "tool",
         toolCallId: tc.toolCallId,
+        ...(tc.display === "quiet" ? { display: tc.display } : {}),
         nativeToolCallId: tc.nativeToolCallId ?? undefined,
         title: tc.title ?? tc.toolCallId,
         toolKind: tc.kind ?? undefined,
@@ -834,6 +842,7 @@ export function applyUpdate(
         return {
           ...m,
           status,
+          ...(upd2.display === "quiet" ? { display: upd2.display } : {}),
           resultRetracted: upd2.status === "completed" || upd2.status === "failed" ? false : m.resultRetracted,
           nativeToolCallId: upd2.nativeToolCallId ?? m.nativeToolCallId,
           title: upd2.title ?? m.title,
@@ -953,6 +962,8 @@ export function applyUpdate(
         kind: "error_notice",
         severity: n.severity === "error" ? "error" : "warning",
         message: n.message,
+        ...(n.display === "quiet" ? { display: n.display } : {}),
+        ...(typeof n.rawMessage === "string" ? { rawMessage: n.rawMessage } : {}),
         ...(n.turnFailure ? { turnFailure: n.turnFailure } : {}),
         ...(n.failureKind ? { failureKind: n.failureKind } : {}),
         ...(n.cloud ? { cloud: n.cloud } : {}),

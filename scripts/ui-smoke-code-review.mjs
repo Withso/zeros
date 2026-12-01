@@ -399,9 +399,9 @@ export async function runCodeReviewSmoke({
   await input().press("Control+Enter");
   await expect(last()).toHaveText("workspace create file 2–2");
   const editor = page.locator(".cm-content[contenteditable=true]");
-  await editor.focus();
-  await editor.press("Control+Home");
-  await editor.press("Control+Shift+M");
+  await editor.locator(".cm-line").first().click();
+  await editor.press("ControlOrMeta+Shift+KeyM");
+  await expect(composer()).toHaveAccessibleName("Comment on line 1");
   await expect(input()).toBeFocused();
   await input().fill("Keyboard review.");
   await input().press("Escape");
@@ -462,7 +462,7 @@ export async function runCodeReviewSmoke({
   await expect(conflictEditor).toContainText("'shared'");
   await expect(conflictEditor).not.toContainText("<<<<<<<");
   await expect(conflictEditor).toContainText("// manual unsaved edit");
-  await conflictEditor.press("Control+z");
+  await conflictEditor.press("ControlOrMeta+z");
   await expect(conflictEditor).toContainText("<<<<<<<");
   await expect(conflictEditor).toContainText("// manual unsaved edit");
   check(
@@ -500,7 +500,7 @@ async function checkReviewAvailability({ page, check, harnessBase }) {
       await line.click();
       await expect(page.locator('[data-gutter-utility]')).toHaveCount(0);
     }
-    await page.keyboard.press("ControlOrMeta+Shift+m");
+    await page.keyboard.press("ControlOrMeta+Shift+KeyM");
     await expect(page.locator("[data-review-composer]")).toHaveCount(0);
     await expect(page.locator("[data-review-selection-toolbar]")).toHaveCount(0);
   }

@@ -46,7 +46,7 @@ export class PromptInbox {
   constructor(private readonly store: SessionStore, private readonly agents: Agents, private readonly request: PromptRequest,
     /** chat-edit-v1: acknowledged in history with the chat's row, never on the pull. */
     private readonly acknowledgeChatEdit?: (chatId: string, version: string) => void) {
-    agents.setOutboxDispatch(entry => this.dispatch(entry), async (chatId, throughEpoch) => {
+    agents.setOutboxDispatch((entry, reuseContextId) => this.dispatch(entry, reuseContextId), async (chatId, throughEpoch) => {
       const reply = CloudV2PromptStopReplySchema.parse(await this.call("stop", { chatId, throughEpoch }));
       if (reply.chatId !== chatId) throw new Error("Invalid conversation Stop receipt.");
       return reply.epoch;
@@ -84,15 +84,15 @@ export class PromptInbox {
     await this.reporting?.catch(() => {});
   }
 
-  private async call(operation: PromptOperation, body: unknown): Promise<unknown> {
+  private async call(operation: PromptOperation, body: unknown, reuseContextId?: string): Promise<unknown> {
     this.calls++;
-    try { return await this.callUntilSettled(operation, body); } finally { this.calls--; }
+    try { return await this.callUntilSettled(operation, body, reuseContextId); } finally { this.calls--; }
   }
 
-  private async callUntilSettled(operation: PromptOperation, body: unknown): Promise<unknown> {
+  private async callUntilSettled(operation: PromptOperation, body: unknown, reuseContextId?: string): Promise<unknown> {
     let attempt = 0;
     while (!this.lifetime.signal.aborted) {
-      try { return await this.request(operation, body, this.lifetime.signal); }
+      try { return await this.request(operation, body, this.lifetime.signal, reuseContextId); }
       catch (error) {
         if (httpStatus(error) === 401) { this.fence(); throw error; }
         if ([400, 403, 404, 409].includes(Number(httpStatus(error)))) throw error;
@@ -112,11 +112,11 @@ export class PromptInbox {
   }
 
   /** true/false: today's begin. An assignment: an activated dispatch's person and context (team sharing slice B). */
-  private async dispatch(entry: InboxEntry): Promise<boolean | OutboxAssignment> {
+  private async dispatch(entry: InboxEntry, reuseContextId?: string): Promise<boolean | OutboxAssignment> {
     const input = entry.outbox;
     if (!input?.acknowledged || !input.dispatchId) throw new Error("Prompt has no durable dispatch intent.");
     const body = await this.call("begin", { userMessageId: entry.userMessageId,
-      deliveryId: input.deliveryId, dispatchId: input.dispatchId });
+      deliveryId: input.deliveryId, dispatchId: input.dispatchId }, reuseContextId);
     if (body && typeof body === "object" && "actingUser" in body) {
       const reply = CloudV2BeginActiveReplySchema.parse(body);
       return { actingUser: reply.actingUser, contextId: reply.contextId, mode: reply.mode, ...(reply.lease ? { lease: reply.lease } : {}) };

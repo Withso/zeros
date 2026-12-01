@@ -8,6 +8,7 @@ import { cloudScopedId, cloudWorkspaceKey } from "@/renderer/platform/bridge/clo
 import { SessionStore } from "../../../../../../cloud-worker/src/sessions/session-store";
 import { ChatService } from "../../../../../../cloud-worker/src/workspace/chat-service";
 import { WorkspaceScope } from "../../../../../../cloud-worker/src/workspace/scope";
+import { MAX_BRIDGE_FRAME_BYTES } from "@zeros/protocol/schemas";
 
 const organizationId = "11111111-1111-4111-8111-111111111111", workspaceId = "22222222-2222-4222-8222-222222222222";
 const cleanups: Array<() => unknown> = [];
@@ -28,7 +29,7 @@ async function realWorker() {
   let historyReplacement = false;
   const service = new ChatService(store, workerScope, async () => {}, undefined, { historyReplacement: () => historyReplacement });
   await store.upsert({ id: "c", folder: directory, createdAt: 1, agentId: "codex", title: "C" });
-  const ops: string[] = [], replies: Array<Record<string, unknown>> = [];
+  const ops: string[] = [], replies: Array<Record<string, unknown>> = [], frames: number[] = [];
   const handlers = new Map<string, (message: unknown) => void>();
   const request = vi.fn(async (message: Record<string, unknown>) => {
     const op = String(message.op);
@@ -36,7 +37,9 @@ async function realWorker() {
     try {
       const result = await service.handle(op, (message.params ?? {}) as Record<string, unknown>);
       if (op === "messages.changes") replies.push(result as Record<string, unknown>);
-      return { type: "WORKSPACE_RESPONSE", op, result };
+      const response = { type: "WORKSPACE_RESPONSE", op, result };
+      frames.push(Buffer.byteLength(JSON.stringify(response)));
+      return response;
     }
     catch (error) { return { type: "WORKSPACE_ERROR", op, code: "WORKSPACE_ERROR", message: String(error) }; }
   });
@@ -52,7 +55,7 @@ async function realWorker() {
   const strip = (window: Record<string, unknown>) => ({ messages: window.messages, turnOpening: window.turnOpening, messageFeed: window.messageFeed,
     historyState: window.historyState });
   return {
-    store, ops, replies, client, scope,
+    store, ops, replies, frames, client, scope,
     /** A worker notice, as the relay delivers it. */
     notify: (message: Record<string, unknown>) => handlers.get("DB_CHANGED")!({ type: "DB_CHANGED", ...message }),
     /** A window read of any chat, without a notice first. */
@@ -235,14 +238,40 @@ it("forgets a deleted chat's kept transcript and its quiet retry, so no outage c
   await w.client.chatSnapshot("retained");
   await w.window("c"); await w.window("d");
   const internals = w.client as unknown as { history: { keys(): string[]; peekSnapshot(key: string): { data?: unknown } };
-    historyRetries: Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number }> };
+    historyRetries: Map<string, { timer?: ReturnType<typeof setTimeout>; failures: number; error: unknown }> };
   const keyOf = (chat: string) => internals.history.keys().find(key => key.includes("messages.window") && key.includes(encodeURIComponent(chat) === chat ? `:${chat}"` : chat))!;
   const [c, d] = [keyOf("c"), keyOf("d")];
   // A temporary outage left a quiet retry serving C's kept transcript.
-  internals.historyRetries.set(c, { timer: setTimeout(() => {}, 60_000), failures: 1 });
+  internals.historyRetries.set(c, { timer: setTimeout(() => {}, 60_000), failures: 1, error: new Error("github_unavailable") });
   await w.store.delete("c");
   w.notify({ kinds: ["chats", "workspaces"], chatDeletions: ["c"], chats: [], chatFeed: w.store.chatFeed() });
   await vi.waitFor(() => expect(internals.history.peekSnapshot(c).data).toBeUndefined());
   expect(internals.historyRetries.has(c)).toBe(false);
   expect(internals.history.peekSnapshot(d).data).toBeDefined();
 });
+
+it("delivers a window larger than one bridge frame whole, in replies that each fit a frame", async () => {
+  const w = await realWorker();
+  // Eighteen rows of about 1 MB each: the whole window is larger than a 16 MiB frame.
+  await w.store.importMessages("c", [text("u1", "user", "Go"), ...Array.from({ length: 18 }, (_, index) => text(`a${index}`, "agent", "x".repeat(990_000)))]);
+  const oracle = await w.oracle();
+  expect(Buffer.byteLength(JSON.stringify(oracle))).toBeGreaterThan(MAX_BRIDGE_FRAME_BYTES);
+  w.frames.splice(0);
+  expect(await w.read()).toEqual(oracle);
+  expect(w.ops[0]).toBe("messages.window");
+  expect(new Set(w.ops.slice(1))).toEqual(new Set(["messages.windowPart"]));
+  // Parts stay well below the relay's 4 MiB output queue as well as the frame.
+  expect(Math.max(...w.frames)).toBeLessThanOrEqual(1024 * 1024 + 1024);
+}, 30_000);
+
+it("delivers a natively streamed answer larger than any part, in pieces", async () => {
+  const w = await realWorker();
+  await w.store.importMessages("c", [text("u1", "user", "Go")]);
+  for (let index = 0; index < 3; index++) await w.stream("answer", "語".repeat(400_000));
+  await w.store.flush();
+  const oracle = await w.oracle();
+  w.frames.splice(0);
+  expect(await w.read()).toEqual(oracle);
+  expect(w.ops).toContain("messages.rowPart");
+  expect(Math.max(...w.frames)).toBeLessThanOrEqual(1024 * 1024 + 1024);
+}, 30_000);

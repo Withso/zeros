@@ -20,6 +20,52 @@ afterEach(() => {
 });
 
 describe("login-shell PATH execution boundary", () => {
+  it.each(["an ordinary read", "an explicit refresh"])("steps back to the full budget for %s after a short timeout", async mode => {
+    const timeout = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    const run = vi.fn(async (_command: string, _args: readonly string[], { timeoutMs }: { timeoutMs: number }) => {
+      if (timeoutMs < 6_000) throw timeout;
+      return { stdout: "/recovered/bin:/usr/bin" };
+    }).mockRejectedValueOnce(timeout);
+    configureLoginShellPathRunner({ cacheKey: "timeout-recovery", run });
+    await getLoginShellPath();
+    await getLoginShellPath();
+    await expect(getLoginShellPath({ refresh: mode === "an explicit refresh" })).resolves.toBe("/recovered/bin:/usr/bin");
+    expect(run.mock.calls.map(([, , options]) => options.timeoutMs)).toEqual([30_000, 5_000, 30_000]);
+  });
+
+  it("gives a refresh that joins a failing short probe a full attempt", async () => {
+    const timeout = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    let finishShortProbe!: (error: Error) => void;
+    const shortProbe = new Promise<never>((_resolve, reject) => { finishShortProbe = reject; });
+    const run = vi.fn()
+      .mockRejectedValueOnce(timeout)
+      .mockReturnValueOnce(shortProbe)
+      .mockImplementation(async (_command, _args, { timeoutMs }) => {
+        if (timeoutMs < 6_000) throw timeout;
+        return { stdout: "/recovered/bin:/usr/bin" };
+      });
+    configureLoginShellPathRunner({ cacheKey: "overlapping-refresh", run });
+    await getLoginShellPath();
+    const automatic = getLoginShellPath();
+    const refresh = getLoginShellPath({ refresh: true });
+    finishShortProbe(timeout);
+    await expect(refresh).resolves.toBe("/recovered/bin:/usr/bin");
+    await automatic;
+    expect(run.mock.calls.map(([, , options]) => options.timeoutMs)).toEqual([30_000, 5_000, 30_000]);
+  });
+
+  it("gives an explicit refresh the full budget immediately after the first timeout", async () => {
+    const timeout = Object.assign(new Error("timeout"), { code: "ETIMEDOUT" });
+    const run = vi.fn(async (_command: string, _args: readonly string[], { timeoutMs }: { timeoutMs: number }) => {
+      if (timeoutMs < 6_000) throw timeout;
+      return { stdout: "/recovered/bin:/usr/bin" };
+    }).mockRejectedValueOnce(timeout);
+    configureLoginShellPathRunner({ cacheKey: "refresh-after-timeout", run });
+    await getLoginShellPath();
+    await expect(getLoginShellPath({ refresh: true })).resolves.toBe("/recovered/bin:/usr/bin");
+    expect(run.mock.calls.map(([, , options]) => options.timeoutMs)).toEqual([30_000, 30_000]);
+  });
+
   it("allows a shared slow probe to finish beyond three seconds", async () => {
     vi.useFakeTimers();
     try {

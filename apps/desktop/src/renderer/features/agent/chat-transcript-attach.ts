@@ -281,6 +281,7 @@ export function loadTranscriptSnapshot(
       bounded,
       input.mode,
       input.meta,
+      { includeProviderDetail: false },
     );
     return { text, count, truncated, complete };
   })();

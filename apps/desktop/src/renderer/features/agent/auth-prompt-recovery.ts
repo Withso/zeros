@@ -1,6 +1,7 @@
 import type { AgentMessage, AgentTextMessage } from "./use-agent-session";
 import type { SessionsActions } from "./sessions-context";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { isAuthenticationFailureText, isLegacyAuthenticationNotice, isProviderWorkEvent } from "./transcript-notices";
 import { CloudProviderFailureSchema, cloudFailureMessage, type CloudFailure, type CloudProviderFailure } from "@zeros/protocol/cloud-v2-relay";
 
@@ -70,7 +71,8 @@ export function authenticationTurn(
 function latestTurnFailureKind(events: readonly AgentMessage[]): string | undefined {
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index];
-    if (event.kind === "error_notice" && !event.parentToolId && !event.recoverable && event.severity === "error" && event.turnFailure) return event.turnFailure.kind;
+    if (event.kind === "error_notice" && !isQuietTranscriptNotice(event) && !event.parentToolId &&
+        !event.recoverable && event.severity === "error" && event.turnFailure) return event.turnFailure.kind;
   }
   return undefined;
 }

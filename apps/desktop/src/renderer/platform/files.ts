@@ -8,7 +8,7 @@ import {
   bridgeFileWrite,
   workspaceOp,
 } from "./bridge/workspace-bridge";
-import { resolveBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
+import { resolveBridgeWorkspaceIdForCwd, resolveExactBridgeWorkspaceIdForCwd } from "./bridge/workspace-id-resolver";
 import { isKnownProjectRoot } from "../state/projects-store";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 
@@ -26,6 +26,7 @@ export interface ReadFileResult {
   /** Source metadata for native range playback; the cache holds no media bytes. */
   media?: FileMediaDescriptor;
   error?: string;
+  code?: "WORKSPACE_ROOT_UNAVAILABLE";
   /** Prefer a read-only view for tagged Design files; older transports may omit the tag, but the backend still refuses the save. */
   designPath?: boolean;
 }
@@ -87,13 +88,15 @@ export async function readWorkspaceFile(
   options?: { includeVideo?: boolean; streamMedia?: boolean },
 ): Promise<ReadFileResult | null> {
   if (!cwd || !relPath) return null;
-  const fromBridge = async (action: string) => {
-    const { bridge, workspaceId } = await resolveBridgeFileTarget(cwd, action);
-    return options?.streamMedia
+  const readOverBridge = (bridge: ReturnType<typeof requireBridge>, workspaceId: string) =>
+    options?.streamMedia
       ? bridgeFileRead(bridge, workspaceId, relPath, options.includeVideo, true)
       : options?.includeVideo
       ? bridgeFileRead(bridge, workspaceId, relPath, true)
       : bridgeFileRead(bridge, workspaceId, relPath);
+  const fromBridge = async (action: string) => {
+    const { bridge, workspaceId } = await resolveBridgeFileTarget(cwd, action);
+    return readOverBridge(bridge, workspaceId);
   };
   // Registered primary checkouts use the engine's trusted-root path, not Electron's worktree allowlist.
   if (isCloudWorkspace(cwd) || isKnownProjectRoot(cwd)) {
@@ -102,8 +105,9 @@ export async function readWorkspaceFile(
   if (!isNativeRuntime()) {
     return fromBridge("read the workspace file");
   }
+  let native: ReadFileResult;
   try {
-    return await nativeInvoke<ReadFileResult>("read_file", {
+    native = await nativeInvoke<ReadFileResult>("read_file", {
       cwd,
       path: relPath,
       ...(options?.includeVideo ? { includeVideo: true } : {}),
@@ -112,6 +116,13 @@ export async function readWorkspaceFile(
   } catch {
     return fromBridge("read the workspace file");
   }
+  if (native.kind !== "error" || native.code !== "WORKSPACE_ROOT_UNAVAILABLE") return native;
+  // An adopted checkout can be registered with the engine outside Electron's roots.
+  // Match the exact checkout so the relative path cannot be read under a different root.
+  const bridge = getActiveBridge();
+  if (!bridge || bridge.executionIdentity?.kind === "cloud") return native;
+  const workspaceId = await resolveExactBridgeWorkspaceIdForCwd(bridge, cwd).catch(() => null);
+  return workspaceId && getActiveBridge() === bridge ? readOverBridge(bridge, workspaceId) : native;
 }
 
 /** Fence a media stream by its captured owner and runtime through every range read. */

@@ -1,6 +1,7 @@
-import type { AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
+import type { AgentErrorNoticeMessage, AgentMessage, AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { CloudFailureSchema, cloudFailureMessage, type CloudFailure } from "@zeros/protocol/cloud-v2-relay";
-import { redactLogSecrets } from "@zeros/protocol/scrub";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
 import { claudeOrganizationStartupCode, claudeOrganizationStartupMessage } from "@zeros/protocol/claude-startup-notice";
 import type { AgentFailure } from "../../platform/bridge/failure";
 import { isProviderWorkEvent } from "./transcript-notices";
@@ -10,8 +11,25 @@ export interface TurnFailure {
   message: string;
   kind: string;
   newChatAllowed: boolean;
+  title?: string;
+  remedy?: "api-key" | "sign-in" | "model" | "usage" | "retry";
+  provider?: string;
   /** Team sharing: the person has no login of their own for this agent; their own sign-in fixes it, and the unsent message can be retried. */
   ownAccount?: true;
+}
+
+function failureLine(message: string): string {
+  return sanitizeProviderDisplayText(message).replace(/^(?:Claude Code error|Claude|Codex|Cursor):\s*/i, "");
+}
+
+/** Older providers could save their synthetic error as both assistant prose and a terminal notice. */
+export function isDuplicateTerminalProse(event: AgentMessage, terminal: AgentErrorNoticeMessage): boolean {
+  if (event.kind !== "text" || event.role !== "agent" || event.parentToolId || event.modelFallback || event.wakeupNotice) return false;
+  const comparable = (text: string) => failureLine(text).trim().replace(/\s+/g, " ").replace(/[.!]$/, "").toLowerCase();
+  const text = comparable(event.text);
+  if (!text) return false;
+  return [terminal.message, terminal.rawMessage].some(message =>
+    message && [message, ...message.split("\n")].some(line => comparable(line) === text));
 }
 
 /** Root terminal notices are owned by the turn footer. Native notices from
@@ -22,11 +40,31 @@ export function isTurnFailureNotice(
 ): event is Extract<AgentMessage, { kind: "error_notice" }> {
   return (
     event.kind === "error_notice" &&
+    !isQuietTranscriptNotice(event) &&
     !event.parentToolId &&
     !event.recoverable &&
     event.severity === "error" &&
     (!event.turnFailure || event.turnFailure.turnId === turnId)
   );
+}
+
+export function latestTerminalNotice(events: readonly AgentMessage[], turnId: string): AgentErrorNoticeMessage | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i];
+    if (isTurnFailureNotice(event, turnId)) return event;
+  }
+}
+
+export function legacyTerminalProse(events: readonly AgentMessage[], terminal: AgentErrorNoticeMessage): AgentTextMessage | undefined {
+  // Current translators keep diagnostic text in explicit notice records.
+  if (terminal.rawMessage !== undefined) return undefined;
+  let duplicate: AgentTextMessage | undefined;
+  for (const event of events) {
+    if (event === terminal) break;
+    if (event.kind === "text" && event.role === "agent" && !event.parentToolId)
+      duplicate = isDuplicateTerminalProse(event, terminal) ? event : undefined;
+  }
+  return duplicate;
 }
 
 /** A failed retry remains in durable history. Later parent work or an explicit
@@ -52,6 +90,7 @@ export function turnFailureForCard(input: {
   retrying?: boolean;
   status?: string;
   stopReason?: string | null;
+  provider?: string | null;
 }): TurnFailure | null {
   if (
     input.live ||
@@ -96,6 +135,7 @@ export function turnFailureForCard(input: {
       : undefined) ??
     (notice?.kind === "error_notice" ? notice.turnFailure?.kind : undefined) ??
     notice?.failureKind ??
+    notice?.turnFailure?.kind ??
     fallback?.kind ??
     "protocol-error";
   // A new chat is an explicit retry destination, including for provider limits;
@@ -103,12 +143,31 @@ export function turnFailureForCard(input: {
   // A new conversation cannot fix account verification or cloud credentials.
   // Authentication has its own Sign in action. The caller also gates ownership
   // and Design scope before supplying any retry callbacks.
-  const newChatAllowed = !organizationMessage && ![
+  const provider = cloud?.source === "provider" ? cloud.provider : input.provider ?? undefined;
+  const raw = notice?.rawMessage ?? notice?.message ?? message;
+  const cleaned = failureLine(message) || "The provider could not complete the request.";
+  const disabledSubscription = /your organization has disabled Claude subscription access for Claude Code/i.test(raw);
+  const invalidKey = /\b(?:invalid|incorrect|expired|missing|revoked) (?:[\w-]+ )?API key\b|\bAPI key (?:is |was )?(?:invalid|incorrect|expired|missing|revoked)\b/i.test(raw);
+  const modelAccess = kind === "model-unavailable" || (cloud?.source === "provider" && cloud.reason === "model-unavailable") ||
+    /(?:does not have|don't have|no) access to (?:the )?model\b/i.test(raw);
+  const apiError = /(?:API Error\b|unexpected status|HTTP)\s*:?\s*[45]\d\d\b/i.test(raw) && raw.includes("{");
+  const remedy = disabledSubscription || invalidKey ? "api-key" :
+    (kind === "auth-required" || (cloud?.source === "provider" && cloud.reason === "auth-required")) && !organizationMessage && !ownAccount ? "sign-in" :
+    modelAccess ? "model" : kind === "rate-limited" ? "usage" : apiError ? "retry" : undefined;
+  const newChatAllowed = (!remedy || remedy === "usage") && !organizationMessage && ![
     "auth-required", "verification-required", "cloud-credentials-unavailable",
   ].includes(kind);
+  const title = disabledSubscription ? "Claude subscription access is turned off for your organization" :
+    invalidKey ? "The provider rejected your API key" : undefined;
+  const detail = disabledSubscription ? "Use an Anthropic API key, or ask your admin to turn it on." :
+    invalidKey ? "Update your API key in provider settings, then retry." :
+    remedy === "retry" ? (failureLine(raw).split("\n", 1)[0] || cleaned) : cleaned;
   return {
     ...(cloud ? { cloud } : {}),
-    message: cloud && !ownAccount && !(!notice && !input.fallback && input.recoveryFailure) ? cloudFailureMessage(cloud) : redactLogSecrets(message).slice(0, 8000),
+    message: (!title && remedy !== "retry" && cloud && !ownAccount && !(!notice && !input.fallback && input.recoveryFailure)
+      ? cloudFailureMessage(cloud) : detail).slice(0, 8000),
+    ...(title ? { title } : {}),
+    ...(remedy ? { remedy, ...(provider ? { provider } : {}) } : {}),
     kind,
     newChatAllowed,
     ...(ownAccount ? { ownAccount: true as const } : {}),
@@ -130,9 +189,13 @@ export function turnFailureDisplay(failure: TurnFailure, creatorName: string | n
   // viewer can connect fixes it, whoever pays. Provider actions stay for the provider rejecting the viewer's own login.
   if (reason === "credentials-unavailable")
     return { message: "Couldn't start this turn. Try again.", retry: true, reconnect: false, reconnectLabel: undefined, reassign: false };
+  if (failure.remedy === "api-key" || failure.remedy === "sign-in") {
+    return { message: failure.message, retry: true, reconnect: true, reassign: false,
+      reconnectLabel: failure.remedy === "api-key" ? "Use API key" : "Sign in" };
+  }
   const accountAction = reason === "auth-required" || reason === "verification-required";
   // An own-account refusal was never sent: after signing in, the same message can simply be retried.
-  const retry = (!accountAction || failure.ownAccount === true) && reason !== "session-expired" && reason !== "model-unavailable";
+  const retry = (!accountAction || failure.ownAccount === true) && reason !== "session-expired";
   const reconnectLabel = !accountAction ? undefined : failure.ownAccount && cloud ? `Connect your ${AGENT_NAMES[cloud.provider]} account`
     : reason === "auth-required" ? "Reconnect provider account" : "Check provider connection";
   return { message: failure.message, retry, reconnect: accountAction, reconnectLabel, reassign: false };

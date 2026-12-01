@@ -434,6 +434,21 @@ describe("workspace runtime routing", () => {
     client.dispose();
   });
 
+  it("reads the mirror over HTTP when the relay cannot send an attached worker's transcript in parts", async () => {
+    const peer = fakePeer(a);
+    const remote = { messages: [{ msgId: "reply", kind: "text", payload: "mirrored", createdAt: 1 }] };
+    const readHistory = vi.fn(async (_target, op) => op === "chats.list" ? { chats: [], chatDeletions: [], revision: 1 } : remote);
+    const client = new WorkspaceRuntimeClient({ open: vi.fn(async () => peer.peer), readHistory, historyRoot: () => MIRROR_ROOT, workspaces: () => [] });
+    try {
+      await client.warmWorkspace(a);
+      peer.request.mockResolvedValueOnce({ type: "WORKSPACE_ERROR", op: "messages.window", code: "history_too_large", message: "Read this transcript over HTTP." });
+      const reads = readHistory.mock.calls.length;
+      expect(await client.request({ type: "WORKSPACE_REQUEST", op: "messages.window", params: { chatId: cloudScopedId(a, "chat"), limit: 100 } }))
+        .toMatchObject({ result: remote });
+      expect(readHistory.mock.calls.slice(reads).map(call => call[1])).toEqual(["messages.window"]);
+    } finally { client.dispose(); }
+  });
+
   it("reads the attached worker's current transcript without replacing it with a lagging cloud projection", async () => {
     const peer = fakePeer(a);
     const remote = { messages: [{ msgId: "reply", kind: "text", payload: "old", createdAt: 1 }] };
@@ -450,8 +465,10 @@ describe("workspace runtime routing", () => {
       peer.request.mockResolvedValueOnce({ type: "WORKSPACE_RESPONSE", result: live });
       expect(await client.request(request)).toMatchObject({ result: live });
       expect(peer.request).toHaveBeenLastCalledWith(expect.objectContaining({
-        op: "messages.window", params: { chatId: "chat", limit: 100 },
-      }), { timeoutMs: 5000 });
+        // A window read asks for parts of at most 1 MiB.
+        op: "messages.window", params: { chatId: "chat", limit: 100, maxBytes: 1024 * 1024 },
+        // The read's deadline also cancels a part waiting for a transport slot.
+      }), { timeoutMs: 5000, signal: expect.any(AbortSignal) });
       Object.defineProperty(peer.peer.client, "status", { value: "disconnected" });
       expect(await client.request(request)).toMatchObject({ result: remote });
       expect(open).toHaveBeenCalledOnce();

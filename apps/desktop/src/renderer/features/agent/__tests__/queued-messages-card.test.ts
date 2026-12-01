@@ -15,6 +15,14 @@ function render(overrides: Partial<QueuedMessagesCardProps> = {}) {
   return renderToStaticMarkup(createElement(QueuedMessagesCard, { ...props, ...overrides }));
 }
 describe("cloud readiness in the existing queued card", () => {
+  it.each([false, true])("shows the forwarded draft with a queued PR action (cloud waiting: %s)", waiting => {
+    const html = render({ waiting, messages: [{ ...props.messages[0], text: "Create a PR", autoAction: "create-pr",
+      segments: [{ type: "text", text: "Title for the PR" }, { type: "text", text: "Include the benchmarks" }],
+    }] });
+    expect(html).toContain("Create a PR");
+    expect(html).toContain("Title for the PR");
+    expect(html).toContain("Include the benchmarks");
+  });
   it("distinguishes missing resume metadata from a confirmed unsupported provider", () => {
     expect(render({ streaming: true, steeringSupported: undefined })).toContain("Checking steering support");
     expect(render({ streaming: true, steeringSupported: undefined })).not.toContain("support mid-turn steering");

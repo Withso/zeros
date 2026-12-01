@@ -20,7 +20,7 @@ const record = z.object({ type: z.string(), id: CloudV2PromptIdSchema.optional()
 const READ_OPERATIONS: ReadonlySet<string> = new Set([
   "workspace.list", "workspace.get", "workspace.resources", "skills.list",
   "file.read", "file.readRange", "file.tree", "file.ignored", "fs.listDir",
-  "chats.list", "chats.changes", "chats.titleSeeds", "chats.summariesForFolder", "messages.window", "messages.changes", "messages.windowOlder", "messages.search",
+  "chats.list", "chats.changes", "chats.titleSeeds", "chats.summariesForFolder", "messages.window", "messages.changes", "messages.windowOlder", "messages.windowPart", "messages.rowPart", "messages.search",
   "turns.get", "turns.list", "turns.diff", "turns.commits",
   "git.status", "git.changeCounts", "git.changeLineCounts", "git.hasChanges", "git.diff", "git.show", "git.blame", "git.log",
   "git.branches", "git.remoteBranches", "git.listAllBranches", "git.stashList", "git.tagList", "git.repoBranchCatalog",

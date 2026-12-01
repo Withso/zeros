@@ -1,3 +1,5 @@
+import { TranscriptRereads } from "../transcript-rereads";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../../../platform/cloud-request-retry";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import ts from "typescript";
@@ -125,6 +127,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
     capUserAppend: (messages: unknown[], message: unknown) => [...messages, message], evictUnretainedTranscripts: vi.fn(),
     hasPromptAttachmentReferences: () => false, refreshPromptAttachments: vi.fn(), toast: toasts, drainOrDropQueue: vi.fn(), persistAuthPrompt: vi.fn(),
     HYDRATE_WINDOW: 100, hydrateInFlightRef: { current: new Map() }, pendingHydratesRef: { current: new Set() },
+    transcriptRereadsRef: { current: new TranscriptRereads() }, cloudRetryAfterMs, retryableCloudRequest,
     takeFreshLocalChat: () => false, consumeFreshCloudChat: () => false, localTranscriptCache: { peek: () => null, read: async () => null },
     presentCachedTranscript: vi.fn(), transcriptCacheFor: () => null, canReplaceCloudTranscript: () => true,
     presentKnownEmptyLocalTranscript: () => false, retainMessageReferences: (_current: unknown[], next: unknown[]) => next,

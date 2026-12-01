@@ -20,7 +20,7 @@ vi.mock("../state", async (original) => ({
 vi.mock("../../settings/repo-git", () => ({ resolveRepoGit: () => ({ remote: mocks.remote }) }));
 
 import {
-  getPr, getPrChecks, getPrReviews, resolveGithubWorkspaceRepository,
+  getPr, getPrChecks, getPrInlineReview, getPrReviewDiff, getPrReviews, resolveGithubWorkspaceRepository,
   setOctokitFactoryForTesting, setTokenStoreForTesting, syncWorkspacePr,
 } from "../github";
 
@@ -65,6 +65,55 @@ beforeEach(() => {
 afterEach(() => { setTokenStoreForTesting(null); setOctokitFactoryForTesting(null); vi.restoreAllMocks(); vi.useRealTimers(); });
 
 describe("Local GitHub observation sharing", () => {
+  it("passes an eight-second deadline to the inline review GraphQL POST", async () => {
+    setOctokitFactoryForTesting(null);
+    const deadline = vi.spyOn(AbortSignal, "timeout");
+    const observed: AbortSignal[] = [];
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).endsWith("/graphql")) {
+        if (init?.signal) observed.push(init.signal);
+        return Response.json({ data: { repository: { pullRequest: {
+          headRefOid: "a".repeat(40), baseRefOid: "b".repeat(40),
+          reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } },
+        } } } });
+      }
+      return Response.json(pr());
+    }));
+    try {
+      await getPrInlineReview({ workspaceId: "one", prNumber: 1 });
+      expect(observed).toHaveLength(1);
+      expect(deadline.mock.calls[deadline.mock.results.findIndex(result => result.value === observed[0])]).toEqual([8_000]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("gives the PR diff body a longer deadline with the surrounding reads still bounded to eight seconds", async () => {
+    setOctokitFactoryForTesting(null);
+    const deadline = vi.spyOn(AbortSignal, "timeout");
+    const attempts: Array<{ diff: boolean; signal: AbortSignal | null | undefined }> = [];
+    const header = "diff --git a/file b/file\n";
+    const patch = header.padEnd(8 * 1024 * 1024, "a");
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (_url, init) => {
+      const diff = new Headers(init?.headers).get("accept")?.includes(".diff") ?? false;
+      attempts.push({ diff, signal: init?.signal });
+      return diff ? new Response(patch) : Response.json(pr());
+    }));
+    try {
+      const diff = await getPrReviewDiff({ workspaceId: "one", prNumber: 1 });
+      expect(diff.patch.startsWith(header)).toBe(true);
+      expect(Buffer.byteLength(diff.patch, "utf8")).toBe(8 * 1024 * 1024);
+      expect(attempts.map(({ diff, signal }) => ({
+        diff,
+        budget: deadline.mock.calls[deadline.mock.results.findIndex(result => result.value === signal)]?.[0],
+      }))).toEqual([
+        { diff: false, budget: 8_000 }, { diff: true, budget: 30_000 }, { diff: false, budget: 8_000 },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("aborts a stalled GitHub read and lets the next observation recover", async () => {
     setOctokitFactoryForTesting(null);
     const deadline = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => {

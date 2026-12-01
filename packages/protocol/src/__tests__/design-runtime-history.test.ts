@@ -69,6 +69,24 @@ describe("history presentation across authoritative adoption", () => {
     expect(await run(scenario)).toEqual({ predicted: "block", afterCommit: "block", afterUndo: "block",
       final: "flex", older: "block", committed: "grid", undo: "flex", sourceVersion: "b".repeat(24) });
   });
+  it("undoes and redoes overlapping corner longhands and radius shorthand in mutation order", async () => {
+    const result = await page.evaluate(async () => {
+      const ask = (window as unknown as { historyRequest(method: string, args: unknown): Promise<unknown> }).historyRequest;
+      const node = document.querySelector<HTMLElement>('[data-oid="root"]')!;
+      node.style.borderRadius = "4px";
+      node.style.borderBottomRightRadius = "18px";
+      const radii = () => [getComputedStyle(node).borderTopLeftRadius, getComputedStyle(node).borderBottomRightRadius];
+      const styles = { "border-top-left-radius": null, "border-top-right-radius": null,
+        "border-bottom-right-radius": null, "border-bottom-left-radius": null, "border-radius": "12px" };
+      await ask("commitStyles", { nextSourceVersion: "b".repeat(24), updates: [{ nodeId: "root", styles }] });
+      const committed = radii();
+      await ask("restoreGeneration", { targetSourceVersion: "a".repeat(24), commit: true });
+      const undone = radii();
+      await ask("restoreGeneration", { targetSourceVersion: "b".repeat(24), commit: true });
+      return [committed, undone, radii()];
+    });
+    expect(result).toEqual([["12px", "12px"], ["4px", "18px"], ["12px", "12px"]]);
+  });
   it("refuses an unknown inverse and recovers the true authority", async () => {
     expect(await run("refusal")).toEqual({ predicted: "block", refused: true, recovered: "flex" });
   });

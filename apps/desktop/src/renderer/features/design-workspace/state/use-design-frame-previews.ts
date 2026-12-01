@@ -224,9 +224,9 @@ export const designPreviewDecodes = new DesignPreviewDecodes({
   retain: (key) => designFramePreviews.pin(key),
   decode: decodeDesignPreviewPicture,
 });
-designImageResidency.subscribePressure(() => {
-  designPreviewDecodes.clearWarm();
-  designSourceVectorCache.clearWarmImages();
+designImageResidency.subscribePressure(fits => {
+  designPreviewDecodes.reclaimWarmUntil(fits);
+  if (!fits()) designSourceVectorCache.clearWarmImages(fits);
 });
 
 if (typeof document !== "undefined") {

@@ -38,6 +38,23 @@ describe("§14.5: a temporary GitHub verification failure on a history read", ()
     } finally { client.dispose(); }
   });
 
+  it.each([429, 503])("keeps confirmed history quiet during a %i, honoring the server delay", async status => {
+    const failure = Object.assign(new ControlPlaneError(status, "cloud_unavailable", "Try again later"), { retryAfterMs: 45_000 });
+    const readHistory = vi.fn().mockResolvedValueOnce(page("cached")).mockRejectedValueOnce(failure).mockResolvedValue(page("fresh"));
+    const client = stopped(readHistory);
+    try {
+      await client.request(request);
+      await vi.advanceTimersByTimeAsync(2_000);
+      for (let read = 0; read < 3; read++)
+        expect(await client.request(request)).toMatchObject({ result: page("cached") });
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(readHistory).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await client.request(request)).toMatchObject({ result: page("fresh") });
+      expect(readHistory).toHaveBeenCalledTimes(3);
+    } finally { client.dispose(); }
+  });
+
   it("still fails when there is no cached transcript, and never hides a permanent refusal", async () => {
     for (const failure of [new ControlPlaneError(503, "github_unavailable", "Unavailable"), new ControlPlaneError(403, "github_authorization_required", "Refused")]) {
       const readHistory = vi.fn().mockRejectedValue(failure);

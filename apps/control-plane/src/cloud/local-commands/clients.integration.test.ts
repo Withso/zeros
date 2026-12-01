@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -404,9 +404,11 @@ database("real desktop and worker local-command clients against the router and P
     expect(attempts[1]!.body).toEqual(attempts[0]!.body);
     const first = await stream.event("notify");
     expect(first).toEqual({ notificationId: attempts[0]!.body.notificationId,workspace: { id: f.workspaceId,name: "Fixture",title: null },
-      chat: { id: "chat",title: "" },...input,createdAt: expect.any(String) });
+      chat: { id: "chat",title: "" },...input,createdAt: expect.any(String),
+      turnKey: createHash("sha256").update(activeMessageId).digest("base64url") });
     await expect.poll(() => receiver.notifications).toEqual([first]);
-    expect(attached).toHaveBeenCalledTimes(1);
+    expect(attached).toHaveBeenCalledExactlyOnceWith("fixture-grant", { notificationId: first.notificationId,
+      turnId: activeMessageId,...input });
 
     expect(await worker.notifyUser({ ...attempts[0]!.body,notificationId: randomUUID() })).toBe("already_notified");
     expect(calls.findLast(call => call.path === "/v2/cloud/worker/notifications")).toMatchObject({ status: 409,reply: { error: { code: "already_notified" } } });
@@ -414,6 +416,7 @@ database("real desktop and worker local-command clients against the router and P
     expect(await notifier.notify("fixture-grant",input,new AbortController().signal)).toBe("sent");
     const nextId = calls.findLast(call => call.path === "/v2/cloud/worker/notifications")!.body.notificationId;
     const second = await stream.event("notify",event => event.notificationId === nextId);
+    expect(second.turnKey).toBe(createHash("sha256").update(activeMessageId).digest("base64url"));
     await expect.poll(() => receiver.notifications).toEqual([first,second]);
     expect(stream.events.filter(event => event.event === "notify").map(event => event.data)).toEqual([first,second]);
     expect(attached).toHaveBeenCalledTimes(2);

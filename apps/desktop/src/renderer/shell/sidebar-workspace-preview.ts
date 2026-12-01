@@ -1,3 +1,6 @@
+import { isQuietTranscriptNotice } from "@zeros/protocol/provider-notice-policy";
+import { sanitizeProviderDisplayText } from "@zeros/protocol/scrub";
+
 import type { AgentMessage } from "../features/agent/use-agent-session";
 import { toolPresentationReady } from "../features/agent/renderers/tool-readiness";
 import { nativeToolTitle } from "../features/agent/renderers/native-tool-presentation";
@@ -28,6 +31,9 @@ export function sidebarPreviewChat(
 export function sidebarPreviewText(messages: readonly AgentMessage[]): string {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index];
+    if (isQuietTranscriptNotice(message) ||
+        (message.kind === "error_notice" &&
+          (message.code === "claude-background-recovered" || message.code === "model_safety_buffering"))) continue;
     if ("parentToolId" in message && message.parentToolId) continue;
     let text = "";
     if (message.kind === "text" && !message.retracted && !message.queued &&
@@ -36,7 +42,7 @@ export function sidebarPreviewText(messages: readonly AgentMessage[]): string {
     } else if (message.kind === "tool" && toolPresentationReady(message)) {
       text = nativeToolTitle(message) ?? message.title;
     } else if (message.kind === "error_notice") {
-      text = message.message;
+      text = sanitizeProviderDisplayText(message.message);
     }
     const preview = text.trim().replace(/\s+/g, " ").slice(0, 400);
     if (preview) return preview;

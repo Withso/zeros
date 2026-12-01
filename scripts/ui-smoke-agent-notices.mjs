@@ -13,10 +13,11 @@ export async function runAgentNoticesSmoke({ page, check }) {
     "https://example.com/usage",
   );
   await expect(fixture.locator("[data-agent-notice]")).toHaveCount(4);
-  const warning = fixture.locator("[data-provider-notice]");
-  await expect(warning).toHaveCount(1);
-  await expect(warning).toContainText("The provider is nearing its usage limit.");
-  await expect(warning.locator("[data-agent-notice]")).toHaveCount(0);
+  const verification = fixture.locator("[data-provider-notice]");
+  await expect(verification).toHaveCount(1);
+  await expect(verification).toHaveText("Verifying response…");
+  await expect(verification.locator("[data-agent-notice]")).toHaveCount(0);
+  await expect(fixture.getByText(/Configured service tier ultrafast/)).toHaveCount(0);
   const geometry = await fixture
     .locator("[data-agent-notice]")
     .evaluateAll((notices) =>
@@ -101,7 +102,7 @@ export async function runAgentNoticesSmoke({ page, check }) {
         `Blocking failures and sign-in notices use blue without overflow in ${theme} mode`,
         readable,
       );
-      const quietStatus = await warning.evaluate((element) => {
+      const quietStatus = await verification.evaluate((element) => {
         const probe = document.createElement("span");
         probe.style.color = "var(--fg2)";
         element.appendChild(probe);
@@ -213,7 +214,8 @@ export async function runAgentNoticesSmoke({ page, check }) {
       await expect(failure.getByRole("button", { name: "Retry in new chat" })).toBeEnabled();
       // One call is a row, not a group.
       await expect(transcript.locator("[data-working-group]")).toHaveCount(0);
-      await expect(transcript.getByText(`${provider}: Selected model is at capacity.`, { exact: true })).toHaveCount(1);
+      await expect(transcript.getByText("Selected model is at capacity.", { exact: true })).toHaveCount(1);
+      await expect(transcript.getByText(`${provider}: Selected model is at capacity.`, { exact: true })).toHaveCount(0);
       await expect(transcript.locator(".zeros-working-feed [data-agent-notice]")).toHaveCount(0);
       const verify = transcript.getByRole("button", { name: /pnpm verify/ });
       if (await verify.getAttribute("aria-expanded") === "false") await verify.click();

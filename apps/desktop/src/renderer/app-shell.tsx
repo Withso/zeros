@@ -1,5 +1,5 @@
 import { useCloudFocusActivity } from "./state/use-cloud-focus-activity";
-import { hasPendingCloudChatEdit, onCloudChatEditFallback } from "./state/cloud-chat-edits";
+import { hasPendingCloudChatEdit, hasPendingCloudChatReopen, onCloudChatEditFallback } from "./state/cloud-chat-edits";
 import { LocalCommandApprovalHost } from "./features/agent/local-command-approvals";
 import { NotifyUserHost } from "./features/agent/notify-user-host";
 import { subscribeChatSnapshots } from "./state/chat-snapshot-subscription";
@@ -151,7 +151,7 @@ import { AppearanceProvider } from "./shared/theme/provider";
 import { getVariant, setPrefs } from "./shared/theme/store";
 import { AuthProvider, AuthGate } from "./features/auth";
 import { toast, Toaster } from "./shared/ui/primitives/elements";
-import { keepArchivedSyncFiles, removeArchivedSyncFiles, watchArchivedSyncCleanups } from "./platform/workspace-sync";
+import { archivedSyncCleanupMessage, keepArchivedSyncFiles, removeArchivedSyncFiles, watchArchivedSyncCleanups } from "./platform/workspace-sync";
 import { Button } from "./shared/ui/primitives/button";
 import { ReassignDialogHost } from "./features/team/reassign-dialog";
 import { TooltipProvider } from "./shared/ui/primitives/tooltip";
@@ -397,6 +397,7 @@ function ChatsPersistence() {
     },
     deleteChat: dbDeleteChat,
     hasPendingEdit: hasPendingCloudChatEdit,
+    hasPendingReopen: hasPendingCloudChatReopen,
     canSyncCloud: canBackgroundSyncCloudWorkspace,
     metrics: chatSyncMetrics,
     warn: (message, error) => console.warn(message, error),
@@ -1188,7 +1189,7 @@ function ArchivedSyncCleanupNotifications() {
             if (remove) {
               const result = await removeArchivedSyncFiles(workspaceId);
               if (!result) throw new Error("Cleanup is unavailable.");
-              if (active) toast.success(`Removed ${result.removed} synced files. Kept ${result.kept} changed or older files.`);
+              if (active) toast.success(archivedSyncCleanupMessage(result));
             } else if (!await keepArchivedSyncFiles(workspaceId)) {
               throw new Error("Cleanup is unavailable.");
             }

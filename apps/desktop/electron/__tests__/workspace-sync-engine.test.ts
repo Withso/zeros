@@ -1,10 +1,15 @@
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open as openFile, readFile, readdir, readlink, realpath, rename, rm, rmdir, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SYNC_LIMITS, type SyncEntry, type SyncReadRequest, type SyncSnapshotReply, type SyncSnapshotRequest } from "@zeros/protocol/workspace-sync";
 import { SyncChangedError, SyncEngine, SyncRootError, type SyncSource } from "../workspace-sync/engine";
+
+vi.mock("node:fs/promises", async importOriginal => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, rmdir: vi.fn(fs.rmdir) };
+});
 
 const cleanups: string[] = [];
 afterEach(async () => { for (const path of cleanups.splice(0)) await rm(path, { recursive: true, force: true }); });
@@ -115,6 +120,114 @@ describe("sync engine", () => {
       expect((await kept.stat()).mode & 0o777).toBe(0o755);
       expect(await kept.readFile("utf8")).toBe("cloud");
     } finally { await kept.close(); }
+  });
+
+  it("prunes sync-created directories and leaves a retained root eligible for re-enable", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await mkdir(join(s.root, "local"));
+    await engine.pull(cloud({ "local/nested/copy.txt": "cloud", "synced/a.txt": "cloud", "synced/b/deep.txt": "cloud" }).source);
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 3, kept: 0 });
+    const restored = await open(s.root);
+    expect(restored.root).toBe(s.root);
+    expect(restored.position.files).toBe(0);
+    expect((await readdir(s.root)).sort()).toEqual([".zeros-sync", "local"]);
+    expect(await readdir(join(s.root, "local"))).toEqual([]);
+  });
+
+  it.each([".git", "local.txt"])("keeps the root eligible with a retained %s entry", async entry => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "copy.txt": "cloud" }).source);
+    if (entry === ".git") await mkdir(join(s.root, entry));
+    else await writeFile(join(s.root, entry), "local");
+    const archived = await open(s.root, { archivedCleanup: true });
+    expect(await archived.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    expect((await open(s.root)).position.files).toBe(0);
+    expect(await readdir(s.root)).toContain(entry);
+  });
+
+  it("counts tracked files with symlinked or non-directory parents as kept", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "replaced/file.txt": "cloud", "unsafe/secret.txt": "cloud", "remove.txt": "cloud" }).source);
+    await rm(join(s.root, "replaced"), { recursive: true });
+    await writeFile(join(s.root, "replaced"), "local");
+    await rm(join(s.root, "unsafe"), { recursive: true });
+    await symlink(s.outside, join(s.root, "unsafe"));
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 2 });
+    expect(await readFile(join(s.outside, "secret.txt"), "utf8")).toBe("keep\n");
+    expect(await readFile(join(s.root, "replaced"), "utf8")).toBe("local");
+  });
+
+  it("forgets a tracked file whose parent is missing and cleans up empty metadata", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "docs/nested/file.txt": "cloud", "remove.txt": "cloud" }).source);
+    await rm(join(s.root, "docs"), { recursive: true });
+    const archived = await open(s.root, { archivedCleanup: true });
+    expect(await archived.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    expect(archived.position.files).toBe(0);
+    expect(await readdir(s.root)).toEqual([]);
+  });
+
+  it.each([
+    ["EACCES", "docs"],
+    ["EBUSY", ".zeros-sync"],
+  ])("reports completed file removals when directory removal fails with %s", async (code, directory) => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "docs/file.txt": "cloud" }).source);
+    const archived = await open(s.root, { archivedCleanup: true });
+    const blocked = join(s.root, directory);
+    const removeDirectory = vi.mocked(rmdir).getMockImplementation()!;
+    await vi.mocked(rmdir).withImplementation(async (path, options) => {
+      if (path === blocked) throw Object.assign(new Error("cannot remove directory"), { code });
+      await removeDirectory(path, options);
+    }, async () => {
+      expect(await archived.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    });
+    expect((await lstat(blocked)).isDirectory()).toBe(true);
+    expect((await open(s.root)).position.files).toBe(0);
+  });
+
+  it("preserves replaced directories and older metadata without recorded ownership", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "replaced/file.txt": "cloud", "legacy/file.txt": "cloud" }).source);
+    const original = join(s.root, "replaced"), held = join(s.base, "previous");
+    await rename(original, held);
+    await mkdir(original);
+    const statePath = join(s.root, ".zeros-sync", "state.json");
+    const state = JSON.parse(await readFile(statePath, "utf8"));
+    delete state.directories["legacy"];
+    delete state.directories[".zeros-sync"];
+    await writeFile(statePath, JSON.stringify(state));
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    expect((await readdir(s.root)).sort()).toEqual([".zeros-sync", "legacy", "replaced"]);
+    expect(await readdir(original)).toEqual([]);
+    expect(await readFile(join(held, "file.txt"), "utf8")).toBe("cloud");
+  });
+
+  it("preserves metadata containing locally retained files", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    const source = cloud({ "file.txt": "cloud" });
+    await engine.pull(source.source);
+    await writeFile(join(s.root, "file.txt"), "saved local edit");
+    source.set({ "file.txt": "updated cloud" });
+    await engine.pull(source.source);
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    const metadata = join(s.root, ".zeros-sync");
+    const [stamp] = await readdir(join(metadata, "overwritten"));
+    expect(await readFile(join(metadata, "overwritten", stamp!, "file.txt"), "utf8")).toBe("saved local edit");
+    expect(await readFile(join(metadata, "root.json"), "utf8")).toContain(identity.workspaceId);
+  });
+
+  it("removes empty owned metadata even if a restart ended before the next pull", async () => {
+    const s = await sandbox(), engine = await open(s.root);
+    await engine.pull(cloud({ "file.txt": "cloud" }).source);
+    await open(s.root);
+    const reopened = await open(s.root, { archivedCleanup: true });
+    expect(await reopened.removeArchivedFiles(() => true)).toEqual({ removed: 1, kept: 0 });
+    expect(await readdir(s.root)).toEqual([]);
   });
 
   it("mirrors files, permission bits and inside links; reports outside links, case twins and traversal; writes nothing outside the root", async () => {

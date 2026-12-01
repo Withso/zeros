@@ -463,6 +463,13 @@ export function mutateDesignNodeTextSource(
   return `${source.slice(0, location.startTag.endOffset)}${escapeText(text)}${source.slice(location.endTag.startOffset)}`;
 }
 
+/** Older canvas groups used their OID prefix as the only wrapper marker. */
+export function copiedDesignOidAttribute(element: Element, originalId: string, nextId: string): string {
+  const legacyWrapper = /^(?:selection-group|selection-frame)-/.test(originalId) &&
+    !element.attrs.some(attr => attr.name === "data-zeros-selection-wrapper");
+  return `data-oid="${escapeAttribute(nextId, '"')}"${legacyWrapper ? " data-zeros-selection-wrapper" : ""}`;
+}
+
 function duplicateIdentity(
   rootId: string,
   originalId: string,
@@ -532,7 +539,7 @@ export function mutateDesignNodeDuplicateSource(
     edits.push({
       start: attribute.startOffset,
       end: attribute.endOffset,
-      text: `data-oid="${escapeAttribute(nextId, '"')}"`,
+      text: copiedDesignOidAttribute(record, originalId, nextId),
     });
   });
   const duplicate = applySourceEdits(cloneSource, edits);

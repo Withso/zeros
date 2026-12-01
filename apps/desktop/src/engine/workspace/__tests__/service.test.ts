@@ -1551,220 +1551,195 @@ describe("WorkspaceService", () => {
     }
   });
 
+  async function localDesignHistoryFixture() {
+    await initializeDesignDocument(dir);
+    const { workspaces } = await svc.handle("workspace.list") as { workspaces: Workspace[] };
+    const local = workspaces.find(row => row.id === LOCAL_MAIN_WORKSPACE_ID)!;
+    insertWorkspace({ ...local, kind: "design", viewMode: "design" });
+    return { workspaceId: LOCAL_MAIN_WORKSPACE_ID };
+  }
+
   it.each(["route", "empty page", "native"])(
     "keeps history usable after a page is deleted through %s",
     async (deletion) => {
-      execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
-      execFileSync("git", ["config", "user.name", "t"], { cwd: dir });
-      execFileSync("git", ["add", "hello.txt"], { cwd: dir });
-      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
-      const design = await createWorkspace({
-        repoRoot: dir,
-        repoSlug: `design-page-history-${deletion.replace(" ", "-")}`,
-        kind: "design",
+      const target = await localDesignHistoryFixture();
+      const first = (await svc.handle("design.frame.create", {
+        ...target,
+        title: "Frame A",
+      })) as { frame: { file: string } };
+      const source = await readDesignFrame(dir, first.frame.file);
+      const oid = source.source.match(/data-oid="([^"]+)"/)![1]!;
+      await svc.handle("design.node.styles", {
+        ...target,
+        frame: first.frame.file,
+        sourceVersion: source.sourceVersion,
+        nodeId: oid,
+        styles: { color: "rebeccapurple" },
       });
-      const target = { workspaceId: design.workspaceId };
-      try {
-        const first = (await svc.handle("design.frame.create", {
-          ...target,
-          title: "Frame A",
-        })) as { frame: { file: string } };
-        const source = await readDesignFrame(design.path, first.frame.file);
-        const oid = source.source.match(/data-oid="([^"]+)"/)![1]!;
-        await svc.handle("design.node.styles", {
-          ...target,
-          frame: first.frame.file,
-          sourceVersion: source.sourceVersion,
-          nodeId: oid,
-          styles: { color: "rebeccapurple" },
-        });
-        const page = (await svc.handle("design.page.create", {
-          ...target,
-          title: "Page B",
-        })) as { page: { id: string } };
-        const second = (await svc.handle("design.frame.create", {
+      const page = (await svc.handle("design.page.create", {
+        ...target,
+        title: "Page B",
+      })) as { page: { id: string } };
+      const second = (await svc.handle("design.frame.create", {
+        ...target,
+        pageId: page.page.id,
+        title: "Frame B",
+      })) as { frame: { file: string; frameId: string } };
+      const api = getWorkspaceDesignApi(dir);
+      await api.open(`frame:${second.frame.file}`);
+      if (deletion !== "native") {
+        if (deletion === "empty page")
+          await svc.handle("design.frame.delete", {
+            ...target,
+            frame: second.frame.file,
+          });
+        await svc.handle("design.page.delete", {
           ...target,
           pageId: page.page.id,
-          title: "Frame B",
-        })) as { frame: { file: string; frameId: string } };
-        const api = getWorkspaceDesignApi(design.path);
-        await api.open(`frame:${second.frame.file}`);
-        if (deletion !== "native") {
-          if (deletion === "empty page")
-            await svc.handle("design.frame.delete", {
-              ...target,
-              frame: second.frame.file,
-            });
-          await svc.handle("design.page.delete", {
-            ...target,
-            pageId: page.page.id,
-            expectedFrameIds:
-              deletion === "empty page" ? [] : [second.frame.frameId],
-          });
-          const sessions = (
-            api as unknown as { sessions: Map<string, unknown> }
-          ).sessions;
-          expect(sessions.has(`frame:${second.frame.file}`)).toBe(false);
-          const restoredPage = await svc.handle("design.history.undo", target);
-          expect(restoredPage).toMatchObject({ historyPageId: page.page.id });
-          if (deletion === "empty page")
-            expect(await svc.handle("design.history.undo", target)).toMatchObject({ historyFrame: second.frame.file });
-          await svc.handle("design.history.undo", target); // Frame B creation.
-          await svc.handle("design.history.undo", target); // Page B creation.
-        } else {
-          await svc.handle("design.history.undo", target);
-          await deleteDesignPage(design.path, page.page.id, []);
-          await expect(
-            svc.handle("design.history.redo", target),
-          ).rejects.toThrow(/page.*not found|page.*missing/i);
-          const history = (
-            svc as unknown as {
-              designHistoryState(workspace: string): { redo: unknown[] };
-            }
-          ).designHistoryState(design.path);
-          expect(history.redo).toEqual([]);
-          // Native removal also invalidates the older page-create target.
-          // It must not block all preceding document history indefinitely.
-          await expect(svc.handle("design.history.undo", target)).rejects.toThrow(/page.*not found|page.*missing/i);
-        }
-        const undone = (await svc.handle("design.history.undo", target)) as {
-          historyFrame: string;
-        };
-        expect(undone.historyFrame).toBe(first.frame.file);
-        expect(
-          (await readDesignFrame(design.path, first.frame.file)).source,
-        ).not.toContain("rebeccapurple");
-        await svc.handle("design.history.redo", target);
-        expect(
-          (await readDesignFrame(design.path, first.frame.file)).source,
-        ).toContain("rebeccapurple");
-        expect(
-          fs.existsSync(
-            path.join(
-              design.path,
-              designDirectoryNameFor(design.path),
-              second.frame.file,
-            ),
-          ),
-        ).toBe(false);
-      } finally {
-        await svc.handle("workspace.delete", {
-          ...target,
-          includeBranch: true,
+          expectedFrameIds:
+            deletion === "empty page" ? [] : [second.frame.frameId],
         });
+        const sessions = (
+          api as unknown as { sessions: Map<string, unknown> }
+        ).sessions;
+        expect(sessions.has(`frame:${second.frame.file}`)).toBe(false);
+        const restoredPage = await svc.handle("design.history.undo", target);
+        expect(restoredPage).toMatchObject({ historyPageId: page.page.id });
+        if (deletion === "empty page")
+          expect(await svc.handle("design.history.undo", target)).toMatchObject({ historyFrame: second.frame.file });
+        await svc.handle("design.history.undo", target); // Frame B creation.
+        await svc.handle("design.history.undo", target); // Page B creation.
+      } else {
+        await svc.handle("design.history.undo", target);
+        await deleteDesignPage(dir, page.page.id, []);
+        await expect(
+          svc.handle("design.history.redo", target),
+        ).rejects.toThrow(/page.*not found|page.*missing/i);
+        const history = (
+          svc as unknown as {
+            designHistoryState(workspace: string): { redo: unknown[] };
+          }
+        ).designHistoryState(dir);
+        expect(history.redo).toEqual([]);
+        // Native removal also invalidates the older page-create target.
+        // It must not block all preceding document history indefinitely.
+        await expect(svc.handle("design.history.undo", target)).rejects.toThrow(/page.*not found|page.*missing/i);
       }
+      const undone = (await svc.handle("design.history.undo", target)) as {
+        historyFrame: string;
+      };
+      expect(undone.historyFrame).toBe(first.frame.file);
+      expect(
+        (await readDesignFrame(dir, first.frame.file)).source,
+      ).not.toContain("rebeccapurple");
+      await svc.handle("design.history.redo", target);
+      expect(
+        (await readDesignFrame(dir, first.frame.file)).source,
+      ).toContain("rebeccapurple");
+      expect(
+        fs.existsSync(
+          path.join(
+            dir,
+            designDirectoryNameFor(dir),
+            second.frame.file,
+          ),
+        ),
+      ).toBe(false);
     },
   );
 
   it.each(["detach", "into-frame", "root-into-frame"])(
     "preserves edits on both sides of a %s transfer through undo and redo",
     async (mode) => {
-      execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
-      execFileSync("git", ["config", "user.name", "t"], { cwd: dir });
-      execFileSync("git", ["add", "hello.txt"], { cwd: dir });
-      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: dir });
-      const workspace = await createWorkspace({
-        repoRoot: dir,
-        repoSlug: "design-transfer-history",
-        kind: "design",
-      });
-      const workspaceId = workspace.workspaceId;
-      try {
-        const source = await createDesignFrame(workspace.path);
-        const original = await readDesignFrame(workspace.path, source.file);
-        const rootId = original.source.match(/data-oid="([^"]+)"/)![1]!;
-        const nodeId = mode === "root-into-frame" ? rootId : "moving-child";
-        if (nodeId !== rootId) {
-          await writeDesignNodeHtml(workspace.path, {
-            frame: source.file,
-            sourceVersion: original.sourceVersion,
-            nodeId: rootId,
-            html: '<div data-oid="moving-child" style="width:100px;height:80px"></div>',
-            mode: "append",
-          });
-        }
-        const target =
-          mode === "detach" ? null : await createDesignFrame(workspace.path);
-        const destination = target
-          ? await readDesignFrame(workspace.path, target.file)
-          : null;
-        const snapshotSources = async () => {
-          const snapshot = await readDesignWorkspaceSnapshot(workspace.path);
-          const files: Record<string, string> = {};
-          for (const frame of snapshot.frames) {
-            // The real inspector refreshes its API session after every edit.
-            await svc.handle("design.foundation.open", {
-              workspaceId,
-              frame: frame.file,
-            });
-            const state = await readDesignWebDocumentState(
-              workspace.path,
-              frame.file,
-            );
-            files[frame.file] = state.files[frame.file]!;
-          }
-          return files;
-        };
-        const style = async (frame: string, color: string) => {
-          const identity = await readDesignFrame(workspace.path, frame);
-          await svc.handle("design.node.styles", {
-            workspaceId,
-            frame,
-            nodeId,
-            sourceVersion: identity.sourceVersion,
-            styles: { background: color },
-          });
-        };
-        const states = [await snapshotSources()];
-        await style(source.file, "red");
-        states.push(await snapshotSources());
-        const identity = await readDesignFrame(workspace.path, source.file);
-        const moved = (await svc.handle("design.node.transfer", {
-          workspaceId,
+      const { workspaceId } = await localDesignHistoryFixture();
+      const source = await createDesignFrame(dir);
+      const original = await readDesignFrame(dir, source.file);
+      const rootId = original.source.match(/data-oid="([^"]+)"/)![1]!;
+      const nodeId = mode === "root-into-frame" ? rootId : "moving-child";
+      if (nodeId !== rootId) {
+        await writeDesignNodeHtml(dir, {
           frame: source.file,
-          sourceVersion: identity.sourceVersion,
-          nodeId,
-          ...(destination
-            ? {
-                destinationFrame: destination.file,
-                destinationSourceVersion: destination.sourceVersion,
-                parentId: destination.source.match(/data-oid="([^"]+)"/)![1]!,
-                styles: {
-                  position: "relative",
-                  width: "100px",
-                  height: "80px",
-                },
-              }
-            : {}),
-          x: 700,
-          y: 50,
-          w: 100,
-          h: 80,
-          z: 1,
-        })) as { frame: string };
-        states.push(await snapshotSources());
-        await style(moved.frame, "blue");
-        states.push(await snapshotSources());
-        for (let cycle = 0; cycle < 2; cycle++) {
-          for (const index of [2, 1, 0]) {
-            await svc.handle("design.history.undo", { workspaceId });
-            expect(await snapshotSources()).toEqual(states[index]);
-          }
-          for (const index of [1, 2, 3]) {
-            await svc.handle("design.history.redo", { workspaceId });
-            expect(await snapshotSources()).toEqual(states[index]);
-          }
-        }
-      } finally {
-        await svc.handle("workspace.delete", {
-          workspaceId,
-          includeBranch: true,
+          sourceVersion: original.sourceVersion,
+          nodeId: rootId,
+          html: '<div data-oid="moving-child" style="width:100px;height:80px"></div>',
+          mode: "append",
         });
       }
+      const target =
+        mode === "detach" ? null : await createDesignFrame(dir);
+      const destination = target
+        ? await readDesignFrame(dir, target.file)
+        : null;
+      const api = getWorkspaceDesignApi(dir);
+      const snapshotSources = async () => {
+        const { frames } = await readCanvas(dir);
+        const directory = path.join(dir, designDirectoryNameFor(dir));
+        return Object.fromEntries(Object.keys(frames).map(file => [
+          file, fs.readFileSync(path.join(directory, file), "utf8"),
+        ]));
+      };
+      // Open before editing and across each transfer restoration. Other
+      // checkpoints only need the persisted bytes, not another projection.
+      const open = (frame: string) => api.open(`frame:${frame}`);
+      await open(source.file);
+      if (target) await open(target.file);
+      const style = async (frame: string, color: string) => {
+        const identity = await readDesignFrame(dir, frame);
+        await svc.handle("design.node.styles", {
+          workspaceId,
+          frame,
+          nodeId,
+          sourceVersion: identity.sourceVersion,
+          styles: { background: color },
+        });
+      };
+      const states = [await snapshotSources()];
+      await style(source.file, "red");
+      states.push(await snapshotSources());
+      const identity = await readDesignFrame(dir, source.file);
+      const moved = (await svc.handle("design.node.transfer", {
+        workspaceId,
+        frame: source.file,
+        sourceVersion: identity.sourceVersion,
+        nodeId,
+        ...(destination
+          ? {
+              destinationFrame: destination.file,
+              destinationSourceVersion: destination.sourceVersion,
+              parentId: destination.source.match(/data-oid="([^"]+)"/)![1]!,
+              styles: {
+                position: "relative",
+                width: "100px",
+                height: "80px",
+              },
+            }
+          : {}),
+        x: 700,
+        y: 50,
+        w: 100,
+        h: 80,
+        z: 1,
+      })) as { frame: string };
+      states.push(await snapshotSources());
+      await open(moved.frame);
+      await style(moved.frame, "blue");
+      states.push(await snapshotSources());
+      for (let cycle = 0; cycle < 2; cycle++) {
+        for (const index of [2, 1, 0]) {
+          await svc.handle("design.history.undo", { workspaceId });
+          expect(await snapshotSources()).toEqual(states[index]);
+          if (index === 1) {
+            await open(source.file);
+            if (target) await open(target.file);
+          }
+        }
+        for (const index of [1, 2, 3]) {
+          await svc.handle("design.history.redo", { workspaceId });
+          expect(await snapshotSources()).toEqual(states[index]);
+          if (index === 2) await open(moved.frame);
+        }
+      }
     },
-    // Twelve durable undo/redo operations, each reopening both frame sessions,
-    // exceed the default 20s on the macOS runners under parallel Git load.
-    60_000,
   );
 
   it("undoes metadata-only frame renames without recording unchanged names", async () => {

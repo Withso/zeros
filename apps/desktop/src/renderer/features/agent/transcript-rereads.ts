@@ -2,6 +2,7 @@
  * read succeeds or the transcript closes. */
 export const REREAD_RETRY_MS = 1_000;
 export const REREAD_MAX_MS = 30_000;
+const QUIET_READ_ATTEMPTS = 3;
 
 /**
  * Keeps a transcript refresh owed until a read that started after the latest change notice succeeds.
@@ -15,7 +16,7 @@ export class TranscriptRereads {
   private readonly noticedCount = new Map<string, number>();
   private readonly settled = new Map<string, number>();
   private readonly attempts = new Map<string, number>();
-  private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly timers = new Map<string, { timer: ReturnType<typeof setTimeout>; retryAfter: number }>();
   private disposed = false;
 
   noticed(chatId: string): void { this.noticedCount.set(chatId, (this.noticedCount.get(chatId) ?? 0) + 1); }
@@ -26,7 +27,7 @@ export class TranscriptRereads {
   succeeded(chatId: string, generation: number): void {
     this.settled.set(chatId, Math.max(this.settled.get(chatId) ?? 0, generation));
     this.attempts.delete(chatId);
-    clearTimeout(this.timers.get(chatId));
+    clearTimeout(this.timers.get(chatId)?.timer);
     this.timers.delete(chatId);
   }
 
@@ -36,23 +37,41 @@ export class TranscriptRereads {
   /** A paced retry is scheduled: it owns the next read. */
   waiting(chatId: string): boolean { return this.timers.has(chatId); }
 
+  shouldSurfaceFailure(chatId: string): boolean {
+    return (this.attempts.get(chatId) ?? 0) >= QUIET_READ_ATTEMPTS;
+  }
+
+  /** A manual read can replace local backoff once the server's wait has elapsed. */
+  takeScheduledRetry(chatId: string): boolean {
+    const scheduled = this.timers.get(chatId);
+    if (!scheduled) return true;
+    if (Date.now() < scheduled.retryAfter) return false;
+    clearTimeout(scheduled.timer);
+    this.timers.delete(chatId);
+    return true;
+  }
+
   /** Schedules the next paced retry. */
-  failed(chatId: string, retry: () => void): void {
+  failed(chatId: string, retry: () => void, retryAfterMs = 0): void {
     if (this.disposed || this.timers.has(chatId)) return;
     const attempt = (this.attempts.get(chatId) ?? 0) + 1;
     this.attempts.set(chatId, attempt);
-    this.timers.set(chatId, setTimeout(() => { this.timers.delete(chatId); retry(); },
-      Math.min(REREAD_RETRY_MS * 2 ** (attempt - 1), REREAD_MAX_MS)));
+    const backoff = Math.min(REREAD_RETRY_MS * 2 ** (attempt - 1), REREAD_MAX_MS);
+    const delay = Math.min(2_147_483_647, Math.max(retryAfterMs, backoff));
+    this.timers.set(chatId, {
+      timer: setTimeout(() => { this.timers.delete(chatId); retry(); }, delay),
+      retryAfter: Date.now() + retryAfterMs,
+    });
   }
 
   /** The transcript closed, was reset, evicted or deleted. */
   forget(chatId: string): void {
-    clearTimeout(this.timers.get(chatId));
+    clearTimeout(this.timers.get(chatId)?.timer);
     for (const map of [this.noticedCount, this.settled, this.attempts, this.timers]) map.delete(chatId);
   }
 
   clear(): void {
-    for (const timer of this.timers.values()) clearTimeout(timer);
+    for (const { timer } of this.timers.values()) clearTimeout(timer);
     for (const map of [this.noticedCount, this.settled, this.attempts, this.timers]) map.clear();
   }
 

@@ -3,6 +3,7 @@ import { z } from "zod";
 // This standalone deployment mirrors packages/protocol/src/notify-user.ts;
 // the parity test exercises both copies with the same boundary values.
 export const NOTIFY_USER_FEATURE = "notify-user-v1";
+export const NOTIFY_USER_TURN_KEY_HEADER = "x-zeros-notify-turn-key";
 export const NOTIFY_USER_LIMITS = { titleChars: 80, messageChars: 280, lifetimeMs: 600_000 } as const;
 export const NOTIFY_USER_KINDS = ["review", "blocked"] as const;
 const id = z.string().min(1).max(256).refine(value => !/[\u0000-\u001f]/.test(value));
@@ -16,6 +17,7 @@ export const NotifyUserWorkerRequestSchema = NotifyUserInputSchema.extend({
 export type NotifyUserWorkerRequest = z.infer<typeof NotifyUserWorkerRequestSchema>;
 export const NotifyUserEventSchema = z.object({
   notificationId: z.string().uuid(),
+  turnKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
   workspace: z.object({ id: z.string().uuid(), name: z.string().max(120), title: z.string().max(120).nullable() }).strict(),
   chat: z.object({ id, title: z.string().max(4096) }).strict(),
   kind: z.enum(NOTIFY_USER_KINDS), title: text(NOTIFY_USER_LIMITS.titleChars), message: text(NOTIFY_USER_LIMITS.messageChars),

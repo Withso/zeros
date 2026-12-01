@@ -35,6 +35,12 @@ describe("sidebar workspace preview identity", () => {
 });
 
 describe("latest activity preview", () => {
+  it("skips a saved Codex warning for all workspace transcripts", () => {
+    expect(sidebarPreviewText([text("Useful reply"), {
+      id: "notice-turn-warning-0", kind: "error_notice", severity: "warning",
+      message: "Warning: Configured service tier ultrafast is not advertised.", recoverable: true, createdAt: 2,
+    }])).toBe("Useful reply");
+  });
   it("skips hidden reasoning, retracted output, child activity and unsent queued prompts", () => {
     expect(sidebarPreviewText([
       text("Confirmed\n\nreply"), text("thought", { role: "thought" }),

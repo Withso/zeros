@@ -74,15 +74,15 @@ export function designRadiusCornerDelta(corner: DesignRadiusCorner, delta: { x: 
   return { x: corner.endsWith("left") ? delta.x : -delta.x, y: corner.startsWith("top") ? delta.y : -delta.y };
 }
 
-/** Mixed corners drop their longhands, which would otherwise outrank the
- * shorthand; equal corners write only the shorthand, as a single edit. */
-export function designRadiusDragStyles(corner: DesignRadiusCorner, value: number, single: boolean,
-  mixed: boolean): Record<string, string | null> {
+export function designUniformRadiusStyles(value: string): Record<string, string | null> {
+  // Remove longhands before writing the shorthand, including when their current values match.
+  return { ...Object.fromEntries(DESIGN_RADIUS_CORNERS.map(corner => [`border-${corner}-radius`, null])),
+    "border-radius": value };
+}
+
+export function designRadiusDragStyles(corner: DesignRadiusCorner, value: number, single: boolean): Record<string, string | null> {
   if (single) return { [`border-${corner}-radius`]: `${value}px` };
-  if (!mixed) return { "border-radius": `${value}px` };
-  // Longhands go first: removing one after the shorthand would clear its corner.
-  return { ...Object.fromEntries(DESIGN_RADIUS_CORNERS.map(candidate => [`border-${candidate}-radius`, null])),
-    "border-radius": `${value}px` };
+  return designUniformRadiusStyles(`${value}px`);
 }
 
 /** A computed length in pixels, or null for anything that is not one (`auto`,

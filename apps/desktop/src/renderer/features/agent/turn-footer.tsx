@@ -2,6 +2,7 @@ import type { AgentTextMessage } from "@zeros/protocol/agent-messages";
 import { TurnUsageCard } from "./turn-usage-card";
 import type { CloudV2PromptState } from "@zeros/protocol/cloud-v2-prompts";
 import type { CloudTurnEnding } from "./cloud-turn-presentation";
+import { readParkedCloudPlan } from "./cloud-plan-review";
 // ──────────────────────────────────────────────────────────
 // TurnFooter — the footer below a settled turn's answer
 // ──────────────────────────────────────────────────────────
@@ -439,6 +440,7 @@ interface TurnFooterProps {
   /** Active-turn terminal status before the persisted turn row is fetched. */
   fallbackStatusLabel?: string | null;
   failure?: AgentFailure | null;
+  provider?: string | null;
   recoveryFailure?: AgentTextMessage["recoveryFailure"];
   durablePrompt?: boolean;
   receiptState?: CloudV2PromptState;
@@ -482,6 +484,7 @@ export const TurnFooter = memo(function TurnFooter({
   fallbackStopReason,
   fallbackStatusLabel,
   failure,
+  provider,
   recoveryFailure,
   durablePrompt = false,
   receiptState,
@@ -722,6 +725,7 @@ export const TurnFooter = memo(function TurnFooter({
     events,
     turnId,
     fallback: failure,
+    provider,
     recoveryFailure,
     live,
     retrying,
@@ -730,8 +734,12 @@ export const TurnFooter = memo(function TurnFooter({
   });
   // A failure card belongs to the latest turn; older turns keep one line.
   const settledFailure = settledTurnFailurePresentation(cardFailure, !!isLastTurn || durablePrompt);
-  const statusLabel = turnFooterStatusLabel(
-    presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn,
+  const footerTurn = presentation ? { status: presentation.status, stopReason: presentation.stopReason ?? null } : turn;
+  // The worker can cancel the provider call during sleep while preserving the review.
+  const parkedCancellation = isInterruptedTurn(footerTurn, fallbackStopReason) &&
+    presentation?.source !== "stop" && readParkedCloudPlan(folder ?? null, events);
+  const statusLabel = parkedCancellation ? null : turnFooterStatusLabel(
+    footerTurn,
     fallbackStopReason,
     fallbackStatusLabel ?? settledFailure.label,
     retrying,

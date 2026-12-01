@@ -284,7 +284,7 @@ export function recordWorkbenchConnectionFailure(
   const backoff = target ? cloudConnectBackoffKey(target) : null;
   const { status, category } = (error ?? {}) as { status?: unknown; category?: unknown };
   const definitive = (typeof category === "string" && category !== "transient") ||
-    (typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429);
+    (typeof status === "number" && status >= 400 && status < 500 && ![408, 425, 429].includes(status));
   if (backoff && !definitive && cloudConnectFailureQuiet(backoff)) return;
   const retrying = !!backoff && !definitive && cloudConnectFailing(backoff);
   const entry = entryFor(folder);

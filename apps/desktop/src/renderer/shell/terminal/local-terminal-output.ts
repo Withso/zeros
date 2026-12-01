@@ -1,13 +1,15 @@
-import type { IMarker, Terminal } from "@xterm/xterm";
+import { Terminal, type IMarker } from "@xterm/xterm";
 import {
   isTerminalHistoryKey,
   joinTerminalHistory,
   readTerminalHistoryCells,
   stripTerminalControls,
   terminalHistoryKey,
+  TERMINAL_HISTORY_ROWS,
   type TerminalHistoryEntry,
   type TerminalHistoryKey,
   type TerminalHistoryOutput,
+  type TerminalHistoryRead,
   type TerminalHistorySnapshot,
 } from "../../../../shared/terminal-history";
 import { isElectron, nativeInvoke, onNativeBeforeQuit } from "../../platform/runtime";
@@ -17,9 +19,10 @@ const SAVE_INTERVAL_MS = 10_000;
 const RESTORE_LINE = "── Restored from your last session ──";
 type RowRange = { start?: IMarker; end?: IMarker };
 const quitFlushes = new Set<() => Promise<void>>();
+const clearCaptures = new Map<string, (generation: number) => void>();
 
-async function readOutput(key: TerminalHistoryKey): Promise<TerminalHistoryOutput | undefined> {
-  return nativeInvoke<TerminalHistoryOutput>("terminal_history", { action: "read", key })
+async function readHistory(key: TerminalHistoryKey): Promise<TerminalHistoryRead | undefined> {
+  return nativeInvoke<TerminalHistoryRead>("terminal_history", { action: "read", key })
     .catch(() => undefined);
 }
 
@@ -53,7 +56,7 @@ export function initializeLocalTerminalOutput(sessions: () => TerminalHistoryKey
     }).catch(() => []);
     const entries = await Promise.all(mirrors.map(async ({ folder, id, pid, text, observedAt }) => {
       const key = { folder, id };
-      const saved = await readOutput(key);
+      const saved = (await readHistory(key))?.output;
       const sameShell = saved && (saved.pid === pid || saved.pid === 0);
       const prefix = !saved ? "" : sameShell ? saved.text.slice(0, saved.prefixLength) : saved.text;
       return { key, output: joinTerminalHistory(prefix, text, sameShell ? saved.hasInput : false, pid), observedAt };
@@ -85,6 +88,7 @@ export function startLocalTerminalOutput(
 ) {
   const key = { folder, id };
   if (!isElectron() || !isTerminalHistoryKey(key)) return;
+  const identity = terminalHistoryKey(key);
   let pid: number | undefined;
   let lastSaved: TerminalHistoryOutput | undefined;
   let timer: number | undefined;
@@ -97,22 +101,47 @@ export function startLocalTerminalOutput(
   let currentStart: IMarker | undefined;
   let divider: RowRange | undefined;
   let status: RowRange[] = [];
+  let cleared: { generation: number; terminal: Terminal; prefix: string } | undefined;
 
-  const drain = () => new Promise<void>((resolve) => term.write("", resolve));
+  const drainTerminal = (terminal: Terminal) => new Promise<void>((resolve) => terminal.write("", resolve));
+  const drain = () => drainTerminal(term);
+  function startClearedCapture(generation: number, prefix = "") {
+    if (cleared && cleared.generation >= generation) return;
+    const previous = cleared?.terminal;
+    if (previous) previous.write("", () => previous.dispose());
+    // The displayed terminal and the engine replay still contain cleared cells.
+    // Capture only subsequent PTY bytes in a separate bounded buffer.
+    const terminal = new Terminal({
+      cols: term.cols, rows: term.rows, scrollback: TERMINAL_HISTORY_ROWS, allowProposedApi: true,
+    });
+    cleared = { generation, terminal, prefix };
+    lastSaved = undefined;
+    observedAt = undefined;
+    hasInput = false;
+  }
+  clearCaptures.set(identity, startClearedCapture);
+  const resized = term.onResize(({ cols, rows }) => cleared?.terminal.resize(cols, rows));
+
   function capture() {
     if (pid === undefined || observedAt === undefined || !readyForCapture || !isTracked()) return;
-    const { prefix, current } = captureOutput(term, currentStart, divider, status);
+    const { prefix, current } = cleared
+      ? { prefix: cleared.prefix, current: readTerminalHistoryCells(cleared.terminal.buffer.normal).current }
+      : captureOutput(term, currentStart, divider, status);
     return joinTerminalHistory(prefix, current, hasInput, pid);
   }
   async function remember(output?: TerminalHistoryOutput, timestamp = observedAt) {
     if (!output || (lastSaved?.text === output.text && lastSaved.pid === output.pid &&
         lastSaved.prefixLength === output.prefixLength && lastSaved.hasInput === output.hasInput)) return;
     lastSaved = output;
-    if (!await save([{ key, output, observedAt: timestamp }]) && lastSaved === output) lastSaved = undefined;
+    const clearGeneration = cleared?.generation;
+    if (!await save([{ key, output, observedAt: timestamp, clearGeneration }]) && lastSaved === output) lastSaved = undefined;
   }
-  function flush() {
+  async function flush() {
     window.clearTimeout(timer);
     timer = undefined;
+    const reset = cleared;
+    if (reset && observedAt !== undefined) await drainTerminal(reset.terminal);
+    if (reset !== cleared) return;
     return remember(capture());
   }
   const prepareQuit = async () => {
@@ -139,7 +168,10 @@ export function startLocalTerminalOutput(
 
   async function attach(info: { pid: number; reattached?: boolean; replay?: string; replayObservedAt?: number }) {
     const keepScrollback = pid !== undefined && !info.reattached;
-    if (pid !== undefined) await drain();
+    if (pid !== undefined) {
+      await drain();
+      if (cleared && observedAt !== undefined) await drainTerminal(cleared.terminal);
+    }
     if (disposed) return;
     if (keepScrollback && term.buffer.active.type === "alternate") {
       // A full-screen process can exit without releasing its alternate buffer.
@@ -148,13 +180,15 @@ export function startLocalTerminalOutput(
       if (disposed) return;
     }
     const captured = capture();
-    const saved = captured ?? await readOutput(key);
+    const state = captured ? undefined : await readHistory(key);
     if (disposed) return;
+    if (state?.clearGeneration !== undefined) startClearedCapture(state.clearGeneration, state.output?.text);
+    const saved = captured ?? (state?.clearGeneration === cleared?.generation ? state?.output : undefined);
     if (!captured) lastSaved = saved;
     const sameShell = saved && (saved.pid === info.pid || saved.pid === 0);
     const previousObservation = observedAt;
     const replayObservedAt = info.reattached && info.replay ? info.replayObservedAt : undefined;
-    observedAt = typeof replayObservedAt === "number" && Number.isSafeInteger(replayObservedAt) &&
+    observedAt = !cleared && typeof replayObservedAt === "number" && Number.isSafeInteger(replayObservedAt) &&
       replayObservedAt >= 0 ? replayObservedAt : undefined;
     const history = !saved ? "" : !info.reattached ? saved.text.replace(/\n+$/u, "")
       : sameShell ? saved.text.slice(0, saved.prefixLength) : "";
@@ -163,6 +197,12 @@ export function startLocalTerminalOutput(
     readyForCapture = false;
     if (keepScrollback) {
       currentStart = term.registerMarker(0);
+      if (cleared) {
+        cleared.terminal.reset();
+        cleared.prefix = saved?.text ?? cleared.prefix;
+        // The old shell can exit before a periodic write. Persist its safe prefix now.
+        if (captured) void remember(captured, previousObservation);
+      }
     } else {
       term.reset();
       divider = undefined;
@@ -184,7 +224,7 @@ export function startLocalTerminalOutput(
       }
       term.write(info.replay);
     }
-    if (isTracked()) {
+    if (!cleared && isTracked()) {
       // Record the new generation before unmount can race the queued screen writes.
       const initial = info.reattached && sameShell
         ? { ...saved, pid }
@@ -198,8 +238,9 @@ export function startLocalTerminalOutput(
   }
 
   return {
-    noteOutput() {
+    noteOutput(data: string) {
       observedAt = Date.now();
+      cleared?.terminal.write(data);
     },
     noteInput() {
       hasInput = true;
@@ -215,9 +256,15 @@ export function startLocalTerminalOutput(
     dispose() {
       disposed = true;
       quitFlushes.delete(prepareQuit);
+      if (clearCaptures.get(identity) === startClearedCapture) clearCaptures.delete(identity);
       parsed.dispose();
-      if (quitPrepared) window.clearTimeout(timer);
-      else void flush();
+      resized.dispose();
+      if (quitPrepared) {
+        window.clearTimeout(timer);
+        cleared?.terminal.dispose();
+      } else {
+        void flush().finally(() => cleared?.terminal.dispose());
+      }
     },
   };
 }
@@ -225,6 +272,15 @@ export function startLocalTerminalOutput(
 export function retainLocalTerminalOutputs(keys: TerminalHistoryKey[]): void {
   if (!isElectron()) return;
   void nativeInvoke("terminal_history", { action: "retain", keys }).catch(() => {});
+}
+
+export async function clearLocalTerminalOutputs(keys: TerminalHistoryKey[]): Promise<void> {
+  const generation = await nativeInvoke<number>("terminal_history", { action: "clear", keys });
+  if (!Number.isSafeInteger(generation) || generation < 1) {
+    throw new Error("Could not clear terminal history.");
+  }
+  for (const key of keys) clearCaptures.get(terminalHistoryKey(key))?.(generation);
+  purgeLegacyOutput();
 }
 
 export function removeLocalTerminalOutput(folder: string, id: string): void {

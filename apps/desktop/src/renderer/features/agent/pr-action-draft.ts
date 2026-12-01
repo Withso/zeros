@@ -1,12 +1,18 @@
-import { useWorkspaceStore, type ComposerDraft } from "../../state/store";
+import { useWorkspaceStore, type ChatThread, type ComposerDraft } from "../../state/store";
+import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
+import { loadProjects } from "../../state/projects-store";
+import { peekWorkspacesFor } from "../../state/use-projects";
+import { findProjectForFolder, findWorkspaceForFolder } from "../../state/workspace-resolution";
 import { isPrAutoAction } from "./auto-action";
 import { getLiveChatDraft, setLiveChatDraft } from "./composer-live-drafts";
 import { textToDoc, type ComposerSerialized } from "./composer-editor/serialize";
+import { designFrameAttachmentTargets, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
 
 interface ComposerOwner {
   read: () => ComposerSerialized | null;
-  clear: (snapshot: ComposerSerialized) => boolean;
+  captureFrame?: () => DesignFrameAttachmentSelection | null;
+  clear: (snapshot: ComposerSerialized, frame: DesignFrameAttachmentSelection | null) => boolean;
 }
 
 const owners = new Map<string, ComposerOwner>();
@@ -48,14 +54,36 @@ function currentDraft(chatId: string): ComposerDraft | null {
   return getLiveChatDraft(chatId) ?? useWorkspaceStore.getState().chatComposerDrafts[chatId] ?? null;
 }
 
-export function capturePrActionDraft(chatId: string, autoAction: string | undefined) {
+export function capturePrActionDraft(chat: Pick<ChatThread, "id" | "folder" | "composerMode">, autoAction: string | undefined) {
   if (!isPrAutoAction(autoAction)) return null;
-  const original = currentDraft(chatId);
+  const { id: chatId } = chat;
+  const current = currentDraft(chatId);
+  const original = current && { ...current };
   const owner = owners.get(chatId);
   const snapshot = owner ? owner.read() : original && parkedDraftSnapshot(original);
-  if (!snapshot || snapshot.isEmpty) return null;
+  if (!snapshot) return null;
+  const parkedFrame = hasDesignFrameAttachmentSelection(original?.designFrame) ? original.designFrame : null;
+  let designFrame: DesignFrameAttachmentSelection | null = null;
+  if ((autoAction === "create-pr" || autoAction === "create-draft-pr") && !isCloudWorkspace(chat.folder)) {
+    if (owner?.captureFrame) {
+      designFrame = owner.captureFrame();
+    } else if (!owner && parkedFrame) {
+      const project = findProjectForFolder(chat.folder, loadProjects());
+      const workspace = project && findWorkspaceForFolder(chat.folder, peekWorkspacesFor(project.repoSlug) ?? []);
+      const targets = designFrameAttachmentTargets(parkedFrame);
+      if (!workspace || targets.some(target => target.workspaceId !== workspace.id ||
+        isCloudWorkspace(target.workspaceId) || target.placement === "cloud" ||
+        (target.organizationId !== undefined && target.organizationId !== (workspace.organizationId ?? null)))) {
+        throw new Error("The attached frame belongs to another workspace. Return to that workspace or remove the frame context before sending.");
+      }
+      const current = targets.map(target => ({ ...target, intent: chat.composerMode ?? "code" }));
+      designFrame = Array.isArray(parkedFrame) ? current : current[0];
+    }
+  }
+  if (snapshot.isEmpty && !designFrame) return null;
 
   return {
+    designFrame,
     snapshot: { ...snapshot, attachments: snapshot.attachments.map(attachment => ({ ...attachment })) },
     isCurrent() {
       if (!sameDraft(original, currentDraft(chatId))) return false;
@@ -63,7 +91,7 @@ export function capturePrActionDraft(chatId: string, autoAction: string | undefi
       if (!mounted) return true;
       try {
         const live = mounted.read();
-        return !!live && !live.isEmpty && JSON.stringify(live.json) === JSON.stringify(snapshot.json);
+        return !!live && (!live.isEmpty || !!designFrame) && JSON.stringify(live.json) === JSON.stringify(snapshot.json);
       } catch {
         return false;
       }
@@ -71,10 +99,10 @@ export function capturePrActionDraft(chatId: string, autoAction: string | undefi
     consume() {
       if (!sameDraft(original, currentDraft(chatId))) return;
       const mounted = owners.get(chatId);
-      if (mounted && !mounted.clear(snapshot)) return;
-      const designFrame = original?.designFrame;
-      const remaining = hasDesignFrameAttachmentSelection(designFrame)
-        ? { text: "", attachments: [], json: null, designFrame }
+      const submittedFrame = designFrame && (owner === mounted ? designFrame : parkedFrame ?? designFrame);
+      if (mounted && !mounted.clear(snapshot, submittedFrame)) return;
+      const remaining = !designFrame && parkedFrame
+        ? { text: "", attachments: [], json: null, designFrame: parkedFrame }
         : null;
       setLiveChatDraft(chatId, remaining);
       useWorkspaceStore.getState().dispatch(remaining

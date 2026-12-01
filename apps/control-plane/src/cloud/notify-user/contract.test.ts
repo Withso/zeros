@@ -1,6 +1,6 @@
 import { beforeAll, expect, it } from "vitest";
 import { CloudV2ControlFrameSchema } from "../contract.js";
-import { NOTIFY_USER_FEATURE, NOTIFY_USER_KINDS, NOTIFY_USER_LIMITS, NotifyUserEventSchema, NotifyUserInputSchema, NotifyUserWorkerRequestSchema } from "./contract.js";
+import { NOTIFY_USER_FEATURE, NOTIFY_USER_KINDS, NOTIFY_USER_LIMITS, NOTIFY_USER_TURN_KEY_HEADER, NotifyUserEventSchema, NotifyUserInputSchema, NotifyUserWorkerRequestSchema } from "./contract.js";
 
 type Schema = { safeParse(value: unknown): { success: boolean; data?: unknown } };
 let protocol: Record<string,any>, control: Schema, events: Record<string,Schema>;
@@ -22,6 +22,7 @@ function parity(left: Schema, right: Schema, value: unknown, valid: boolean) {
 
 it("mirrors the feature, bounds and kinds", () => {
   expect(NOTIFY_USER_FEATURE).toEqual(protocol.NOTIFY_USER_FEATURE);
+  expect(NOTIFY_USER_TURN_KEY_HEADER).toEqual(protocol.NOTIFY_USER_TURN_KEY_HEADER);
   expect(NOTIFY_USER_KINDS).toEqual(protocol.NOTIFY_USER_KINDS);
   expect(NOTIFY_USER_LIMITS).toEqual(protocol.NOTIFY_USER_LIMITS);
 });
@@ -45,8 +46,9 @@ it("mirrors the v2 turn identity separately from the native execution", () => {
 it("matches the desktop's named notify event without exposing the native or turn IDs", () => {
   for (const other of [protocol.NotifyUserEventSchema,events.notify!]) {
     parity(NotifyUserEventSchema,other,event,true);
+    parity(NotifyUserEventSchema,other,{ ...event,turnKey: "a".repeat(43) },true);
     parity(NotifyUserEventSchema,other,{ ...event,workspace: { id,name: "x".repeat(120),title: "x".repeat(120) },chat: { id: "chat",title: "x".repeat(4096) } },true);
-    for (const value of [{ ...event,executionId: "private" },{ ...event,userMessageId: "private" },{ ...event,createdAt: "yesterday" },
+    for (const value of [{ ...event,turnKey: "unbounded" },{ ...event,executionId: "private" },{ ...event,userMessageId: "private" },{ ...event,createdAt: "yesterday" },
       { ...event,workspace: { ...event.workspace,name: "x".repeat(121) } },{ ...event,chat: { id: "chat",title: "x".repeat(4097) } }]) parity(NotifyUserEventSchema,other,value,false);
   }
 });

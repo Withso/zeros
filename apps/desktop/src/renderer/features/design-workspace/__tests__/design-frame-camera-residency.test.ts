@@ -17,14 +17,14 @@ const source = buildSync({ stdin: { resolveDir: root, loader: "tsx", contents: `
   const viewport = { width: 800, height: 600 }, camera = { current: { zoom: .1, panX: 0, panY: 0 } };
   const ready = new Map(frames.map(frame => [frame.file, frame.sourceVersion]));
   const empty = new Set(), geometry = new Map();
-  const state = window.residency = { renders: 0, reads: 0, ready, camera, active: true, selected: null, owner: "personal/directory/page" };
+  const state = window.residency = { renders: 0, reads: 0, sourcesEnabled: true, ready, camera, active: true, selected: null, owner: "personal/directory/page" };
   const pixel = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><path fill="black" d="M0 0h200v100H0z"/></svg>');
   function Canvas() {
     state.renders++;
     const world = useRef(null);
     const result = useDesignFrameResidency({ frames, owner: state.owner, active: state.active,
       viewport, camera, view: camera.current, selectedFrame: state.selected, requiredFiles: [],
-      pictured: empty, covered: empty, devicePixelRatio: 1, sourceSurfacesEnabled: true,
+      pictured: empty, covered: empty, devicePixelRatio: 1, sourceSurfacesEnabled: state.sourcesEnabled,
       sourceReady: ready, geometry: () => { state.reads++; return geometry; } });
     state.refresh = result.refresh; state.live = [...result.live];
     state.paint = () => { paintDesignCanvasCamera(world.current, camera.current, true, viewport); result.refresh("camera"); };
@@ -122,5 +122,28 @@ it("keeps fully cached camera motion out of residency work but rechecks cold and
     expect(changed.explicit).toBeGreaterThan(changed.cold);
     await page.evaluate(() => { const state = (window as any).residency; state.selected = "255"; state.render(); });
     expect(await page.evaluate(() => (window as any).residency.live)).toContain("255");
+  } finally { await page.close(); }
+});
+
+it("mounts culled frames in the same animation callback that paints the overview camera", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.setContent('<div id="viewport" style="position:relative;width:800px;height:600px"></div>');
+    await page.addScriptTag({ content: source });
+    const counts = await page.evaluate(async () => {
+      const state = (window as any).residency;
+      state.owner = "organization/local/other-page";
+      state.sourcesEnabled = false;
+      state.camera.current = { zoom: 1, panX: 0, panY: 0 };
+      state.render();
+      const count = () => document.querySelectorAll("[data-design-frame]").length;
+      const before = count();
+      await new Promise(requestAnimationFrame);
+      state.camera.current = { zoom: .1, panX: 0, panY: 0 };
+      state.paint();
+      return { before, after: count() };
+    });
+    expect(counts.before).toBeLessThan(128);
+    expect(counts.after).toBe(256);
   } finally { await page.close(); }
 });
