@@ -7,7 +7,7 @@ import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./s
 import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
 import { githubSshAliasUrl } from "@zeros/protocol/github-ssh-alias";
-import { validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
+import { hasIndependentHeadRoots, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
 interface GitOptions {
@@ -210,7 +210,8 @@ export class GitService {
   private async changesBase(base?: string): Promise<string> {
     const { resolved, head, floor } = await this.forkPoint(base);
     if (floor) return floor;
-    if (!head || (!resolved && await this.noOriginTrackingRefs())) return this.emptyTree();
+    if (!head || (!resolved && await this.noOriginTrackingRefs() &&
+        await hasIndependentHeadRoots(args => this.git(args, { readOnly: true })))) return this.emptyTree();
     return head;
   }
 

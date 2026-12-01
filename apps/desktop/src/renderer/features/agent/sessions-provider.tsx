@@ -5694,7 +5694,14 @@ export function AgentSessionsProvider({
         // slot bound to a cloud workspace.
         const localChat = !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd);
         const rereads = transcriptRereadsRef.current;
-        if (!localChat && rereads.waiting(chatId) && !(options?.retry && rereads.takeScheduledRetry(chatId))) return;
+        if (!localChat && rereads.waiting(chatId)) {
+          if (!options?.retry) return;
+          const retryAt = rereads.requestManualRetry(chatId);
+          if (retryAt !== undefined) {
+            if (slot) getStore().patchSession(chatId, { transcriptRetryAt: retryAt });
+            return;
+          }
+        }
         if (slot?.transcriptState === "resident") {
           // A paced retry already owns this transcript's next read; hover, focus and reopen wait for it.
           if (!transcriptRereadsRef.current.waiting(chatId)) void reconcileChatMessages(chatId);
@@ -5719,6 +5726,7 @@ export function AgentSessionsProvider({
         if (slot) {
           getStore().patchSession(chatId, {
             transcriptState: "loading",
+            transcriptRetryAt: undefined,
             transcriptReadError: !localChat && rereads.shouldSurfaceFailure(chatId) ? slot.transcriptReadError : null,
             transcriptDirty: false,
           });

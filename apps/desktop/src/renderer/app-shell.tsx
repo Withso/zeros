@@ -1189,6 +1189,10 @@ function ArchivedSyncCleanupNotifications() {
             if (remove) {
               const result = await removeArchivedSyncFiles(workspaceId);
               if (!result) throw new Error("Cleanup is unavailable.");
+              if (result.failed) {
+                if (active) toast.error(archivedSyncCleanupMessage(result));
+                return;
+              }
               if (active) toast.success(archivedSyncCleanupMessage(result));
             } else if (!await keepArchivedSyncFiles(workspaceId)) {
               throw new Error("Cleanup is unavailable.");

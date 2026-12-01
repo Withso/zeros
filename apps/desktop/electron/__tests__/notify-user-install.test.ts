@@ -199,8 +199,10 @@ it("drops an alert if the app switch is turned off during the permission request
 
 it("keeps a same-account click for the window that comes back", async () => {
   const notify = installNotifyUser();
-  notify.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020101"));
-  await vi.waitFor(() => expect(h.open).toHaveLength(1));
+  const incoming = event("0f0e0d0c-0b0a-4908-8706-050403020101");
+  incoming.workspace.title = "Workspace title";
+  notify.receiveDevice(incoming);
+  await vi.waitFor(() => expect(h.open.map(row => row.title)).toEqual(["Zeros · Workspace title"]));
   h.open[0]!.click!();
   sessionChanged("account-a");
   expect(takeOpen()).toEqual({ workspaceId: "11111111-1111-4111-8111-111111111111", chatId: "chat-a" });
@@ -210,7 +212,7 @@ it("keeps a same-account click for the window that comes back", async () => {
 it("retires one account's notifications and pending open before the next account signs in", async () => {
   const notify = installNotifyUser();
   notify.receiveDevice(event("0f0e0d0c-0b0a-4908-8706-050403020100"));
-  await vi.waitFor(() => expect(h.open.map(row => row.title)).toEqual(["Zeros · w-1"]));
+  await vi.waitFor(() => expect(h.open.map(row => row.title)).toEqual(["Zeros · Untitled"]));
   h.open[0]!.click!();
 
   sessionChanged("account-a"); // A token refresh is not an account change.

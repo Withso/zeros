@@ -1,3 +1,4 @@
+import { cloudWorkspaceDocumentTitle } from "../../shared/workspace-title";
 import { createHash } from "node:crypto";
 import { BrowserWindow, Notification, shell, type IpcMainInvokeEvent } from "electron";
 import type { NotifyUserEvent } from "@zeros/protocol/notify-user";
@@ -158,7 +159,7 @@ export function installNotifyUser(): { receiveDevice(event: NotifyUserEvent): vo
       console.info(`[notify-user] received id=${event.notificationId.slice(0, 8)} workspace=${event.workspace.id.slice(0, 8)} kind=${event.kind}`);
       const createdAt = Date.parse(event.createdAt);
       center.receive("device", { notificationId: event.notificationId, workspaceId: event.workspace.id, chatId: event.chat.id,
-        workspaceName: event.workspace.name, kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
+        workspaceName: cloudWorkspaceDocumentTitle(event.workspace), kind: event.kind, turnKey: event.turnKey, ...(Number.isFinite(createdAt) ? { createdAt } : {}) });
     },
     dispose: () => { stopSessionWatch(); stopNotificationWatch(); closeShown(); },
   };

@@ -32,3 +32,23 @@ export function gitRestoreArgs(options: { paths: unknown; source: unknown; stage
   const source = validateGitReference(options.source, "restoreFrom.source", invalid);
   return ["restore", "--source", source, "--worktree", ...(options.staged !== false ? ["--staged"] : []), "--", ...paths.map(path => `:(literal)${path}`)];
 }
+
+/** A missing base and no tracking refs also occur before the first fetch of an
+ * established repository. An unrelated orphan branch is not evidence of shared history. */
+export async function hasIndependentHeadRoots(read: (args: string[]) => Promise<string>): Promise<boolean> {
+  try {
+    if ((await read(["rev-parse", "--is-shallow-repository"])).trim() !== "false") return false;
+    const hasOtherBranch = async (contains?: string) => {
+      const refs = await read(["for-each-ref", "--count=2", "--format=%(HEAD)%(refname)",
+        ...(contains ? ["--contains", contains] : []), "refs/heads"]);
+      return refs.trim().split("\n").some(ref => ref.trim().startsWith("refs/heads/"));
+    };
+    if (!await hasOtherBranch()) return true;
+    const roots = (await read(["rev-list", "--max-parents=0", "HEAD"])).trim();
+    if (!roots) return false;
+    for (const root of roots.split("\n")) {
+      if (await hasOtherBranch(root)) return false;
+    }
+    return true;
+  } catch { return false; }
+}

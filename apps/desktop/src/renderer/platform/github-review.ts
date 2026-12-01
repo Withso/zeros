@@ -19,7 +19,9 @@ function request<T>(op: string, input: PrReviewTarget & { kind?: string }): Prom
     return Promise.reject(
       new Error("Connect to the workspace to read or post review comments."),
     );
-  return workspaceOp(bridge, op, { ...input }, 60_000) as Promise<T>;
+  // Two 8s metadata reads surround the 30s patch read. Each can retry once.
+  const timeout = op === "gh.prReviewDiff" ? 120_000 : 60_000;
+  return workspaceOp(bridge, op, { ...input }, timeout) as Promise<T>;
 }
 export function getPrInlineReview(
   input: PrReviewTarget,
