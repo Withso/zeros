@@ -174,6 +174,17 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
       .toMatchObject({ apiUrl: "https://dev-api.zeros.build/p/zd-1/0123456789ab", realtimeUrl: "wss://dev-api.zeros.build/p/zd-1/0123456789ab" });
   const routed = { ...preview, CLOUD_V2_API_URL: "https://dev-api.zeros.build/p/zd-1/0123456789ab",
     CLOUD_V2_REALTIME_URL: "wss://dev-api.zeros.build/p/zd-1/0123456789ab" };
+  const noStaticKeys = { ...routed, CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "", CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: "" };
+  for (const input of [routed, noStaticKeys]) {
+    const config = loadConfig(input).cloudV2!;
+    const storage = { endpoint: env.CLOUD_V2_RUNTIME_STORE_ENDPOINT, bucket: env.CLOUD_V2_RUNTIME_STORE_BUCKET, credentialProvider: expect.any(Function) };
+    expect(config.runtime.store).toEqual(storage);
+    expect(config.previewCheckpoints).toEqual(storage);
+    expect(config.previewCheckpoints).not.toEqual(config.runtime.store);
+  }
+  expect(loadConfig(base).cloudV2?.runtime.store).toMatchObject({ accessKeyId: "fixture", secretAccessKey: "fixture" });
+  expect(loadConfig(base).cloudV2?.previewCheckpoints).toBeUndefined();
+  expect(() => loadConfig({ ...base, CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "" })).toThrow("CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID");
   for (const path of ["", "/p/zd-2/0123456789ab", "/p/zd-1/ffffffffffff", "/p/zd-1/0123456789ab/extra"]) {
     expect(() => loadConfig({ ...routed, CLOUD_V2_API_URL: `https://dev-api.zeros.build${path}` })).toThrow("CLOUD_V2_API_URL");
     expect(() => loadConfig({ ...routed, CLOUD_V2_REALTIME_URL: `wss://dev-api.zeros.build${path}` })).toThrow("CLOUD_V2_REALTIME_URL");

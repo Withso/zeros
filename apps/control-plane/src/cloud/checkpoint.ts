@@ -6,11 +6,10 @@
 // data key exists only in the command and sealed in the database. Compare
 // contents, not timestamps, to reuse an unchanged checkpoint.
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createHash, hkdfSync } from "node:crypto";
 import { z } from "zod";
 import { openCredentialBytes, sealCredentialBytes, type CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
-import type { CloudV2RuntimeStore } from "./runtime.js";
+import { presignCloudStorage, type CloudStorage, type PreviewCloudStorage } from "./storage-credentials.js";
 import { runtimeObjectMissing } from "./runtime-source.js";
 import { ENVIRONMENT_CHECKPOINT_SCRIPT } from "./checkpoint-environment.js";
 import { activeRestoreFetchSteps, CLOUD_V2_RESTORE_AUTH_PREFIX } from "./checkpoint-active-restore.js";
@@ -1560,15 +1559,15 @@ export interface CloudV2CheckpointStorage {
   workspacePrefixes?(after: string | undefined, limit: number): Promise<{ ids: string[]; unparsed: number; next?: string }>;
 }
 
-export function cloudV2CheckpointStorage(client: S3Client, store: Pick<CloudV2RuntimeStore, "bucket">, previewScope?: string): CloudV2CheckpointStorage {
+export function cloudV2CheckpointStorage(client: S3Client, store: Pick<CloudStorage, "bucket"> | PreviewCloudStorage, previewScope?: string): CloudV2CheckpointStorage {
   const Bucket = store.bucket;
   const root = previewScope ? `${CHECKPOINT_ROOT}${previewScope}/` : CHECKPOINT_ROOT;
   // The database and checkpoint encryption still use the canonical object name.
   const storageKey = (object: string) => root + object.slice(CHECKPOINT_ROOT.length);
   const keyFor = (workspaceId: string, object: string) => storageKey(objectOf(workspaceId, object));
   return {
-    uploadUrl: (workspaceId, object) => getSignedUrl(client, new PutObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }), { expiresIn: URL_TTL_SECONDS }),
-    downloadUrl: (workspaceId, object) => getSignedUrl(client, new GetObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }), { expiresIn: URL_TTL_SECONDS }),
+    uploadUrl: (workspaceId, object) => presignCloudStorage(client, new PutObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }), URL_TTL_SECONDS, store),
+    downloadUrl: (workspaceId, object) => presignCloudStorage(client, new GetObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }), URL_TTL_SECONDS, store),
     async size(workspaceId, object) {
       try { return (await client.send(new HeadObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }))).ContentLength ?? null; }
       catch (error) { if (runtimeObjectMissing(error)) return null; throw error; }

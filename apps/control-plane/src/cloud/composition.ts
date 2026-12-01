@@ -725,8 +725,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       throw error;
     }
   };
+  const checkpointStore = v2.previewCheckpoints ?? v2.runtime.store;
   const checkpoints = {
-    storage: cloudV2CheckpointStorage(runtimeStorageClient(v2.runtime.store), v2.runtime.store, previewScope),
+    storage: cloudV2CheckpointStorage(runtimeStorageClient(checkpointStore), checkpointStore, previewScope),
     seal: (key: Buffer, id: string, object: string) => sealCheckpointKey(key, id, object, keys),
     open: (sealed: unknown, id: string, object: string) => openCheckpointKey(sealed, id, object, keys),
   };

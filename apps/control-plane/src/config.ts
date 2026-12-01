@@ -14,6 +14,7 @@ import { developmentIdentity, previewRouterProof, type DevelopmentIdentity } fro
 import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { cloudWorkspaceChannelEnabled } from "./cloud/channel-policy.js";
 import { cloudV2ResourcePrefix } from "./cloud/resource-names.js";
+import { previewStorageCredentials, type CloudStorage, type PreviewCloudStorage } from "./cloud/storage-credentials.js";
 import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-auth-config.js";
 import { BOAT_BILLING_ORG_PATTERN } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
@@ -317,11 +318,12 @@ export type CloudV2Config = {
   workerSigningKey: string;
   workerSigningKeyPrevious?: string;
   /** The ordinary channel runtime pin and its storage. */
-  runtime: { sha256: string; release?: RuntimeRelease; previousSha256?: string; store: { endpoint: string; bucket: string; accessKeyId: string; secretAccessKey: string } };
+  runtime: { sha256: string; release?: RuntimeRelease; previousSha256?: string; store: CloudStorage };
+  previewCheckpoints?: PreviewCloudStorage;
   runtimeCanary?: RuntimeCanaryPolicy;
 };
 
-function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development: DevelopmentIdentity | undefined): CloudV2Config | null {
+function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development: DevelopmentIdentity | undefined, routerProof?: string): CloudV2Config | null {
   const enabled = env.CLOUD_V2_ENABLED?.trim().toLowerCase();
   if (enabled !== "true") {
     if (enabled && enabled !== "false") throw new Error("Invalid environment: CLOUD_V2_ENABLED must be true or false");
@@ -405,6 +407,11 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   };
   const endpoint = required("CLOUD_V2_RUNTIME_STORE_ENDPOINT");
   if (!endpoint.startsWith("https://")) throw new Error("Invalid environment: CLOUD_V2_RUNTIME_STORE_ENDPOINT must be https");
+  const storage = { endpoint, bucket: required("CLOUD_V2_RUNTIME_STORE_BUCKET") };
+  const previewStore = (purpose: "runtime" | "checkpoints") => {
+    if (!preview || !routerProof) throw new Error("Missing verified preview storage identity");
+    return { ...storage, credentialProvider: previewStorageCredentials(preview, routerProof, purpose) };
+  };
   const workerSigningKey = required("CLOUD_V2_WORKER_SIGNING_KEY"), previous = env.CLOUD_V2_WORKER_SIGNING_KEY_PREVIOUS?.trim();
   const workerSigner = new CloudV2WorkerSigner(workerSigningKey, previous);
   if (env.CLOUD_V2_RUNTIME_CANARY_PRIVATE_KEY) throw new Error("Invalid environment: the API must not receive a runtime canary signing key");
@@ -437,8 +444,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     apiUrl: origin("CLOUD_V2_API_URL", "https:"),
     realtimeUrl: origin("CLOUD_V2_REALTIME_URL", "wss:"),
     ...(runtimeCanary ? { runtimeCanary } : {}),
-    runtime: { sha256, ...(release ? { release } : {}), ...(previousSha256 && previousSha256 !== sha256 ? { previousSha256 } : {}), store: {
-      endpoint, bucket: required("CLOUD_V2_RUNTIME_STORE_BUCKET"),
+    ...(preview ? { previewCheckpoints: previewStore("checkpoints") } : {}),
+    runtime: { sha256, ...(release ? { release } : {}), ...(previousSha256 && previousSha256 !== sha256 ? { previousSha256 } : {}), store: preview ? previewStore("runtime") : {
+      ...storage,
       accessKeyId: required("CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID"), secretAccessKey: required("CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY"),
     } },
   };
@@ -1123,6 +1131,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
     feedback: loadFeedbackConfig(env, diagnostics),
     chatTitleApiKey: e.CHAT_TITLE_OPENAI_API_KEY || null,
     cloudAgentCredentials: cloudChannel ? loadCloudAgentCredentialConfig(env) : null,
-    cloudV2: cloudChannel ? loadCloudV2Config(env, deploymentChannel, development) : null,
+    cloudV2: cloudChannel ? loadCloudV2Config(env, deploymentChannel, development, routerProof) : null,
   };
 }
