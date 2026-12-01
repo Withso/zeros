@@ -328,6 +328,7 @@ export function createApp(
         "x-zeros-device-registration",
         "x-zeros-device-instance",
       ],
+      exposeHeaders: ["Retry-After"],
       maxAge: 86400,
     }),
   );

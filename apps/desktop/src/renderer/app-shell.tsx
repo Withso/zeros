@@ -1,5 +1,5 @@
 import { useCloudFocusActivity } from "./state/use-cloud-focus-activity";
-import { hasPendingCloudChatEdit, onCloudChatEditFallback } from "./state/cloud-chat-edits";
+import { hasPendingCloudChatEdit, hasPendingCloudChatReopen, onCloudChatEditFallback } from "./state/cloud-chat-edits";
 import { LocalCommandApprovalHost } from "./features/agent/local-command-approvals";
 import { NotifyUserHost } from "./features/agent/notify-user-host";
 import { subscribeChatSnapshots } from "./state/chat-snapshot-subscription";
@@ -397,6 +397,7 @@ function ChatsPersistence() {
     },
     deleteChat: dbDeleteChat,
     hasPendingEdit: hasPendingCloudChatEdit,
+    hasPendingReopen: hasPendingCloudChatReopen,
     canSyncCloud: canBackgroundSyncCloudWorkspace,
     metrics: chatSyncMetrics,
     warn: (message, error) => console.warn(message, error),

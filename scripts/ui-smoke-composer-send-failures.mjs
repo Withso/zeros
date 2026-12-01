@@ -6,7 +6,7 @@ import { checkCloudTranscriptPaint } from "./ui-smoke-cloud-transcript-paint.mjs
 import { checkEmptyChatTranscriptRow } from "./ui-smoke-transcript-row.mjs";
 import { checkTranscriptResumePresentation } from "./ui-smoke-transcript-resume.mjs";
 import { checkAgentPreparationFailures } from "./ui-smoke-agent-preparation.mjs";
-import { checkCloudTurnFeedback } from "./ui-smoke-cloud-turn-feedback.mjs";
+import { checkCloudTurnFeedback, checkRestoredCloudPlan } from "./ui-smoke-cloud-turn-feedback.mjs";
 import { checkComposerDockFade } from "./ui-smoke-composer-dock-fade.mjs";
 import { checkPromptFold } from "./ui-smoke-composer-prompt-fold.mjs";
 
@@ -26,6 +26,7 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   await checkLocalTranscriptPaint({ page, check, screenshotDir });
   await checkCloudTranscriptPaint({ page, check, harnessBase, screenshotDir });
   await checkCloudTurnFeedback({ page, check, harnessBase, screenshotDir });
+  await checkRestoredCloudPlan({ page, check, harnessBase });
   await checkEmptyChatTranscriptRow({ page, check, harnessBase, screenshotDir });
   await open();
   await checkOptimisticSendPresentation({ page, check, screenshotDir });

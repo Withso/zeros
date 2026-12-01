@@ -1,4 +1,5 @@
 import { editCloudV2Chat } from "../platform/cloud-v2";
+import { cloudRetryAfterMs, retryableCloudRequest } from "../platform/cloud-request-retry";
 import { parseCloudScopedId } from "../platform/bridge/cloud-workspace-key";
 import { toast } from "../shared/ui/primitives/elements";
 import { getOrganizationStoreGeneration } from "../features/team/team-store";
@@ -7,15 +8,26 @@ import { useWorkspaceStore, type Action } from "./workspace-store";
 
 export type ChatEdit = { title: string } | { archived: boolean };
 
-/** Exact chat key → the edit request that owns it. A newer edit of the same
- * chat supersedes an older one, so its late reply can neither revert nor
- * release anything. */
-const pending = new Map<string, number>();
-let sequence = 0;
+interface PendingEdit {
+  generation: number;
+  reopen: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const titles = new Map<string, PendingEdit>();
+const archives = new Map<string, PendingEdit>();
+
+export function hasPendingCloudChatReopen(chatId: string): boolean {
+  const edit = archives.get(chatId);
+  return edit?.reopen === true && edit.generation === getOrganizationStoreGeneration();
+}
 
 /** The chat mirror must not hand a held edit to the worker before the control
  * plane accepts it (it may refuse, for example a busy archive). */
-export function hasPendingCloudChatEdit(chatId: string): boolean { return pending.has(chatId); }
+export function hasPendingCloudChatEdit(chatId: string): boolean {
+  const generation = getOrganizationStoreGeneration();
+  return titles.get(chatId)?.generation === generation || archives.get(chatId)?.generation === generation;
+}
 
 /** A close the control plane refused as busy keeps today's behavior: the chat
  * stays closed and the chat mirror carries it to the worker, as before. */
@@ -38,16 +50,45 @@ export function editChat(dispatch: (action: Action) => void, chatId: string, cha
    * stops it in the background and archives at once through the chat mirror,
    * exactly as before; the route would refuse it as session_busy. */
   options: { busy?: boolean } = {}): void {
+  const generation = getOrganizationStoreGeneration();
+  const reopen = "archived" in change && !change.archived;
+  const pending = "title" in change ? titles : archives;
+  const previous = pending.get(chatId);
+  if (reopen && previous?.reopen && previous.generation === generation) return;
+  clearTimeout(previous?.timer);
   const before = useWorkspaceStore.getState().chats.find(chat => chat.id === chatId);
-  dispatch(actionFor(chatId, change));
   const scoped = parseCloudScopedId(chatId);
-  if (!before || !scoped || cloudWorkspaceDocument(scoped)?.capabilities.chatEdits !== 1) return;
-  if (options.busy && "archived" in change && change.archived) return;
-  const request = ++sequence, generation = getOrganizationStoreGeneration();
+  if (!before || !scoped || cloudWorkspaceDocument(scoped)?.capabilities.chatEdits !== 1 ||
+      options.busy && "archived" in change && change.archived) {
+    pending.delete(chatId);
+    dispatch(actionFor(chatId, change));
+    return;
+  }
+  const request: PendingEdit = { generation, reopen };
   pending.set(chatId, request);
+  dispatch(actionFor(chatId, change));
   const owns = () => pending.get(chatId) === request;
-  void editCloudV2Chat(scoped, scoped.id, change).catch((error: unknown) => {
-    if (!owns() || generation !== getOrganizationStoreGeneration()) return;
+  const isCurrent = () => owns() && generation === getOrganizationStoreGeneration();
+  const release = () => { if (owns()) pending.delete(chatId); };
+  const idempotencyKey = crypto.randomUUID();
+  let failures = 0;
+  const attempt = () => {
+    if (!isCurrent() || (reopen && !useWorkspaceStore.getState().chats.some(chat => chat.id === chatId && !chat.archived))) {
+      release();
+      return;
+    }
+    void editCloudV2Chat(scoped, scoped.id, change, idempotencyKey).then(release, (error: unknown) => {
+      if (!isCurrent()) { release(); return; }
+      if (reopen && retryableCloudRequest(error)) {
+        const backoff = Math.min(30_000, 1_000 * 2 ** failures++);
+        request.timer = setTimeout(attempt, Math.min(2_147_483_647, Math.max(backoff, cloudRetryAfterMs(error))));
+        return;
+      }
+      refuse(error);
+      release();
+    });
+  };
+  const refuse = (error: unknown) => {
     if ((error as { code?: unknown } | null)?.code === "session_busy" && "archived" in change && change.archived) {
       pending.delete(chatId);
       for (const listener of fallbacks) listener(chatId);
@@ -60,5 +101,6 @@ export function editChat(dispatch: (action: Action) => void, chatId: string, cha
     } else if (current?.archived === change.archived) dispatch(actionFor(chatId, { archived: !change.archived }));
     toast.error("title" in change ? "Couldn't rename the chat" : change.archived ? "Couldn't close the chat" : "Couldn't reopen the chat",
       { description: error instanceof Error && error.message ? error.message : "Try again." });
-  }).finally(() => { if (owns()) pending.delete(chatId); });
+  };
+  attempt();
 }

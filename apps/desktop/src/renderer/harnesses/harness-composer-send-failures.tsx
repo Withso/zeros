@@ -39,6 +39,7 @@ let preparations = 0;
 let modelRefreshes = 0;
 const followUpFixture = new URLSearchParams(location.search).has("follow-up");
 const cloudFeedback = new URLSearchParams(location.search).has("cloud-feedback");
+const restoredPlan = new URLSearchParams(location.search).get("restored-plan");
 const scheduledWakeup = new URLSearchParams(location.search).has("scheduled-wakeup");
 const followUps: Array<{ chatId: string; behavior: string | undefined }> = [];
 
@@ -50,6 +51,7 @@ window.__ZEROS_NATIVE__ = { on: () => () => {}, async invoke<T>(command: string)
   return null as T;
 } };
 setActiveBridge({ executionIdentity: { kind: "local", sidecar: "active" }, status: "connected", on: () => () => {}, onStatusChange: () => () => {},
+  supportsEngineCapability: () => restoredPlan !== null,
   forceReconnect: async () => { reconnects++; },
   request: async (request: { type: string; op: string }) => request.type === "AGENT_LIST_AGENTS"
     ? { type: "AGENT_AGENTS_LIST", agents }
@@ -64,13 +66,14 @@ let document: CloudWorkspaceDocument = {
   id: workspaceId, organizationId, teamId: organizationId, createdBy: organizationId, name: "Composer fixture",
   placement: "cloud", status: "ready", version: 1, error: null, deletedAt: null,
   createdAt: "2026-10-01T10:00:00Z", updatedAt: "2026-10-01T10:00:00Z",
-  capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null, ...(cloudFeedback ? { promptOutbox: 1 as const } : {}) },
+  capabilities: { canWrite: true, canManage: true, canStart: true, startUnavailableReason: null,
+    ...(cloudFeedback || restoredPlan === "durable" ? { promptOutbox: 1 as const } : {}) },
   repository: { forge: "github.com", owner: "example", name: "project", revision: "refs/heads/main" },
   generation: { number: 1, architecture: "x86_64", resources: { cpuMillicores: 2000, memoryMiB: 4096, storageMiB: 20480 },
     observedState: "running", lastObservedAt: null },
 };
 acceptCloudWorkspaceDocument(document);
-const chats = placements.map((cwd, index) => ({ id: cloudFeedback && index === 0
+const chats = placements.map((cwd, index) => ({ id: (cloudFeedback || restoredPlan) && index === 0
   ? cloudScopedId({ organizationId, workspaceId }, `feedback-${crypto.randomUUID()}`) : `composer-chat-${index}`, folder: cwd, agentId: "codex", agentName: "Codex",
   title: "Composer fixture", model: "gpt-6.1-sol", effort: "high" as const, permissionMode: "auto" as const,
   createdAt: 1, updatedAt: 1 }));
@@ -86,6 +89,22 @@ for (const chat of chats) useSessionsStore.getState().setSession(chat.id, { ...B
   cwd: chat.folder, status: "ready", transcriptState: "resident",
   sessionId: cloudFeedback || claudeModelSwitch ? chat.id : "fixture-session", executionId: cloudFeedback || claudeModelSwitch ? chat.id : "fixture-session",
   ...(claudeModelSwitch ? { hasTranscript: true, usage: { ...BLANK.usage, used: 84_000, size: 1_000_000 } } : {}),
+  ...(restoredPlan && chat === chats[0] ? {
+    agentId: "claude", agentName: "Claude Code", hasTranscript: true,
+    foregroundTurnId: "plan-prompt", lastStopReason: "cancelled" as const,
+    messages: [
+      { id: "plan-prompt", kind: "text" as const, role: "user" as const, text: "Draft a plan", createdAt: 1 },
+      { id: "plan-output", kind: "text" as const, role: "agent" as const, text: "I drafted the plan.", createdAt: 2 },
+      { id: "plan-tool", kind: "tool" as const, toolCallId: "plan-tool", title: "ExitPlanMode", toolKind: undefined,
+        status: "pending" as const, createdAt: 3, updatedAt: 3,
+        rawInput: { plan: "Write a test" }, rawOutput: { zerosPlanReview: "parked-review" } },
+    ],
+    ...(restoredPlan === "durable" ? {
+      cloudOutbox: { rows: [], states: { "plan-prompt": "cancelled" as const }, waiting: false, pendingCount: 0 },
+      cloudTurnPresentations: { "plan-prompt": { status: "cancelled" as const, stopReason: "cancelled" as const,
+        source: "receipt" as const, startedAt: 1, endedAt: 4 } },
+    } : {}),
+  } : {}),
   ...(scheduledWakeup && chat !== chats[0] ? {
     agentId: "claude", agentName: "Claude Code", waitingForBackgroundTasks: true,
     backgroundActivity: { state: "idle", startedAt: 1 },
@@ -94,6 +113,7 @@ for (const chat of chats) useSessionsStore.getState().setSession(chat.id, { ...B
 });
 const cloudRuntime = cloudFeedback ? new CloudPromptRuntime() : null;
 const stopRuntime = cloudRuntime?.start();
+const planDecisions: Array<{ chatId: string; reviewId: string; choice: string }> = [];
 
 const actions = {
   getSession: (chatId: string) => useSessionsStore.getState().sessions[chatId],
@@ -117,6 +137,7 @@ const actions = {
   updateConfig: () => {},
   holdQueue: () => {}, releaseQueue: () => {},
   cancel: async chatId => { await cloudRuntime?.stop(chatId); },
+  resolveCloudPlanReview: (chatId, reviewId, choice) => { planDecisions.push({ chatId, reviewId, choice }); },
   sendPrompt: async (chatId, text, displayText, attachments, bubbleAttachments, segments, autoAction, onAccepted, _cloudQueue, _wakeIntent, followUpBehavior, onCommitted) => {
     sends++;
     followUps.push({ chatId, behavior: followUpBehavior });
@@ -152,6 +173,7 @@ Object.assign(window, { composerSendFailureFixture: {
   get document() { return document; },
   get cloudChatId() { return chats[0].id; },
   get cloudSession() { return useSessionsStore.getState().sessions[chats[0].id]; },
+  planDecisions,
   stopRuntime,
   // Docks a queued message card above the composer mid-turn, as a send typed
   // while the agent runs does.

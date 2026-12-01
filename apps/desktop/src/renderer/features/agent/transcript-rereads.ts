@@ -37,12 +37,13 @@ export class TranscriptRereads {
   waiting(chatId: string): boolean { return this.timers.has(chatId); }
 
   /** Schedules the next paced retry. */
-  failed(chatId: string, retry: () => void): void {
+  failed(chatId: string, retry: () => void, retryAfterMs = 0): void {
     if (this.disposed || this.timers.has(chatId)) return;
     const attempt = (this.attempts.get(chatId) ?? 0) + 1;
     this.attempts.set(chatId, attempt);
-    this.timers.set(chatId, setTimeout(() => { this.timers.delete(chatId); retry(); },
-      Math.min(REREAD_RETRY_MS * 2 ** (attempt - 1), REREAD_MAX_MS)));
+    const backoff = Math.min(REREAD_RETRY_MS * 2 ** (attempt - 1), REREAD_MAX_MS);
+    const delay = Math.min(2_147_483_647, Math.max(retryAfterMs, backoff));
+    this.timers.set(chatId, setTimeout(() => { this.timers.delete(chatId); retry(); }, delay));
   }
 
   /** The transcript closed, was reset, evicted or deleted. */
