@@ -52,26 +52,33 @@ describe("MessageRow", () => {
 });
 
 describe("SkeletonLine", () => {
-  it("is a dim, borderless 8px bg2 bar that screen readers skip", () => {
+  it("is a dim, borderless 8px foreground-derived bar that screen readers skip", () => {
     const markup = renderToStaticMarkup(createElement(SkeletonLine, { style: { width: "46%" } }));
     const set = rootClasses(markup);
-    for (const cls of ["h-2", "bg-bg2/40", "rounded-sm"]) expect(set, cls).toContain(cls);
+    for (const cls of ["h-2", "bg-fg1/5", "rounded-sm"]) expect(set, cls).toContain(cls);
     expect(markup).toContain('aria-hidden="true"');
     expect(markup).toContain("width:46%");
     expect([...set].some((cls) => cls === "border" || cls.startsWith("border-") || cls.startsWith("animate-"))).toBe(false);
   });
 
-  it("keeps one dim fill on raised surfaces while supporting content-sized shapes", () => {
-    const markup = renderToStaticMarkup(createElement(
-      "div",
-      { className: "bg-bg1-raised" },
-      createElement(SkeletonLine, { className: "size-5 rounded-full" }),
-    ));
-    const skeleton = markup.match(/data-slot="skeleton" class="([^"]+)"/)?.[1] ?? "";
-    expect(skeleton).toContain("bg-bg2/40");
-    expect(skeleton).toContain("size-5");
-    expect(skeleton).toContain("rounded-full");
-    expect(skeleton).not.toContain("bg-selected-bg");
+  it("uses one foreground-derived fill across light and dark raised surfaces", () => {
+    const skeletonClass = (theme: "light" | "dark") => {
+      const markup = renderToStaticMarkup(createElement(
+        "div",
+        { "data-theme": theme, className: "bg-bg1-raised" },
+        createElement(SkeletonLine, { className: "size-5 rounded-full" }),
+      ));
+      return markup.match(/data-slot="skeleton" class="([^"]+)"/)?.[1] ?? "";
+    };
+    const light = skeletonClass("light");
+    const dark = skeletonClass("dark");
+    expect(light).toContain("bg-fg1/5");
+    expect(dark).toContain("bg-fg1/5");
+    expect(light).toBe(dark);
+    expect(light).toContain("size-5");
+    expect(light).toContain("rounded-full");
+    expect(light).not.toContain("bg-bg2/40");
+    expect(light).not.toContain("bg-selected-bg");
   });
 });
 

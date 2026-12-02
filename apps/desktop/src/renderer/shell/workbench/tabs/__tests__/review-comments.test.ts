@@ -43,7 +43,7 @@ describe("Comments read state", () => {
     expect(rowClass).toContain("border-transparent");
     expect(rowClass).not.toContain("border-border1");
     expect(html).toContain('data-slot="skeleton"');
-    expect(html).toContain("bg-bg2/40");
+    expect(html).toContain("bg-fg1/5");
   });
 
   it("never calls an unread or partly read list empty", () => {
