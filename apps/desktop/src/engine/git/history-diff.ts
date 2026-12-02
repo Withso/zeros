@@ -28,22 +28,14 @@ export async function listHistoryTurns(
   const workspace = await resolveRepoForGitOp(workspaceId);
   const primary =
     workspace.id === "local-main" || workspace.id === workspace.repoRoot;
-  const root = primary ? await repoToplevel(workspace.path) : null;
+  const root = await repoToplevel(workspace.path);
+  const roots = [...new Set([workspace.path, ...(root ? [root] : [])])];
   return listTurnsForWorkspace(
     primary ? workspace.repoRoot : workspace.id,
     options.limit ?? 200,
     options.offset ?? 0,
     options.before,
-    {
-      after: options.after,
-      ...(primary
-        ? {
-            localMainRoots: [
-              ...new Set([workspace.path, ...(root ? [root] : [])]),
-            ],
-          }
-        : {}),
-    },
+    { after: options.after, ...(primary ? { localMainRoots: roots } : { unownedRoots: roots }) },
   );
 }
 
@@ -55,10 +47,10 @@ export async function listHistoryCommitLinks(
   const workspace = await resolveRepoForGitOp(workspaceId);
   const primary =
     workspace.id === "local-main" || workspace.id === workspace.repoRoot;
-  const root = primary ? await repoToplevel(workspace.path) : null;
-  return listTurnCommitLinks(primary ? workspace.repoRoot : workspace.id, shas, primary
-    ? { localMainRoots: [...new Set([workspace.path, ...(root ? [root] : [])])] }
-    : {});
+  const root = await repoToplevel(workspace.path);
+  const roots = [...new Set([workspace.path, ...(root ? [root] : [])])];
+  return listTurnCommitLinks(primary ? workspace.repoRoot : workspace.id, shas,
+    primary ? { localMainRoots: roots } : { unownedRoots: roots });
 }
 
 function invalid(message: string): never {

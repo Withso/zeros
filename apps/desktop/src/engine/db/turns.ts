@@ -427,6 +427,26 @@ export function getTurn(chatId: string, turnId: string, options?: { resettableOn
   return r ? toTurnRow(r, options?.resettableOnly) : null;
 }
 
+/** Which turn rows belong to a workspace. The primary checkout also owns its
+ * legacy 'local-main' rows; a managed one also owns rows with no workspace id
+ * recorded in its own checkout. */
+function turnOwner(
+  workspaceId: string,
+  options: { localMainRoots?: string[]; unownedRoots?: string[] },
+): { owner: string; params: string[] } {
+  const roots = options.localMainRoots;
+  if (roots?.length)
+    return {
+      owner: `(workspace_id IN (?, 'local-main') AND folder IN (${roots.map(() => "?").join(",")}))`,
+      params: [workspaceId, ...roots],
+    };
+  const unowned = options.unownedRoots ?? [];
+  return unowned.length
+    ? { owner: `(workspace_id = ? OR (workspace_id IS NULL AND folder IN (${unowned.map(() => "?").join(",")})))`,
+        params: [workspaceId, ...unowned] }
+    : { owner: "workspace_id = ?", params: [workspaceId] };
+}
+
 /** File-changing turns for a workspace, NEWEST first (the Changes dropdown).
  *  No-op/conversational/denied turns remain in the per-chat timeline so reset
  *  can still truncate the transcript correctly, but they are not change
@@ -440,7 +460,14 @@ export function listTurnsForWorkspace(
   limit = 200,
   offset = 0,
   before = Number.MAX_SAFE_INTEGER,
-  options: { localMainRoots?: string[]; after?: TurnHistoryCursor } = {},
+  options: {
+    localMainRoots?: string[];
+    after?: TurnHistoryCursor;
+    /** A managed workspace's checkout roots. A turn recorded before its chat
+     * knew the workspace (the first turn of a new one) has no workspace id;
+     * its folder is this checkout. */
+    unownedRoots?: string[];
+  } = {},
 ): TurnRow[] {
   if (
     !Number.isSafeInteger(limit) ||
@@ -452,10 +479,7 @@ export function listTurnsForWorkspace(
     throw new Error("Invalid turn history pagination");
   if (!workspaceId) return [];
   if (options.after) turnHistoryCursorSchema.parse(options.after);
-  const roots = options.localMainRoots;
-  const owner = roots?.length
-    ? `(workspace_id IN (?, 'local-main') AND folder IN (${roots.map(() => "?").join(",")}))`
-    : "workspace_id = ?";
+  const { owner, params: ownerParams } = turnOwner(workspaceId, options);
   const cursor = options.after;
   const rows = openZerosDb()
     .prepare(
@@ -468,8 +492,7 @@ export function listTurnsForWorkspace(
        ORDER BY started_at DESC, chat_id DESC, turn_id DESC LIMIT ? OFFSET ?`,
     )
     .all(
-      workspaceId,
-      ...(roots ?? []),
+      ...ownerParams,
       before,
       ...(cursor ? [cursor.startedAt, cursor.chatId, cursor.turnId] : []),
       limit,
@@ -625,21 +648,18 @@ export function reinsertTurns(rows: TurnDbRow[]): void {
 export function listTurnCommitLinks(
   workspaceId: string,
   shas: string[],
-  options: { localMainRoots?: string[] } = {},
+  options: { localMainRoots?: string[]; unownedRoots?: string[] } = {},
 ): TurnCommitLink[] {
   const wanted = new Set(shas.filter(isTurnCommitSha).slice(0, TURN_COMMIT_LOOKUP_LIMIT));
   if (!workspaceId || wanted.size === 0) return [];
-  const roots = options.localMainRoots;
-  const owner = roots?.length
-    ? `(workspace_id IN (?, 'local-main') AND folder IN (${roots.map(() => "?").join(",")}))`
-    : "workspace_id = ?";
+  const { owner, params: ownerParams } = turnOwner(workspaceId, options);
   const rows = openZerosDb()
     .prepare(
       `SELECT chat_id, turn_id, commits FROM turns
        WHERE ${owner} AND commits IS NOT NULL
        ORDER BY started_at ASC, chat_id ASC, turn_id ASC`,
     )
-    .all(workspaceId, ...(roots ?? [])) as Array<{ chat_id: string; turn_id: string; commits: string | null }>;
+    .all(...ownerParams) as Array<{ chat_id: string; turn_id: string; commits: string | null }>;
   const links = new Map<string, TurnCommitLink>();
   for (const row of rows) {
     for (const sha of parseCommits(row.commits)) {
