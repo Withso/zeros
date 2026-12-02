@@ -481,6 +481,25 @@ describe("executeGraphSync", () => {
     });
   });
 
+  it("preserves managed handoff intent through reference staging", async () => {
+    const handoff = att({
+      id: "managed-handoff-1",
+      name: "untitled-chat.handoff.txt",
+      delivery: "reference",
+      managedHandoff: true,
+    });
+    executeGraphSync("/repo", {
+      stage: [handoff],
+      nextIds: new Set([handoff.id]),
+    });
+
+    await vi.waitFor(() =>
+      expect(writeContextAttachment).toHaveBeenCalledWith(
+        expect.objectContaining({ managedHandoff: true }),
+      ),
+    );
+  });
+
   it("drops byte-less stages instead of writing empty files", async () => {
     executeGraphSync("/repo", {
       stage: [att({ text: "" })],

@@ -424,10 +424,37 @@ describe("WorkspaceService", () => {
       expect(fs.readFileSync(result.absolutePath, "utf8")).toBe(
         "full-resolution-image",
       );
-      // Zeros writes no ignore rules; the repository decides what Git sees.
+      // Ordinary attachments remain governed by the repository's ignore rules.
       expect(fs.existsSync(path.join(dir, ".context/.gitignore"))).toBe(false);
     },
   );
+
+  it("keeps managed handoffs out of local Git changes without hiding ordinary attachments", async () => {
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const handoff = (await svc.handle("attachment.write", {
+      workspaceId: LOCAL_MAIN_WORKSPACE_ID,
+      attachmentId: "managed-handoff",
+      base64: Buffer.from("managed test attachment").toString("base64"),
+      mimeType: "text/plain",
+      filename: "untitled-chat.handoff.txt",
+      managedHandoff: true,
+    })) as { relativePath: string };
+    const ordinary = (await svc.handle("attachment.write", {
+      workspaceId: LOCAL_MAIN_WORKSPACE_ID,
+      attachmentId: "ordinary-attachment",
+      base64: Buffer.from("ordinary test attachment").toString("base64"),
+      mimeType: "text/plain",
+      filename: "notes.txt",
+    })) as { relativePath: string };
+
+    const status = execFileSync(
+      "git",
+      ["status", "--short", "--untracked-files=all"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    expect(status).not.toContain(handoff.relativePath);
+    expect(status).toContain(ordinary.relativePath);
+  });
 
   it("rejects an oversized attachment from a paired remote client before writing", async () => {
     execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });

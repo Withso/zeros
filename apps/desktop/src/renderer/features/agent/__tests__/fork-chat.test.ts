@@ -66,6 +66,21 @@ describe("Zeros-native chat fork", () => {
     expect(built.name).toBe("investigate-a-race.concise.txt");
     expect(built.sourceKey).toBe("transcript:source-chat");
     expect(built.text).toBe("# Investigate a race\n");
+    expect(built.managedHandoff).toBeUndefined();
+  });
+
+  it("marks only child handoff transcripts as managed", () => {
+    const built = buildForkTranscriptAttachment({
+      sourceChatId: "source-chat",
+      sourceLabel: "Untitled Chat",
+      text: "# Child context\n",
+      mode: "handoff",
+    });
+
+    expect(built).toMatchObject({
+      name: "untitled-chat.handoff.txt",
+      managedHandoff: true,
+    });
   });
 
   it("marks an attachment whose older source history could not be loaded", () => {

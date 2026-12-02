@@ -995,6 +995,7 @@ export function useComposerEditor(
       label?: string;
       preview?: ComposerAttachmentPreview;
       reference?: unknown;
+      managedHandoff?: boolean;
     }, options?: { focus?: boolean; atEnd?: boolean }): AttachmentValidation | null => {
       const ed = editorRef.current;
       // isDestroyed too: the ref is never nulled, and a read landing after unmount
@@ -1009,6 +1010,7 @@ export function useComposerEditor(
         ...attachment,
         sourceKey: input.sourceKey,
         preview: input.preview,
+        ...(input.managedHandoff ? { managedHandoff: true } : {}),
       });
       const content = [
         {

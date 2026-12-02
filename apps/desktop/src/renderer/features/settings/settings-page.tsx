@@ -725,7 +725,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   );
 
   const handleBack = () => {
-    dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+    dispatch({ type: "RETURN_FROM_SETTINGS" });
   };
 
   const renderSectionNav = (section: SectionDef) => (
