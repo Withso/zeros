@@ -28,6 +28,7 @@ vi.mock("../../state/cloud-workspace-catalog", () => ({
 vi.mock("../../state/cloud-workspace-wake", () => ({ wakeCloudWorkspace: f.wake, canOpenCloudWorkspace: () => true }));
 vi.mock("../../shell/pr/pr-cache-forget", () => ({
   forgetPrCachesForWorkspace: f.forget,
+  registerPrWorkspaceCacheForget: vi.fn(),
 }));
 vi.mock("../../features/code-review/review-cache-forget", () => ({
   forgetReviewCachesForFolders: f.forget,
@@ -449,5 +450,19 @@ describe("writes apply to the revision the clicked view shows", () => {
     f.contexts = {};
     expect(cloudPrDisplayStamp(id, 7)).not.toBe(second);
     expect(cloudPrDisplayStamp("/Users/me/repo", 7)).toBeNull();
+  });
+});
+
+describe("change markers main keys Mac reads by", () => {
+  it("change with the first confirmed connection generation and with an acknowledged ref, not only the catalog", async () => {
+    const { cloudPrChangeMarkers, noteCloudGithubConnectionGeneration } = await import("../cloud-github-pr");
+    const { invalidateWorkspacePrRefs } = await import("../../shell/pr/pr-ref-version");
+    const id = cloudWorkspaceKey(target), first = cloudPrChangeMarkers(id, 7)!;
+    noteCloudGithubConnectionGeneration(target.organizationId, "b".repeat(64));
+    const confirmed = cloudPrChangeMarkers(id, 7)!;
+    expect(confirmed.connection).not.toBe(first.connection);
+    expect(confirmed.checkout).toBe(first.checkout);
+    invalidateWorkspacePrRefs([id]);
+    expect(cloudPrChangeMarkers(id, 7)!.checkout).not.toBe(first.checkout);
   });
 });

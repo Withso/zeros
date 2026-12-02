@@ -21,6 +21,7 @@ import {
 } from "./bridge/cloud-workspace-key";
 import { cloudRepositoryLayout } from "./bridge/cloud-repository-routing";
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
+import { workspacePrRefVersion } from "../shell/pr/pr-ref-version";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
 import { invalidateCloudGithubPrScope } from "./cloud-github-pr-scope";
 
@@ -138,16 +139,26 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
 
 const stampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) => JSON.stringify([getOrganizationStoreGeneration(), epoch,
   scopeEpochs.get(target.organizationId) ?? 0, cloudGithubPrCatalogContext(target, repositoryKey)?.version ?? null]);
-/** The two change markers main keys its evidence by: the account and connection generation (per organization), and
- * the checkout's catalog lifetime (per workspace repository; a new branch or head advances it). */
+/** The cloud connection generation this renderer last confirmed, per organization (any Settings or status read). */
+const connectionGenerations = new Map<string, string>();
+export function noteCloudGithubConnectionGeneration(organizationId: string, generation: string): void {
+  connectionGenerations.delete(organizationId);
+  connectionGenerations.set(organizationId, generation);
+  while (connectionGenerations.size > 64) connectionGenerations.delete(connectionGenerations.keys().next().value!);
+}
+/** The two change markers main keys its evidence by: the account and confirmed connection generation (per
+ * organization), and the checkout's lifetime (per workspace repository: its catalog version, which a new branch or
+ * head advances, and its acknowledged ref version, which a worker's ref notice advances first). */
 export function cloudPrChangeMarkers(workspaceId: string, prNumber: number): { connection: string; checkout: string } | null {
   let scope: CloudGithubPrRoute | null;
   try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
   if (!scope) return null;
   const version = cloudGithubPrCatalogContext(scope.target, scope.repository?.key)?.version;
+  const organizationId = scope.target.organizationId;
   return version === undefined ? null : {
-    connection: JSON.stringify([getOrganizationStoreGeneration(), epoch, scopeEpochs.get(scope.target.organizationId) ?? 0]),
-    checkout: String(version) };
+    connection: JSON.stringify([getOrganizationStoreGeneration(), epoch, scopeEpochs.get(organizationId) ?? 0,
+      connectionGenerations.get(organizationId) ?? null]),
+    checkout: `${version}:${workspacePrRefVersion(workspaceId)}` };
 }
 /** The account, connection generation and exact catalog lifetime (repository and branch pin) a Mac read of this PR
  * starts in; null for a PR that is not a cloud workspace's. A reply or refusal under another one is not used. */

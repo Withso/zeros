@@ -55,14 +55,14 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
   // only under the same one.
   const stamp = body && cloudPrDisplayStamp(workspaceId, prNumber);
   if (!body || !stamp) return null;
-  const key = JSON.stringify([stamp, workspaceId, body]);
-  if ((declined.get(key) ?? 0) > Date.now()) return null;
   // Main's change markers, as Conductor's result handler checks the workspace's current branch and PR: a new
-  // account or connection generation re-reads the organization's connection, a new checkout lifetime (branch or
-  // head) re-reads that workspace.
+  // account or connection generation re-reads the organization's connection, a new checkout lifetime (branch, head
+  // or acknowledged ref) re-reads that workspace and never joins a read from before it.
   const markers = cloudPrChangeMarkers(workspaceId, prNumber);
   if (!markers) return null;
   const invoke = { ...body, hint: markers };
+  const key = JSON.stringify([stamp, workspaceId, invoke]);
+  if ((declined.get(JSON.stringify([stamp, workspaceId, body])) ?? 0) > Date.now()) return null;
   return new Promise((resolve, reject) => {
     const joined = batches.get(key);
     if (joined && !joined.settled) { joined.waiters.push({ part, resolve, reject }); return; }
@@ -78,7 +78,7 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
       // A refusal under an earlier account or pin must not start a control-plane read for it now.
       if (cloudPrDisplayStamp(workspaceId, prNumber) !== stamp) { for (const waiter of batch.waiters) waiter.reject(changed()); return; }
       if (declinedByMain(error)) {
-        declined.set(key, Date.now() + DECLINED_MS);
+        declined.set(JSON.stringify([stamp, workspaceId, body]), Date.now() + DECLINED_MS);
         while (declined.size > 256) declined.delete(declined.keys().next().value!);
       }
       for (const waiter of batch.waiters) waiter.reject(error);

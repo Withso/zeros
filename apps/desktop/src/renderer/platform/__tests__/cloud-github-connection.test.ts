@@ -5,7 +5,7 @@ const f = vi.hoisted(() => ({
   clearPr: vi.fn(),
 }));
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: f.request }));
-vi.mock("../cloud-github-pr", () => ({ clearCloudGithubPr: f.clearPr }));
+vi.mock("../cloud-github-pr", () => ({ clearCloudGithubPr: f.clearPr, noteCloudGithubConnectionGeneration: vi.fn() }));
 vi.mock("../../features/team/team-store", () => ({
   getOrganizationStoreGeneration: () => f.account,
 }));

@@ -10,6 +10,7 @@
 // cloud connection status, read from the control plane as the signed-in session and cached for a few minutes. The
 // renderer only names the workspace and PR.
 
+import { createHash } from "node:crypto";
 import { z } from "zod";
 
 export type CloudPrReaderCredential = { accessToken: string; githubUserId?: string | undefined };
@@ -41,7 +42,7 @@ export const CloudPrStatusRequestSchema = z.object({
   expected: z.object({ repositoryId: githubId, branch: z.string().min(1).max(255) }).strict().optional(),
   /** The renderer's change markers: a new `connection` (account, connection generation) re-reads the organization's
    * connection, a new `checkout` (branch or head lifetime) re-reads the workspace. They only prompt reads. */
-  hint: z.object({ connection: z.string().min(1).max(128), checkout: z.string().min(1).max(32) }).strict().optional(),
+  hint: z.object({ connection: z.string().min(1).max(256), checkout: z.string().min(1).max(64) }).strict().optional(),
 }).strict();
 export type CloudPrStatusRequest = z.infer<typeof CloudPrStatusRequestSchema>;
 /** What main reads: the control plane's pin for that repository and the cloud connection's GitHub account. */
@@ -265,6 +266,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   const flights = new Map<string, Promise<CloudPrStatus>>();
   /** GitHub's backoff per GitHub account: one account's exhausted quota never blocks another's reads. */
   const blocked = new Map<string, number>();
+  /** The GitHub account a credential proves, or the token itself when the credential names none. */
+  const identity = (credential: CloudPrReaderCredential) =>
+    credential.githubUserId ?? `token:${createHash("sha256").update(credential.accessToken).digest("hex").slice(0, 16)}`;
   const block = (githubUserId: string, until: number) => {
     blocked.set(githubUserId, Math.max(blocked.get(githubUserId) ?? 0, until));
     while (blocked.size > 16) blocked.delete(blocked.keys().next().value!);
@@ -275,11 +279,14 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   /** The renderer's last change markers, per organization (connection) and per workspace repository (checkout). A
    * new one re-reads that evidence with a request started after the change. It can only prompt a read. */
   const hints = new Map<string, string>();
+  /** True when the marker changed from one seen before; a first sighting finds current evidence (or loads it). */
   const marker = (key: string, value: string | undefined) => {
-    if (value === undefined || hints.get(key) === value) return false;
-    hints.set(key, value);
+    if (value === undefined) return false;
+    const previous = hints.get(key);
+    if (previous === value) return false;
+    hints.delete(key); hints.set(key, value);
     while (hints.size > 128) hints.delete(hints.keys().next().value!);
-    return true;
+    return previous !== undefined;
   };
   /** Evidence the control plane reports for this session, shared by concurrent reads, fresh for AUTHORITY_TTL_MS. A
    * refusal or failure is re-asked after AUTHORITY_RETRY_MS; meanwhile, and once evidence expires, nothing is admitted.
@@ -304,7 +311,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     JSON.stringify([session.sub, session.accountId ?? null, session.sessionId ?? null]);
   /** The pin and GitHub account this read may use, from main's own evidence, and a check that the account evidence it
    * came from is still the current one; null hands the read to the control plane. */
-  const target = async (request: CloudPrStatusRequest): Promise<{ read: ReadTarget; current(): boolean } | null> => {
+  const target = async (request: CloudPrStatusRequest): Promise<{ read: ReadTarget; lifetime: unknown[]; current(): boolean } | null> => {
     const session = await deps.session();
     if (!session) return null;
     const who = owner(session), org = JSON.stringify([who, request.organizationId]);
@@ -330,8 +337,17 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     if (!githubUserId || !pin) return null;
     // A view for another checkout never receives this one's PR: the caller's pin must be the control plane's.
     if (request.expected && (pin.repositoryId !== request.expected.repositoryId || pin.branch !== request.expected.branch)) return null;
+    const resolvedPin = JSON.stringify(pin);
     return { read: { ...pin, prNumber: request.prNumber, githubUserId },
-      current: () => accounts.get(org) === account && account.ok && !account.pending && documents.get(docKey) === doc };
+      // The connection lifetime a shared GitHub request must belong to: a read from before a switch never serves after.
+      lifetime: [account.value?.generation ?? null, request.hint?.connection ?? null, request.hint?.checkout ?? null],
+      // Current while the account evidence is the same entry and this repository's pin is unchanged (a sibling
+      // repository's re-read of the same workspace document leaves it current).
+      current: () => {
+        const nowAccount = accounts.get(org), nowDoc = documents.get(docKey);
+        return nowAccount === account && account.ok && !account.pending && !!nowDoc?.ok &&
+          JSON.stringify(pinOf(nowDoc.value, request)) === resolvedPin;
+      } };
   };
   const query = async (credential: CloudPrReaderCredential, request: ReadTarget) => {
     const [owner, name] = request.repository.split("/") as [string, string];
@@ -374,6 +390,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   const attempt = async (request: ReadTarget, current: () => void): Promise<CloudPrStatus> => {
     let held = await credential();
     current();
+    // A Mac credential known to be another GitHub account than the cloud connection's is not used at all.
+    if (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) throw failure.fallback();
+    if (now() < (blocked.get(identity(held)) ?? 0)) throw failure.limited();
     let response = await query(held, request);
     current();
     if (response.status === 401) {
@@ -394,7 +413,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       // Another session's backoff is not installed for this one.
       current();
       if (until === null) throw failure.fallback();
-      block(request.githubUserId, until);
+      block(identity(held), until);
       throw failure.limited();
     }
     if (!response.ok) { await response.body?.cancel(); throw failure.unavailable(); }
@@ -407,7 +426,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     if (errors.some(error => error?.type === "RATE_LIMITED")) {
       // GitHub's own reset: from the reply's rateLimit, else its headers, else a minute.
       const reset = time(record(record(body.data)?.rateLimit)?.resetAt) ?? (Number(response.headers.get("x-ratelimit-reset")) * 1_000 || null);
-      block(request.githubUserId, reset !== null && reset > now() ? Math.min(reset, now() + 3_600_000) : now() + 60_000);
+      block(identity(held), reset !== null && reset > now() ? Math.min(reset, now() + 3_600_000) : now() + 60_000);
       throw failure.limited();
     }
     // An error on a requirement source leaves only the unreported required checks unknown; any other field is missing.
@@ -428,11 +447,11 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       const started = epoch;
       // Eligibility first: an organization this Mac does not read for goes to the control plane, backoff or not.
       const resolved = await target(parsed.data);
-      if (epoch !== started || !resolved) throw failure.fallback();
-      if (now() < (blocked.get(resolved.read.githubUserId) ?? 0)) throw failure.limited();
-      // Views asking for the same resolved checkout, its lifetime (a push to the branch starts a new one) and account
-      // share one read until it settles.
-      const key = JSON.stringify([started, resolved.read, parsed.data.hint?.checkout ?? null]);
+      // Evidence replaced while it resolved (a switch, a new pin) starts no GitHub work.
+      if (epoch !== started || !resolved || !resolved.current()) throw failure.fallback();
+      // Views asking for the same resolved checkout and account, in the same connection and checkout lifetime (a
+      // switch or a push starts a new one), share one read until it settles.
+      const key = JSON.stringify([started, resolved.read, resolved.lifetime]);
       let pending = flights.get(key);
       if (!pending) {
         const flight = run(resolved.read, started).finally(() => { if (flights.get(key) === flight) flights.delete(key); });
