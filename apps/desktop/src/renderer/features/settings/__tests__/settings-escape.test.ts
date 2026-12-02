@@ -16,7 +16,8 @@ function mount(active: boolean, onBack: () => void, markup = "") {
   const root = createRoot(host.appendChild(document.createElement("div")));
   function Probe() { useSettingsEscape(active, onBack); return null; }
   act(() => root.render(createElement(Probe)));
-  cleanup = () => act(() => root.unmount());
+  const previous = cleanup;
+  cleanup = () => { act(() => root.unmount()); previous?.(); };
   return host;
 }
 
@@ -63,6 +64,29 @@ describe("Escape on the Settings page", () => {
     document.body.dispatchEvent(handled);
     escape(document.body, { isComposing: true });
     escape(document.body, { metaKey: true });
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
+  it("does not leave when a field's own Escape already blurred it", () => {
+    const onBack = vi.fn();
+    const host = mount(true, onBack, '<input aria-label="Branch prefix" />');
+    const input = host.querySelector("input")!;
+    input.addEventListener("keydown", () => input.blur());
+    input.focus();
+    escape(input);
+    expect(onBack).not.toHaveBeenCalled();
+  });
+
+  it("does not leave when an earlier listener already removed the menu Escape was pressed in", () => {
+    const onBack = vi.fn();
+    const host = mount(true, onBack, '<div role="menu"><button>Personal</button></div>');
+    const item = host.querySelector("button")!;
+    const menu = host.querySelector("[role=menu]")!;
+    window.addEventListener("keydown", () => menu.remove(), { capture: true, once: true });
+    escape(item);
+    // A dialog that is already animating closed still owns its own Escape.
+    const closing = mount(true, onBack, '<div role="dialog" data-state="closed"><button>Close</button></div>');
+    escape(closing.querySelector("button")!);
     expect(onBack).not.toHaveBeenCalled();
   });
 });
