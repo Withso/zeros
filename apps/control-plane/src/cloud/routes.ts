@@ -1,5 +1,7 @@
 // Cloud workspace v2 HTTP API under /v1, so the normal authentication
 // middleware always sets c.get("user"). Execution authority belongs to the persisted rollout mode.
+import { CLOUD_GITHUB_PR_OPERATIONS } from "./github-pr-contract.js";
+import { labelRequestOperation } from "../request-timing.js";
 import type { CloudV2SetupStatus } from "./setup-status-contract.js";
 import type { WorkspaceSubmoduleRepositoryInput, WorkspaceSubmoduleRow } from "./workspace-submodules.js";
 import { CloudV2InstallScriptSchema } from "./computer.js";
@@ -244,6 +246,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     if (!id.success || !deps.github) throw new HttpError(404, "not_found", "Cloud pull requests are not available.");
     c.header("Cache-Control", "no-store");
     const body = await c.req.json().catch(() => null);
+    // Attribute this request's database cost to its fixed operation (`gh.prSync`, `gh.prChecks`, …).
+    if (typeof body?.op === "string" && CLOUD_GITHUB_PR_OPERATIONS.has(body.op)) labelRequestOperation(body.op);
     const userId = c.get("user").id;
     const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body);
     // A person's pull request write is activity, and may happen while the workspace sleeps; reads and syncs are not.
