@@ -132,7 +132,7 @@ export async function runCreateDraftIndicatorSmoke({ page, check, harnessBase })
 
     await open();
     await editor.fill("/review-agent");
-    await page.getByRole("button").filter({ hasText: /Review the source/ }).click();
+    await page.getByRole("option").filter({ hasText: /Review the source/ }).click();
     const skill = editor.locator("[data-skill-pill]");
     await expect.poll(async () => {
       const box = await skill.locator(".lucide-book").boundingBox();
