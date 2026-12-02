@@ -48,6 +48,7 @@ describe("zstack pack", () => {
   it("applies concise-comment guidance on ordinary task and feature routes", () => {
     const files = renderZstackFiles(root);
     const guidance = [
+      "comments are claims",
       "comment-check each diff", "even without `zstack-comments`", "functional/generated/tool/legal comments",
       "type/lint directives", "security or trust boundary", "compatibility contract",
       "ordering, concurrency or lifecycle requirement", "external platform, provider, protocol or browser quirk",

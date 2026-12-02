@@ -29,7 +29,7 @@ not prove its contents, and bypassing the wrapper remains a review concern.
 | Rule | Enforcers | Scope and remaining judgment |
 | --- | --- | --- |
 | [A1](../../AGENTS.md#zeros-repository-guide-for-coding-agents) Apply the repository instructions before changing code. <!-- rule:AGENTS.md:99a3da3cf75fe887 --> | judgment only | Review; no general automated gate. |
-| [A2](../../AGENTS.md#working-method) Verify current source, schemas, configuration and tests; use skills for workflow. <!-- rule:AGENTS.md:658ef04cedaa43b7 --> | judgment only | Review; no general automated gate. |
+| [A2](../../AGENTS.md#working-method) Verify behavior and comment claims against current code. Use skills for workflow. <!-- rule:AGENTS.md:04d725bec5e3cc9f --> | judgment only | Review; no general automated gate. |
 | [A3](../../AGENTS.md#working-method) Trace imports and non-import references before moves or renames. <!-- rule:AGENTS.md:4c250f3951001147 --> | `repository-layout.test.ts` | Known paths and barrels only; completeness of the trace is judgment. |
 | [A4](../../AGENTS.md#working-method) Preserve behavior and serialized compatibility unless migration is requested. <!-- rule:AGENTS.md:f7751a7426ca1cdc --> | `check:protocol`, `check:migrations`, `check:packaging-paths` | These contracts are checked; feature equivalence and migration intent need review. |
 | [A5](../../AGENTS.md#working-method) Keep changes scoped and preserve unrelated dirty-tree work. <!-- rule:AGENTS.md:3c84174f8be7b8e7 --> | judgment only | Review; no general automated gate. |

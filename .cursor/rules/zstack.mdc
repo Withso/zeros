@@ -29,7 +29,7 @@ Use `node scripts/zstack/verify.mjs host` (Devin: add `--host devin`). Start sin
 
 ## Trace, prove, deliver
 
-1. Record the revision. Trace the entry point → caller → owner → downstream consumer → nearest test. Identify the observable outcome and applicable placements. If read-only, stop at a revision-pinned answer with source citations and uncertainties; do not edit.
+1. Record the revision. Trace the entry point → caller → owner → downstream consumer → nearest test. Comments are claims: check them against code; code wins. Identify the observable outcome and applicable placements. If read-only, stop at a revision-pinned answer with source citations and uncertainties; do not edit.
 2. For a bug, reproduce the intended assertion failing on the base; for a feature, name a concrete acceptance case. Make the smallest compatible change.
 3. Use `zstack-verify` and the existing diff/CI planner. Run the closest check first, then the required gates. For UI behavior, exercise the actual interaction with `zstack-drive` where authorized. Linux renderer fixtures are not native macOS or live cloud proof.
 4. Pack or covered work uses `zstack-eval`. Comment-check each diff, even without `zstack-comments`: explain only a security or trust boundary, compatibility contract, ordering, concurrency or lifecycle requirement, external platform, provider, protocol or browser quirk, or concrete constraint behind a deliberate surprise. State it once where the decision is made; never narrate code, history or dividers. Touch it, clean it: only comments attached to code you edit. Keep functional/generated/tool/legal comments and type/lint directives. Read `agents/zstack/skills/zstack-review/SKILL.md`, run the full review, fix findings and recheck.
