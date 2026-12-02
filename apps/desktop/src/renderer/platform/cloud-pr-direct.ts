@@ -8,7 +8,7 @@
 // it cannot show exactly as the cloud connection would; `readCloudPr` then reads through the control plane.
 
 import { isElectron, nativeInvoke } from "./runtime";
-import { cloudGithubPrRoute, cloudPrDisplayStamp } from "./cloud-github-pr";
+import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp } from "./cloud-github-pr";
 import { cloudGithubPrPin } from "./cloud-github-pr-capability";
 import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
 import type { PR, PrChecksResult } from "./git";
@@ -38,7 +38,8 @@ function request(workspaceId: string, prNumber: number) {
   const pin = cloudGithubPrPin(key);
   if (!pin) return null;
   const folder = scope.repository ? key.slice(root.length + 1) : undefined;
-  return { ...scope.target, ...(folder ? { folder } : {}), prNumber,
+  // Exactly the declared fields: a parsed target can carry more (a relative path, an engine id).
+  return { organizationId: scope.target.organizationId, workspaceId: scope.target.workspaceId, ...(folder ? { folder } : {}), prNumber,
     expected: { repositoryId: pin.repositoryId, branch: pin.branch } };
 }
 
@@ -56,8 +57,12 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
   if (!body || !stamp) return null;
   const key = JSON.stringify([stamp, workspaceId, body]);
   if ((declined.get(key) ?? 0) > Date.now()) return null;
-  // The stamp doubles as main's change marker: a new account, connection generation or pin re-reads its evidence.
-  const invoke = { ...body, hint: stamp };
+  // Main's change markers, as Conductor's result handler checks the workspace's current branch and PR: a new
+  // account or connection generation re-reads the organization's connection, a new checkout lifetime (branch or
+  // head) re-reads that workspace.
+  const markers = cloudPrChangeMarkers(workspaceId, prNumber);
+  if (!markers) return null;
+  const invoke = { ...body, hint: markers };
   return new Promise((resolve, reject) => {
     const joined = batches.get(key);
     if (joined && !joined.settled) { joined.waiters.push({ part, resolve, reject }); return; }

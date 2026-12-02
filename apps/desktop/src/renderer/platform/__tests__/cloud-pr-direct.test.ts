@@ -4,9 +4,12 @@ const f = vi.hoisted(() => ({ invoke: vi.fn(), route: vi.fn(), pin: vi.fn(), sta
   changeAt: Infinity, lookups: 0 }));
 vi.mock("../runtime", () => ({ nativeInvoke: f.invoke, isElectron: () => true }));
 vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
-  cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp }));
+  cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
+  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1" }) }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
 import { readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
+import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
+import { CloudPrStatusRequestSchema } from "../../../../electron/cloud-pr-reader";
 
 const target = { organizationId: "11111111-1111-4111-8111-111111111111", workspaceId: "22222222-2222-4222-8222-222222222222" };
 const id = `cloud://${target.organizationId}/${target.workspaceId}`;
@@ -28,7 +31,7 @@ describe("cloud PR status read on this Mac", () => {
     expect(got).toEqual(pr); expect(checked).toEqual(checks);
     expect(f.invoke).toHaveBeenCalledOnce();
     expect(f.invoke).toHaveBeenCalledWith("cloud_pr_status", { ...target, prNumber: 7,
-      expected: { repositoryId: "4242", branch: "feature" }, hint: "s1" });
+      expected: { repositoryId: "4242", branch: "feature" }, hint: { connection: "s1", checkout: "1" } });
   });
 
   it("names the repository folder of a workspace of several", async () => {
@@ -80,6 +83,21 @@ describe("cloud PR status read on this Mac", () => {
     f.stamp = "s3";
     fail(declined());
     await expect(refused).rejects.toThrow(/changed/);
+  });
+});
+
+describe("the request main receives", () => {
+  it("passes main's schema for targets as the real workspace parsers produce them (root, named checkout, engine id)", async () => {
+    f.invoke.mockResolvedValue({ pr, checks });
+    const scoped = parseCloudScopedId(cloudScopedId(target, "engine-workspace"))!;
+    expect(scoped).toHaveProperty("id");
+    expect(cloudTargetForValue(id)).toHaveProperty("relativePath", "");
+    for (const parsed of [cloudTargetForValue(id)!, cloudTargetForValue(`${id}/web`)!, scoped]) {
+      f.route.mockReturnValue({ target: parsed });
+      f.invoke.mockClear();
+      await readCloudPrDirect(id, "pr", 7);
+      expect(CloudPrStatusRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
+    }
   });
 });
 

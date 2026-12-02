@@ -461,10 +461,7 @@ export class GithubAppController {
     if(this.deps.devReference)return null;
     const initial = await this.deps.credentialStore.get("github-app");
     if (!initial) return null;
-    if (input.rejectedAccessToken !== undefined) {
-      if (initial.accessToken !== input.rejectedAccessToken) return initial;
-      input = { ...input, force: true };
-    }
+    if (input.rejectedAccessToken !== undefined) input = { ...input, force: true };
     const session = await this.deps.getSession();
     if (!session) {
       throw new GithubAppFlowError(
@@ -478,6 +475,8 @@ export class GithubAppController {
         "signed_out",
       );
     }
+    // Checked after the session and owner: a replacement for the refused token is this account's to use as is.
+    if (input.rejectedAccessToken !== undefined && initial.accessToken !== input.rejectedAccessToken) return initial;
     const due =
       initial.expiresAtMs === undefined ||
       initial.expiresAtMs - this.now() < 60_000;
@@ -506,7 +505,7 @@ export class GithubAppController {
       }
       const latest = await this.deps.credentialStore.get("github-app");
       if (!latest) return null;
-      if (input.rejectedAccessToken !== undefined && latest.accessToken !== input.rejectedAccessToken) return latest;
+      // Under the lock, after its session and owner checks, the refused token is compared again.
       return this.refreshUnderLock(latest, force, input.rejectedAccessToken);
     })();
     this.refreshInFlight = run;

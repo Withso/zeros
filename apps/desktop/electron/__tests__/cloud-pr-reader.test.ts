@@ -339,15 +339,15 @@ describe("review round 4", () => {
 
   it("re-reads the connection at once on a new change marker, and drops replies resolved under the old one", async () => {
     const { reader, state, githubFetch, controlPlane } = harness();
-    expect(await code(reader.read({ ...request, hint: "h1" }))).toBe("ok");
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1" } }))).toBe("ok");
     let release!: (response: Response) => void;
     githubFetch.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
-    const inFlight = reader.read({ ...request, hint: "h1" });
+    const inFlight = reader.read({ ...request, hint: { connection: "c1", checkout: "1" } });
     await vi.waitFor(() => expect(githubFetch).toHaveBeenCalledTimes(2));
     // Settings on this Mac selected a token: the renderer's marker changes.
     state.status = connection("pat");
     controlPlane.mockClear();
-    expect(await code(reader.read({ ...request, hint: "h2" }))).toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(reader.read({ ...request, hint: { connection: "c2", checkout: "1" } }))).toBe("MAC_READ_UNAVAILABLE");
     expect(controlPlane.mock.calls.map(([path]) => path)).toContain(`/v1/cloud-v2/github/connection?organizationId=${organizationId}`);
     release(Response.json({ data: graph() }));
     expect(await code(inFlight)).toBe("MAC_READ_UNAVAILABLE");
@@ -378,5 +378,64 @@ describe("review round 4", () => {
     ] });
     await Promise.all([reader.read({ ...request, folder: "web" }), reader.read({ ...request, folder: "api" })]);
     expect(controlPlane.mock.calls.filter(([path]) => path.startsWith("/v1/cloud-v2/workspaces/"))).toHaveLength(1);
+  });
+});
+
+describe("review round 5", () => {
+  const hint = (connection: string, checkout: string) => ({ connection, checkout });
+
+  it("after a switch, uses only a connection status requested after it, not one already in flight", async () => {
+    const { reader, state, controlPlane } = harness();
+    let releaseOld!: () => void;
+    const original = controlPlane.getMockImplementation()!;
+    controlPlane.mockImplementationOnce(async path => { await new Promise<void>(resolve => { releaseOld = resolve; }); return original(path); });
+    const before = reader.read({ ...request, hint: hint("c1", "1") });
+    await vi.waitFor(() => expect(releaseOld).toBeTypeOf("function"));
+    // Settings finished selecting a token while that lookup was in transit.
+    const after = reader.read({ ...request, hint: hint("c2", "1") });
+    state.status = connection("pat");
+    releaseOld();
+    expect(await code(after)).toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(before)).toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(reader.read({ ...request, hint: hint("c2", "1") }))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("tracks connection changes per organization and checkout changes per workspace: alternating views re-read nothing", async () => {
+    const { reader, state, controlPlane } = harness();
+    const other = "44444444-4444-4444-8444-444444444444";
+    const base = state.doc as { workspace: Record<string, unknown> };
+    controlPlane.mockImplementation(async path => path.startsWith("/v1/cloud-v2/github/connection") ? state.status
+      : path === `/v1/cloud-v2/workspaces/${workspaceId}` ? base : path === `/v1/cloud-v2/workspaces/${other}` ? { workspace: { ...base.workspace, id: other } } : null);
+    for (let i = 0; i < 3; i++) {
+      expect(await code(reader.read({ ...request, hint: hint("c1", "1") }))).toBe("ok");
+      expect(await code(reader.read({ ...request, workspaceId: other, hint: hint("c1", "7") }))).toBe("ok");
+    }
+    expect(controlPlane).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not share a read across a push to the same branch", async () => {
+    const { reader, githubFetch } = harness();
+    let release!: (response: Response) => void;
+    githubFetch.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const old = reader.read({ ...request, hint: hint("c1", "1") });
+    await vi.waitFor(() => expect(githubFetch).toHaveBeenCalledOnce());
+    const pushed = reader.read({ ...request, hint: hint("c1", "2") });
+    await vi.waitFor(() => expect(githubFetch).toHaveBeenCalledTimes(2));
+    release(Response.json({ data: graph() }));
+    // The pre-push read is not delivered either: its workspace evidence was replaced by the re-read.
+    expect(await code(old)).toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(pushed)).toBe("ok");
+  });
+
+  it("scopes GitHub's backoff to the account whose quota ran out", async () => {
+    const { reader, state, githubFetch } = harness({ credential: { accessToken: "ghu_synthetic_token_x_padding" } });
+    githubFetch.mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "600" } }));
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1" } }))).toBe("GITHUB_RATE_LIMITED");
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1" } }))).toBe("GITHUB_RATE_LIMITED");
+    // Reconnected as another GitHub user under the same Zeros account: a new connection marker, no sign-out.
+    state.status = connection("github-app", "78");
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({}, { viewer: { login: "other", databaseId: 78 } }) }));
+    expect(await code(reader.read({ ...request, hint: { connection: "c2", checkout: "1" } }))).toBe("ok");
+    expect(githubFetch).toHaveBeenCalledTimes(2);
   });
 });

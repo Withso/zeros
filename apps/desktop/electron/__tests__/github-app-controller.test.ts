@@ -358,6 +358,15 @@ describe("GitHub App desktop controller", () => {
     expect((h.client.refresh.mock.calls[0] as unknown[])[3]).toBe(createHash("sha256").update("app-access-current").digest("hex"));
   });
 
+  it("checks the Zeros session and owner before returning a replacement for a refused token", async () => {
+    const h = harness({
+      credential: { method: "github-app", accessToken: "app-access-current", refreshToken: "app-refresh", refreshBinding: binding("a"),
+        expiresAtMs: 9_000_000, refreshTokenExpiresAtMs: 30_000_000, ownerSub: "account-two", login: "octocat", ...gitIdentity },
+    });
+    await expect(h.controller.refresh({ rejectedAccessToken: "app-access-older" })).rejects.toThrow(GithubAppFlowError);
+    expect(h.client.refresh).not.toHaveBeenCalled();
+  });
+
   it("persists the pending nonce before opening the browser", async () => {
     const h = harness();
     h.deps.openExternal = vi.fn(async () => {

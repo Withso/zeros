@@ -138,6 +138,17 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
 
 const stampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) => JSON.stringify([getOrganizationStoreGeneration(), epoch,
   scopeEpochs.get(target.organizationId) ?? 0, cloudGithubPrCatalogContext(target, repositoryKey)?.version ?? null]);
+/** The two change markers main keys its evidence by: the account and connection generation (per organization), and
+ * the checkout's catalog lifetime (per workspace repository; a new branch or head advances it). */
+export function cloudPrChangeMarkers(workspaceId: string, prNumber: number): { connection: string; checkout: string } | null {
+  let scope: CloudGithubPrRoute | null;
+  try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
+  if (!scope) return null;
+  const version = cloudGithubPrCatalogContext(scope.target, scope.repository?.key)?.version;
+  return version === undefined ? null : {
+    connection: JSON.stringify([getOrganizationStoreGeneration(), epoch, scopeEpochs.get(scope.target.organizationId) ?? 0]),
+    checkout: String(version) };
+}
 /** The account, connection generation and exact catalog lifetime (repository and branch pin) a Mac read of this PR
  * starts in; null for a PR that is not a cloud workspace's. A reply or refusal under another one is not used. */
 export function cloudPrDisplayStamp(workspaceId: string, prNumber: number): string | null {
