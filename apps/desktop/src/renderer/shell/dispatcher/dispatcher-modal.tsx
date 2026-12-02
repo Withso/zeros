@@ -206,6 +206,8 @@ function ActiveDispatcherPage({
   const [projectDialog, setProjectDialog] = useState<"new" | "add" | null>(null);
   const [composerConfiguration, setComposerConfiguration] = useState<DispatcherComposerConfiguration>();
   const [busy, setBusy] = useState(false);
+  // The page mounts each time Create opens; its prompt takes focus once.
+  const [focusPromptOnOpen, setFocusPromptOnOpen] = useState(true);
   const cloudCreateIntent = useRef<{ fingerprint: string; key: string } | null>(null);
   const createInFlight = useRef(false);
   const wasActiveRef = useRef(false);
@@ -940,6 +942,8 @@ function ActiveDispatcherPage({
             <DispatcherComposer
               key={draftKey ?? JSON.stringify([draftOwner, placement])}
               draftKey={draftKey}
+              focusOnReady={focusPromptOnOpen}
+              onFocused={() => setFocusPromptOnOpen(false)}
               initialConfiguration={getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration}
               onConfigurationChange={setComposerConfiguration}
               active={active}

@@ -556,3 +556,35 @@ export async function runCreateLocalOwnerSmoke({ page, check }) {
   await expect(editor).toHaveText("Newer typing while the submitted workspace finishes");
   check("A failed creation retains its source draft through navigation and restart", true);
 }
+
+/** ⌘N from anywhere opens Create with its composer focused, so typing right
+ * away lands in the prompt instead of being lost. The sidebar button too. */
+export async function runCreateShortcutTypingSmoke({ page, check, harnessBase }) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`${harnessBase}/harness-folder-workspace.html?create&feature-off=unified-workspaces`);
+  await page.evaluate(() => { localStorage.clear(); sessionStorage.clear(); });
+  await page.reload();
+  await page.getByRole("button", { name: "Open folder fixture", exact: true }).click();
+  await page.getByRole("button", { name: "Initialize git and create", exact: true }).click();
+  const sidebar = page.locator("[data-app-sidebar]");
+  const home = sidebar.getByRole("button", { name: "Home", exact: true });
+  const card = page.locator("[data-dispatcher-composer]");
+  const editor = card.locator(".composer-pm");
+  await home.click();
+  await expect(card).toHaveCount(0);
+  await page.evaluate(() => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); });
+  await page.keyboard.press("Meta+n");
+  await page.keyboard.type("abc");
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveText("abc");
+  check("keys typed right after ⌘N land in Create's composer", true);
+
+  // The prompt keeps its draft across visits; the caret goes to its end.
+  await home.click();
+  await expect(card).toHaveCount(0);
+  await sidebar.getByRole("button", { name: "Create workspace", exact: true }).click();
+  await page.keyboard.type("xyz");
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveText("abcxyz");
+  check("the sidebar's Create button focuses the composer", true);
+}

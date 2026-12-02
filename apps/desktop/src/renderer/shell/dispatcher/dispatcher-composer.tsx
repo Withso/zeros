@@ -21,6 +21,7 @@
 // Design create callback. The Create page itself uses only the Code composer.
 // ──────────────────────────────────────────────────────────
 
+import { useLatestCallback } from "../../shared/lib/use-latest-callback";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getCloudCreateRecovery, subscribeCloudCreateRecovery } from "./cloud-create-outcome";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
@@ -142,6 +143,10 @@ export type DispatcherComposerConfiguration = Pick<DispatcherCreatePayload,
 
 interface DispatcherComposerProps {
   active?: boolean;
+  /** Put the caret in the prompt once it can take input; the page asks for
+   *  this when Create opens, then `onFocused` clears the request. */
+  focusOnReady?: boolean;
+  onFocused?: () => void;
   allowAdditionalDirectories?: boolean;
   /** null means the destination has not resolved yet; undefined is ephemeral. */
   draftKey?: string | null;
@@ -172,6 +177,8 @@ interface DispatcherComposerProps {
 
 export function DispatcherComposer({
   active = true,
+  focusOnReady = false,
+  onFocused,
   allowAdditionalDirectories = true,
   draftKey,
   initialConfiguration,
@@ -380,6 +387,20 @@ export function DispatcherComposer({
     composer.editor?.setEditable(active && draftKey !== null);
     if (!active) setWorkspacePickerOpen(false);
   }, [active, composer.editor, draftKey]);
+  // Opening Create (⌘N or the sidebar) puts the caret in its prompt, so keys
+  // typed right away land there, once the prompt can take input. Switching
+  // placement later remounts this composer without the request, so keyboard
+  // focus on those controls stays put. An open dialog or menu keeps focus.
+  const { focus: focusComposer } = composer;
+  const focused = useLatestCallback(() => onFocused?.());
+  useEffect(() => {
+    const editor = composer.editor;
+    if (!focusOnReady || !active || !editor || draftKey === null) return;
+    focused();
+    const owner = document.activeElement?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]');
+    if (owner && !owner.closest("[inert], [aria-hidden='true']") && !owner.contains(editor.view.dom)) return;
+    focusComposer();
+  }, [focusOnReady, active, composer.editor, draftKey, focusComposer, focused]);
   useEffect(() => {
     if (!draftKey) return;
     const unsubscribe = createComposerDrafts.subscribe(key => {
