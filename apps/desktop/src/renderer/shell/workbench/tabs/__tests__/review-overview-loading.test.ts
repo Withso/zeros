@@ -7,7 +7,7 @@ import type { PR } from "../../../../platform/git";
 import type { ReviewProvider } from "../../../pr/review-provider";
 import { GitStatusCard } from "../../../pr/git-status-card";
 import { ReviewCommentsSkeleton } from "../review-comments";
-import { PrStatusCard, ReviewHeader, ReviewHeaderLoading, ReviewKnownHeader, ReviewOverviewLoading } from "../review-overview";
+import { PrStatusCard, ReviewHeader, ReviewHeaderLoading, ReviewKnownHeader, ReviewOverviewLayout, ReviewOverviewLoading, ReviewRail } from "../review-overview";
 import { derivePrStatusView, type PrStatusView } from "../review-model";
 import { reviewStatusPending, reviewStatusUnavailable } from "../review-data";
 
@@ -21,6 +21,33 @@ it("reserves the Review Overview status, comments, and details footprint on cold
   expect(html).toContain('data-review-comments-skeleton=""');
   expect(html).not.toContain("Reading the branch…");
   expect(html).not.toContain("Counting…");
+});
+
+it("keeps the Details card border space but hides its outline while the Changes count loads", () => {
+  const pr = {
+    url: "https://github.com/withso/zeros/pull/1507",
+    body: "",
+    authorLogin: "arun",
+    requestedReviewers: [],
+    assignees: [],
+    labels: [],
+  } as unknown as PR;
+  const html = renderToString(createElement(ReviewOverviewLayout, {
+    gitStatus: null,
+    prStatus: null,
+    comments: null,
+    rail: createElement(ReviewRail, { pr, timeline: null, changes: null, onOpenChanges: () => {} }),
+    detailsLoading: true,
+  }));
+  const root = document.createElement("div");
+  root.innerHTML = html;
+  const skeleton = root.querySelector("[data-review-details-skeleton]");
+  const card = skeleton?.closest(".bg-bg1-raised");
+  expect(skeleton).not.toBeNull();
+  expect(card).not.toBeNull();
+  expect(card?.classList.contains("border")).toBe(true);
+  expect(card?.classList.contains("border-transparent")).toBe(true);
+  expect(card?.classList.contains("border-border2")).toBe(false);
 });
 
 it("uses the same Git status card and inner row for the cold skeleton", () => {

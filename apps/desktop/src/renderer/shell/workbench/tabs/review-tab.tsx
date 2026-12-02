@@ -763,6 +763,7 @@ export function ReviewView({
                 onAddToChat={addCommentsToChat}
               />
             }
+            detailsLoading={changeCounts === null}
             rail={
               <ReviewRail
                 pr={pr}

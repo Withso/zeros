@@ -560,6 +560,7 @@ export function ReviewOverviewLoading({ comments, baseBranch }: { comments: Reac
         }
         prStatus={<PrStatusLoadingCard action={false} />}
         comments={<ReviewSection title="Comments">{comments}</ReviewSection>}
+        detailsLoading
         rail={
           <ReviewSection title="Changes">
             <span aria-hidden data-review-details-skeleton="" className="block h-3.5 w-24">
@@ -831,11 +832,13 @@ export function ReviewOverviewLayout({
   prStatus,
   comments,
   rail,
+  detailsLoading = false,
 }: {
   gitStatus: React.ReactNode;
   prStatus: React.ReactNode;
   comments: React.ReactNode;
   rail: React.ReactNode;
+  detailsLoading?: boolean;
 }) {
   return (
     <div className="@container/review">
@@ -849,7 +852,7 @@ export function ReviewOverviewLayout({
           {comments}
           <div className="@3xl/review:hidden">
             <ReviewSection title="Details">
-              <div className={cn(REVIEW_CARD, "p-3.5")}>{rail}</div>
+              <div className={cn(REVIEW_CARD, "p-3.5", detailsLoading && "border-transparent")}>{rail}</div>
             </ReviewSection>
           </div>
         </div>
