@@ -17,7 +17,7 @@ describe("plain-language Git failures", () => {
       [new Error("fatal: Unable to create '/r/.git/index.lock': File exists."), /Another Git process.*refresh/i],
       [new Error("spawn git ENOENT"), /Git isn't available/],
       [new Error("ENOENT: no such file or directory, chdir '/Users/a/ws_1'"), /folder can't be found/],
-      [new Error("Request timeout: WORKSPACE_REQUEST"), /took too long.*Refresh/],
+      [new Error("fatal: unable to access 'https://github.com/a/b/': Operation timed out"), /took too long.*Refresh/],
       [new Error("EACCES: permission denied, open '/r/.git/HEAD'"), /permission/],
       [gitError("fatal: detected dubious ownership in repository at '/r'"), /safe\.directory/],
       [new Error("Request timeout: engine disconnected"), /lost its connection.*Restart/],
@@ -29,12 +29,43 @@ describe("plain-language Git failures", () => {
     }
   });
 
-  it("falls back to the caller's sentence for unknown failures, never raw objects", () => {
+  it("does not read names or other failures as a known one", () => {
+    // A branch name is not a timeout, and a deleted file is not a missing workspace.
+    expect(plainGitFailure(gitError('Restore branch "fix/timeout-retry" disappeared'), "fallback").summary)
+      .toBe('Restore branch "fix/timeout-retry" disappeared');
+    expect(plainGitFailure(new Error("ENOENT: no such file or directory, unlink '/ws/src/a.ts'"), "Refresh the changes, then try again.").summary)
+      .toBe("Refresh the changes, then try again.");
+  });
+
+  it("keeps engine and cloud messages that already read as a sentence", () => {
+    expect(plainGitFailure(new Error("The cloud workspace operation is still running. Its status will update when it finishes."), "fallback").summary)
+      .toBe("The cloud workspace operation is still running. Its status will update when it finishes.");
+    expect(plainGitFailure(new Error("not connected to the Zeros engine yet — try again in a moment"), "fallback").summary)
+      .toBe("not connected to the Zeros engine yet — try again in a moment");
+  });
+
+  it("does not give a cloud workspace advice about this Mac", () => {
+    const cloud = plainGitFailure(gitError("fatal: detected dubious ownership in repository at '/home/user/r'"), "Refresh to try again.", { cloud: true });
+    expect(cloud.summary).toBe("Refresh to try again.");
+    expect(plainGitFailure(new Error("fatal: not a git repository"), "f", { cloud: true }).summary).toMatch(/no longer a Git repository/);
+  });
+
+  it("falls back to the caller's sentence for raw or id-bearing failures, never raw objects", () => {
     const failure = plainGitFailure(gitError("weird: ws_123 exploded"), "Couldn't read this workspace's changes. Refresh to try again.");
     expect(failure.summary).toBe("Couldn't read this workspace's changes. Refresh to try again.");
     expect(failure.detail).toBe("weird: ws_123 exploded");
     expect(failure.known).toBe(false);
+    expect(plainGitFailure(gitError("fatal: bad object HEAD\nerror: something"), "f").summary).toBe("f");
     expect(plainGitFailure({ code: "X" }, "f").detail).not.toContain("[object Object]");
-    expect(plainGitFailure(new Error("boom"), "f").detail).toBe("boom");
+  });
+
+  it("keeps credentials out of the details and prefers the engine's redacted stderr", () => {
+    const failure = plainGitFailure(gitError("git fetch failed", {
+      causeMessage: "Command failed: git fetch https://user:secret-token@github.com/a/b.git",
+      context: { stderr: "fatal: could not read from https://***@github.com/a/b.git" },
+    }), "f");
+    expect(failure.detail).not.toContain("secret-token");
+    expect(failure.detail).toContain("could not read");
+    expect(plainGitFailure(new Error("fatal: https://x-access-token:ghs_abc@github.com/a/b: denied"), "f").detail).not.toContain("ghs_abc");
   });
 });

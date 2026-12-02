@@ -109,8 +109,8 @@ const WORKSPACE_FAILURE_FALLBACK = "Refresh the workspace list, then try again."
 /** A restore or unarchive failure in plain words: the engine's remediation or
  * a known Git failure's next step, with the raw text (which can name ids and
  * paths) in the log and behind Copy details. */
-function toastWorkspaceFailure(title: string, err: unknown): void {
-  const failure = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK);
+function toastWorkspaceFailure(title: string, err: unknown, workspace: Workspace): void {
+  const failure = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: workspace.placement === "cloud" });
   console.warn(`[workspaces] ${title}: ${failure.detail}`);
   toast.error(title, {
     description: failure.summary,
@@ -750,7 +750,7 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
       settleArchiveLive(workspace, null);
       return;
     }
-    const plain = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK);
+    const plain = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: workspace.placement === "cloud" });
     console.warn(`[workspaces] Couldn't archive workspace: ${plain.detail}`);
     settleArchiveLive(workspace, {
       title: "Couldn't archive workspace",
@@ -868,7 +868,7 @@ async function restoreUndoneArchive(
     archiveFlights.delete(original.id);
     trackGitOp({ op: "workspace_restore", outcome: "error", error: err });
     commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
-    toastWorkspaceFailure(`Couldn't unarchive "${label}"`, err);
+    toastWorkspaceFailure(`Couldn't unarchive "${label}"`, err, original);
   }
 }
 
@@ -1257,11 +1257,11 @@ export async function restoreWorkspaceWithFeedback(
           outcome: "error",
           error: confirmError,
         });
-        toastWorkspaceFailure(`Couldn't restore "${label}"`, confirmError);
+        toastWorkspaceFailure(`Couldn't restore "${label}"`, confirmError, workspace);
       }
     } else {
       trackGitOp({ op: "workspace_restore", outcome: "error", error: err });
-      toastWorkspaceFailure(`Couldn't restore "${label}"`, err);
+      toastWorkspaceFailure(`Couldn't restore "${label}"`, err, workspace);
     }
   } finally {
     if (!settlementDeferred) {

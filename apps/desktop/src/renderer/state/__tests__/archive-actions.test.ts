@@ -471,10 +471,9 @@ describe("immediate archive presentation", () => {
     await archive;
     expect(visible()).toEqual([left, updated, right]);
     expect(selectActiveFolder(useWorkspaceStore.getState())).toBe(right.path);
-    // An unknown failure reads as a next step; Git's own words stay behind
-    // Copy details and in the log.
+    // A readable engine message is shown as written, with Copy details.
     expect(toast.error).toHaveBeenCalledWith("Couldn't archive workspace", expect.objectContaining({
-      description: "Refresh the workspace list, then try again.",
+      description: "checkpoint failed",
       action: expect.objectContaining({ label: "Copy details" }),
     }));
   });
