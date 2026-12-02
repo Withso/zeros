@@ -62,6 +62,7 @@ import { localTranscriptCache, cloudTranscriptCache } from "./local-transcript-c
 import { retainCloudTranscriptSummaries } from "../features/agent/chat-transcript-summaries-cache";
 import { loadProjects } from "./projects-store";
 import { pruneOrganizationDestinations } from "./organization-destination-cache";
+import { getActiveTeamId } from "../features/team/active-team";
 import {
   findProjectForFolder,
   folderIsOwnedByProject,
@@ -583,6 +584,19 @@ export function selectActiveFolder(s: WorkspaceState): string | null {
   return selectLiveFolder(s) || s.lastWorkspaceFolder || null;
 }
 
+function captureSettingsReturn(
+  state: WorkspaceState,
+): NonNullable<WorkspaceState["settingsReturn"]> {
+  const folder = selectActiveFolder(state);
+  return {
+    page: state.activePage,
+    chatId: state.activeChatId,
+    folder,
+    repoId: state.activeRepoId,
+    organizationId: folder && isCloudWorkspace(folder) ? getActiveTeamId() : null,
+  };
+}
+
 /** Mirror the live folder into `lastWorkspaceFolder` so a reopen lands on the
  *  same workspace. Never clears it. An unchanged folder returns the same
  *  reference, preserving Zustand's Object.is no-op skip. */
@@ -842,12 +856,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       if (action.page === "settings") {
         const settingsReturn = state.activePage === "settings"
           ? state.settingsReturn
-          : {
-              page: state.activePage,
-              chatId: state.activeChatId,
-              folder: selectActiveFolder(state),
-              repoId: state.activeRepoId,
-            };
+          : captureSettingsReturn(state);
         if (
           state.activePage === "settings" &&
           state.lastHomePage === "settings" &&
@@ -911,6 +920,14 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       let page = origin?.page ?? "dashboard";
       if (page === "repo" && (!origin?.repoId || state.activeRepoId !== origin.repoId))
         page = "dashboard";
+      if (
+        page === "workspace" &&
+        origin?.folder &&
+        isCloudWorkspace(origin.folder) &&
+        origin.organizationId !== getActiveTeamId()
+      ) {
+        page = "dashboard";
+      }
       if (
         page === "workspace" &&
         (!origin?.folder ||
@@ -993,7 +1010,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         settingsReturn: page === "settings"
           ? state.activePage === "settings"
             ? state.settingsReturn
-            : { page: state.activePage, chatId: state.activeChatId, folder: selectActiveFolder(state), repoId: state.activeRepoId }
+            : captureSettingsReturn(state)
           : null,
         lastHomePage: page,
         pendingWorkspaceValidationFolder: null,

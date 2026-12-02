@@ -197,6 +197,7 @@ export type WorkspaceState = {
     chatId: string | null;
     folder: string | null;
     repoId: string | null;
+    organizationId: string | null;
   } | null;
 
   /** Persisted sidebar grouping (Repository / Status / None), retaining the
