@@ -9,8 +9,8 @@ import type {
 import { refreshDetectedOpenApps } from "./open-apps";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
-import { forgetCloudPrDisplayed, requestCloudGithubPrFor } from "./cloud-github-pr";
-import { readCloudPrDirect } from "./cloud-pr-direct";
+import { requestCloudGithubPrFor } from "./cloud-github-pr";
+import { readCloudPr } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
 import { rememberPrMergeAccess } from "./pr-merge-access";
 import {
@@ -2032,8 +2032,6 @@ export async function ghPrUpdate(args: {
   return bridgeGhPrUpdate(requireBridge("update the pull request"), withoutRevision(args));
 }
 
-/** A PR this Mac cannot show exactly as the cloud connection would (see cloud-pr-direct): use the control-plane path. */
-const macCannotRead = (error: unknown) => (error as { code?: unknown } | null)?.code === "MAC_READ_UNAVAILABLE";
 
 // Coalesce concurrent PR reads per key, never reuse a settled result.
 const inflightPrGets = new Map<string, Promise<PR>>();
@@ -2045,11 +2043,8 @@ export async function ghPrGet(args: {
   prNumber: number;
 }): Promise<PR> {
   // Conductor's model: this Mac reads the PR from GitHub itself; the control plane only when it cannot.
-  // A PR shown from a control-plane read has its writes checked against that read's revision.
-  const server = () => requestCloudGithubPrFor(args.workspaceId, "gh.prGet", args)
-    ?.then(pr => { forgetCloudPrDisplayed(args.workspaceId, args.prNumber); return pr; }) ?? null;
-  const direct = readCloudPrDirect(args.workspaceId, "pr", args.prNumber);
-  const cloud = direct ? direct.catch(error => macCannotRead(error) ? server() : Promise.reject(error)) : server();
+  const cloud = readCloudPr(args.workspaceId, "pr", args.prNumber,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prGet", args) as Promise<PR> | null);
   if (cloud) {
     const scope = cloudGithubPrScope(args.workspaceId);
     const pr = await cloud as PR;
@@ -2212,10 +2207,9 @@ export async function ghPrChecks(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PrChecksResult> {
-  const direct = readCloudPrDirect(args.workspaceId, "checks", args.prNumber);
-  if (direct) return direct.catch(error => macCannotRead(error)
-    ? requestCloudGithubPrFor(args.workspaceId, "gh.prChecks", args) as Promise<PrChecksResult> : Promise.reject(error));
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prChecks", args);
+  // Conductor's model: this Mac reads the checks from GitHub itself; the control plane only when it cannot.
+  const cloud = readCloudPr(args.workspaceId, "checks", args.prNumber,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prChecks", args) as Promise<PrChecksResult> | null);
   if (cloud) return cloud as Promise<PrChecksResult>;
   const bridge = requireBridge("read pull-request checks");
   const key = `${args.workspaceId}#${args.prNumber}`;

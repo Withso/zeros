@@ -20,6 +20,19 @@ function cloudPrReader() {
       const credential = await refreshGithubAppCredential(force ? { force: true } : {});
       return credential ? { accessToken: credential.accessToken, githubUserId: credential.githubUserId } : null;
     },
+    session: getValidSessionForMain,
+    controlPlane: async path => {
+      const session = await getValidSessionForMain();
+      if (!session) return null;
+      const response = await controlPlaneFetch(`${controlPlaneBaseUrl().replace(/\/+$/, "")}${path}`, {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(20_000),
+        // Shared workspaces decode with team ownership, as the renderer's own reads do.
+        headers: { authorization: `Bearer ${session.accessToken}`, "X-Zeros-Team-Sharing": "1", "X-Zeros-Team-Ownership": "1" },
+      });
+      if (response.status === 403 || response.status === 404) { await response.body?.cancel(); return null; }
+      if (!response.ok) { await response.body?.cancel(); throw new Error("Control plane unavailable"); }
+      return response.json();
+    },
     githubFetch: fetch,
   });
   // Replies to reads started before a sign-out or account switch are not delivered; a GitHub credential change

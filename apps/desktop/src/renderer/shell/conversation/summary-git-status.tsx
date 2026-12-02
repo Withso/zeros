@@ -4,7 +4,6 @@ import {
   gitPush,
   gitStatus,
   gitPull,
-  ghPrGet,
   ghPrMarkReady,
   gitErrorDescription,
   isGitErrorShape,
@@ -185,12 +184,9 @@ export function SummaryGitStatus({
               "Use Resolve to finish the operation and preserve your changes.",
           });
       } else if (workspace.prNumber != null) {
-        // This row shows no revision: mark ready the one a read now reports.
-        const shown = await ghPrGet({ workspaceId: workspace.id, prNumber: workspace.prNumber });
         await ghPrMarkReady({
           workspaceId: workspace.id,
           prNumber: workspace.prNumber,
-          revision: { headSha: shown.headSha, baseSha: shown.baseSha },
         });
       }
     } catch (error) {

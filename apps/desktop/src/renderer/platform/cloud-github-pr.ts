@@ -136,40 +136,14 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
   return requestCloudGithubPr(scope.target, op, input, ...(scope.repository ? [scope.repository] : []));
 }
 
-/** PRs whose details this Mac last showed from its own GitHub read, by route key, under the account, connection
- * generation and catalog lifetime the read started in. A write to one must carry the clicked view's revision, which a
- * fresh server read confirms before it applies. */
-const displayed = new Map<string, { headSha: string; baseSha: string; stamp: string }>();
 const stampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) => JSON.stringify([getOrganizationStoreGeneration(), epoch,
   scopeEpochs.get(target.organizationId) ?? 0, cloudGithubPrCatalogContext(target, repositoryKey)?.version ?? null]);
-const displayedKey = (workspaceId: string, prNumber: number) => {
-  let scope: CloudGithubPrRoute | null;
-  try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
-  return scope ? { scope, key: JSON.stringify([scope.repository?.key ?? cloudWorkspaceKey(scope.target), prNumber]) } : null;
-};
 /** The account, connection generation and exact catalog lifetime (repository and branch pin) a Mac read of this PR
  * starts in; null for a PR that is not a cloud workspace's. A reply or refusal under another one is not used. */
 export function cloudPrDisplayStamp(workspaceId: string, prNumber: number): string | null {
-  const route = displayedKey(workspaceId, prNumber);
-  return route ? stampFor(route.scope.target, route.scope.repository?.key) : null;
-}
-/** Record that a details view now shows this PR from a Mac read made under `stamp`. */
-export function noteCloudPrDisplayed(workspaceId: string, prNumber: number, headSha: unknown, baseSha: unknown, stamp: string): void {
-  const route = displayedKey(workspaceId, prNumber);
-  if (!route) return;
-  displayed.delete(route.key);
-  if (stamp !== stampFor(route.scope.target, route.scope.repository?.key) || typeof headSha !== "string" || typeof baseSha !== "string" ||
-      !/^[a-f0-9]{40}$/.test(headSha) || !/^[a-f0-9]{40}$/.test(baseSha)) return;
-  displayed.set(route.key, { headSha, baseSha, stamp });
-  while (displayed.size > 128) displayed.delete(displayed.keys().next().value!);
-}
-/** The PR is shown from a control-plane read again: its writes use that read's revision. */
-export function forgetCloudPrDisplayed(workspaceId: string, prNumber: number): void {
-  const route = displayedKey(workspaceId, prNumber);
-  if (route) displayed.delete(route.key);
-}
-function shownOnMac(target: CloudWorkspaceTarget, repository: CloudGithubPrRepository | undefined, key: string, prNumber: number): boolean {
-  return displayed.get(JSON.stringify([key, prNumber]))?.stamp === stampFor(target, repository?.key);
+  let scope: CloudGithubPrRoute | null;
+  try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
+  return scope ? stampFor(scope.target, scope.repository?.key) : null;
 }
 const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
 /** The revision the clicked view shows: its PR's head and base, or the head an action names (Re-run, a commit). */
@@ -265,15 +239,16 @@ export function requestCloudGithubPr(
     delete params.originUrl;
   }
   if (write) {
-    // This Mac showed the PR from its own GitHub read: the write applies to exactly the revision the clicked view
-    // shows, after a fresh server read confirms it is still current. Neither another view's revision nor a cached
-    // server revision substitutes for it.
-    if (mode !== "prepared" && typeof params.prNumber === "number" && shownOnMac(target, repository, key, params.prNumber)) {
+    // A write carrying the revision its view shows (every PR surface sends one; this Mac may have read it from GitHub
+    // itself) applies to exactly that revision, after a fresh server read confirms it is still current. Neither
+    // another view's revision nor a cached server revision substitutes for it.
+    if (mode !== "prepared" && typeof params.prNumber === "number") {
       const clicked = clickedRevision(viewRevision, params);
       if (clicked === "conflict") return Promise.reject(prChanged());
-      if (!clicked) return Promise.reject(new Error("Refresh this pull request before applying this action."));
-      const { revision: _revision, commitSha: _commitSha, headSha: _headSha, baseSha: _baseSha, ...rest } = input;
-      return prepareFromView(target, op, rest, repository, params.prNumber, clicked);
+      if (clicked) {
+        const { revision: _revision, commitSha: _commitSha, headSha: _headSha, baseSha: _baseSha, ...rest } = input;
+        return prepareFromView(target, op, rest, repository, params.prNumber, clicked);
+      }
     }
     if (!captured || captured.catalog !== context)
       return Promise.reject(

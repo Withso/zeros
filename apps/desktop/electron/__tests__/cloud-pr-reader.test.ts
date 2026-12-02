@@ -1,7 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
-import { createCloudPrReader, projectCloudPrStatus, type CloudPrReaderCredential } from "../cloud-pr-reader";
+import { AUTHORITY_TTL_MS, createCloudPrReader, projectCloudPrStatus, type CloudPrReaderCredential } from "../cloud-pr-reader";
 
-const request = { repository: "withso/zeros-dev-fixture", repositoryId: "4242", branch: "feature", prNumber: 56, githubUserId: "77" };
+const organizationId = "11111111-1111-4111-8111-111111111111", workspaceId = "22222222-2222-4222-8222-222222222222";
+const request = { organizationId, workspaceId, prNumber: 56 };
+const pinned = { repositoryId: "4242", branch: "feature", baseBranch: "main", headSha: null, prNumber: 56, prState: "ready", prUrl: null };
+const workspaceDoc = (overrides: Record<string, unknown> = {}) => ({ workspace: { id: workspaceId, organizationId,
+  repository: "withso/zeros-dev-fixture", capabilities: { githubPullRequests: 1 }, github: pinned, ...overrides } });
+const connection = (method = "github-app", githubUserId: string | null = "77", health = "connected") => ({
+  generation: "a".repeat(64), selectedMethod: method,
+  methods: { "github-app": { configured: true, health, login: "contributor", ...(githubUserId ? { githubUserId } : {}) },
+    pat: { configured: false, health: "not-connected" } } });
+const session = { sub: "user_1", accountId: "acct_1", sessionId: "sess_1" };
+/** The control plane as main reads it: the workspace document and the cloud connection status. */
+function controlPlaneFake(state: { doc: unknown; status: unknown }) {
+  return vi.fn(async (path: string) => path.startsWith("/v1/cloud-v2/github/connection") ? state.status
+    : path === `/v1/cloud-v2/workspaces/${workspaceId}` ? state.doc : null);
+}
 const head = "a".repeat(40);
 const repo = { databaseId: 4242 };
 type Graph = { viewer?: unknown; repository?: unknown; rateLimit?: unknown };
@@ -35,14 +49,16 @@ const graph = (overrides: Record<string, unknown> = {}, top: Partial<Graph> = {}
 
 function harness(options: { credential?: CloudPrReaderCredential | null } = {}) {
   let now = 1_000_000, issued = 0;
+  const state = { doc: workspaceDoc() as unknown, status: connection() as unknown, session: session as typeof session | null };
+  const controlPlane = controlPlaneFake(state);
   const credential = vi.fn(async (force: boolean) => {
     if (options.credential === null) return null;
     if (force || issued === 0) issued++;
     return options.credential ?? { accessToken: `ghu_synthetic_token_${issued}_padding`, githubUserId: "77" };
   });
   const githubFetch = vi.fn<typeof fetch>(async () => Response.json({ data: graph() }));
-  const reader = createCloudPrReader({ credential, githubFetch, now: () => now });
-  return { reader, credential, githubFetch, advance: (ms: number) => { now += ms; } };
+  const reader = createCloudPrReader({ credential, githubFetch, now: () => now, session: async () => state.session, controlPlane });
+  return { reader, credential, githubFetch, controlPlane, state, advance: (ms: number) => { now += ms; } };
 }
 const code = (promise: Promise<unknown>) => promise.then(() => "ok", (error: { code?: string }) => error.code);
 
@@ -70,7 +86,8 @@ describe("cloud PR status read on the Mac", () => {
     const { reader, credential, githubFetch } = harness();
     githubFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
     expect((await reader.read(request)).pr.number).toBe(56);
-    expect(credential.mock.calls).toEqual([[false], [true]]);
+    // It checks for a replacement first, then renews the refused token.
+    expect(credential.mock.calls).toEqual([[false], [false], [true]]);
     githubFetch.mockResolvedValue(new Response(null, { status: 401 }));
     expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
   });
@@ -120,7 +137,8 @@ describe("cloud PR status read on the Mac", () => {
     });
     const githubFetch = vi.fn<typeof fetch>(async () => Response.json({ data: graph() }));
     githubFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
-    const reader = createCloudPrReader({ credential, githubFetch });
+    const reader = createCloudPrReader({ credential, githubFetch, session: async () => session,
+      controlPlane: controlPlaneFake({ doc: workspaceDoc(), status: connection() }) });
     rotated.notify = () => reader.credentialChanged();
     expect(await code(reader.read(request))).toBe("ok");
     expect(githubFetch).toHaveBeenCalledTimes(2);
@@ -189,11 +207,111 @@ describe("cloud PR status read on the Mac", () => {
     expect(githubFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("never puts the token in a result, and refuses requests that are not a pinned repository's PR", async () => {
-    const { reader } = harness();
+  it("never puts the token in a result, and refuses requests that name anything but a workspace's PR", async () => {
+    const { reader, controlPlane } = harness();
     expect(JSON.stringify(await reader.read(request))).not.toContain("ghu_");
-    for (const bad of [{ ...request, repository: "../etc" }, { ...request, extra: true }, { ...request, repositoryId: "x" },
-      { organizationId: "11111111-1111-4111-8111-111111111111", repository: request.repository, prNumber: 56 }])
+    for (const bad of [{ ...request, folder: ".." }, { ...request, extra: true }, { ...request, workspaceId: "x" },
+      { ...request, repository: "withso/other", repositoryId: "9", branch: "main", githubUserId: "77" }])
       expect(await code(reader.read(bad))).toBe("MAC_READ_UNAVAILABLE");
+    // The renderer's view of the pin never authorizes a read: main uses the control plane's.
+    controlPlane.mockClear();
+    expect(await code(reader.read({ ...request, expected: { repositoryId: "9", branch: "other" } }))).toBe("ok");
+  });
+});
+
+describe("main's own evidence for a cloud PR read", () => {
+  it("reads the workspace pin and the connection's App account once, as the signed-in session, then reuses them", async () => {
+    const { reader, controlPlane, githubFetch } = harness();
+    await reader.read(request); await reader.read(request);
+    expect(controlPlane.mock.calls.map(([path]) => path).sort()).toEqual([
+      `/v1/cloud-v2/github/connection?organizationId=${organizationId}`, `/v1/cloud-v2/workspaces/${workspaceId}`]);
+    expect(JSON.parse(String(githubFetch.mock.calls[0]![1]!.body)).variables).toEqual({ owner: "withso", name: "zeros-dev-fixture", number: 56 });
+  });
+
+  it("uses the named repository of a workspace of several, and refuses the bare workspace there", async () => {
+    const { reader, state, githubFetch } = harness();
+    state.doc = workspaceDoc({ root: "/home/user/project", repositories: [
+      { repository: "withso/api", checkoutPath: "/home/user/project/api", branch: "x", baseBranch: "main" },
+      { repository: "withso/zeros-dev-fixture", checkoutPath: "/home/user/project/web", branch: "feature", baseBranch: "main", github: pinned },
+    ] });
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(reader.read({ ...request, folder: "web" }))).toBe("ok");
+    expect(await code(reader.read({ ...request, folder: "missing" }))).toBe("MAC_READ_UNAVAILABLE");
+    expect(githubFetch).toHaveBeenCalledOnce();
+  });
+
+  it("hands the PR to the control plane for a personal access token, an unhealthy App, or no PR capability", async () => {
+    for (const [status, doc] of [[connection("pat"), workspaceDoc()], [connection("github-app", null), workspaceDoc()],
+      [connection("github-app", "77", "expired"), workspaceDoc()], [connection(), workspaceDoc({ capabilities: {} })],
+      [connection(), workspaceDoc({ github: { ...pinned, branch: null } })], [null, workspaceDoc()], [connection(), null]] as const) {
+      const { reader, state, githubFetch } = harness();
+      state.status = status; state.doc = doc;
+      expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+      expect(githubFetch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("admits no new read on expired evidence: a remote switch to a token is honored within five minutes", async () => {
+    const { reader, state, controlPlane, advance } = harness();
+    expect(await code(reader.read(request))).toBe("ok");
+    state.status = connection("pat");
+    advance(AUTHORITY_TTL_MS + 1);
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    // A failing control plane does not keep the old selection alive either.
+    state.status = connection();
+    controlPlane.mockClear();
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    controlPlane.mockRejectedValue(new Error("down"));
+    advance(AUTHORITY_TTL_MS + 1);
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("re-reads the pin sooner when the renderer reports another one, and still decides by the control plane's", async () => {
+    const { reader, state, controlPlane, advance } = harness();
+    await reader.read(request);
+    state.doc = workspaceDoc({ github: { ...pinned, branch: "next" } });
+    controlPlane.mockClear();
+    advance(31_000);
+    const read = reader.read({ ...request, expected: { repositoryId: "4242", branch: "next" } });
+    expect(await code(read)).toBe("MAC_READ_UNAVAILABLE");
+    expect(controlPlane.mock.calls.map(([path]) => path)).toEqual([`/v1/cloud-v2/workspaces/${workspaceId}`]);
+  });
+
+  it("forgets the evidence on sign-out or an account switch", async () => {
+    const { reader, controlPlane } = harness();
+    await reader.read(request);
+    reader.clear();
+    controlPlane.mockClear();
+    await reader.read(request);
+    expect(controlPlane).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("side effects of an earlier HTTP error", () => {
+  it("does not force renewal of a replacement installed while a 401 body was being cancelled", async () => {
+    let token = "ghu_synthetic_token_old_padding";
+    const credential = vi.fn(async (force: boolean) => {
+      if (force) token = "ghu_synthetic_token_forced_padding";
+      return { accessToken: token, githubUserId: "77" };
+    });
+    const githubFetch = vi.fn<typeof fetch>(async () => Response.json({ data: graph() }));
+    githubFetch.mockResolvedValueOnce(new Response(new ReadableStream({ cancel() { token = "ghu_synthetic_token_rotated_padding"; } }), { status: 401 }));
+    const reader = createCloudPrReader({ credential, githubFetch, session: async () => session,
+      controlPlane: controlPlaneFake({ doc: workspaceDoc(), status: connection() }) });
+    expect(await code(reader.read(request))).toBe("ok");
+    expect(credential.mock.calls.some(([force]) => force)).toBe(false);
+    expect(new Headers(githubFetch.mock.calls[1]![1]!.headers).get("authorization")).toBe("Bearer ghu_synthetic_token_rotated_padding");
+  });
+
+  it("does not install an earlier session's backoff for the next session", async () => {
+    const signedOut = { now: () => {} };
+    const githubFetch = vi.fn<typeof fetch>(async () => Response.json({ data: graph() }));
+    githubFetch.mockResolvedValueOnce(new Response(new ReadableStream({ cancel() { signedOut.now(); } }),
+      { status: 429, headers: { "retry-after": "600" } }));
+    const created = createCloudPrReader({ credential: async () => ({ accessToken: "ghu_synthetic_token_1_padding", githubUserId: "77" }),
+      githubFetch, session: async () => session, controlPlane: controlPlaneFake({ doc: workspaceDoc(), status: connection() }) });
+    signedOut.now = () => created.clear();
+    expect(await code(created.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    expect(await code(created.read(request))).toBe("ok");
   });
 });
