@@ -36,6 +36,7 @@ import "./settings-page.css";
 import { useRetainedViewKeys } from "../../shell/use-retained-view-keys";
 import { useScrollMemoryRef } from "../../shell/scroll-memory";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
+import { useSettingsEscape } from "./settings-escape";
 import {
   Palette,
   Settings,
@@ -727,6 +728,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   const handleBack = () => {
     dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
   };
+  useSettingsEscape(pageActive, handleBack);
 
   const renderSectionNav = (section: SectionDef) => (
     <SectionNavButton
