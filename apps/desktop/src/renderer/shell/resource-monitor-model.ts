@@ -65,6 +65,7 @@ export interface SelectedResourceSnapshot {
 }
 
 export const MAX_RESOURCE_TREND_SAMPLES = 24;
+const MAX_RESOURCE_TREND_INTERVAL_MS = 10_000;
 
 export interface ResourceTrendScope {
   cpuPercent: number;
@@ -92,6 +93,9 @@ export function appendResourceTrendSample(
   samples: readonly ResourceTrendSample[],
   snapshot: ProcessMetricsSnapshot,
 ): readonly ResourceTrendSample[] {
+  const last = samples.at(-1);
+  if (last && snapshot.sampledAt < last.sampledAt) return samples;
+
   let allCpuReady = snapshot.cpuReady;
   let excludedCpuReady = snapshot.cpuReady;
   for (const process of snapshot.processes) {
@@ -103,7 +107,9 @@ export function appendResourceTrendSample(
 
   const next: ResourceTrendSample = {
     sampledAt: snapshot.sampledAt,
-    breakBefore: !snapshot.cpuReady,
+    breakBefore:
+      last != null &&
+      snapshot.sampledAt - last.sampledAt > MAX_RESOURCE_TREND_INTERVAL_MS,
     memorySource: snapshot.memorySource,
     all: {
       cpuPercent: snapshot.totals.all.cpuPercent,
@@ -118,8 +124,6 @@ export function appendResourceTrendSample(
         }
       : null,
   };
-  const last = samples.at(-1);
-  if (last && next.sampledAt < last.sampledAt) return samples;
   const updated =
     last?.sampledAt === next.sampledAt
       ? [...samples.slice(0, -1), next]

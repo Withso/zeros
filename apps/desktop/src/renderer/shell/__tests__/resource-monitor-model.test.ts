@@ -237,6 +237,29 @@ describe("resource monitor trend history", () => {
     expect(memory.path.match(/M/g)).toHaveLength(2);
   });
 
+  it("keeps memory trend continuous across a short CPU-unready interval", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 50, 100),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_200, 0, 200, null, false, processes, 200),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_200, 60, 300),
+    );
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.sampleCount).toBe(2);
+    expect(memory.sampleCount).toBe(3);
+    expect(memory.path.match(/M/g)).toHaveLength(1);
+  });
+
   it("starts a new memory trend segment when measurement changes from resident to footprint", () => {
     let history: readonly ResourceTrendSample[] = [];
     history = appendResourceTrendSample(
