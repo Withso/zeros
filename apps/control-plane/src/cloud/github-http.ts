@@ -9,6 +9,8 @@ export type CloudGithubHttpOptions = {
   /** User access token or PAT. Never an installation token for user actions. */
   token: string;
   assertCurrent(): Promise<void>;
+  /** Called as each request is sent, after its authority check. */
+  sent?(): void;
   fetch?: typeof fetch;
   /** Exact server-owned owner/workspace/checkout/connection identity. */
   cacheScope?: string;
@@ -103,6 +105,7 @@ export class CloudGithubHttp {
     }
     for (let redirects = 0; ; redirects++) {
       await this.options.assertCurrent();
+      this.options.sent?.();
       try {
         response = await (this.options.fetch ?? fetch)(url, {
           method: input.method ?? "GET",

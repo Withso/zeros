@@ -2,6 +2,7 @@ import type pg from "pg";
 import { HttpError } from "../authz.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { CloudGithubApi } from "./github-api.js";
+import { coalescedAuthorityCheck } from "./github-authority-checks.js";
 import type { CloudGithubConnections } from "./github-connections.js";
 import type { CloudGithubCredentialSnapshot } from "./github-connections-store.js";
 import type { CloudGithubPrStore } from "./github-pr-store.js";
@@ -60,11 +61,15 @@ export function cloudGithubRequestContext(deps: {
     }
     if (!initial.credential || !initial.admission || Date.now() >= initial.admission.until) throw expired();
     const { context, credential, admission } = initial;
-    const assertCurrent = async (transaction?: Tx) => {
-      if (Date.now() >= admission.until) throw expired();
+    const authority = coalescedAuthorityCheck(async (transaction?: Tx) => {
       const check = (tx: Tx) => read(tx, { context, generation: credential.generation });
       const current = await (transaction ? check(transaction) : withSystemTx(deps.pool, check));
       if (!current.admission || Date.now() >= Math.min(admission.until, current.admission.until)) throw expired();
+    });
+    // The admission deadline is enforced on every call, including one a recent check covers.
+    const assertCurrent = async (transaction?: Tx) => {
+      if (Date.now() >= admission.until) throw expired();
+      await authority.assertCurrent(transaction);
     };
     // Connection save/refresh verified this immutable account ID. The exact
     // fingerprint's source observation supplies permission, not another /user.
@@ -73,7 +78,7 @@ export function cloudGithubRequestContext(deps: {
       login: credential.identity.login,
       assertCurrent,
       api: new CloudGithubApi({ apiBaseUrl: deps.connections.config?.apiBaseUrl ?? "https://api.github.com",
-        token: credential.material.accessToken, assertCurrent, fetch: deps.fetch,
+        token: credential.material.accessToken, assertCurrent, sent: authority.sent, fetch: deps.fetch,
         cacheScope: JSON.stringify([context.organizationId, context.actorUserId ?? context.creatorUserId, workspaceId, context.revision, credential.generation]) }),
     };
     return { context, access };
