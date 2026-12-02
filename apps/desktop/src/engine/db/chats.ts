@@ -57,6 +57,13 @@ export function setChatWorkspaceResolver(
 
 /** Resolve `folder` → owning workspace id for the cache column. Defensive:
  *  persistence must NEVER throw, so a resolver error degrades to NULL. */
+/** The workspace a folder belongs to now, through the wired engine resolver. A
+ * chat's cached workspace id can lag: create saves the chat before the new
+ * workspace is listed. */
+export function resolveWorkspaceIdForFolder(folder: string | null | undefined): string | null {
+  return workspaceIdForChat(folder);
+}
+
 function workspaceIdForChat(folder: string | null | undefined): string | null {
   if (!resolveChatWorkspaceId) return null;
   try {

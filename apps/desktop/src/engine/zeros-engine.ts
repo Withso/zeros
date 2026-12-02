@@ -321,6 +321,7 @@ import {
   getChat,
   deleteChat,
   getChatLocation,
+  resolveWorkspaceIdForFolder,
   updateChatProviderIdentity,
   upsertChat,
 } from "./db/chats";
@@ -7572,7 +7573,9 @@ export class ZerosEngine {
       startTurnRow({
         chatId,
         turnId,
-        workspaceId: loc?.workspaceId ?? null,
+        // A new workspace's first turn can start before its chat's cached id
+        // is filled in; resolve the folder so the turn is still its workspace's.
+        workspaceId: loc?.workspaceId ?? resolveWorkspaceIdForFolder(folder),
         // Store the worktree root — all turn paths/snapshots are relative to it,
         // and reset/diff (service.ts) run their git ops in this directory.
         folder: root,
