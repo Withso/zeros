@@ -19,6 +19,18 @@ export interface PrActionContext {
   /** The repo's configured `git.remote` ("Remote origin" in the repo's Git
    *  settings). Defaults to "origin" when the caller doesn't know better. */
   remote?: string;
+  /** Where a workspace continuing a branch or PR publishes, from Git status. */
+  publish?: { remote: string; branch: string } | null;
+}
+
+/** A continued workspace's own branch name differs from the branch it
+ *  publishes to, so `git push origin HEAD` would publish the wrong one. */
+export function publishInstruction(publish: PrActionContext["publish"]): string {
+  // Quoted, and fully qualified so a same-named tag can't capture the push.
+  const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
+  return publish
+    ? ` This workspace publishes to ${publish.remote}/${publish.branch}: push with \`git push ${quote(publish.remote)} ${quote(`HEAD:refs/heads/${publish.branch}`)}\`.`
+    : "";
 }
 
 /** Build the prompt for a prompt-behavior action. Returns null for actions
@@ -31,13 +43,14 @@ export function buildActionPrompt(
 ): string | null {
   const { baseBranch } = ctx;
   const remote = ctx.remote?.trim() || "origin";
+  const publish = publishInstruction(ctx.publish);
   switch (kind) {
     case "resolve":
-      return `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit and push your changes`;
+      return `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit and push your changes${publish ? "." + publish : ""}`;
     case "commit-and-push":
-      return "Commit and push all changes";
+      return `Commit and push all changes${publish ? "." + publish : ""}`;
     case "update-from-base":
-      return `Merge ${remote}/${baseBranch} into this branch and resolve conflicts if any. Then push.`;
+      return `Merge ${remote}/${baseBranch} into this branch and resolve conflicts if any. Then push.${publish}`;
     // Direct actions / navigation — no prompt.
     case "push":
     case "pull":

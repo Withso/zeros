@@ -740,9 +740,12 @@ export function PrStatusIsland({
         case "prompt": {
           const owner = claimAction(action.kind, action.behavior);
           if (!owner) return;
+          const pushed = data?.status;
           const text = buildActionPrompt(action.kind, {
             baseBranch: workspace.baseBranch,
             remote,
+            publish: pushed?.pushBranch && pushed.pushRemote
+              ? { remote: pushed.pushRemote, branch: pushed.pushBranch } : null,
           });
           if (!text) {
             finishAction(owner);
@@ -772,6 +775,7 @@ export function PrStatusIsland({
       finishAction,
       workspace.baseBranch,
       remote,
+      data?.status,
       sendToChat,
       runDirect,
     ],

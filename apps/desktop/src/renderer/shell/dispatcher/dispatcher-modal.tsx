@@ -571,9 +571,10 @@ function ActiveDispatcherPage({
         preparedId: prepared.workspaceId,
         preparedBranch: prepared.branch,
         ...(chatId ? { optimisticChatId: chatId } : {}),
-        // "Create from…" forks the new worktree off the chosen PR/branch;
-        // no selection ⇒ the engine resolves the repo's default branch.
-        ...(baseBranch ? { baseBranch } : {}),
+        // "Create from…" starts a fresh branch from the chosen PR/branch that
+        // continues it (pushes to it); the repository default starts a plain
+        // branch. No selection ⇒ the engine resolves the repo's default branch.
+        ...(baseBranch ? { baseBranch, continueSource: true } : {}),
         ...(base?.localPullRequest ? { basePullRequest: base.localPullRequest } : {}),
         ...(payload.serialized
           ? { prompt: payload.serialized.displayText }
