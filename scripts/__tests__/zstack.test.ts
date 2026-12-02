@@ -47,8 +47,14 @@ describe("zstack pack", () => {
 
   it("applies concise-comment guidance on ordinary task and feature routes", () => {
     const files = renderZstackFiles(root);
-    const guidance = ["comment-check each diff", "even without `zstack-comments`", "functional/generated/tool/legal comments",
-      "type/lint directives", "security/lifecycle/concurrency/compatibility rationale"];
+    const guidance = [
+      "comments are claims",
+      "comment-check each diff", "even without `zstack-comments`", "functional/generated/tool/legal comments",
+      "type/lint directives", "security or trust boundary", "compatibility contract",
+      "ordering, concurrency or lifecycle requirement", "external platform, provider, protocol or browser quirk",
+      "concrete constraint behind a deliberate surprise", "state it once where the decision is made",
+      "never narrate code, history or dividers", "touch it, clean it: only comments attached to code you edit",
+    ];
     const entries = ["portable", "devin"].map(host => readFileSync(join(root, zstackEntry(host)), "utf8"));
     for (const host of ["claude", "codex", "cursor"]) {
       const path = zstackEntry(host), rendered = files[path];
@@ -71,7 +77,7 @@ describe("zstack pack", () => {
     const router = skills.find(skill => skill.name === "zstack")!.body;
     for (const host of ["portable", "devin", "claude", "codex", "cursor"]) {
       const entry = files[zstackEntry(host)] ?? router;
-      expect(entry).toMatch(/^4\. .*read `agents\/zstack\/skills\/zstack-review\/SKILL\.md` and run the full review/m);
+      expect(entry).toMatch(/^4\. .*Read `agents\/zstack\/skills\/zstack-review\/SKILL\.md`, run the full review/m);
       expect(entry).toMatch(/^7\. .*read `agents\/zstack\/skills\/zstack-learn\/SKILL\.md`/m);
     }
     for (const name of ["zstack-review", "zstack-learn"])
