@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCloudPrReader, projectCloudPrStatus, type CloudPrReaderCredential } from "../cloud-pr-reader";
 
-const request = { repository: "withso/zeros-dev-fixture", repositoryId: "4242", branch: "feature", prNumber: 56, login: "Contributor" };
+const request = { repository: "withso/zeros-dev-fixture", repositoryId: "4242", branch: "feature", prNumber: 56, githubUserId: "77" };
 const head = "a".repeat(40);
 const repo = { databaseId: 4242 };
 type Graph = { viewer?: unknown; repository?: unknown; rateLimit?: unknown };
@@ -15,8 +15,8 @@ const graph = (overrides: Record<string, unknown> = {}, top: Partial<Graph> = {}
       isDraft: false, createdAt: "2026-12-02T14:08:20Z", updatedAt: "2026-12-02T14:08:25Z", mergedAt: null,
       mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", baseRefName: "main", headRefName: "feature", headRefOid: head, baseRefOid: "b".repeat(40),
       additions: 10, deletions: 2, changedFiles: 8, baseRepository: repo, headRepository: { ...repo, nameWithOwner: "withso/zeros-dev-fixture" },
-      mergeCommit: null, author: { login: "agent", avatarUrl: null }, reviewRequests: { nodes: [] }, assignees: { nodes: [] }, labels: { nodes: [] },
-      baseRef: { branchProtectionRule: { requiredStatusCheckContexts: ["test", "build"] }, rules: { nodes: [
+      mergeCommit: null, author: { login: "agent", avatarUrl: null }, reviewRequests: { totalCount: 0, nodes: [] }, assignees: { totalCount: 0, nodes: [] }, labels: { totalCount: 0, nodes: [] },
+      baseRef: { branchProtectionRule: { requiredStatusCheckContexts: ["test", "build"] }, rules: { pageInfo: { hasNextPage: false }, nodes: [
         { type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: [{ context: "security" }] } },
         { type: "PULL_REQUEST", parameters: {} },
       ] } },
@@ -87,13 +87,44 @@ describe("cloud PR status read on the Mac", () => {
       ["fork PR", graph({ headRepository: { databaseId: 9, nameWithOwner: "someone/fork" } })],
       ["another branch's PR", graph({ headRefName: "other" })],
       ["another GitHub account", graph({}, { viewer: { login: "someone-else", databaseId: 78 } })],
-      ["same login, another user id", graph({}, { viewer: { login: "contributor", databaseId: 78 } })],
+      ["same login, another user id (a reused login)", graph({}, { viewer: { login: "contributor", databaseId: 78 } })],
     ];
     for (const [name, reply] of cases) {
       const { reader, githubFetch } = harness();
       githubFetch.mockResolvedValue(Response.json({ data: reply }));
       expect([name, await code(reader.read(request))]).toEqual([name, "MAC_READ_UNAVAILABLE"]);
     }
+  });
+
+  it("hands the PR to the control plane when this Mac's credential names another account than the cloud's", async () => {
+    const { reader } = harness({ credential: { accessToken: "ghu_synthetic_token_x_padding", githubUserId: "78" } });
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("does not show a partial list of requirement rules, labels, reviewers or assignees", async () => {
+    const { reader, githubFetch } = harness();
+    const base = graph().repository as { pullRequest: { baseRef: { rules: object } } };
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ baseRef: { ...base.pullRequest.baseRef,
+      rules: { pageInfo: { hasNextPage: true }, nodes: [] } } }) }));
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ labels: { totalCount: 101, nodes: [] } }) }));
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("reads once more when the credential rotates while a read is in flight (the renewal after a 401)", async () => {
+    const rotated = { notify: () => {} };
+    let issued = 0;
+    const credential = vi.fn(async (force: boolean) => {
+      if (force) { issued++; rotated.notify(); }
+      return { accessToken: `ghu_synthetic_token_${issued}_padding`, githubUserId: "77" };
+    });
+    const githubFetch = vi.fn<typeof fetch>(async () => Response.json({ data: graph() }));
+    githubFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    const reader = createCloudPrReader({ credential, githubFetch });
+    rotated.notify = () => reader.credentialChanged();
+    expect(await code(reader.read(request))).toBe("ok");
+    expect(githubFetch).toHaveBeenCalledTimes(2);
+    expect(new Headers(githubFetch.mock.calls[1]![1]!.headers).get("authorization")).toBe("Bearer ghu_synthetic_token_1_padding");
   });
 
   it("never shows incomplete checks as complete", async () => {
@@ -126,8 +157,14 @@ describe("cloud PR status read on the Mac", () => {
     expect(await code(reader.read(request))).toBe("ok");
     githubFetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
     expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
-    githubFetch.mockResolvedValueOnce(Response.json({ data: graph(), errors: [{ type: "RATE_LIMITED" }] }));
+    // HTTP 200 with a GraphQL rate-limit error: GitHub's reset, not a fixed minute.
+    const resetAt = new Date(1_000_000 + 31_000 + 1_800_000).toISOString();
+    githubFetch.mockResolvedValueOnce(Response.json({ data: { rateLimit: { cost: 1, remaining: 0, resetAt } }, errors: [{ type: "RATE_LIMITED" }] }));
     expect(await code(reader.read(request))).toBe("GITHUB_RATE_LIMITED");
+    advance(61_000);
+    expect(await code(reader.read(request))).toBe("GITHUB_RATE_LIMITED");
+    advance(1_800_000);
+    expect(await code(reader.read(request))).toBe("ok");
   });
 
   it("shares a read with views asking while it is outstanding", async () => {

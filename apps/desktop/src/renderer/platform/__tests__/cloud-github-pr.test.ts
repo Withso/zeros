@@ -7,6 +7,7 @@ const f = vi.hoisted(() => ({
   refresh: vi.fn(),
   forget: vi.fn(),
   wake: vi.fn(),
+  contexts: {} as Record<string, { version: number }>, versions: 0,
   doc: undefined as undefined | { status?: string; github?: { prNumber: number | null; prState: string | null; prUrl: string | null } },
 }));
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: f.request }));
@@ -15,7 +16,8 @@ vi.mock("../../features/team/team-store", () => ({
 }));
 vi.mock("../cloud-github-pr-capability", () => ({
   hasCloudGithubPrCapability: () => f.enabled,
-  cloudGithubPrCatalogContext: () => (f.enabled ? f.branch : undefined),
+  // One catalog lifetime per branch pin, as the capability module publishes them.
+  cloudGithubPrCatalogContext: () => (f.enabled ? (f.contexts[f.branch] ??= { version: ++f.versions }) : undefined),
   cloudGithubPrCatalogKeys: () => [],
   onCloudGithubPrContextChange: () => () => {},
 }));
@@ -359,53 +361,61 @@ describe("a repository of a workspace of several", () => {
 describe("writes when PR status is read on this Mac", () => {
   const ops = () => f.request.mock.calls.map(call => (call[2] as { body: { op: string } }).body.op);
   const params = (index: number) => (f.request.mock.calls[index]![2] as { body: { params: Record<string, unknown> } }).body.params;
+  const id = () => cloudWorkspaceKey(target);
   const show = async (headSha: string, baseSha = pr.baseSha) => {
     const { noteCloudPrDisplayed, cloudPrDisplayStamp } = await import("../cloud-github-pr");
-    noteCloudPrDisplayed(cloudWorkspaceKey(target), 7, headSha, baseSha, cloudPrDisplayStamp(target.organizationId));
+    noteCloudPrDisplayed(id(), 7, headSha, baseSha, cloudPrDisplayStamp(id(), 7)!);
   };
+  const b = { ...pr, headSha: "d".repeat(40) };
 
-  it("takes one fresh server read after the click and applies with exactly the shown head and base", async () => {
+  it("takes one fresh server read after the click and applies with exactly the clicked view's head and base", async () => {
     await show(pr.headSha);
     f.request.mockReset();
     f.request.mockResolvedValueOnce({ authority, result: pr }).mockResolvedValueOnce({ authority, result: { merged: true } });
-    await requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 });
+    await requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7, revision: { headSha: pr.headSha, baseSha: pr.baseSha } });
     expect(ops()).toEqual(["gh.prGet", "gh.prMarkReady"]);
     expect(params(1)).toMatchObject({ headSha: pr.headSha, baseSha: pr.baseSha });
+    expect(params(1)).not.toHaveProperty("revision");
   });
 
-  it("refuses a write when the server's revision is not the one this Mac showed, or nothing was shown", async () => {
-    await show("c".repeat(40));
+  it("applies the clicked view's revision, not one another view recorded later (A on screen, B elsewhere and current)", async () => {
+    await show(b.headSha);
     f.request.mockReset();
-    f.request.mockResolvedValue({ authority, result: pr });
-    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 })).rejects.toMatchObject({ code: "PR_CHANGED" });
-    expect(f.request).toHaveBeenCalledOnce();
-    clearCloudGithubPr();
-    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 8 })).rejects.toThrow(/Refresh/);
-  });
-
-  it("never substitutes a cached server revision for the shown one (Review diff at B while the PR shows A)", async () => {
-    const b = { ...pr, headSha: "d".repeat(40) };
-    await show(pr.headSha);
-    f.request.mockReset();
-    // A server read elsewhere (Review) cached B for this PR.
     f.request.mockResolvedValue({ authority, result: b });
-    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
-    f.request.mockClear();
-    await expect(requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash" })).rejects.toMatchObject({ code: "PR_CHANGED" });
+    await expect(requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash", revision: { headSha: pr.headSha, baseSha: pr.baseSha } }))
+      .rejects.toMatchObject({ code: "PR_CHANGED" });
     expect(ops()).toEqual(["gh.prGet"]);
   });
 
-  it("keeps refusing on later clicks until the view shows the new revision", async () => {
-    const b = { ...pr, headSha: "d".repeat(40) };
+  it("keeps an action's explicit head (Re-run) and refuses one that differs from the view's", async () => {
     await show(pr.headSha);
     f.request.mockReset();
     f.request.mockResolvedValue({ authority, result: b });
-    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 })).rejects.toMatchObject({ code: "PR_CHANGED" });
-    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 })).rejects.toMatchObject({ code: "PR_CHANGED" });
-    expect(ops()).toEqual(["gh.prGet", "gh.prGet"]);
-    await show(b.headSha);
+    await expect(requestCloudGithubPr(target, "gh.prRerunFailed", { prNumber: 7, headSha: pr.headSha })).rejects.toMatchObject({ code: "PR_CHANGED" });
+    await expect(requestCloudGithubPr(target, "gh.prRerunFailed", { prNumber: 7, headSha: pr.headSha, revision: { headSha: b.headSha } }))
+      .rejects.toMatchObject({ code: "PR_CHANGED" });
+    expect(ops()).toEqual(["gh.prGet"]);
+  });
+
+  it("refuses a write without the clicked view's revision, and never substitutes a cached server revision", async () => {
+    await show(pr.headSha);
+    f.request.mockReset();
+    f.request.mockResolvedValue({ authority, result: b });
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    f.request.mockClear();
+    await expect(requestCloudGithubPr(target, "gh.prMerge", { prNumber: 7, method: "squash" })).rejects.toThrow(/Refresh this pull request/);
+    expect(f.request).not.toHaveBeenCalled();
+  });
+
+  it("keeps refusing until the clicked view shows the new revision", async () => {
+    await show(pr.headSha);
+    f.request.mockReset();
+    f.request.mockResolvedValue({ authority, result: b });
+    const shownA = { headSha: pr.headSha, baseSha: pr.baseSha };
+    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7, revision: shownA })).rejects.toMatchObject({ code: "PR_CHANGED" });
+    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7, revision: shownA })).rejects.toMatchObject({ code: "PR_CHANGED" });
     f.request.mockResolvedValueOnce({ authority, result: b }).mockResolvedValueOnce({ authority, result: { ok: true } });
-    await requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 });
+    await requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7, revision: { headSha: b.headSha, baseSha: b.baseSha } });
     expect(params(3)).toMatchObject({ headSha: b.headSha });
   });
 
@@ -416,19 +426,28 @@ describe("writes when PR status is read on this Mac", () => {
     f.request.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const earlier = requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
     f.request.mockResolvedValueOnce({ authority, result: pr }).mockResolvedValueOnce({ authority, result: { ok: true } });
-    const write = requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 });
+    const write = requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7, revision: { headSha: pr.headSha, baseSha: pr.baseSha } });
     await vi.waitFor(() => expect(f.request).toHaveBeenCalledTimes(3));
     release({ authority, result: pr });
     await Promise.all([earlier, write]);
     expect(ops()).toEqual(["gh.prGet", "gh.prGet", "gh.prMarkReady"]);
   });
 
-  it("does not record a revision read under an earlier account or connection generation", async () => {
+  it("does not record a revision read under an earlier account, connection generation or branch pin", async () => {
     const { noteCloudPrDisplayed, cloudPrDisplayStamp } = await import("../cloud-github-pr");
-    const stamp = cloudPrDisplayStamp(target.organizationId);
+    const before = cloudPrDisplayStamp(id(), 7)!;
     clearCloudGithubPr(target.organizationId);
-    noteCloudPrDisplayed(cloudWorkspaceKey(target), 7, pr.headSha, pr.baseSha, stamp);
+    noteCloudPrDisplayed(id(), 7, pr.headSha, pr.baseSha, before);
+    const pinned = cloudPrDisplayStamp(id(), 7)!;
+    f.branch = "other";
+    noteCloudPrDisplayed(id(), 7, pr.headSha, pr.baseSha, pinned);
+    expect(cloudPrDisplayStamp(id(), 7)).not.toBe(pinned);
+    f.branch = "work";
+    // Back on the first pin: a new lifetime, as an A → B → A switch would publish.
+    f.contexts = {};
+    expect(cloudPrDisplayStamp(id(), 7)).not.toBe(pinned);
     f.request.mockReset();
+    // Nothing was recorded, so this write follows the server path's own refusal.
     await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 })).rejects.toThrow(/Refresh/);
     expect(f.request).not.toHaveBeenCalled();
   });

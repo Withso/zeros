@@ -22,11 +22,12 @@ function cloudPrReader() {
     },
     githubFetch: fetch,
   });
-  // Replies to reads started before a sign-out, account switch or GitHub change are not delivered.
+  // Replies to reads started before a sign-out or account switch are not delivered; a GitHub credential change
+  // (rotation, reconnect, disconnect) restarts them once with the current credential.
   const clear = () => reader.clear();
   onMainAuthSessionChanged(clear);
   onMainAuthSessionRetired(clear);
-  onGithubAppCredentialChanged(clear);
+  onGithubAppCredentialChanged(() => reader.credentialChanged());
   return (prReader = reader);
 }
 export const cloudPrStatus: CommandHandler = (args) => {

@@ -21,13 +21,13 @@ export type CloudPrReaderDeps = {
 
 const slug = z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)
   .refine(value => value.split("/").every(part => part !== "." && part !== ".."));
-/** The admitted catalog's pin for one repository of a cloud workspace, and the cloud connection's GitHub login. */
+/** The admitted catalog's pin for one repository of a cloud workspace, and the cloud connection's GitHub account ID. */
 export const CloudPrStatusRequestSchema = z.object({
   repository: slug,
   repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
   branch: z.string().min(1).max(255),
   prNumber: z.number().int().positive().max(2_147_483_647),
-  login: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/),
+  githubUserId: z.string().regex(/^[1-9][0-9]{0,15}$/),
 }).strict();
 export type CloudPrStatusRequest = z.infer<typeof CloudPrStatusRequestSchema>;
 
@@ -54,12 +54,12 @@ const QUERY = `query($owner:String!,$name:String!,$number:Int!){
       number url title body state isDraft createdAt updatedAt mergedAt mergeable mergeStateStatus
       baseRefName headRefName headRefOid baseRefOid additions deletions changedFiles
       baseRepository{databaseId} headRepository{databaseId nameWithOwner} mergeCommit{oid} author{login avatarUrl}
-      reviewRequests(first:20){nodes{requestedReviewer{__typename ... on User{login avatarUrl} ... on Team{name}}}}
-      assignees(first:20){nodes{login avatarUrl}}
-      labels(first:20){nodes{name color}}
+      reviewRequests(first:100){totalCount nodes{requestedReviewer{__typename ... on User{login avatarUrl} ... on Team{name}}}}
+      assignees(first:100){totalCount nodes{login avatarUrl}}
+      labels(first:100){totalCount nodes{name color}}
       baseRef{
         branchProtectionRule{requiredStatusCheckContexts}
-        rules(first:50){nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}
+        rules(first:100){pageInfo{hasNextPage} nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}
       }
       commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){${CONTEXTS}}}}}}
     }
@@ -83,6 +83,7 @@ function requiredNames(baseRef: unknown, failed: ReadonlySet<string>): Set<strin
   const ref = record(baseRef);
   if (!ref) return null;
   const protection = failed.has("branchProtectionRule") ? null : record(ref.branchProtectionRule) ?? {};
+  if (record(record(ref.rules)?.pageInfo)?.hasNextPage === true) throw failure.fallback();
   const rules = failed.has("rules") || !record(ref.rules) ? null : nodes<{ type?: unknown; parameters?: unknown }>(ref.rules);
   if (!protection && !rules) return null;
   const names = new Set<string>();
@@ -110,6 +111,11 @@ export function projectCloudPrStatus(data: unknown, failedRequiredSources: Reado
   const permission = String(repository.viewerPermission ?? "");
   const methods = ([["squash", repository.squashMergeAllowed], ["merge", repository.mergeCommitAllowed], ["rebase", repository.rebaseMergeAllowed]] as const)
     .filter(([, allowed]) => allowed === true).map(([method]) => method);
+  // Lists the server shows up to 100 of: a longer one goes to the server so both paths show the same metadata.
+  for (const list of [raw.reviewRequests, raw.assignees, raw.labels]) {
+    const total = record(list)?.totalCount;
+    if (typeof total !== "number" || total !== nodes(list).length) throw failure.fallback();
+  }
   const pr = {
     number: raw.number, url: String(raw.url ?? ""), state, title: String(raw.title ?? ""), body: String(raw.body ?? ""),
     authorLogin: person(raw.author)?.login ?? "", authorAvatarUrl: person(raw.author)?.avatarUrl ?? null,
@@ -183,8 +189,9 @@ export type CloudPrStatus = ReturnType<typeof projectCloudPrStatus>;
 function sameIdentity(data: unknown, request: CloudPrStatusRequest, credential: CloudPrReaderCredential): boolean {
   const viewer = record(record(data)?.viewer), repository = record(record(data)?.repository), pr = record(repository?.pullRequest);
   const id = (value: unknown) => String(record(value)?.databaseId ?? "");
-  return typeof viewer?.login === "string" && viewer.login.toLowerCase() === request.login.toLowerCase() &&
-    (credential.githubUserId === undefined || String(viewer.databaseId) === credential.githubUserId) &&
+  // The token's own account, from GitHub, is the cloud connection's (an ID: logins can be reused).
+  return String(viewer?.databaseId ?? "") === request.githubUserId &&
+    (credential.githubUserId === undefined || credential.githubUserId === request.githubUserId) &&
     String(repository?.databaseId ?? "") === request.repositoryId && pr?.number === request.prNumber &&
     id(pr.baseRepository) === request.repositoryId && id(pr.headRepository) === request.repositoryId &&
     pr.headRefName === request.branch;
@@ -193,7 +200,11 @@ function sameIdentity(data: unknown, request: CloudPrStatusRequest, credential: 
 /** One reader per process. It keeps no token: each read asks for this Mac's current credential. */
 export function createCloudPrReader(deps: CloudPrReaderDeps) {
   const now = deps.now ?? Date.now;
+  /** Sign-out or account switch: earlier reads are not delivered. */
   let epoch = 0;
+  /** The GitHub App credential changed (rotation, reconnect, disconnect): earlier reads start once more under it. */
+  let credentialEpoch = 0;
+  const restart = Symbol("restart");
   /** GitHub's backoff, honored across every view until it passes. */
   let blockedUntil = 0;
   const flights = new Map<string, Promise<CloudPrStatus>>();
@@ -222,8 +233,20 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     if (!value) throw failure.fallback();
     return value;
   };
-  const run = async (request: CloudPrStatusRequest, started: number): Promise<CloudPrStatus> => {
-    const current = () => { if (epoch !== started) throw failure.fallback(); };
+  const run = async (request: CloudPrStatusRequest, started: number, restarted = false): Promise<CloudPrStatus> => {
+    const credentialStarted = credentialEpoch;
+    try { return await attempt(request, () => {
+      if (epoch !== started) throw failure.fallback();
+      if (credentialEpoch !== credentialStarted) throw restart;
+    }); } catch (error) {
+      if (error !== restart) throw error;
+      // A rotation (often the renewal after a 401) or reconnect: read once more with the current credential. The reply
+      // is still checked against the cloud connection's account.
+      if (restarted) throw failure.fallback();
+      return run(request, started, true);
+    }
+  };
+  const attempt = async (request: CloudPrStatusRequest, current: () => void): Promise<CloudPrStatus> => {
     let held = await credential(false);
     current();
     let response = await query(held, request);
@@ -251,7 +274,12 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     let body: { data?: unknown; errors?: unknown };
     try { body = JSON.parse(text); } catch { throw failure.unavailable(); }
     const errors = Array.isArray(body.errors) ? body.errors.map(record) : [];
-    if (errors.some(error => error?.type === "RATE_LIMITED")) { blockedUntil = Math.max(blockedUntil, now() + 60_000); throw failure.limited(); }
+    if (errors.some(error => error?.type === "RATE_LIMITED")) {
+      // GitHub's own reset: from the reply's rateLimit, else its headers, else a minute.
+      const reset = time(record(record(body.data)?.rateLimit)?.resetAt) ?? (Number(response.headers.get("x-ratelimit-reset")) * 1_000 || null);
+      blockedUntil = Math.max(blockedUntil, reset !== null && reset > now() ? Math.min(reset, now() + 3_600_000) : now() + 60_000);
+      throw failure.limited();
+    }
     // An error on a requirement source leaves only the unreported required checks unknown; any other field is missing.
     const failedRequired = new Set<string>();
     for (const error of errors) {
@@ -276,7 +304,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       flights.set(key, pending);
       return pending;
     },
-    /** Account change, sign-out or GitHub disconnect: replies to earlier reads are not delivered. */
+    /** Account change or sign-out: replies to earlier reads are not delivered. */
     clear(): void { epoch++; flights.clear(); blockedUntil = 0; },
+    /** The GitHub App credential changed: reads in flight start once more with the current one. */
+    credentialChanged(): void { credentialEpoch++; },
   };
 }

@@ -601,6 +601,7 @@ export function PrStatusIsland({
             const pr = await ghPrMarkReady({
               workspaceId: workspace.id,
               prNumber,
+              revision: { headSha: data?.pr?.headSha, baseSha: data?.pr?.baseSha },
             });
             // GitHub recomputes mergeable_state asynchronously — right after
             // the mutation it can still echo "draft", which would re-derive
