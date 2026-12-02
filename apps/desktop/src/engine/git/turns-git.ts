@@ -168,6 +168,8 @@ export async function snapshotWorkingTree(
     onTiming?: (timings: SnapshotTimings) => void;
     /** Hash the checkout into the engine's snapshot cache only; returns the tree. */
     warmOnly?: boolean;
+    /** Abandons the capture (its Git processes are killed). */
+    signal?: AbortSignal;
   } = {},
 ): Promise<string | null> {
   const timings: SnapshotTimings = {
@@ -225,12 +227,13 @@ export async function snapshotWorkingTree(
       try {
         await runGit(cwd, ["read-tree", "--reset", indexCache.tree ?? "HEAD"], {
           env,
+          signal: opts.signal,
         });
       } catch {
         await fs.rm(scratch, { force: true });
         // The cached tree may have been pruned with its ref. Rebuild from the
         // live branch; an unborn HEAD retains the original empty-index path.
-        await runGit(cwd, ["read-tree", "HEAD"], { env }).catch(
+        await runGit(cwd, ["read-tree", "HEAD"], { env, signal: opts.signal }).catch(
           () => undefined,
         );
       }
@@ -239,7 +242,7 @@ export async function snapshotWorkingTree(
       // index, then write it as a tree. `add -A` respects .gitignore, so
       // node_modules/dist/etc. are excluded for free.
       const stageStartedAt = Date.now();
-      await runGit(cwd, ["add", "-A"], { env });
+      await runGit(cwd, ["add", "-A"], { env, signal: opts.signal });
       timings.stageMs = Date.now() - stageStartedAt;
       const forceStartedAt = Date.now();
       const forcedPathspecs: string[] = [];
@@ -271,7 +274,7 @@ export async function snapshotWorkingTree(
             "--",
             ...forcedPathspecs.slice(offset, offset + 100),
           ],
-          { env },
+          { env, signal: opts.signal },
         );
       }
       for (const candidate of opts.excludePaths ?? []) {
@@ -286,13 +289,13 @@ export async function snapshotWorkingTree(
         await runGit(
           cwd,
           ["update-index", "--force-remove", "--", normalized],
-          { env },
+          { env, signal: opts.signal },
         );
       }
       timings.forceAddMs = Date.now() - forceStartedAt;
       const writeStartedAt = Date.now();
       await indexCache.validate();
-      const { stdout: treeOut } = await runGit(cwd, ["write-tree"], { env });
+      const { stdout: treeOut } = await runGit(cwd, ["write-tree"], { env, signal: opts.signal });
       const tree = treeOut.trim();
       if (!tree) return null;
       if (opts.warmOnly) {
@@ -307,7 +310,7 @@ export async function snapshotWorkingTree(
         commitArgs.push("-p", opts.parent);
       }
       commitArgs.push("-m", "zeros turn snapshot");
-      const { stdout: commitOut } = await runGit(cwd, commitArgs, { env });
+      const { stdout: commitOut } = await runGit(cwd, commitArgs, { env, signal: opts.signal });
       const commit = commitOut.trim();
       if (!commit) return null;
       await runGit(cwd, ["update-ref", ref, commit]);
@@ -331,8 +334,8 @@ export async function snapshotWorkingTree(
  *  first turn reuses stat data the engine's own Git recorded instead of
  *  hashing every file while the user waits. Writes no commit and no ref; the
  *  cache's own validation still decides whether a later capture may reuse it. */
-export async function warmSnapshotIndex(cwd: string): Promise<boolean> {
-  return (await snapshotWorkingTree(cwd, "refs/zeros/warm", { warmOnly: true })) !== null;
+export async function warmSnapshotIndex(cwd: string, signal?: AbortSignal): Promise<boolean> {
+  return (await snapshotWorkingTree(cwd, "refs/zeros/warm", { warmOnly: true, signal })) !== null;
 }
 
 /** Best-effort delete of snapshot refs (on reset cleanup / chat delete). */

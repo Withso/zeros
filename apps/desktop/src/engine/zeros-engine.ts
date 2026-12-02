@@ -3006,6 +3006,7 @@ export class ZerosEngine {
   /** Stop the engine gracefully. */
   async stop(): Promise<void> {
     this.snapshotWarmStopped = true;
+    for (const controller of this.snapshotWarmControllers ?? []) controller.abort();
     this.sessionUpdateBatcher?.flush();
     this.slowWorkspaceOperations?.dispose();
     // Streamed transcript rows buffered by a Local engine reach SQLite first.
@@ -3852,6 +3853,7 @@ export class ZerosEngine {
   /** Warms run one at a time, so restoring many sessions never fans out Git. */
   private snapshotWarmQueue: Promise<void> = Promise.resolve();
   private snapshotWarmStopped = false;
+  private readonly snapshotWarmControllers = new Set<AbortController>();
 
   /** Every turn waits for a pre-turn snapshot of its worktree. Once a chat's
    * agent session exists, fill the engine's snapshot cache for that checkout
@@ -3867,13 +3869,30 @@ export class ZerosEngine {
     const now = Date.now();
     if (!rememberWarm(this.snapshotWarmQueuedAt, folder, now)) return;
     const workspaceId = location?.workspaceId ?? resolveWorkspaceIdForFolder(folder);
+    const allowed = () => !this.snapshotWarmStopped && (!workspaceId || this.workspaceAllowsProcessStart(workspaceId));
     this.snapshotWarmQueue = this.snapshotWarmQueue.then(async () => {
-      if (this.snapshotWarmStopped) return;
-      if (workspaceId && !this.workspaceAllowsProcessStart(workspaceId)) return;
+      if (!allowed()) {
+        this.snapshotWarmQueuedAt.delete(folder);
+        return;
+      }
       if (!(await isGitWorkTree(folder))) return;
       const root = (await repoToplevel(folder)) ?? folder;
+      // Re-check with no await before registering: an archive or delete that
+      // began meanwhile must not find a warm it never drained.
+      if (!allowed()) {
+        this.snapshotWarmQueuedAt.delete(folder);
+        return;
+      }
       if (!rememberWarm(this.snapshotWarmedAt, root, Date.now())) return;
-      const warm = warmSnapshotIndex(root).then(() => undefined, () => undefined);
+      // Archive/delete drains starts within seconds; abandon the warm (its Git
+      // is killed) as soon as the workspace blocks starts or the engine stops.
+      const controller = new AbortController();
+      this.snapshotWarmControllers.add(controller);
+      const watch = setInterval(() => { if (!allowed()) controller.abort(); }, 100);
+      const warm = warmSnapshotIndex(root, controller.signal).then(() => undefined, () => undefined).finally(() => {
+        clearInterval(watch);
+        this.snapshotWarmControllers.delete(controller);
+      });
       this.snapshotWarmInFlight.set(root, warm);
       try {
         await this.trackWorkspaceProcessStart(workspaceId, warm);

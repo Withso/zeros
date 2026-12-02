@@ -12,6 +12,7 @@ interface Internals {
   registerAgentExecutionRoute(input: { executionId: string; agentId: string; ownerId: string; chatId?: string }): void;
   snapshotWarmQueue: Promise<void>;
   snapshotWarmStopped: boolean;
+  workspaceAllowsProcessStart(workspaceId: string): boolean;
 }
 
 let root: string;
@@ -51,7 +52,7 @@ describe("warming the turn snapshot cache", () => {
     engine.registerAgentExecutionRoute({ executionId: "x2", agentId: "codex", ownerId: "desktop", chatId: "b" });
     await engine.snapshotWarmQueue;
     expect(warm).toHaveBeenCalledTimes(1);
-    expect(warm).toHaveBeenCalledWith(repo);
+    expect(warm).toHaveBeenCalledWith(repo, expect.any(AbortSignal));
   });
 
   it("warms a repository once even when chats sit in different folders of it", async () => {
@@ -62,6 +63,22 @@ describe("warming the turn snapshot cache", () => {
     engine.registerAgentExecutionRoute({ executionId: "x6", agentId: "codex", ownerId: "desktop", chatId: "sub" });
     await engine.snapshotWarmQueue;
     expect(warm).toHaveBeenCalledTimes(1);
+  });
+
+  it("abandons a running warm when its workspace starts blocking process starts", async () => {
+    let signal: AbortSignal | undefined;
+    vi.spyOn(turnsGit, "warmSnapshotIndex").mockImplementation((_root, abort) => {
+      signal = abort;
+      return new Promise((resolve) => abort?.addEventListener("abort", () => resolve(false)));
+    });
+    upsertChat({ ...chat("w", repo), workspaceId: "ws-1" } as ChatRow);
+    let allowed = true;
+    vi.spyOn(engine, "workspaceAllowsProcessStart").mockImplementation(() => allowed);
+    engine.registerAgentExecutionRoute({ executionId: "x8", agentId: "codex", ownerId: "desktop", chatId: "w" });
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    allowed = false;
+    await engine.snapshotWarmQueue;
+    expect(signal!.aborted).toBe(true);
   });
 
   it("starts no warm after the engine stops", async () => {

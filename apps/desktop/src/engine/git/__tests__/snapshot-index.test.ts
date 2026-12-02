@@ -80,6 +80,15 @@ describe("snapshot index reuse", () => {
     expect(await contents(snapshot, "kept.txt")).toBe("committed\n");
   });
 
+  it("abandons a warm whose signal is aborted and leaves nothing to reuse", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    expect(await warmSnapshotIndex(root, controller.signal)).toBe(false);
+    let reused: boolean | undefined;
+    await snapshotWorkingTree(root, "refs/zeros/test/after-abort", { onTiming: (timings) => { reused = timings.reusedIndex; } });
+    expect(reused).toBe(false);
+  });
+
   it("does not warm where the cache is disabled", async () => {
     await git("config", "core.sparseCheckout", "true");
     expect(await warmSnapshotIndex(root)).toBe(false);
