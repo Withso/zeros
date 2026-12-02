@@ -430,17 +430,18 @@ export function ConversationPaneLayout({
     (paneId) => awaitingChat ? "none" : resolvePaneActiveChatId(layout, paneId, selectedChatId, chatsByPane.get(paneId) ?? EMPTY_CHATS) ?? "none",
   );
   const activeOffPane = selectedChatId && !displayedChatIds.includes(selectedChatId) ? selectedChatId : "";
-  const historyFolder = activeWorkspacePath ?? activeFolder;
+  // Record only a settled, visible selection: while the workspace is hidden
+  // or its selection is still being restored, a pane may show a fallback
+  // chat the person never chose.
   const displayedKey = displayedChatIds.join(",");
+  const selectionSettled = !!selectedChatId && visibleChats.some((c) => c.id === selectedChatId);
   useEffect(() => {
-    if (readOnly || !historyFolder) return;
-    leafIds(layout.root).forEach((paneId, index) => {
-      const chatId = displayedChatIds[index];
-      if (chatId && chatId !== "none") recordPaneChat(historyFolder, paneId, chatId);
+    if (readOnly || activePage !== "workspace" || !activeWorkspacePath || !selectionSettled) return;
+    displayedKey.split(",").forEach((chatId, index) => {
+      const paneId = leafIds(layout.root)[index];
+      if (paneId && chatId !== "none") recordPaneChat(activeWorkspacePath, paneId, chatId);
     });
-    // displayedKey carries displayedChatIds; layout supplies the pane order.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readOnly, historyFolder, displayedKey, layout]);
+  }, [readOnly, activePage, activeWorkspacePath, selectionSettled, displayedKey, layout]);
   useInstantViewSwitch(
     `panes:${activeWorkspacePath ?? activeFolder ?? "none"}:${displayedChatIds.join(",")}:${activeOffPane}`,
     paneSurfaceRef,

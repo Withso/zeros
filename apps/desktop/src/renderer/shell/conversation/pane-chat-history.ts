@@ -9,7 +9,6 @@ const keyOf = (folder: string, paneId: string) => `${folder}\0${paneId}`;
 export function recordPaneChat(folder: string, paneId: string, chatId: string): void {
   const key = keyOf(folder, paneId);
   const list = history.get(key) ?? [];
-  if (list[list.length - 1] === chatId && history.has(key)) return;
   const next = [...list.filter((id) => id !== chatId), chatId].slice(-MAX_PER_PANE);
   history.delete(key);
   history.set(key, next);
