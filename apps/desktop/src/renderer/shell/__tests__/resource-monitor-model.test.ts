@@ -15,6 +15,7 @@ import {
   flattenResourceView,
   formatCpuPercent,
   formatResourceMemory,
+  RESOURCE_TREND_WINDOW_MS,
   resolveResourceScope,
   selectResourceSnapshot,
   systemSummaryParts,
@@ -186,12 +187,47 @@ describe("resource monitor trend history", () => {
     expect(history[0].sampledAt).toBe(3_000);
     expect(history[0]).not.toHaveProperty("processes");
     expect(
-      appendResourceTrendSample(history, trendSnapshot(25_000, 1, 1)),
+      appendResourceTrendSample(history, trendSnapshot(302_000, 1, 1)),
     ).toBe(history);
     expect(
-      appendResourceTrendSample(history, trendSnapshot(26_000, 77, 88)).at(-1)
+      appendResourceTrendSample(history, trendSnapshot(304_000, 77, 88)).at(-1)
         ?.all.cpuPercent,
     ).toBe(77);
+  });
+
+  it("prunes history at the exact five-minute window boundary", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(history, trendSnapshot(0, 100, 100));
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(RESOURCE_TREND_WINDOW_MS, 200, 200),
+    );
+    expect(history[0].sampledAt).toBe(0);
+
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(RESOURCE_TREND_WINDOW_MS + 1, 300, 300),
+    );
+    expect(history.map((sample) => sample.sampledAt)).toEqual([
+      RESOURCE_TREND_WINDOW_MS,
+      RESOURCE_TREND_WINDOW_MS + 1,
+    ]);
+  });
+
+  it("keeps sparse startup samples at their real positions in the five-minute window", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(240_000, 400, 4 * 1_024 ** 3),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(241_000, 800, 8 * 1_024 ** 3),
+    );
+
+    expect(buildResourceTrend(history, "cpu", true).path).toBe(
+      "M71.76 10.00 L72.00 0.00",
+    );
   });
 
   it("plots real sample times on a shared 0–100% scale", () => {
@@ -212,10 +248,10 @@ describe("resource monitor trend history", () => {
 
     expect(cpu.scaleMax).toBe(100);
     expect(cpu.sampleCount).toBe(3);
-    expect(cpu.path).toContain("L14.40");
+    expect(cpu.path).toContain("L71.04");
     expect(memory.scaleMax).toBe(100);
     expect(memory.sampleCount).toBe(3);
-    expect(memory.path).toContain("L14.40");
+    expect(memory.path).toContain("L71.04");
   });
 
   it("normalizes CPU by Mac capacity and memory by physical memory", () => {
@@ -232,8 +268,8 @@ describe("resource monitor trend history", () => {
     const cpu = buildResourceTrend(history, "cpu", true);
     const memory = buildResourceTrend(history, "memory", true);
 
-    expect(cpu.path).toBe("M0.00 10.00 L72.00 0.00");
-    expect(memory.path).toBe("M0.00 15.00 L72.00 10.00");
+    expect(cpu.path).toBe("M71.76 10.00 L72.00 0.00");
+    expect(memory.path).toBe("M71.76 15.00 L72.00 10.00");
   });
 
   it("reports memory samples clipped above physical memory", () => {
@@ -250,7 +286,7 @@ describe("resource monitor trend history", () => {
     const memory = buildResourceTrend(history, "memory", true);
 
     expect(memory).toMatchObject({
-      path: "M0.00 10.00 L72.00 0.00",
+      path: "M71.76 10.00 L72.00 0.00",
       scaleMax: 100,
       sampleCount: 2,
       overflowSampleCount: 1,

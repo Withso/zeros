@@ -66,6 +66,8 @@ import {
   flattenResourceView,
   formatCpuPercent,
   formatResourceMemory,
+  RESOURCE_TREND_SAMPLE_INTERVAL_MS,
+  RESOURCE_TREND_WINDOW_MS,
   resolveResourceScope,
   selectResourceSnapshot,
   systemSummaryParts,
@@ -81,8 +83,10 @@ import { Inline } from "@/renderer/shared/ui/layout/inline";
 
 // --- CONSTANTS ---
 
-const OPEN_SAMPLE_INTERVAL_MS = 1_000;
+const OPEN_SAMPLE_INTERVAL_MS = RESOURCE_TREND_SAMPLE_INTERVAL_MS;
 const SUMMARY_SAMPLE_INTERVAL_MS = 5_000;
+const RESOURCE_TREND_WINDOW_MINUTES = RESOURCE_TREND_WINDOW_MS / 60_000;
+const RESOURCE_TREND_WINDOW_LABEL = `${RESOURCE_TREND_WINDOW_MINUTES}m ago`;
 const MAX_VISIBLE_TREE_DEPTH = 8;
 const MAX_RENDERED_PROCESS_ROWS = 500;
 
@@ -345,20 +349,16 @@ const ResourceMetricCell = memo(function ResourceMetricCell({
 const ResourceTrendChart = memo(function ResourceTrendChart({
   cpuTrend,
   memoryTrend,
-  firstSampleAt,
-  lastSampleAt,
 }: {
   cpuTrend: ResourceTrend;
   memoryTrend: ResourceTrend;
-  firstSampleAt: number | null;
-  lastSampleAt: number | null;
 }) {
   const overflowNotice =
     memoryTrend.overflowSampleCount > 0
       ? " At least one recent memory sample exceeded total physical memory."
       : "";
   const description =
-    "CPU is Zeros' share of total Mac CPU capacity; memory is its share of total physical memory. The vertical scale is fixed at 0–100%, with higher values plotted at the 100% ceiling." +
+    "CPU is Zeros' aggregate CPU use (100% per logical core) divided by total Mac CPU capacity; memory is its share of total physical memory. The vertical scale is fixed at 0–100%, with higher values plotted at the 100% ceiling. The horizontal axis spans five minutes and leaves unsampled intervals blank." +
     overflowNotice;
 
   return (
@@ -374,11 +374,17 @@ const ResourceTrendChart = memo(function ResourceTrendChart({
         <div className="flex gap-2">
           <div
             aria-hidden="true"
-            className="text-fg3 flex h-20 w-8 shrink-0 flex-col justify-between text-3xxs tabular-nums"
+            className="text-fg3 relative h-20 w-8 shrink-0 text-3xxs tabular-nums"
           >
-            <span>100%</span>
-            <span>50%</span>
-            <span>0%</span>
+            <span className="absolute top-0 left-0 -translate-y-1/2 leading-none">
+              100%
+            </span>
+            <span className="absolute top-1/2 left-0 -translate-y-1/2 leading-none">
+              50%
+            </span>
+            <span className="absolute bottom-0 left-0 translate-y-1/2 leading-none">
+              0%
+            </span>
           </div>
           <div className="relative h-20 min-w-0 flex-1">
             <svg
@@ -429,10 +435,8 @@ const ResourceTrendChart = memo(function ResourceTrendChart({
           </div>
         </div>
         <div className="text-fg3 mt-1 flex justify-between pl-10 text-3xxs tabular-nums">
-          <span>
-            {firstSampleAt == null ? "—" : formatSampleAge(firstSampleAt)}
-          </span>
-          <span>{lastSampleAt == null ? "—" : formatSampleAge(lastSampleAt)}</span>
+          <span>{RESOURCE_TREND_WINDOW_LABEL}</span>
+          <span>now</span>
         </div>
       </div>
     </Tooltip>
@@ -1044,8 +1048,6 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
           <ResourceTrendChart
             cpuTrend={cpuTrend}
             memoryTrend={memoryTrend}
-            firstSampleAt={trendSamplesForDisplay[0]?.sampledAt ?? null}
-            lastSampleAt={trendSamplesForDisplay.at(-1)?.sampledAt ?? null}
           />
 
           <div

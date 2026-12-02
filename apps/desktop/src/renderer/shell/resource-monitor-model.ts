@@ -64,7 +64,10 @@ export interface SelectedResourceSnapshot {
   usingRetainedTerminalSnapshot: boolean;
 }
 
-export const MAX_RESOURCE_TREND_SAMPLES = 24;
+export const RESOURCE_TREND_WINDOW_MS = 5 * 60_000;
+export const RESOURCE_TREND_SAMPLE_INTERVAL_MS = 1_000;
+export const MAX_RESOURCE_TREND_SAMPLES =
+  RESOURCE_TREND_WINDOW_MS / RESOURCE_TREND_SAMPLE_INTERVAL_MS + 1;
 const MAX_RESOURCE_TREND_INTERVAL_MS = 10_000;
 
 export interface ResourceTrendScope {
@@ -133,7 +136,10 @@ export function appendResourceTrendSample(
     last?.sampledAt === next.sampledAt
       ? [...samples.slice(0, -1), next]
       : [...samples, next];
-  return updated.slice(-MAX_RESOURCE_TREND_SAMPLES);
+  const windowStart = next.sampledAt - RESOURCE_TREND_WINDOW_MS;
+  return updated
+    .filter((sample) => sample.sampledAt >= windowStart)
+    .slice(-MAX_RESOURCE_TREND_SAMPLES);
 }
 
 export function buildResourceTrend(
@@ -174,9 +180,8 @@ export function buildResourceTrend(
     };
   }
 
-  const firstTime = samples[0].sampledAt;
   const lastTime = samples.at(-1)!.sampledAt;
-  const timeRange = lastTime - firstTime;
+  const windowStart = lastTime - RESOURCE_TREND_WINDOW_MS;
   let drawing = false;
   let hasLine = false;
   let path = "";
@@ -195,9 +200,8 @@ export function buildResourceTrend(
       continue;
     }
     const x =
-      timeRange > 0
-        ? ((samples[index].sampledAt - firstTime) / timeRange) * width
-        : (index / (samples.length - 1)) * width;
+      ((samples[index].sampledAt - windowStart) / RESOURCE_TREND_WINDOW_MS) *
+      width;
     const y = height - (Math.min(value, scaleMax) / scaleMax) * height;
     path += `${drawing ? "L" : "M"}${x.toFixed(2)} ${y.toFixed(2)} `;
     if (drawing) hasLine = true;
