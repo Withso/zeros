@@ -12,7 +12,7 @@ import { isCloudWorkspaceCatalogOnlyRow } from "../state/cloud-workspace-catalog
  * identical catalog snapshot is not activity, and this never reads a VM. */
 export function sidebarWorkspaceActivity(
   workspaces: readonly Workspace[],
-  chats: readonly Pick<ChatThread, "folder" | "updatedAt">[],
+  chats: readonly Pick<ChatThread, "folder" | "updatedAt" | "archived">[],
   activityByFolder: Readonly<Record<string, number>>,
 ): ReadonlyMap<string, number> {
   const result = new Map<string, number>();
@@ -33,7 +33,9 @@ export function sidebarWorkspaceActivity(
   };
   for (const [folder, at] of Object.entries(activityByFolder))
     include(folder, at);
-  for (const chat of chats) include(chat.folder, chat.updatedAt);
+  // Closing a chat stamps updatedAt so the close wins sync; that is not work
+  // in the workspace, so closed chats do not count.
+  for (const chat of chats) if (!chat.archived) include(chat.folder, chat.updatedAt);
   return result;
 }
 

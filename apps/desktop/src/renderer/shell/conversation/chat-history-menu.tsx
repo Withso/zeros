@@ -19,7 +19,8 @@ import {
   DropdownMenuTrigger,
 } from "../../shared/ui/primitives/dropdown-menu";
 import { Tooltip } from "../../shared/ui/primitives";
-import { formatChatHistoryTime } from "./chat-history";
+import { chatHistoryActivityAt, formatChatHistoryTime } from "./chat-history";
+import { useChatTranscriptSummaries } from "../../features/agent/use-chat-transcript-summaries";
 
 /** 14px glyph. The size MUST live here, not on the icon: Button's base
  *  `[&_svg]:size-4` is a descendant selector and outranks any `size-*` utility
@@ -40,11 +41,15 @@ export function ChatHistoryMenu({
   onRestoreChat: (chat: ChatThread) => void;
 }) {
   const [now, setNow] = useState(() => Date.now());
+  const [open, setOpen] = useState(false);
+  // Read only while open; rows carry each chat's last message time.
+  const { summaries } = useChatTranscriptSummaries(chats[0]?.folder ?? null, null, open);
 
   return (
     <DropdownMenu
-      onOpenChange={(open) => {
-        if (open) setNow(Date.now());
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) setNow(Date.now());
       }}
     >
       <Tooltip label="Chat history">
@@ -90,7 +95,7 @@ export function ChatHistoryMenu({
                 {chat.title || "Untitled chat"}
               </span>
               <span className={HISTORY_TIME_CLS}>
-                {formatChatHistoryTime(chat.updatedAt, now)}
+                {formatChatHistoryTime(chatHistoryActivityAt(chat, summaries), now)}
               </span>
               <RotateCcw
                 className="text-fg2 size-3 shrink-0"
