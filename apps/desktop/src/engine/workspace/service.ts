@@ -1,3 +1,5 @@
+import { exclusiveWorkspaceRuns } from "../settings/repo-scripts";
+import type { WorkspaceCleanupMode } from "../git/types";
 import { mcpSaveInputSchema, mcpDeleteInputSchema, opMcpDeleteServer, opMcpSaveServer, type McpSettingsCommit } from "../settings/mcp-configuration";
 import { designDirectoryEntry } from "../design/metadata";
 import { isCodeReviewOperation } from "@zeros/protocol/code-review";
@@ -1680,6 +1682,10 @@ export class WorkspaceService {
   setSetupStopper(fn: (workspaceId: string) => void): void {
     this.setupStopper = fn;
   }
+  private workspaceArchiveInUse: (workspaceId: string, root: string) => boolean = () => true;
+  setWorkspaceArchiveInUse(check: (workspaceId: string, root: string) => boolean): void {
+    this.workspaceArchiveInUse = check;
+  }
   /** Kills every engine-owned process still working inside a workspace's
    *  worktree — the running setup PTY, live run-action PTYs, and shell
    *  terminals cwd'd under the folder. Wired by the engine; called BEFORE
@@ -1687,10 +1693,10 @@ export class WorkspaceService {
    *  any busy child) recreates directories mid-removal and leaves a
    *  half-resurrected folder behind. */
   private workspaceProcessReaper:
-    | ((workspaceId: string, worktreePath: string) => Promise<void>)
+    | ((workspaceId: string, worktreePath: string, mode: WorkspaceCleanupMode) => Promise<void>)
     | null = null;
   setWorkspaceProcessReaper(
-    fn: (workspaceId: string, worktreePath: string) => Promise<void>,
+    fn: (workspaceId: string, worktreePath: string, mode: WorkspaceCleanupMode) => Promise<void>,
   ): void {
     this.workspaceProcessReaper = fn;
   }
@@ -3129,6 +3135,8 @@ export class WorkspaceService {
           workspaceId: ws ? ws.id : null,
           actionId,
           command: action.command,
+          exclusive: !remote && exclusiveWorkspaceRuns(ws?.path ?? repoRoot),
+          confirmation: optStr(params, "confirmation"),
           oneShot: runActionOneShot(action),
           cwd: ws?.path ?? repoRoot,
           repoRoot,
@@ -3137,6 +3145,7 @@ export class WorkspaceService {
           ok: true,
           hasCommand: true,
           alreadyRunning: res.alreadyRunning,
+          ...(res.confirmation ? { confirmation: res.confirmation } : {}),
           // A Stop (or the archive reaper) landed while the env was still
           // resolving, so nothing spawned. Passed through so the renderer does
           // not open a run tab that would attach to nothing — see RunStartResult.
@@ -5350,19 +5359,28 @@ export class WorkspaceService {
       }
       case "workspace.archive": {
         const workspaceId = reqStr(params, "workspaceId");
+        const merged = params.mergedPullRequest as { number?: unknown; head?: unknown; branch?: unknown } | undefined;
+        if (merged !== undefined && (!merged || typeof merged.number !== "number" || typeof merged.head !== "string" || !/^[0-9a-f]{40,64}$/.test(merged.head))) {
+          throw new GitError({ code: "VALIDATION_FAILED", message: "A merged pull request must identify its number and head." });
+        }
         const result = await archiveWorkspace(
           {
             workspaceId,
             stashUncommitted: optBool(params, "stashUncommitted") ?? false,
+            archiveInUse: this.workspaceArchiveInUse,
+            keepBranch: optBool(params, "keepBranch"),
+            confirmedUnpushedHead: optStr(params, "confirmedUnpushedHead"),
+            ...(merged ? { mergedPullRequest: { number: merged.number as number, head: merged.head as string,
+              ...(typeof merged.branch === "string" ? { branch: merged.branch } : {}) } } : {}),
           },
-          async () => {
+          async (mode) => {
             // This callback runs INSIDE the engine lifecycle single-flight, so a
             // timeout probe sees archive active even while process shutdown is
             // still waiting. Reap only after exact Git ownership is proved: a
             // stale row must never kill work in a replacement folder.
             const target = getWorkspaceById(workspaceId);
             if (target && (await workspaceOwnsManagedCheckout(workspaceId))) {
-              await this.workspaceProcessReaper?.(workspaceId, target.path);
+              await this.workspaceProcessReaper?.(workspaceId, target.path, mode);
             }
           },
           this.workspaceCheckoutWatchSuspender ?? undefined,
@@ -5430,7 +5448,7 @@ export class WorkspaceService {
             // Same single-flight + ownership rule as archive.
             const target = getWorkspaceById(workspaceId);
             if (target && (await workspaceOwnsManagedCheckout(workspaceId))) {
-              await this.workspaceProcessReaper?.(workspaceId, target.path);
+              await this.workspaceProcessReaper?.(workspaceId, target.path, "stop-processes");
             }
           },
           this.workspaceCheckoutWatchSuspender ?? undefined,

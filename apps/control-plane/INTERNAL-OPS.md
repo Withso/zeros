@@ -15,6 +15,25 @@ credential in the checkout, a project `.mcp.json`, command text or chat output.
 
 Unattended runners that cannot sign in interactively: ask an owner.
 
+## Dev preview Pro runner
+
+The product-side version 2 adapter reads only the Pro request on fd 3 and uses
+the guarded individual Pro transaction. It resolves the verified fixture email
+and WorkOS subject to a product user, locks that identity through the mutation,
+and binds the approval and audit receipt to the branch, lease and operation.
+The adapter requires PostgreSQL 17 or later for its transaction deadline.
+An unconfirmed outcome can be retried with the same operation and approval.
+
+The runner startup in [Internal #117](https://github.com/Withso/Zeros-Internal/pull/117)
+passes an empty environment and the request on fd 3. Its branch and role IDs
+identify the target, so a separate trusted authority must resolve them to
+branch-scoped migration-owner access and verify the exact database and role
+before returning a connection. That authority must also map the authenticated
+gateway principal to an approved product platform owner and bind each operation
+to one scope and validity interval across calls. The adapter has no installed
+authority source. WorkOS provider receipts and product organization ownership
+follow their separate contract.
+
 ## Connect a client
 
 Name the server `zeros-internal` in every client so instructions match.

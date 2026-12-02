@@ -2,6 +2,8 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { opSettingsResolve } from "./ops";
+import { applyBedrockEnv, claudeUserBedrockSettings } from "./bedrock-env";
+import { claudeUsesBedrock } from "@zeros/protocol/claude-bedrock";
 import { CODEX_AUTH_ENV } from "../agents/adapters/shared/provider-connection";
 import {
   providerCredential,
@@ -146,6 +148,23 @@ export function applyUserProviderConfig(
     else delete env[CODEX_AUTH_ENV];
   }
 
+  if (agentId === "claude") {
+    const native = claudeUserBedrockSettings(profile?.configDir ?? undefined);
+    const enabled = trusted("providers.claude.bedrock")
+      ? cfg.bedrock === true
+      : claudeUsesBedrock(process.env.CLAUDE_CODE_USE_BEDROCK);
+    applyBedrockEnv(
+      env,
+      native?.enabled ?? (enabled && selection.auth !== "api-key" && !profile &&
+        providerAuthenticationMethod("claude") !== "account"),
+      native?.region ?? (trusted("providers.claude.aws_region") && typeof cfg.aws_region === "string"
+        ? cfg.aws_region
+        : undefined),
+      native?.profile ?? (trusted("providers.claude.aws_profile") && typeof cfg.aws_profile === "string"
+        ? cfg.aws_profile
+        : undefined),
+    );
+  }
   const gatewayVar = GATEWAY_ENV_VAR[agentId];
   const baseUrl = cfg.base_url;
   if (

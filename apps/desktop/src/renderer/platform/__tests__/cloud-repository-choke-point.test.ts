@@ -23,7 +23,7 @@ vi.mock("../../shell/pr/pr-cache-forget", () => ({ forgetPrCachesForWorkspace: v
 vi.mock("../../features/code-review/review-cache-forget", () => ({ forgetReviewCachesForFolders: vi.fn() }));
 vi.mock("../bridge/active-bridge", () => ({
   getActiveBridge: () => ({
-    request: (message: unknown) => f.bridge(message),
+    request: f.bridge,
     requestConnected: (message: unknown) => f.bridge(message),
   }),
 }));
@@ -47,6 +47,11 @@ beforeEach(() => {
 });
 
 type Call = (id: string) => Promise<unknown>;
+it("lets a Local PR diff finish two attempts at each of its three reads", async () => {
+  await review.getPrReviewDiff({ workspaceId: "/fixture", prNumber: 9 });
+  expect(f.bridge.mock.calls[0]?.[1]).toBeGreaterThan(2 * (8_000 + 30_000 + 8_000));
+});
+
 /** Routed: sends only requests that name the repository of the id it is given. */
 const routed: Record<string, Call> = {
   gitStatus: id => git.gitStatus(id),

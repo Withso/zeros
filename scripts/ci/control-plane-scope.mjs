@@ -68,7 +68,7 @@ export const CONTROL_PLANE_DATABASE_INPUTS = Object.freeze([
   "apps/desktop/src/renderer/platform/team-sharing-state.ts",
   "apps/desktop/src/renderer/platform/team-sharing.ts",
   "apps/desktop/src/renderer/shared/lib/workspace-name.ts",
-  "apps/desktop/src/renderer/state/use-cloud-focus-activity.ts",
+  "apps/desktop/src/renderer/state/cloud-file-edit-activity.ts",
   "apps/desktop/src/renderer/platform/cloud-workspace-read-only.ts",
   "apps/desktop/src/renderer/platform/team-sharing-registry.ts",
   "apps/desktop/src/renderer/platform/chat-senders-lookup.ts",

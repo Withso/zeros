@@ -216,7 +216,7 @@ export type StageContext = {
   repositories: { one: string; two?: string; submodules?: string; submoduleFixture?: string };
   /** Bounded waits; tests shrink them. */
   timing: { pollMs: number; stateMs: number; copyMs: number; turnMs: number; scanMs: number; archiveScanMs: number;
-    /** Pro ended to the machine stopped: the 20-minute idle stop plus one sweep, with margin. */
+    /** Pro ended to the machine stopped: the 15-minute idle stop plus one sweep, with margin. */
     idleStopMs: number;
     /** A Cloud Computer base build: one builder machine from Boat's stock image installing the runtime. */
     computerMs: number };

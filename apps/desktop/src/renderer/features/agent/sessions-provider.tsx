@@ -143,7 +143,7 @@ import {
   lastUserPrompt,
   pendingAuthenticationPrompts,
 } from "./auth-prompt-recovery";
-import { getAgentsSnapshot } from "./agents-cache";
+import { getAgentsSnapshot, refreshAgents } from "./agents-cache";
 import { isRunnableAgent } from "./agent-runnable";
 import { messageToEditorContent } from "./composer-editor/reconstruct";
 import { encodeAttachments } from "./encode-attachments";
@@ -3795,6 +3795,10 @@ export function AgentSessionsProvider({
             const fresh = getStore().sessions[chatId];
             if (windowed.length) getStore().patchSession(chatId, { messages: mergeWindowedTail(fresh.messages, windowed) });
           }
+          if (!cloudSend && resp.stopReason !== "cancelled" && current.agentId === "claude" &&
+              getAgentsSnapshot()?.some(agent => agent.id === "claude" && agent.bedrockRegion && agent.authenticated === false)) {
+            void refreshAgents(listAgents).catch(() => {});
+          }
 
           // Read the wire usage with the canonical TurnUsage names (cacheReadTokens,
           // cacheWriteTokens, reasoningTokens), not the store's AgentUsage names, as the
@@ -4119,6 +4123,7 @@ export function AgentSessionsProvider({
       refreshModelCatalog,
       cloudPrompts,
       migrateCloudSends,
+      listAgents,
     ],
   );
   sendPromptRef.current = sendPrompt;
@@ -5694,7 +5699,14 @@ export function AgentSessionsProvider({
         // slot bound to a cloud workspace.
         const localChat = !parseCloudScopedId(chatId) && !isCloudWorkspace(slot?.cwd);
         const rereads = transcriptRereadsRef.current;
-        if (!localChat && rereads.waiting(chatId) && !(options?.retry && rereads.takeScheduledRetry(chatId))) return;
+        if (!localChat && rereads.waiting(chatId)) {
+          if (!options?.retry) return;
+          const retryAt = rereads.requestManualRetry(chatId);
+          if (retryAt !== undefined) {
+            if (slot) getStore().patchSession(chatId, { transcriptRetryAt: retryAt });
+            return;
+          }
+        }
         if (slot?.transcriptState === "resident") {
           // A paced retry already owns this transcript's next read; hover, focus and reopen wait for it.
           if (!transcriptRereadsRef.current.waiting(chatId)) void reconcileChatMessages(chatId);
@@ -5719,6 +5731,7 @@ export function AgentSessionsProvider({
         if (slot) {
           getStore().patchSession(chatId, {
             transcriptState: "loading",
+            transcriptRetryAt: undefined,
             transcriptReadError: !localChat && rereads.shouldSurfaceFailure(chatId) ? slot.transcriptReadError : null,
             transcriptDirty: false,
           });

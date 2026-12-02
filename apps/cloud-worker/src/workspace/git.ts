@@ -7,13 +7,16 @@ import { reqString, unsupported, WorkspaceError, type WorkspaceScope } from "./s
 import { CheckedFiles } from "./checked-files";
 import { githubRemoteRepository } from "./github-remote";
 import { githubSshAliasUrl } from "@zeros/protocol/github-ssh-alias";
-import { validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
+import { hasIndependentHeadRoots, validateGitReset, requireGitPaths, gitResetArgs, gitRestoreArgs, parseGitRemotes, parseGitCatalogRefs, parseGitBranchRefs, parseGitWorktrees, EMPTY_GIT_BLAME, GIT_BLAME_ARGS, parseGitBlame } from "@zeros/protocol/git-review-actions";
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
 interface GitOptions {
+  published?: (branch: string, repository: string) => Promise<void>;
   run?: CommandRunner;
   baseBranch?: () => string;
+  archiveOnMerge?: () => boolean;
   githubRepository?: () => string;
+  devFixtureUrl?: () => string | undefined;
   setBaseBranch?: (branch: string) => Promise<void>;
   changed?: () => void;
   historyDiff?: (params: Record<string, unknown>) => Promise<unknown>;
@@ -81,7 +84,35 @@ export class GitService {
     return this.probe(["remote", "get-url", remote]);
   }
 
+  private async pushFingerprint(remote: string, branch: string, url: string, expected?: string) {
+    // Skip URLs carrying HTTP credentials or signed query parameters. A proof
+    // is private checkout metadata and cannot observe out-of-band remote resets.
+    if (/^https?:\/\/[^/]*@/i.test(url) || /[?#]/.test(url)) return null;
+    const oid = await this.probe(["show-ref", "--verify", "--hash", `refs/remotes/${remote}/${branch}`]);
+    if (!oid || expected !== undefined && oid !== expected) return null;
+    return createHash("sha256").update(url).update("\0").update(oid).digest("hex");
+  }
+
+  private async tracksDestination(remote: string, fetchUrl: string | null, url: string | null) {
+    if (!fetchUrl || !url || url.includes("\n")) return false;
+    if (fetchUrl === url) return true;
+    const proof = await this.probe(["config", "--local", "--get", `remote.${remote}.zerosPublished`]);
+    const match = /^(\S+) ([a-f0-9]{64})$/.exec(proof ?? "");
+    return !!match && match[2] === await this.pushFingerprint(remote, match[1]!, url);
+  }
+
+  private async rememberPush(remote: string, branch: string, url: string, published?: string) {
+    if (await this.probe(["remote", "get-url", remote]) === url) return;
+    if (await this.probe(["remote", "get-url", "--push", "--all", remote]) !== url) return;
+    const tip = published ?? await this.probe(["show-ref", "--verify", "--hash", `refs/heads/${branch}`]);
+    if (!tip) return;
+    const fingerprint = await this.pushFingerprint(remote, branch, url, tip);
+    // A failed cache write cannot fail an already published push. Store no remote URL or credentials.
+    if (fingerprint) await this.git(["config", "--local", `remote.${remote}.zerosPublished`, `${branch} ${fingerprint}`]).catch(() => {});
+  }
+
   private async githubPushRepository(url: string): Promise<string | null> {
+    if (url === this.options.devFixtureUrl?.()) return this.scope.workspace.repository;
     const direct = githubRemoteRepository(url);
     if (direct) return direct;
     const alias = await (this.options.resolveSshAlias?.(url) ??
@@ -97,15 +128,14 @@ export class GitService {
       if (urls.length > 1 && !allowMultiple) return null;
       const trackedUrl = localRefsFirst ? await this.trackedPushUrl(remote) : null;
       const timeout = 10_000;
-      const hasRefs = async (destination: string) => destination === trackedUrl ||
-        Boolean((await this.git(["ls-remote", "--", destination, "HEAD", "refs/heads/*"], { readOnly: true, timeout })).trim());
+      const hasRefs = async (destination: string) => Boolean((await this.git(["ls-remote", "--", destination, "HEAD", "refs/heads/*"], { readOnly: true, timeout })).trim());
       if (urls.length > 1) {
-        const results = await Promise.allSettled(urls.map(hasRefs));
+        const results = await Promise.allSettled(urls.map(destination => trackedUrl === destination || hasRefs(destination)));
         const emptyIndex = results.findIndex(result => result.status === "fulfilled" && !result.value);
         if (emptyIndex >= 0) return { url: urls[emptyIndex]!, empty: true, branch: null, multiple: true };
-        return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null } : null;
+        return results.every(result => result.status === "fulfilled") ? { url, empty: false, branch: null, multiple: true } : null;
       }
-      if (url === trackedUrl) return { url, empty: false, branch: null };
+      if (await this.tracksDestination(remote, trackedUrl, url)) return { url, empty: false, branch: null };
       const repository = await this.githubPushRepository(url);
       if (await hasRefs(url)) return { url, empty: false, branch: null, ...(repository ? { repository } : {}) };
       if (!repository) return { url, empty: true, branch: null };
@@ -114,6 +144,14 @@ export class GitService {
         return { url, empty: true, branch, repository };
       } catch { return { url, empty: true, branch: null, repository }; }
     } catch { return null; }
+  }
+
+  private async recordPublication(output: string, branch: string, destination: string) {
+    const repository = githubRemoteRepository(destination), ref = `refs/heads/${branch}`;
+    if (repository && output.split("\n").some(line => {
+      const [flag, refs] = line.split("\t");
+      return flag === "*" && refs?.endsWith(`:${ref}`);
+    })) await this.options.published?.(branch, repository);
   }
 
   private async requirePublishedDestination(remote: string) {
@@ -149,14 +187,14 @@ export class GitService {
       params.checkFirstPushLocally === true ? this.trackedPushUrl("origin") : undefined,
     ]);
     const firstPushProbeNeeded = trackedUrl === undefined ? undefined : !trackedUrl ||
-      (await this.probe(["remote", "get-url", "--push", "--all", "origin"])) !== trackedUrl;
+      !await this.tracksDestination("origin", trackedUrl, await this.probe(["remote", "get-url", "--push", "--all", "origin"]));
     const destination = params.includeFirstPush === true
       ? await this.pushDestination("origin", { localRefsFirst: true, allowMultiple: true }) : undefined;
     const repository = this.options.githubRepository?.() ?? this.scope.workspace.repository;
     const firstPush = destination?.branch && destination.repository?.toLowerCase() === repository.toLowerCase()
       ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
       : null;
-    return { ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
+    return { ...(this.options.archiveOnMerge?.() ? { archiveOnMerge: true } : {}), ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
       ...(firstPushProbeNeeded === undefined ? {} : { firstPushProbeNeeded }),
       ...(destination === undefined ? {} : { firstPush, firstPushRequired: destination?.empty === true, firstPushProbeUnavailable: destination === null }) };
   }
@@ -210,7 +248,8 @@ export class GitService {
   private async changesBase(base?: string): Promise<string> {
     const { resolved, head, floor } = await this.forkPoint(base);
     if (floor) return floor;
-    if (!head || (!resolved && await this.noOriginTrackingRefs())) return this.emptyTree();
+    if (!head || (!resolved && await this.noOriginTrackingRefs() &&
+        await hasIndependentHeadRoots(args => this.git(args, { readOnly: true })))) return this.emptyTree();
     return head;
   }
 
@@ -464,11 +503,12 @@ export class GitService {
           throw new WorkspaceError("GIT_STATE_CHANGED", "The workspace branch changed. Refresh before creating the pull request.");
         if (await this.conflictState()) throw new WorkspaceError("GIT_STATE_CHANGED", "Finish the current Git operation before publishing this branch.");
         const destination = await this.requirePublishedDestination("origin");
-        if (githubRemoteRepository(destination)?.toLowerCase() !== repository.toLowerCase())
+        if ((destination === this.options.devFixtureUrl?.() ? this.scope.workspace.repository : githubRemoteRepository(destination))?.toLowerCase() !== repository.toLowerCase())
           throw new WorkspaceError("GITHUB_REMOTE_CHANGED", "Origin no longer points to this workspace's GitHub repository. Refresh its connection before publishing.");
         // Capture the commit and destination: a terminal edit of HEAD or origin
         // during the request cannot silently publish a different branch/repo.
-        await this.git(["push", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
+        const output = await this.git(["push", "--porcelain", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
+        await this.recordPublication(output, branch, destination);
         const currentDestination = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
         if (destination !== currentDestination || branch !== await this.branch() || headSha !== await this.head() || baseBranch !== this.baseBranch ||
           repository !== (this.options.githubRepository?.() ?? this.scope.workspace.repository))
@@ -550,7 +590,7 @@ export class GitService {
             if (error instanceof GitCommandError && error.detail === "remote_rejected" && await fetchDefault()) throw race();
             throw error;
           }
-          await fetchDefault();
+          if (await fetchDefault()) await this.rememberPush("origin", target, destination.url, head);
           if (this.baseBranch !== target) await this.options.setBaseBranch?.(target);
           return { remoteRef, ahead: 0, behind: 0, publishedFirstCommit: true, firstCommitRepository: destination.repository };
         }
@@ -563,7 +603,12 @@ export class GitService {
         if (destination.empty)
           throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
         const branch = await this.requireBranch();
-        await this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
+        const output = await this.git(["push", "--porcelain", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
+        if (!destination.multiple) {
+          await this.rememberPush(remote, branch, destination.url);
+          if (remote === "origin" && (await this.probe(["remote", "get-url", "--push", "--all", remote])) === destination.url)
+            await this.recordPublication(output, branch, destination.url);
+        }
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);
         return { remoteRef: `${remote}/${branch}`, ahead, behind };
       }

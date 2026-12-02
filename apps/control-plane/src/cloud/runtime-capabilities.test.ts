@@ -10,6 +10,8 @@ const record = { version: 1, sha256: "a".repeat(64), sourceSha256: "b".repeat(64
 const release = { version: 1 as const, sha256: record.sha256, sourceSha256: record.sourceSha256, sourceSha: record.commit,
   qualification: { channel: "alpha" as const, runId: "123", runAttempt: 1, completedAt: "2026-01-01T00:00:00Z", receiptSha256: "d".repeat(64), deleted: true as const } };
 const missing = { $metadata: { httpStatusCode: 404 } };
+const preview = { kind: "preview" as const, id: "a1234567", slot: "zd-a1234567", lease: "12345678abcd", commit: record.commit };
+const previewKey = `cloud-v2/runtime/zeros-dev-a1234567-12345678abcd/${record.sha256}.tar.gz`;
 afterEach(() => vi.restoreAllMocks());
 function client(value: unknown = record, error?: unknown, headError?: unknown) {
   return { send: vi.fn(async command => {
@@ -35,6 +37,46 @@ it("binds a capability record to the exact archive and requires the archive to e
 it.each([[], ["acting-user-v1"], ["sync-context-v1"]].map(features => [features]))("never falls back to legacy for a missing capability: %j", async features => {
   vi.spyOn(storage, "runtimeStorageClient").mockReturnValue(client({ ...record, features }));
   await expect(activeRuntimeQualification("development", { ...record, store })()).rejects.toMatchObject({ code: features.length ? "worker_update_required" : "worker_runtime_unavailable" });
+});
+
+function previewClient(features: string | undefined, metadata: Record<string, string> = {}) {
+  const send = vi.fn(async (command: { constructor: { name: string }; input: { Bucket?: string; Key?: string } }) => {
+    if (command.constructor.name !== "HeadObjectCommand" || command.input.Key !== previewKey) throw missing;
+    return { ContentLength: 123, Metadata: { sha256: record.sha256, commit: record.commit,
+      "source-sha256": record.sourceSha256, "worker-features-v1": features, ...metadata } };
+  });
+  const archiveStore = { endpoint: store.endpoint, bucket: store.bucket, credentialProvider: vi.fn() };
+  const factory = vi.spyOn(storage, "runtimeStorageClient").mockReturnValue({ send, destroy: vi.fn() } as unknown as S3Client);
+  const qualify = activeRuntimeQualification("development", { ...record, store: archiveStore }, preview);
+  return { qualify, send, archiveStore, factory };
+}
+
+it("admits a preview worker with both required capabilities from its lease-owned archive", async () => {
+  const { qualify, send, factory, archiveStore } = previewClient("acting-user-v1,sync-context-v1");
+  expect(await qualify()).toEqual(record);
+  expect(factory).toHaveBeenCalledWith(archiveStore);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]?.[0].input).toEqual({ Bucket: "fixture", Key: previewKey });
+});
+
+it.each(["acting-user-v1", "sync-context-v1", undefined])("refuses a preview worker with incomplete capabilities (%s)", async features => {
+  const { qualify, send } = previewClient(features);
+  await expect(qualify()).rejects.toMatchObject({ code: "worker_update_required" });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]?.[0].input.Key).toBe(previewKey);
+});
+
+it.each([{ commit: "d".repeat(40) }, { sha256: "e".repeat(64) }])("refuses preview capability metadata for a different archive or commit", async metadata => {
+  const { qualify } = previewClient("acting-user-v1,sync-context-v1", metadata);
+  await expect(qualify()).rejects.toMatchObject({ code: "worker_runtime_unavailable" });
+});
+
+it("does not use another archive to qualify a missing preview pin", async () => {
+  const { qualify, send } = previewClient("acting-user-v1,sync-context-v1");
+  const sha256 = "f".repeat(64);
+  await expect(qualify(undefined, sha256)).rejects.toMatchObject({ code: "worker_update_required" });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls[0]?.[0].input.Key).toBe(previewKey.replace(record.sha256, sha256));
 });
 
 it("requires the completed release to name the exact archive and source on hosted channels", async () => {

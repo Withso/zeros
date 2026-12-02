@@ -1,4 +1,7 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { InvalidHistoryCiphertext } from "./terminal-history-codec";
+import { rename, rm, writeFile } from "node:fs/promises";
+import { setImmediate as yieldToMain } from "node:timers/promises";
+import { closeSync, constants, fstatSync, openSync, readFileSync, rmSync } from "node:fs";
 import {
   isTerminalHistoryKey,
   isTerminalHistoryOutput,
@@ -23,7 +26,7 @@ interface RecordOnDisk extends TerminalHistoryOutput, TerminalHistoryKey {
 
 interface HistoryCodec {
   isEncryptionAvailable(): boolean;
-  encryptString(value: string): Buffer;
+  encryptStringAsync(value: string): Promise<Buffer>;
   decryptString(value: Buffer): string;
 }
 
@@ -38,6 +41,7 @@ export class TerminalHistoryStore {
   private readonly removedWhileLocked = new Set<string>();
   private readonly clearedSessions = new Map<string, number>();
   private clearGeneration = 0;
+  private pending = Promise.resolve();
 
   constructor(
     private readonly file: string,
@@ -47,7 +51,13 @@ export class TerminalHistoryStore {
     this.temporary = `${file}.tmp`;
     rmSync(this.temporary, { force: true });
     this.load();
-    this.pruneExpired();
+  }
+
+  // Serialize reads as well as writes so every reply observes a complete commit or clear.
+  private enqueue<T>(action: () => Promise<T>): Promise<T> {
+    const next = this.pending.then(action);
+    this.pending = next.then(() => {}, () => {});
+    return next;
   }
 
   private load(): void {
@@ -102,7 +112,7 @@ export class TerminalHistoryStore {
           }
           plaintext = this.codec.decryptString(bytes.subarray(1));
         } catch (error) {
-          if (error instanceof Error &&
+          if (error instanceof InvalidHistoryCiphertext || error instanceof Error &&
               (error.message === UNREADABLE_CIPHERTEXT ||
                error.message === `${UNREADABLE_CIPHERTEXT} Ciphertext does not appear to be encrypted.`)) {
             this.needsRewrite = true;
@@ -124,10 +134,10 @@ export class TerminalHistoryStore {
     }
   }
 
-  private commit(): void {
+  private async commit(): Promise<void> {
     this.needsRewrite = true;
     if (this.records.size === 0) {
-      rmSync(this.file, { force: true });
+      await rm(this.file, { force: true });
       this.encryptedFile = false;
       this.needsRewrite = false;
       this.cancelRecencyFlush();
@@ -138,24 +148,30 @@ export class TerminalHistoryStore {
     if (this.encryptedFile && !encrypt) throw new Error("Terminal history encryption is unavailable.");
     let start = Math.max(0, records.length - MAX_RECORDS);
     let bytes: Buffer;
+    const encoded: string[] = [];
+    for (const [, record] of records.slice(start)) {
+      encoded.push(JSON.stringify(record));
+      await yieldToMain();
+    }
     do {
-      const json = JSON.stringify(records.slice(start).map(([, record]) => record));
-      bytes = encrypt ? this.codec.encryptString(json) : Buffer.from(json);
+      const json = `[${encoded.join(",")}]`;
+      bytes = encrypt ? await this.codec.encryptStringAsync(json) : Buffer.from(json);
       if (bytes.length < MAX_BYTES) break;
       start++;
+      encoded.shift();
     } while (start < records.length);
     if (start === records.length) {
-      rmSync(this.file, { force: true });
+      await rm(this.file, { force: true });
       this.encryptedFile = false;
     } else {
       try {
-        writeFileSync(this.temporary, Buffer.concat([Buffer.from([encrypt ? 1 : 0]), bytes]), {
+        await writeFile(this.temporary, Buffer.concat([Buffer.from([encrypt ? 1 : 0]), bytes]), {
           mode: 0o600, flag: "wx",
         });
-        renameSync(this.temporary, this.file);
+        await rename(this.temporary, this.file);
         this.encryptedFile = encrypt;
       } finally {
-        rmSync(this.temporary, { force: true });
+        await rm(this.temporary, { force: true });
       }
     }
     for (const [key] of records.slice(0, start)) this.records.delete(key);
@@ -168,16 +184,18 @@ export class TerminalHistoryStore {
     this.recencyTimer = undefined;
   }
 
-  flushRecency(): void {
-    if (!this.recencyTimer) return;
-    this.cancelRecencyFlush();
-    const needsRewrite = this.needsRewrite;
-    try {
-      this.commit();
-    } catch {
-      // A recency-only failure must not turn the next read into a write retry.
-      this.needsRewrite = needsRewrite;
-    }
+  flushRecency(): Promise<void> {
+    return this.enqueue(async () => {
+      if (!this.recencyTimer) return;
+      this.cancelRecencyFlush();
+      const needsRewrite = this.needsRewrite;
+      try {
+        await this.commit();
+      } catch {
+        // A recency-only failure must not turn the next read into a write retry.
+        this.needsRewrite = needsRewrite;
+      }
+    });
   }
 
   private removeWhere(remove: (record: RecordOnDisk) => boolean): boolean {
@@ -188,111 +206,123 @@ export class TerminalHistoryStore {
     return changed;
   }
 
-  private pruneExpired(): void {
+  private async pruneExpired(): Promise<void> {
     if (this.locked) return;
     const cutoff = this.now() - RETENTION_MS;
-    if (this.removeWhere(({ updatedAt }) => updatedAt <= cutoff) || this.needsRewrite) this.commit();
+    if (this.removeWhere(({ updatedAt }) => updatedAt <= cutoff) || this.needsRewrite) await this.commit();
   }
 
-  expire(): void {
+  private async expireRecords(): Promise<void> {
     if (this.locked) this.load();
-    this.pruneExpired();
+    await this.pruneExpired();
   }
 
-  read(key: TerminalHistoryKey): TerminalHistoryOutput | undefined {
-    this.expire();
-    const record = this.records.get(terminalHistoryKey(key));
-    if (!record) return;
-    const newest = [...this.records.values()].reduce((latest, candidate) =>
-      candidate.accessedAt >= latest.accessedAt ? candidate : latest);
-    if (record !== newest) {
-      record.accessedAt = Math.max(this.now(), newest.accessedAt + 1);
-      if (!this.recencyTimer) {
-        this.recencyTimer = setTimeout(() => this.flushRecency(), RECENCY_FLUSH_MS);
-        this.recencyTimer.unref();
+  expire(): Promise<void> { return this.enqueue(() => this.expireRecords()); }
+
+  read(key: TerminalHistoryKey): Promise<TerminalHistoryOutput | undefined> {
+    return this.enqueue(async () => {
+      await this.expireRecords();
+      const record = this.records.get(terminalHistoryKey(key));
+      if (!record) return;
+      const newest = [...this.records.values()].reduce((latest, candidate) =>
+        candidate.accessedAt >= latest.accessedAt ? candidate : latest);
+      if (record !== newest) {
+        record.accessedAt = Math.max(this.now(), newest.accessedAt + 1);
+        if (!this.recencyTimer) {
+          this.recencyTimer = setTimeout(() => this.flushRecency(), RECENCY_FLUSH_MS);
+          this.recencyTimer.unref();
+        }
       }
-    }
-    const { text, prefixLength, pid, hasInput } = record;
-    return { text, prefixLength, pid, hasInput };
+      const { text, prefixLength, pid, hasInput } = record;
+      return { text, prefixLength, pid, hasInput };
+    });
   }
 
   clearedGeneration(key: TerminalHistoryKey): number | undefined {
     return this.clearedSessions.get(terminalHistoryKey(key));
   }
 
-  clear(keys: TerminalHistoryKey[]): number {
-    rmSync(this.temporary, { force: true });
-    rmSync(this.file, { force: true });
-    this.cancelRecencyFlush();
-    this.records.clear();
-    this.locked = false;
-    this.encryptedFile = false;
-    this.needsRewrite = false;
-    this.retainedWhileLocked = undefined;
-    this.removedWhileLocked.clear();
-    const generation = ++this.clearGeneration;
-    for (const key of keys) this.clearedSessions.set(terminalHistoryKey(key), generation);
-    return generation;
+  clear(keys: TerminalHistoryKey[]): Promise<number> {
+    return this.enqueue(async () => {
+      await rm(this.temporary, { force: true });
+      await rm(this.file, { force: true });
+      this.cancelRecencyFlush();
+      this.records.clear();
+      this.locked = false;
+      this.encryptedFile = false;
+      this.needsRewrite = false;
+      this.retainedWhileLocked = undefined;
+      this.removedWhileLocked.clear();
+      const generation = ++this.clearGeneration;
+      for (const key of keys) this.clearedSessions.set(terminalHistoryKey(key), generation);
+      return generation;
+    });
   }
 
-  retain(keys: TerminalHistoryKey[]): void {
-    this.expire();
-    const retained = new Set(keys.map(terminalHistoryKey));
-    for (const key of this.clearedSessions.keys()) {
-      if (!retained.has(key)) this.clearedSessions.delete(key);
-    }
-    if (this.locked) {
-      for (const key of retained) {
-        if (this.retainedWhileLocked && !this.retainedWhileLocked.has(key)) retained.delete(key);
+  retain(keys: TerminalHistoryKey[]): Promise<void> {
+    return this.enqueue(async () => {
+      await this.expireRecords();
+      const retained = new Set(keys.map(terminalHistoryKey));
+      for (const key of this.clearedSessions.keys()) {
+        if (!retained.has(key)) this.clearedSessions.delete(key);
       }
-      this.retainedWhileLocked = retained;
-      return;
-    }
-    if (this.removeWhere((record) => !retained.has(terminalHistoryKey(record)))) this.commit();
-  }
-
-  remove(keys: TerminalHistoryKey[]): void {
-    if (this.locked) this.load();
-    const removed = new Set(keys.map(terminalHistoryKey));
-    for (const key of removed) this.clearedSessions.delete(key);
-    if (this.locked) {
-      for (const key of removed) this.removedWhileLocked.add(key);
-      return;
-    }
-    if (this.removeWhere((record) => removed.has(terminalHistoryKey(record))) || this.needsRewrite) this.commit();
-  }
-
-  save(key: TerminalHistoryKey, output: TerminalHistoryOutput): void {
-    this.saveAll([{ key, output }]);
-  }
-
-  saveAll(entries: TerminalHistoryEntry[]): void {
-    if (this.locked) this.load();
-    if (this.locked) throw new Error("Terminal history encryption is unavailable.");
-    const now = this.now();
-    const cutoff = now - RETENTION_MS;
-    let changed = this.removeWhere(({ updatedAt }) => updatedAt <= cutoff);
-    let accessedAt = Math.max(now, ...Array.from(this.records.values(), (record) => record.accessedAt + 1));
-    for (const { key, output, observedAt, clearGeneration } of entries) {
-      const updatedAt = Math.min(observedAt ?? now, now);
-      if (updatedAt <= cutoff) continue;
-      const identity = terminalHistoryKey(key);
-      // Full-screen mirrors and saves already in flight can still contain cleared output.
-      if (this.clearedSessions.get(identity) !== clearGeneration) continue;
-      const existing = this.records.get(identity);
-      if (!output.text) {
-        changed = this.records.delete(identity) || changed;
-        continue;
+      if (this.locked) {
+        for (const key of retained) {
+          if (this.retainedWhileLocked && !this.retainedWhileLocked.has(key)) retained.delete(key);
+        }
+        this.retainedWhileLocked = retained;
+        return;
       }
-      if (existing?.text === output.text && existing.pid === output.pid &&
-          existing.prefixLength === output.prefixLength && existing.hasInput === output.hasInput) continue;
-      changed = true;
-      this.records.set(identity, {
-        folder: key.folder, id: key.id,
-        text: output.text, pid: output.pid, prefixLength: output.prefixLength, hasInput: output.hasInput,
-        accessedAt: accessedAt++, updatedAt: existing?.text === output.text ? existing.updatedAt : updatedAt,
-      });
-    }
-    if (changed || this.needsRewrite) this.commit();
+      if (this.removeWhere((record) => !retained.has(terminalHistoryKey(record)))) await this.commit();
+    });
+  }
+
+  remove(keys: TerminalHistoryKey[]): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.locked) this.load();
+      const removed = new Set(keys.map(terminalHistoryKey));
+      for (const key of removed) this.clearedSessions.delete(key);
+      if (this.locked) {
+        for (const key of removed) this.removedWhileLocked.add(key);
+        return;
+      }
+      if (this.removeWhere((record) => removed.has(terminalHistoryKey(record))) || this.needsRewrite) await this.commit();
+    });
+  }
+
+  save(key: TerminalHistoryKey, output: TerminalHistoryOutput): Promise<void> {
+    return this.saveAll([{ key, output }]);
+  }
+
+  saveAll(entries: TerminalHistoryEntry[]): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.locked) this.load();
+      if (this.locked) throw new Error("Terminal history encryption is unavailable.");
+      const now = this.now();
+      const cutoff = now - RETENTION_MS;
+      let changed = this.removeWhere(({ updatedAt }) => updatedAt <= cutoff);
+      let accessedAt = Math.max(now, ...Array.from(this.records.values(), (record) => record.accessedAt + 1));
+      for (const { key, output, observedAt, clearGeneration } of entries) {
+        const updatedAt = Math.min(observedAt ?? now, now);
+        if (updatedAt <= cutoff) continue;
+        const identity = terminalHistoryKey(key);
+        // Full-screen mirrors and saves already in flight can still contain cleared output.
+        if (this.clearedSessions.get(identity) !== clearGeneration) continue;
+        const existing = this.records.get(identity);
+        if (!output.text) {
+          changed = this.records.delete(identity) || changed;
+          continue;
+        }
+        if (existing?.text === output.text && existing.pid === output.pid &&
+            existing.prefixLength === output.prefixLength && existing.hasInput === output.hasInput) continue;
+        changed = true;
+        this.records.set(identity, {
+          folder: key.folder, id: key.id,
+          text: output.text, pid: output.pid, prefixLength: output.prefixLength, hasInput: output.hasInput,
+          accessedAt: accessedAt++, updatedAt: existing?.text === output.text ? existing.updatedAt : updatedAt,
+        });
+      }
+      if (changed || this.needsRewrite) await this.commit();
+    });
   }
 }

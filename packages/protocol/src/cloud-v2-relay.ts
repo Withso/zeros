@@ -18,6 +18,14 @@ export { RepositorySetupPathSchema, REPOSITORY_SETUP_MAX_BYTES } from "./reposit
 export { CloudFailureSchema, CloudProviderFailureSchema, CloudMcpFailureSchema, cloudFailureMessage } from "./cloud-failure";
 export type { CloudFailure, CloudProviderFailure, CloudMcpFailure } from "./cloud-failure";
 
+export const RepositoryBehaviorSchema = z.object({
+  archive_on_merge: z.boolean().optional(),
+  delete_branch_on_archive: z.boolean().optional(),
+  auto_run_after_setup: z.boolean().optional(),
+  review: z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*(?:\[1m\])?$/).optional(),
+}).strict();
+export type RepositoryBehavior = z.infer<typeof RepositoryBehaviorSchema>;
+
 export const CLOUD_V2_RELAY_PROTOCOL = 2;
 export const CLOUD_V2_WORKER_PORT = 41783;
 export const CLOUD_V2_WORKER_BRIDGE_PATH = "/v2/worker/bridge";
@@ -81,6 +89,7 @@ export const WORKSPACE_REPOSITORIES_FEATURE = "workspace-repositories-v1";
 /** "Fetch submodules" on a project repository: config.workspace.submodules, each fetched into its checkout read-only, and
  * a submodule's repository on GitHub token requests. */
 export const WORKSPACE_SUBMODULES_FEATURE = "workspace-submodules-v1";
+export const DEV_FIXTURE_GIT_FEATURE = "dev-fixture-git-v1";
 /** R1 push, not poll: with config pushSignals: 1 the worker long-polls prompts 60 s, reports busy/idle on change plus
  * every 5 min, sends its activity pulse every 5 min and checks for runtime updates on a pushed hint (15 min fallback). */
 export const PUSH_SIGNALS_FEATURE = "push-signals-v1";
@@ -256,7 +265,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("revoke-context"), contextId: z.uuid(), reason: CloudV2ContextReasonSchema }).strict(),
   z.object({ t: z.literal("close"), clientId }).strict(),
   z.object({ t: z.literal("frame"), clientId, frame }).strict(),
-  z.object({ t: z.literal("stop"), id: z.uuid() }).strict(),
+  z.object({ t: z.literal("stop"), archive: z.literal(true).optional(), id: z.uuid() }).strict(),
   /** Sent after hello and again before any proxy token expires or a login
    * changes. HTTPS revision polling repairs a missed push. The control plane
    * owns proxy token refresh. */
@@ -318,6 +327,10 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       organizationId: z.uuid(),
       checkoutPath: z.string().min(1).max(1024),
       repository: z.string().min(1).max(512),
+      devFixture: z.object({
+        url: z.string().regex(/^https:\/\/dev-api\.zeros\.build\/p\/zd-[a-z0-9]{8}\/[0-9a-f]{12}\/v1\/github\/fixture\/git$/),
+        capability: z.string().regex(/^[a-f0-9]{64}$/),
+      }).strict().optional(),
       github: z.object({ repositoryId: z.string().regex(/^[1-9][0-9]{0,15}$/),
         repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/),
         previousRepositories: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/)).max(102),
@@ -330,6 +343,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
       /** Delivered only with workspace-setup-v1; runs once after a new checkout. */
       setup: z.string().max(8000).optional(),
       setupScript: RepositorySetupPathSchema.optional(),
+      behavior: RepositoryBehaviorSchema.optional(),
       /** workspace-repositories-v1, a workspace of several repositories: the project folder, where agents and
        * terminals start and every workspace path is relative to. Absent: the checkout is the root. */
       root: z.string().min(1).max(1024).optional(),
@@ -346,6 +360,7 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
         baseCommit: z.string().regex(/^[0-9a-f]{40}$/).optional(),
         setup: z.string().max(8000).optional(),
         setupScript: RepositorySetupPathSchema.optional(),
+      behavior: RepositoryBehaviorSchema.optional(),
         /** Creator path: this repository's own pinned environment, seeded into its checkout. */
         environment: CloudWorkspaceEnvironmentSchema.optional(),
       }).strict()).min(2).max(10).optional(),

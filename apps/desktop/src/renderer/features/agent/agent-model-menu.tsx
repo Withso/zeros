@@ -82,6 +82,7 @@ import { claimShortcutPriority } from "./shortcut-priority";
 import { AgentIcon } from "./agent-icon";
 import { useAgentsSnapshot } from "./agents-cache";
 import { isSelectableAgent } from "./agent-runnable";
+import { bedrockSupportsModel } from "@zeros/protocol/claude-bedrock";
 import { cloudFailureMessage } from "@zeros/protocol/cloud-v2-relay";
 import { useEnabledAgents } from "./enabled-agents";
 import { pickDefaultAgent } from "../settings/default-agent";
@@ -222,7 +223,8 @@ export function AgentModelMenu({
   const defaultModel = defaultOption?.value ?? defaultValue;
 
   const rowUnavailable = useCallback((agent: BridgeRegistryAgent, model: ModelOption) =>
-    !isEnabled(agent.id, agent.beta) || !isSelectableAgent(agent) || model.selectable === false, [isEnabled]);
+    !isEnabled(agent.id, agent.beta) || !isSelectableAgent(agent) || model.selectable === false ||
+      (!!agent.bedrockRegion && !bedrockSupportsModel(model.value)), [isEnabled]);
 
   // Only confirmed connections supply selectable models. The chat's persisted
   // identity stays on the trigger while its provider needs configuration.
@@ -231,7 +233,7 @@ export function AgentModelMenu({
       .filter((a) => isEnabled(a.id, a.beta) && isSelectableAgent(a))
       .map((agent) => {
         const catalog = modelCatalogInitialize(agent.id, value?.agentId, initialize);
-        const models = modelsForAgent(agent.id, catalog);
+        const models = modelsForAgent(agent.id, catalog, agent);
         // A cloud workspace lists only what its paying login shares; Local
         // keeps a plan's ineligible models visible but disabled.
         const sharedOnly = catalog?._meta?.cloudModelScope?.startsWith("cloud/") === true;
@@ -822,6 +824,7 @@ function ModelRowDetails({
 
 function unavailableReason(row: Row): string {
   if (row.agent.cloud) return cloudFailureMessage(row.agent.cloud);
+  if (row.agent.bedrockRegion && !bedrockSupportsModel(row.model.value)) return "Unavailable on Amazon Bedrock.";
   return isSelectableAgent(row.agent) ? "Unavailable for this account." : "Connect this agent to use this model.";
 }
 

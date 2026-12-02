@@ -123,45 +123,47 @@ export class SyncEngine {
 
   /** Clean up the stopped mirror using its persisted file inventory. */
   async removeArchivedFiles(isCurrent: () => boolean): Promise<ArchivedSyncCleanupResult> {
-    const result = { removed: 0, kept: 0 };
+    const result: ArchivedSyncCleanupResult = { removed: 0, kept: 0 };
+    const countFailure = (error: NodeJS.ErrnoException) => {
+      if (!error.code) throw error;
+      result.failed = (result.failed ?? 0) + 1;
+    };
     try {
       for (const [path, previous] of Object.entries(this.state.files)) {
         if (!isCurrent()) break;
-        const parent = await inspectSyncParent(this.root, path);
-        if (parent.kind === "missing") { delete this.state.files[path]; continue; }
-        if (parent.kind === "unsafe") { result.kept++; continue; }
-        const absolute = join(this.root, ...path.split("/"));
-        const local = await lstat(absolute).catch(missingEntry);
-        if (!local) { delete this.state.files[path]; continue; }
-        // Older state cannot distinguish a local replacement with identical bytes and timestamps.
-        const identity = previous.localIdentity;
-        if (!identity || !untouched(previous, local) ||
-          !matchesIdentity(local, identity) ||
-          (local.isFile() && (local.mode & 0o777) !== (previous.mode & 0o777)) ||
-          await this.edited(absolute, previous, local)) {
-          result.kept++;
-          continue;
-        }
-        const currentParent = await inspectSyncParent(this.root, path);
-        if (currentParent.kind === "missing") { delete this.state.files[path]; continue; }
-        if (currentParent.kind === "unsafe") {
-          result.kept++;
-          continue;
-        }
-        const live = await lstat(absolute).catch(missingEntry);
-        if (!isCurrent()) break;
-        if (!live) { delete this.state.files[path]; continue; }
-        if (live.dev !== local.dev || live.ino !== local.ino || live.ctimeMs !== local.ctimeMs) {
-          result.kept++;
-          continue;
-        }
         try {
-          await unlink(absolute);
-          result.removed++;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-        }
-        delete this.state.files[path];
+          const parent = await inspectSyncParent(this.root, path);
+          if (parent.kind === "missing") { delete this.state.files[path]; continue; }
+          if (parent.kind === "unsafe") { result.kept++; continue; }
+          const absolute = join(this.root, ...path.split("/"));
+          const local = await lstat(absolute).catch(missingEntry);
+          if (!local) { delete this.state.files[path]; continue; }
+          // Older state cannot distinguish a local replacement with identical bytes and timestamps.
+          const identity = previous.localIdentity;
+          if (!identity || !untouched(previous, local) ||
+            !matchesIdentity(local, identity) ||
+            (local.isFile() && (local.mode & 0o777) !== (previous.mode & 0o777)) ||
+            await this.edited(absolute, previous, local)) {
+            result.kept++;
+            continue;
+          }
+          const currentParent = await inspectSyncParent(this.root, path);
+          if (currentParent.kind === "missing") { delete this.state.files[path]; continue; }
+          if (currentParent.kind === "unsafe") {
+            result.kept++;
+            continue;
+          }
+          const live = await lstat(absolute).catch(missingEntry);
+          if (!isCurrent()) break;
+          if (!live) { delete this.state.files[path]; continue; }
+          if (live.dev !== local.dev || live.ino !== local.ino || live.ctimeMs !== local.ctimeMs) {
+            result.kept++;
+            continue;
+          }
+          const removed = await unlink(absolute).then(() => true, missingEntry);
+          if (removed) result.removed++;
+          delete this.state.files[path];
+        } catch (error) { countFailure(error as NodeJS.ErrnoException); }
       }
       const directories = this.state.directories ?? {};
       for (const path of Object.keys(directories).sort().reverse()) {
@@ -173,10 +175,11 @@ export class SyncEngine {
         // A later sync after restore must read the full inventory again.
         delete this.state.epoch;
         delete this.state.seq;
-        await this.commit();
+        await this.commit().catch(countFailure);
       }
     }
-    if (isCurrent() && !Object.keys(this.state.files).length) await this.removeEmptyMetadata(isCurrent);
+    if (isCurrent() && !result.failed && !Object.keys(this.state.files).length)
+      await this.removeEmptyMetadata(isCurrent).catch(countFailure);
     return result;
   }
 

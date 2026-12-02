@@ -62,6 +62,7 @@ export type RunState = "running" | "finished" | "failed" | "stopped";
  *  instantly-"(exited)" blank pane with no explanation — right after the user
  *  pressed Stop. */
 export interface RunStartResult {
+  confirmation?: string;
   alreadyRunning: boolean;
   cancelled?: boolean;
 }
@@ -85,6 +86,8 @@ export interface RunActionStatus {
 }
 
 export interface RunStartArgs {
+  exclusive?: boolean;
+  confirmation?: string;
   /** Deterministic per-(folder, action) id — `pty-run-…` (see runSessionId). */
   sessionId: string;
   /** Row-backed workspace id for durable status; null = rowless (the trunk). */
@@ -110,6 +113,8 @@ interface DurableActionStatus {
 }
 
 interface RunEntry {
+  repoRoot: string;
+  generation: string;
   sessionId: string;
   workspaceId: string | null;
   actionId: string;
@@ -178,6 +183,7 @@ export class RunManager {
     string,
     {
       workspaceId: string | null;
+      repoRoot: string;
       cancelled: boolean;
       authority?: BoundaryAuthoritySnapshot;
     }
@@ -516,13 +522,29 @@ export class RunManager {
     // error, no toast — the user had to click Rerun twice. `stop()` now retires
     // the slot so a later start takes a fresh one.
     if (this.starting.has(args.sessionId)) return { alreadyRunning: true };
+    const repoRoot = args.repoRoot ?? args.cwd;
     const flight: {
+      repoRoot: string;
       workspaceId: string | null;
       cancelled: boolean;
       authority?: BoundaryAuthoritySnapshot;
-    } = { workspaceId: args.workspaceId, cancelled: false };
+    } = { repoRoot, workspaceId: args.workspaceId, cancelled: false };
     this.starting.set(args.sessionId, flight);
     try {
+      if (args.exclusive) {
+        const others = [...this.entries.values()].filter(entry =>
+          entry.repoRoot === repoRoot && entry.workspaceId !== args.workspaceId && this.pty.has(entry.sessionId));
+        const confirmation = others.map(entry => entry.generation).sort().join(",");
+        if (confirmation && args.confirmation !== confirmation) return { alreadyRunning: false, confirmation };
+        // Pending starts have no foreground work yet. Cancel them before yielding to the PTY exit barrier.
+        for (const [id, pending] of this.starting) {
+          if (pending.repoRoot === repoRoot && pending.workspaceId !== args.workspaceId) this.stop(id);
+        }
+        const exits = others.map(entry => this.pty.waitForExit(entry.sessionId));
+        for (const entry of others) this.stop(entry.sessionId);
+        if (!(await Promise.all(exits)).every(Boolean)) throw new Error("The previous run is still stopping.");
+        if (flight.cancelled) return { alreadyRunning: false, cancelled: true };
+      }
       return await this.spawnRun(args, prev, flight);
     } finally {
       // Only if it is still OURS — stop() may have retired it and a newer start
@@ -578,6 +600,8 @@ export class RunManager {
       resolveExit = resolve;
     });
     const entry: RunEntry = {
+      repoRoot: args.repoRoot ?? args.cwd,
+      generation: randomUUID(),
       sessionId: args.sessionId,
       workspaceId: args.workspaceId,
       actionId: args.actionId,
@@ -712,6 +736,12 @@ export class RunManager {
       flight.cancelled = true;
       this.starting.delete(sessionId);
     }
+  }
+
+  archiveInUse(workspaceId: string): boolean {
+    return this.boundaryTeardowns.has(workspaceId) ||
+      [...this.starting.values()].some(flight => flight.workspaceId === workspaceId) ||
+      [...this.entries.values()].some(entry => entry.workspaceId === workspaceId && entry.state === "running");
   }
 
   /** Stop every live run belonging to a workspace — the archive/delete

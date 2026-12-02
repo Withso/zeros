@@ -40,7 +40,11 @@ const childRead = tool("child-read", {
   parentToolId: "plan", title: "Read", toolKind: "read", rawInput: { file_path: "src/router.ts" }, rawOutput: "export const routes = [];",
 });
 
-export function ClaudeRuntimeUiFixture({ ctx, connected }: { ctx: RendererContext; connected: boolean }) {
+export function ClaudeRuntimeUiFixture({ ctx, connected, openProviderSettings }: {
+  ctx: RendererContext;
+  connected: boolean;
+  openProviderSettings: (provider?: string) => void;
+}) {
   const [startedAt] = useState(() => Date.now() - 52_000);
   const [retries, setRetries] = useState(0);
   const [signIns, setSignIns] = useState(0);
@@ -98,6 +102,13 @@ export function ClaudeRuntimeUiFixture({ ctx, connected }: { ctx: RendererContex
         </Button>
       </section>
       <MonitorActivityFixture ctx={ctx} startedAt={startedAt} />
+      <section id="claude-bedrock-failure" aria-label="Bedrock credential recovery">
+        <TurnFailureCard failure={turnFailureForCard({
+          events: [], turnId: "bedrock-prompt", provider: "claude", status: "failed",
+          fallback: { kind: "auth-required", stage: "prompt", agentId: "claude",
+            message: "Amazon Bedrock: ExpiredTokenException: The security token included in the request is expired" },
+        })!} onReconnect={openProviderSettings} onRetry={() => setRetries(count => count + 1)} />
+      </section>
       <section className="flex flex-col gap-3" aria-label="Background task runs">
         <h2 className="text-fg1 text-sm font-medium">Background task runs</h2>
         <div className="grid gap-4 md:grid-cols-2">

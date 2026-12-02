@@ -18,7 +18,7 @@ export class AuthorityPull {
     // The boot's stored acknowledgement counts too (a new boot starts acknowledged; a worker may not know that yet).
     const pending = (acked > state.acked ? acked : state.acked) < state.sequence;
     const ended = (pending || input.check) && input.contextIds.length
-      ? await this.ended(token, bootId, input.contextIds, sharedFollowUps && input.check === true) : [];
+      ? await this.ended(token, bootId, input.contextIds, input.check === true, sharedFollowUps) : [];
     const now = this.now();
     return { sequence: state.sequence.toString(), fresh: state.fresh && !pending, ageMs: Math.max(0, now - state.observedAt),
       untilMs: Math.max(-86_400_000, Math.min(86_400_000, state.until - now)), ended };
@@ -33,10 +33,10 @@ export class AuthorityPull {
     return result.rowCount === 1;
   }
 
-  private async ended(token: string, bootId: string, ids: readonly string[], checkBackground: boolean): Promise<Array<{ contextId: string; reason: CloudV2ContextReason }>> {
+  private async ended(token: string, bootId: string, ids: readonly string[], checkDeadlines: boolean, sharedFollowUps: boolean): Promise<Array<{ contextId: string; reason: CloudV2ContextReason }>> {
     const rows = await withSystemTx(this.pool, async tx => {
       const tokenHash = hashCloudV2Token(token);
-      if (checkBackground) await revokeStaleBackgroundTurns(tx, tokenHash, bootId, ids);
+      if (checkDeadlines) await revokeStaleBackgroundTurns(tx, tokenHash, bootId, ids, sharedFollowUps);
       return (await tx.query<{ id: string; state: string; reason: CloudV2ContextReason | null; worker_boot_id: string }>(
         `SELECT c.id,c.state,c.reason,c.worker_boot_id FROM cloud_v2_execution_contexts c JOIN cloud_v2_workspaces w ON w.id=c.workspace_id
          WHERE w.worker_token_hash=$1 AND w.worker_boot_id=$2::uuid AND c.id=ANY($3::uuid[])`, [tokenHash, bootId, ids])).rows;

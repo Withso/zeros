@@ -223,8 +223,9 @@ const registry = (): BridgeRegistryAgent[] =>
               : "environment" as const,
         }
       : {}),
+    ...(id === "claude" && getProviderPrefs(id).bedrock ? { bedrockRegion: getProviderPrefs(id).awsRegion || "us-east-1" } : {}),
     authenticated:
-      staleCredentialHint ||
+      (id === "claude" && getProviderPrefs(id).bedrock === true) || staleCredentialHint ||
       (getProviderPrefs(id).authMethod === "apiKey"
         ? secrets.has(accounts[id]) ||
           (apiKeyFixture === id && params.get("keySource") !== "none")

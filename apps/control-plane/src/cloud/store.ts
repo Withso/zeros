@@ -17,11 +17,12 @@ import { withSystemStatement, withSystemTx, type Tx } from "../db.js";
 import { sql, SqlFragment } from "../sql-fragment.js";
 import type { AuthedUser } from "../auth.js";
 import type { CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
+import type { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { securityStreamAuthority } from "../security-events.js";
 import { HttpError } from "../authz.js";
 import { CloudV2HistoryDigestsReplySchema, type CloudV2HistoryState, type CloudV2MessageRow } from "./contract.js";
 import { hashCloudV2Token, newCloudV2Token } from "./tokens.js";
-import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
+import { CLOUD_V2_CREATOR_ON_HOLD, CLOUD_V2_CREATOR_ACCESS_SQL, CLOUD_V2_LIVE_ACCESS as LIVE_ACCESS, CLOUD_V2_LIVE_ACCESS_SQL, cloudV2ActorAccess, requireArchiveManager, requireWorkspaceCreator, CLOUD_V2_PERSONAL_PRO_ENDED } from "./workspace-access.js";
 import { memberOnHoldSql, organizationMemberOnHold } from "../organization-seats.js";
 import { CloudV2PromptOutbox, type CloudApiPrompt } from "./prompt-outbox.js";
 import { computerSourceReviewRequired, readComputerSourceTargets } from "./computer-provenance.js";
@@ -48,6 +49,7 @@ export type CloudV2WorkspaceState =
 
 export type CloudV2InstalledRepository = { repository: string; defaultBranch: string | null };
 type CreateWorkspace = {
+  devFixture?: true;
   id: string; organizationId: string; creatorUserId: string; name: string; repository: string; branch: string;
   baseBranch: string; computerBuildId: string | null;
   sourceRepositoryId?: string;
@@ -102,14 +104,10 @@ const MACHINE_PERSON_CAP_REACHED = `coalesce(greatest(w.running_at, w.machine_pe
 const IDLE_STOP_UNBLOCKED = `
   -- Pending work only holds the idle stop while it can still be reported.
   (NOT ${LIVE_ACCESS} OR NOT EXISTS (SELECT 1 FROM cloud_v2_prompt_outbox p WHERE p.workspace_id=w.id
-    AND p.state IN ('queued','inboxed','dispatching','accepted') AND p.access_epoch=w.access_epoch)
-  AND NOT EXISTS (SELECT 1 FROM local_command_requests r WHERE r.workspace_id=w.id AND r.phase IN ('pending','claimed')))
+    AND p.state IN ('queued','inboxed','dispatching','accepted') AND p.access_epoch=w.access_epoch))
   AND NOT EXISTS (SELECT 1 FROM cloud_v2_execution_contexts e WHERE e.workspace_id=w.id AND w.execution_mode='active'
-    AND e.state='active' AND e.expires_at>clock_timestamp() AND e.worker_boot_id=w.worker_boot_id
-    AND e.access_epoch=w.access_epoch AND e.stop_generation=w.stop_generation
-    AND (e.kind='bootstrap' OR e.kind='client' AND (e.operation IS NOT NULL
-      OR e.client_id IS NOT NULL AND e.parent_context_id IS NULL AND e.sync_device_id IS NULL
-        AND e.client_token_expires_at>clock_timestamp() AND e.worker_token_hash=w.worker_token_hash)))`;
+    AND e.kind='bootstrap' AND e.state='active' AND e.expires_at>clock_timestamp() AND e.worker_boot_id=w.worker_boot_id
+    AND e.access_epoch=w.access_epoch AND e.stop_generation=w.stop_generation)`;
 export type CloudV2AppGrant = { userId: string; accessEpoch: string; wake: boolean; sessionId: string | null; execution?: ExecutionConnectAuthority };
 
 export type CloudV2Workspace = {
@@ -645,7 +643,8 @@ export class CloudV2Store {
   readonly prompts: CloudV2PromptOutbox;
   readonly api: CloudApiReads;
   readonly chatEdits: CloudV2ChatEdits;
-  constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys) {
+  constructor(private readonly pool: pg.Pool, private readonly environmentKeys?: CloudAgentCredentialKeys,
+    private readonly devChatWrites?: Pick<DevChatWriteProbe, "previewKey">) {
     this.prompts = new CloudV2PromptOutbox(pool);
     this.api = new CloudApiReads(pool);
     this.chatEdits = new CloudV2ChatEdits(pool);
@@ -712,6 +711,13 @@ export class CloudV2Store {
       throw new Error("A pending create needs a Computer build and no verified source");
     let sourceRepositoryId = input.sourceRepositoryId, scope: readonly CloudSourceTarget[] | undefined;
     const { personal } = await this.admitCreator(tx, input.organizationId, input.creatorUserId, input.workspaceTokenCreate);
+    if (input.devFixture) {
+      await tx.query("/* lock_purpose='cloud-v2-fixture-create' */ SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        [`cloud-v2-fixture:${input.repository}:${input.branch}`]);
+      const existing = await tx.query("SELECT 1 FROM cloud_v2_workspaces WHERE org_id=$1 AND repository=$2 AND branch=$3 LIMIT 1",
+        [input.organizationId, input.repository, input.branch]);
+      if (existing.rowCount) throw new HttpError(409, "idempotency_conflict", "This Dev fixture run already has a workspace.");
+    }
     // A Personal organization runs cloud on the creator path only: shared
     // execution is refused there, so the deployment's default never applies.
     const executionRuntime = personal ? undefined : input.executionRuntime;
@@ -934,7 +940,7 @@ export class CloudV2Store {
       const before = proof ? await authority.assert(proof, tx) : admission?.person ?? await authority.snapshot(tx, id, userId);
       if (!admission && action !== "stop") throw new HttpError(409, "actor_changed", "Execution authority changed");
       if (!ownership && row.creator_user_id === null) throw teamOwnershipRequired();
-      if (action === "archive" && before.role === "member" && row.creator_user_id !== userId) throw new HttpError(403, "workspace_management_denied", "Only the Creator or an administrator may archive this workspace");
+      if (action === "archive") requireArchiveManager(before.role, row.creator_user_id, userId);
       if (unarchived && row.archived_at) throw new HttpError(409, "cloud_workspace_not_running", "This cloud workspace is not ready for a connection");
       const result = await this.lifecycleIntent(tx, id, row, action, userId, admission ? executionIntentAuthority(admission) : undefined, options);
       if (admission) await authority.assert(admission, tx, true);
@@ -1471,7 +1477,7 @@ export class CloudV2Store {
         // Membership and boot are read in a fresh statement after the row lock.
         await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [binding.workspaceId]);
         return tx.query<ActivityRow>(`UPDATE cloud_v2_workspaces w SET active_at=CASE
-          WHEN state='running' AND coalesce(active_at,'-infinity')<clock_timestamp()-interval '30 seconds'
+          WHEN state='running'
           THEN clock_timestamp() ELSE active_at END
           WHERE id=$1 AND worker_boot_id=$2 AND access_epoch=$3::bigint AND worker_token_hash=decode($4,'hex')
             AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}
@@ -1565,7 +1571,17 @@ export class CloudV2Store {
               AND e.version>e.acknowledged_version)`,
         [row.id, batch.chatId, batch.digest ?? null, bootId, sequence, batch.replace === true]);
       }
-      await tx.query("UPDATE cloud_v2_workspaces SET worker_history_sequence=$2, worker_history_digest=$3 WHERE id=$1", [row.id, sequence, digest]);
+      const advance = sql`UPDATE cloud_v2_workspaces SET worker_history_sequence=$2, worker_history_digest=$3 WHERE id=$1`;
+      if (this.devChatWrites && input.chats?.length) {
+        await tx.query(sql`
+          WITH accepted AS (${advance} RETURNING id, worker_boot_id, access_epoch)
+          UPDATE dev_chat_write_observations p SET writes=p.writes+1 FROM accepted w
+          WHERE p.workspace_id=w.id AND p.worker_boot_id=w.worker_boot_id AND p.access_epoch=w.access_epoch
+            AND p.preview_key=$4 AND p.chat_id=ANY($5::text[]) AND p.expires_at>clock_timestamp()
+        `.text, [row.id, sequence, digest, this.devChatWrites.previewKey, input.chats.map(chat => chat.id)]);
+      } else {
+        await tx.query(advance.text, [row.id, sequence, digest]);
+      }
     }
   }
 
@@ -1592,14 +1608,14 @@ export class CloudV2Store {
 
   async markActive(id: string): Promise<void> {
     await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'
-       AND coalesce(active_at,'-infinity') < clock_timestamp() - interval '30 seconds'`, [id]));
+      `UPDATE cloud_v2_workspaces SET active_at = clock_timestamp() WHERE id = $1 AND state='running'`, [id]));
   }
 
-  async markMachinePersonActivity(id: string, accessEpoch: string): Promise<void> {
+  async markMachinePersonActivity(id: string, accessEpoch: string, ageMs = 0): Promise<void> {
     await withSystemTx(this.pool, tx => tx.query(
-      `UPDATE cloud_v2_workspaces w SET machine_person_activity_at=clock_timestamp()
-       WHERE id=$1 AND access_epoch=$2::bigint AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}`, [id, accessEpoch]));
+      `UPDATE cloud_v2_workspaces w SET active_at=greatest(active_at,input.at), machine_person_activity_at=greatest(machine_person_activity_at,input.at)
+       FROM (SELECT statement_timestamp() - $3::double precision * interval '1 millisecond' AS at) input
+       WHERE id=$1 AND access_epoch=$2::bigint AND state IN ('creating','starting','running') AND ${LIVE_ACCESS}`, [id, accessEpoch, ageMs]));
   }
 
   /** Running workspaces due for either stop deadline. */
@@ -1947,7 +1963,7 @@ export class CloudV2Store {
   /** Boat lost the VM. Pins the organization's active Cloud Computer and
    * records the restore before any replacement exists, so a stop or deletion
    * that wins the race still finds the replacement. */
-  async beginRestore(id: string, lostSandboxId: string | null, request: { attempt: string } & Omit<CloudV2RestoreCreate, "from" | "requestedAt">): Promise<{ attempt: string; create: CloudV2RestoreCreate } | "no_computer" | null> {
+  async beginRestore(id: string, lostSandboxId: string | null, request: { attempt: string; stockFixture?: true } & Omit<CloudV2RestoreCreate, "from" | "requestedAt">): Promise<{ attempt: string; create: CloudV2RestoreCreate } | "no_computer" | null> {
     const extra = request.fork && SANDBOX.test(request.fork) ? { fork: request.fork } : {};
     return withSystemTx(this.pool, async tx => {
       const { rows } = await tx.query<{ org_id: string; execution_transition_id: string | null; computer_build_id: string | null; restore_create: unknown; repository: string; source_repositories: string[] }>(
@@ -1959,16 +1975,16 @@ export class CloudV2Store {
         return null;
       }
       // As at creation: activation and cleanup wait for this pin.
-      const active = await restoreBuild(tx, rows[0].org_id);
-      if (!active) return "no_computer";
-      const setup = originalSetupBuild(rows[0].computer_build_id, rows[0].restore_create);
-      const image = restoreImage(active, rows[0]);
+      const active = request.stockFixture ? null : await restoreBuild(tx, rows[0].org_id);
+      if (!request.stockFixture && !active) return "no_computer";
+      const setup = request.stockFixture ? {} : originalSetupBuild(rows[0].computer_build_id, rows[0].restore_create);
+      const image = active ? restoreImage(active, rows[0]) : { from: null, prune: [] };
       const recorded = await tx.query<{ restore_attempt: string; restore_create: CloudV2RestoreCreate }>(
         `UPDATE cloud_v2_workspaces SET restore_pending=true, restore_attempt=$3, boat_sandbox_id=NULL, computer_build_id=$2, execution_restore_claimed_at=NULL,
            restore_create=jsonb_build_object('from',$4::text,'name',$5::text,'env',$6::jsonb,'requestedAt',clock_timestamp(),'prune',$8::jsonb) || $7::jsonb || $9::jsonb,
            worker_route_url=NULL, worker_port_token=NULL, worker_token_hash=NULL, worker_boot_id=NULL
          WHERE id=$1 RETURNING restore_attempt, restore_create`,
-        [id, active.id, request.attempt, image.from, request.name, JSON.stringify(request.env), JSON.stringify(setup), JSON.stringify(image.prune), JSON.stringify(extra)]);
+        [id, active?.id ?? null, request.attempt, image.from, request.name, JSON.stringify(request.env), JSON.stringify(setup), JSON.stringify(image.prune), JSON.stringify(extra)]);
       return { attempt: recorded.rows[0]!.restore_attempt, create: restoreCreate(recorded.rows[0]!.restore_create)! };
     });
   }

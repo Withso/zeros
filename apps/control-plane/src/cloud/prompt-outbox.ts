@@ -445,7 +445,7 @@ export class CloudV2PromptOutbox {
         if (row.dispatch_id !== input.dispatchId) throw conflict();
         if (input.state === "accepted" && (row.worker_boot_id !== bootId || row.state === "interrupted")) throw conflict();
       } else if (row.worker_boot_id !== bootId || row.delivery_id !== input.deliveryId || input.state === "accepted") throw conflict();
-      if (terminal(row.state) && row.state !== "interrupted") return { state: row.state };
+      if (row.state === "accepted" && input.state === "accepted" || terminal(row.state) && row.state !== "interrupted") return { state: row.state };
       await tx.query(`UPDATE cloud_v2_prompt_outbox SET state=$3,updated_at=clock_timestamp(),
         terminal_at=CASE WHEN $3='accepted' THEN NULL ELSE clock_timestamp() END
         WHERE workspace_id=$1 AND user_message_id=$2`, [workspace.id, input.userMessageId, input.state]);

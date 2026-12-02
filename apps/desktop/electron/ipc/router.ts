@@ -105,6 +105,7 @@ const commandTable: Record<string, CommandHandler> = {
 
   // ── Shell / system ────────────────────────────────────────
   shell_open_url: notImpl("shell_open_url", 3),
+  resolve_open_item: notImpl("resolve_open_item", 3),
   reveal_in_finder: notImpl("reveal_in_finder", 3),
   open_in_terminal: notImpl("open_in_terminal", 3),
   open_agent_config: notImpl("open_agent_config", 3),

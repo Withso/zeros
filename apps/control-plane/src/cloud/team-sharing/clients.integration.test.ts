@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { JSDOM } from "jsdom";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthedUser } from "../../auth.js";
@@ -59,7 +58,7 @@ database("real team-sharing desktop clients against the router and PostgreSQL", 
     vi.doMock(source(`${renderer}config/release-channel.ts`).pathname, () => ({ isFeatureEnabled: () => true, CHANNEL: "alpha" }));
     vi.doMock(source(`${renderer}state/use-active-workspace.ts`).pathname, () => ({ useActiveWorkspace: () => ({ folder: selectedFolder }) }));
     vi.doMock(source(`${renderer}state/workspace-store.ts`).pathname, () => ({ useActivePage: () => "workspace" }));
-    vi.doMock(source(`${renderer}state/cloud-workspace-catalog.ts`).pathname, () => ({ cloudWorkspaceDocument: () => selectedDocument }));
+    vi.doMock(source(`${renderer}state/cloud-workspace-catalog.ts`).pathname, () => ({ cloudWorkspaceOwnerGeneration: () => 1, cloudWorkspaceDocument: () => selectedDocument }));
     clients = Object.assign({},
       await import(source("apps/desktop/src/renderer/platform/cloud-workspaces.ts").href),
       await import(source("apps/desktop/src/renderer/platform/cloud-v2.ts").href),
@@ -68,7 +67,7 @@ database("real team-sharing desktop clients against the router and PostgreSQL", 
       await import(source("apps/desktop/src/renderer/platform/team-sharing-state.ts").href),
       await import(source("apps/desktop/src/renderer/platform/cloud-workspace-events.ts").href),
       await import(source("apps/desktop/src/renderer/shared/lib/workspace-name.ts").href),
-      await import(source("apps/desktop/src/renderer/state/use-cloud-focus-activity.ts").href),
+      await import(source("apps/desktop/src/renderer/state/cloud-file-edit-activity.ts").href),
     );
     // Supply the catalog's held-document lookup through the real registry; request producers decide the header.
     clients.registerSharingRoleLookup?.((workspaceId: string) => selectedDocument?.id === workspaceId ? selectedDocument.sharing?.viewerRole : undefined);
@@ -502,24 +501,13 @@ database("real team-sharing desktop clients against the router and PostgreSQL", 
   });
 
   it.each(["viewer", "admin", "creator", "stopped", "personal-local", "organization-local"] as const)(
-    "the real focus hook sends activity only for a running Creator view (%s)", async role => {
+    "file editing marks only the writable running Cloud workspace (%s)", async role => {
     const local = role === "personal-local" || role === "organization-local";
     if (!local && role !== "stopped") await f.store.transition(f.workspace.id, ["stopped"], "running");
     signIn(role === "creator" || role === "admin" ? f[role] : f.viewer);
     selectedDocument = local ? undefined : await clients.getCloudWorkspaceDocument(target());
     selectedFolder = local ? `/fixture/${role}` : `cloud://${f.organizationId}/${f.workspace.id}`;
-    const dom = new JSDOM("<!doctype html><div id='root'></div>", { url: "https://desktop.example.test", pretendToBeVisual: true });
-    vi.stubGlobal("window", dom.window); vi.stubGlobal("document", dom.window.document); vi.stubGlobal("navigator", dom.window.navigator);
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    Object.defineProperty(dom.window.document, "hasFocus", { value: () => true });
-    // Resolve React beside the client to avoid two hook dispatchers when the
-    // pinned worktree has its own pnpm installation.
-    const React = await import(source("node_modules/react/index.js").href);
-    const { createRoot } = await import(source("node_modules/react-dom/client.js").href);
-    const view = createRoot(dom.window.document.getElementById("root"));
-    cleanups.push(async () => { await React.act(async () => view.unmount()); dom.window.close(); });
-    function Focus() { clients.useCloudFocusActivity(); return null; }
-    await React.act(async () => view.render(React.createElement(Focus)));
+    await clients.recordCloudFileEdit(selectedFolder);
     await settleRequests();
     const activity = calls.filter(call => call.path.endsWith("/activity"));
     expect(activity.length, activity.map(call => boundary(call)).join("\n")).toBe(role === "creator" ? 1 : 0);

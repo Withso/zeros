@@ -46,6 +46,14 @@ describe("explicit cloud MCP repository selection", () => {
     await expect(readCloudMcpRepositories(cloudMcpKey(organization, "cloud"))).rejects.toThrow("cloud GitHub");
     expect(mocks.catalog).not.toHaveBeenCalled();
   });
+  it("does not offer fixture-only GitHub repositories for Cloud MCP configuration", async () => {
+    mocks.cloudConnection.mockResolvedValue({
+      fixtureOnly: true, selectedMethod: "github-app", methods: { "github-app": { health: "connected" } },
+    });
+    await expect(readCloudMcpRepositories(cloudMcpKey(organization, "cloud"))).rejects.toThrow("Cloud MCP");
+    expect(mocks.cloudRepositories).not.toHaveBeenCalled();
+    expect(mocks.catalog).not.toHaveBeenCalled();
+  });
   it("rejects an owner change during selected-connection enumeration", async () => {
     mocks.cloudRepositories.mockImplementation(async () => { mocks.generation += 2; return { repositories: [], nextPage: null, complete: true }; });
     await expect(readCloudMcpRepositories(cloudMcpKey(organization, "cloud"))).rejects.toThrow("account changed");

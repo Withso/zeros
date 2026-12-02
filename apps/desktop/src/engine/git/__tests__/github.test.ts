@@ -35,7 +35,7 @@ import {
 } from "..";
 // Not on the barrel: the process-local login cache is an internal hint for
 // branch prefixing, not part of the git layer's public surface.
-import { listRepositoryBranches, cachedGithubLogin } from "../github";
+import { canDeletePublishedBranch, listRepositoryBranches, cachedGithubLogin } from "../github";
 
 const execFileAsync = promisify(execFile);
 
@@ -731,6 +731,18 @@ describe("github", () => {
   // reason, and before it spends an agent turn. Its whole job is to separate
   // "not signed in" from "signed in, but this repository is out of reach" —
   // two states GitHub reports identically.
+  it("retains a published branch used as the base of an open stacked PR", async () => {
+    store.setToken("fixture");
+    mock.setRepoGetResponse(() => ({ data: { fork: false, default_branch: "main" } }));
+    const list = vi.spyOn(mock.octokit.pulls, "list").mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({ data: [Object.create(null)] });
+    expect(await canDeletePublishedBranch("https://github.com/Acme/example", "parent")).toBe(false);
+    expect(list.mock.calls.map(([args]) => args)).toEqual([
+      expect.objectContaining({ head: "Acme:parent", state: "open" }),
+      expect.objectContaining({ base: "parent", state: "open" }),
+    ]);
+  });
+
   describe("getWorkspaceRepoAccess", () => {
     it("confirms a repository the connection can push to", async () => {
       store.setToken("ghp_test_token");

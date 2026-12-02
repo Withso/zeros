@@ -40,12 +40,12 @@ suite("the idle stop after the creator path loses access", () => {
   it.each([
     ["the organization loses cloud", (fixture: ExecutionFixture) => pool.query("UPDATE organizations SET cloud_workspaces_allowed=false WHERE id=$1", [fixture.organizationId])],
     ["the creator leaves the organization", (fixture: ExecutionFixture) => pool.query("DELETE FROM organization_members WHERE org_id=$1 AND user_id=$2", [fixture.organizationId, fixture.creator.id])],
-  ] as const)("stops an organization's workspace 20 minutes after its last activity when %s, with a prompt pending", async (_name, lose) => {
+  ] as const)("stops an organization's workspace 15 minutes after its last activity when %s, with a prompt pending", async (_name, lose) => {
     f = await executionFixture(pool);
-    const id = await running(f, 19);
+    const id = await running(f, 14);
     await lose(f);
     expect(await idle(f, id)).toBe(false);
-    await pool.query("UPDATE cloud_v2_workspaces SET active_at=clock_timestamp()-interval '21 minutes' WHERE id=$1", [id]);
+    await pool.query("UPDATE cloud_v2_workspaces SET active_at=clock_timestamp()-interval '15 minutes 1 second' WHERE id=$1", [id]);
     expect(await idle(f, id)).toBe(true);
     await f.cp.store.stopIdle(id, cutoff());
     expect(await state(id)).toBe("stopping");
@@ -53,7 +53,7 @@ suite("the idle stop after the creator path loses access", () => {
     expect(await prompt(id)).toBe("accepted");
   });
 
-  it("stops a Personal workspace whose owner's Pro ended mid-turn, 20 minutes after its last activity", async () => {
+  it("stops a Personal workspace whose owner's Pro ended mid-turn, 15 minutes after its last activity", async () => {
     f = await executionFixture(pool, { personal: true });
     const id = await running(f, 21);
     expect(await idle(f, id)).toBe(false);

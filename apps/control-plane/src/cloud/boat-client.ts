@@ -2,12 +2,11 @@ import { CloudProviderError } from "./provider-error.js";
 type CloudProviderCreateRejectionCode = "limit_reached" | "member_limit_reached" | "trial_compute_limit_reached";
 import { startBoatSpan } from "../tracing.js";
 
-export type BoatApiClientOptions = {
-  apiKey: string;
+export type BoatCredentials = { apiKey: string; preview?: never; billingOrg?: string } |
+  { preview: { id: string; proof: string }; apiKey?: never; billingOrg?: never };
+
+export type BoatApiClientOptions = BoatCredentials & {
   timeoutMs: number;
-  /** Boat organization wallet for sandbox, snapshot and allowance requests.
-   * Without it Boat uses the account's mutable, dashboard-selected wallet. */
-  billingOrg?: string;
   fetch?: typeof fetch;
   /** Receives bounded, value-free explanations of uncertified create
    * refusals. Defaults to console.warn; delivery failures are ignored. */
@@ -201,7 +200,10 @@ type BoatRequestInput = {
 export class BoatApiClient {
   private readonly fetcher: typeof fetch;
   constructor(private readonly options: BoatApiClientOptions) {
-    if (
+    if (options.preview) {
+      if (!/^[a-z0-9]{8}$/.test(options.preview.id) || !/^[0-9a-f]{64}$/.test(options.preview.proof) ||
+          options.apiKey !== undefined || options.billingOrg !== undefined) throw new Error("Invalid Boat preview credential");
+    } else if (
       typeof options.apiKey !== "string" ||
       !/^[\x21-\x7e]{16,4096}$/.test(options.apiKey)
     )
@@ -264,8 +266,11 @@ export class BoatApiClient {
         (maxResponseBytes > MAX_RESPONSE_BYTES &&
           (!/^\/snapshots\/[A-Za-z0-9_-]{1,160}\/tree$/.test(path) || (input.method ?? "GET") !== "GET")))
       throw new Error("Invalid Boat response limit");
+    const preview = this.options.preview;
+    const base = preview ? "https://internal.zeros.build/dev-boat/v1" : "https://boat.dev/api/v1";
     const headers = new Headers({
-      authorization: `Bearer ${this.options.apiKey}`,
+      ...(preview && { "x-zeros-preview-id": preview.id }),
+      authorization: `Bearer ${preview ? preview.proof : this.options.apiKey}`,
       accept: "application/json",
     });
     if (input.body !== undefined)
@@ -286,7 +291,7 @@ export class BoatApiClient {
       ...(input.signal ? [input.signal] : []),
     ]);
     try {
-      const response = await this.fetcher(`https://boat.dev/api/v1${path}`, {
+      const response = await this.fetcher(base + path, {
         method: input.method ?? "GET",
         headers,
         redirect: "error",

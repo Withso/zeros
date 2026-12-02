@@ -9,7 +9,7 @@ export interface ArchivedSyncCleanup {
   workspaceName?: string;
 }
 
-export interface ArchivedSyncCleanupResult { removed: number; kept: number }
+export interface ArchivedSyncCleanupResult { removed: number; kept: number; failed?: number }
 
 /** Off is the absence of a status. Paused: the workspace is asleep. */
 export interface WorkspaceSyncStatus {
@@ -24,4 +24,11 @@ export interface WorkspaceSyncStatus {
   /** 12.z: This Mac's own folder, for the popup's path field; main adds it, never the server. */
   folder?: string;
   storage?: WorkspaceSyncStorage;
+}
+
+export function availableWorkspaceSyncFolder(status: WorkspaceSyncStatus | null | undefined): string | undefined {
+  if (typeof status?.folder !== "string") return undefined;
+  const reason = status.reason;
+  if (typeof reason === "string" && (reason === "access_revoked" || reason.startsWith("folder_"))) return undefined;
+  return status.folder;
 }

@@ -58,9 +58,10 @@ function run(script: string[], env: NodeJS.ProcessEnv) {
   return { status: result.status, stdout: result.stdout };
 }
 
-function checkpoint(input: { home: string; repo: string; key: Buffer; out: string; base?: string; maxBytes?: number }, env: NodeJS.ProcessEnv) {
+function checkpoint(input: { home: string; repo: string; key: Buffer; out: string; base?: string; maxBytes?: number; includeBaseHistory?: true }, env: NodeJS.ProcessEnv) {
   const result = run([
-    ...checkpointArchiveSteps({ checkoutPath: input.repo, home: input.home, baseBranch: input.base ?? "main", key: input.key, ...(input.maxBytes ? { maxBytes: input.maxBytes } : {}) }),
+    ...checkpointArchiveSteps({ checkoutPath: input.repo, home: input.home, baseBranch: input.base ?? "main", key: input.key,
+      ...(input.maxBytes ? { maxBytes: input.maxBytes } : {}), ...(input.includeBaseHistory ? { includeBaseHistory: true } : {}) }),
     `cp "$work/checkpoint.zck" '${input.out}'`,
     "report \"zeros-checkpoint-saved bytes=$bytes sha256=$sha\"",
   ], env);
@@ -122,6 +123,31 @@ process.exit(result.status??1);
 }
 
 describe("cloud v2 checkpoints", () => {
+  it("restores a Dev fixture checkpoint after the fresh clone loses the original base history", () => {
+    const w = workspaces(), key = randomBytes(32), archive = join(w.root, "fixture.zck");
+    const base = w.git(w.oldRepo, "rev-parse", "HEAD"), branch = "zd-ghfix001-" + "a".repeat(32);
+    w.git(w.oldRepo, "switch", "-q", "-c", branch);
+    w.write(join(w.oldRepo, "a.txt"), "local fixture work\n");
+    w.git(w.oldRepo, "commit", "-qam", "fixture commit");
+    const head = w.git(w.oldRepo, "rev-parse", "HEAD");
+    expect(checkpoint({ home: w.oldHome, repo: w.oldRepo, key, out: archive, includeBaseHistory: true }, w.env).parsed)
+      .toMatchObject({ ok: true });
+
+    w.git(w.seed, "switch", "--orphan", "rewritten");
+    w.write(join(w.seed, "rewrite.txt"), "new base history\n");
+    w.git(w.seed, "add", "rewrite.txt");
+    w.git(w.seed, "commit", "-qm", "rewrite");
+    w.git(w.seed, "push", "-q", "--force", "origin", "HEAD:main");
+    w.git(w.root, "clone", "-q", "--no-local", w.origin, w.newRepo);
+    expect(spawnSync("git", ["cat-file", "-e", base], { cwd: w.newRepo, env: w.env }).status).not.toBe(0);
+
+    expect(restore({ home: w.newHome, repo: w.newRepo, key, sha256: sha(archive), from: archive, sourcePreloaded: true }, w.env).parsed)
+      .toEqual({ ok: true });
+    expect(w.git(w.newRepo, "rev-parse", "HEAD")).toBe(head);
+    expect(w.git(w.newRepo, "rev-parse", "HEAD^")).toBe(base);
+    expect(readFileSync(join(w.newRepo, "a.txt"), "utf8")).toBe("local fixture work\n");
+  });
+
   it.each([false, true])("restores native context without carrying a prior turn hold (recovery=%s)", recovery => {
     const w = workspaces(), key = randomBytes(32), archive = join(w.root, "checkpoint.zck");
     const state = ".local/share/zeros/cloud-worker";
@@ -1025,6 +1051,42 @@ describe("cloud v2 checkpoints", () => {
     expect(() => openCheckpointKey(sealed, workspace, cloudV2CheckpointObject(workspace, randomUUID()), keys)).toThrow();
     expect(() => openCheckpointKey(sealed, workspace, object, { keys: { 1: keys.keys[1] }, currentKeyVersion: 1 })).toThrow();
   });
+
+  it("limits checkpoint reads, listing and pruning to the preview lease", async () => {
+    const { cloudV2CheckpointStorage } = await import("./checkpoint.js");
+    const workspace = randomUUID();
+    const keep = cloudV2CheckpointObject(workspace, randomUUID());
+    const remove = cloudV2CheckpointObject(workspace, randomUUID());
+    const leases = ["0123456789ab", "fedcba987654"];
+    const roots = leases.map(lease => `cloud-v2/checkpoints/zeros-dev-ab12cd34-${lease}/`);
+    const kept = roots.map(root => root + keep.slice("cloud-v2/checkpoints/".length));
+    const expired = roots.map(root => root + remove.slice("cloud-v2/checkpoints/".length));
+    const reads: unknown[] = [], deleted: unknown[] = [];
+    const listings: { Prefix: unknown; Delimiter: unknown }[] = [];
+    const client = { send: async (command: { constructor: { name: string }; input: Record<string, unknown> }) => {
+      const { Prefix, Key, Delimiter } = command.input;
+      if (command.constructor.name === "ListObjectsV2Command") {
+        listings.push({ Prefix, Delimiter });
+        return Delimiter ? { CommonPrefixes: roots.map(root => ({ Prefix: `${root}${workspace}/` })) }
+          : { Contents: [remove, ...kept, ...expired].map(Key => ({ Key })) };
+      }
+      if (command.constructor.name === "HeadObjectCommand") { reads.push(Key); return { ContentLength: 1 }; }
+      if (command.constructor.name === "DeleteObjectCommand") { deleted.push(Key); return {}; }
+      throw new Error(`unexpected ${command.constructor.name} for ${Prefix}`);
+    } };
+    for (const lease of leases) {
+      const storage = cloudV2CheckpointStorage(client as never, { bucket: "bucket" }, `zeros-dev-ab12cd34-${lease}`);
+      expect(await storage.size(workspace, keep)).toBe(1);
+      expect(await storage.workspacePrefixes?.(undefined, 10)).toEqual({ ids: [workspace], unparsed: 0 });
+      await storage.prune(workspace, [keep]);
+    }
+    expect(listings).toEqual(roots.flatMap(root => [
+      { Prefix: root, Delimiter: "/" },
+      { Prefix: `${root}${workspace}/`, Delimiter: undefined },
+    ]));
+    expect(reads).toEqual(kept);
+    expect(deleted).toEqual(expired);
+  });
 });
 
 /** Captures as the stop command does, reporting its real result line. */
@@ -1754,11 +1816,8 @@ it("keeps every control-plane source file text: no NUL byte anywhere under src",
   expect(offenders).toEqual([]);
 });
 
-// Real Git on several machines' worth of checkouts: some of these take seconds.
-// C4B: without submodules, the capture, the probe and the restore are byte for byte main's (first pinned at fb6bac9e,
-// after the errexit fix #1262; recomputed unchanged on main at cf8dc9c4), so every existing fingerprint and checkpoint
-// stays as it was.
-it("keeps the one-repository capture, probe and restore byte for byte as main's", () => {
+// Capture and probe retain the checkpoint format and its fingerprint. Restore also records a detached head for branch preparation.
+it("pins the single-repository capture, probe and restore commands", () => {
   const digest = (value: string) => createHash("sha256").update(value).digest("hex"), key = Buffer.alloc(32, 7);
   expect({
     archive: digest(checkpointArchiveSteps({ checkoutPath: "/home/user/acme/app", home: "/home/user", baseBranch: "main", key }).join("\n")),
@@ -1768,7 +1827,7 @@ it("keeps the one-repository capture, probe and restore byte for byte as main's"
   }).toEqual({
     archive: "053903c2aaf430b5845c9e74fe6da3a4d85995634a99facd3504a3be28678efe",
     probe: "d13797b8ef26c61aa72a8b30c2bf83c8189448e7e3c8a97d2a5a5afef435f7ef",
-    restore: "0141e28d299a60bd65f1727044dd1701cac9d84368e31ccb393df2f020d3c008",
+    restore: "c8230ec89cc5af0d45c54c506bc1c2ead7969ce14e8baf8c5865a89b4acc999b",
   });
 });
 
@@ -2368,4 +2427,53 @@ process.exit(result.status ?? 1);
       expect(() => backupProbeCommand([p.folder(p.oldHome)], p.oldHome, [{ ...gone, gitDir: "../elsewhere" }])).toThrow();
     });
   });
+});
+
+it("reattaches the archived unpublished commit after restoring a checkpoint into a fresh clone", async () => {
+  const w = workspaces(), key = randomBytes(32), archive = join(w.root, "checkpoint.zck");
+  const { WorkspaceScope } = await import("../../../cloud-worker/src/workspace/scope.js");
+  const { WorkspaceService } = await import("../../../cloud-worker/src/workspace/service.js");
+  const { prepareCheckout } = await import("../../../cloud-worker/src/workspace/checkout.js");
+  const { config } = await import("../../../cloud-worker/src/__tests__/worker-fixtures.js");
+  const base = w.git(w.oldRepo, "rev-parse", "HEAD"), branch = "workspace/fixture";
+  w.git(w.oldRepo, "switch", "-q", "-c", branch);
+  w.write(join(w.oldRepo, "unpublished.txt"), "only in the workspace tip\n");
+  w.git(w.oldRepo, "add", "unpublished.txt");
+  w.git(w.oldRepo, "commit", "-q", "-m", "unpublished change");
+  const tip = w.git(w.oldRepo, "rev-parse", "HEAD");
+  expect(tip).not.toBe(base);
+  expect(w.git(w.oldRepo, "branch", "-r", "--contains", tip)).toBe("");
+  const workspace = { ...config.workspace, branch, baseBranch: "main", baseCommit: base, checkoutPath: w.oldRepo,
+    behavior: { delete_branch_on_archive: true } };
+  const scope = new WorkspaceScope(workspace);
+  const service = await WorkspaceService.open(scope, join(w.root, "state"), {
+    createdBranch: true, watch: false, lookupPr: async () => ({ prNumber: null, prState: null, prUrl: null }),
+  });
+  try {
+    await service.configure(workspace);
+    expect(await service.archiveStatus()).toMatchObject({ head: tip, clean: true, published: false, deletesBranch: true });
+    await service.archiveBranch(tip);
+    expect(w.git(w.oldRepo, "rev-parse", `refs/zeros/archived/${branch}`)).toBe(tip);
+    expect(w.git(w.oldRepo, "branch", "--show-current")).toBe("");
+    expect(w.git(w.oldRepo, "branch", "--list", branch)).toBe("");
+  } finally { await service.dispose(); }
+  const saved = checkpoint({ home: w.oldHome, repo: w.oldRepo, key, out: archive }, w.env);
+  expect(saved.parsed, saved.stdout).toMatchObject({ ok: true });
+  w.git(w.root, "clone", "-q", w.origin, w.newRepo);
+  expect(w.git(w.newRepo, "rev-parse", "HEAD")).toBe(base);
+  const restored = restore({ home: w.newHome, repo: w.newRepo, key, sha256: sha(archive), from: archive }, w.env);
+  expect(restored.parsed, restored.stdout).toEqual({ ok: true });
+  const afterRestore = w.git(w.newRepo, "rev-parse", "HEAD");
+  expect(afterRestore).toBe(tip);
+  expect(w.git(w.newRepo, "branch", "--show-current")).toBe("");
+  expect(w.git(w.newRepo, "for-each-ref", "refs/zeros/archived")).toBe("");
+  expect(readFileSync(join(w.newRepo, "unpublished.txt"), "utf8")).toContain("only in the workspace tip");
+  const result = await prepareCheckout({ ...workspace, checkoutPath: w.newRepo }, w.env);
+  const afterPrepare = w.git(w.newRepo, "rev-parse", "HEAD");
+  await result.refresh?.dispose();
+  expect(afterPrepare).toBe(tip);
+  expect(result.createdBranch).toBe(false);
+  expect(w.git(w.newRepo, "branch", "--show-current")).toBe(branch);
+  expect(w.git(w.newRepo, "for-each-ref", "refs/zeros/restored-head")).toBe("");
+  expect(readFileSync(join(w.newRepo, "unpublished.txt"), "utf8")).toBe("only in the workspace tip\n");
 });

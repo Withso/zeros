@@ -114,6 +114,8 @@ export interface BridgeRegistryAgent {
   /** Confirmed cloud credential/runtime failure; absent on Local registries. */
   cloud?: CloudProviderFailure;
   apiKeySource?: ProviderApiKeySource;
+  /** Active Local Claude route. AWS credentials stay with the CLI. */
+  bedrockRegion?: string;
   /** Present when Zeros could not execute the authentication probe. This is an
    * infrastructure result, not proof that the provider rejected credentials;
    * `authenticated` is intentionally absent in this state. */
@@ -183,6 +185,8 @@ export interface EnrichedRegistryAgent extends RegistryAgent {
   };
   authenticated?: boolean;
   apiKeySource?: ProviderApiKeySource;
+  /** Active Local Claude route. AWS credentials stay with the CLI. */
+  bedrockRegion?: string;
   /** See BridgeRegistryAgent.authenticationUnavailableReason. */
   authenticationUnavailableReason?: string;
   /** See BridgeRegistryAgent.runtimeUnavailableReason — set when the agent's own
@@ -1199,6 +1203,8 @@ export interface WorkspaceErrorMessage extends BaseMessage {
   code: string;
   message: string;
   remediation?: string;
+  /** Local archive feedback. Older engines omit this. */
+  context?: { archiveInUse: true } | { unpushedHead: string };
   /** Cloud worker, activated workspace only: which step of a person's operation refused (closed, diagnostic). */
   failure?: ClientOperationFailure;
   /** Cloud worker: why a Git command failed (closed: credential_missing, auth_rejected, permission_denied, repository_not_found,

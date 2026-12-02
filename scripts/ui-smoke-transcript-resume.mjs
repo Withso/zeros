@@ -89,6 +89,19 @@ export async function checkTranscriptResumePresentation({ page, check, screensho
   await expect(unavailable).toHaveCount(0);
   await page.clock.runFor(1_500);
   await expect(unavailable).toBeVisible();
+  await unavailable.getByRole("button", { name: "Retry", exact: true }).click();
+  for (const theme of ["dark", "light"]) {
+    await page.evaluate(async theme => {
+      const { setPrefs } = await import("/apps/desktop/src/renderer/shared/theme/store.ts");
+      setPrefs({ mode: theme });
+    }, theme);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await expect(unavailable.getByRole("button", { name: "Retrying in 3s" })).toBeDisabled();
+  }
+  await page.clock.runFor(1_000);
+  await expect(unavailable.getByRole("button", { name: "Retrying in 2s" })).toBeDisabled();
+  await page.clock.runFor(2_000);
+  await expect(unavailable.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
   await page.evaluate(async () => {
     const { useSessionsStore } = await import("/apps/desktop/src/renderer/features/agent/sessions-store.ts");
     useSessionsStore.getState().patchSession("composer-chat-0", { transcriptReadError: null, transcriptState: "resident" });

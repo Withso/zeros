@@ -1,3 +1,4 @@
+import { workerSupportsDevFixtureGit } from "./worker-connection.js";
 // The app keeps its ordinary bridge and one-use connect ticket. Each control-
 // plane replica dials the worker's private Boat route; no worker rendezvous or
 // cross-replica app affinity is needed. Only app sockets are retained here.
@@ -7,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { AsyncResource } from "node:async_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import WebSocket, { WebSocketServer, type RawData } from "ws";
-import { CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerFrameSchema, type CloudV2ControlFrame, type CloudV2ContextReason } from "./contract.js";
+import { CLOUD_V2_CLIENT_OPERATIONS, CLOUD_V2_MAX_FRAME_BYTES, CloudV2WorkerFrameSchema, type CloudV2ControlFrame, type CloudV2ContextReason } from "./contract.js";
 import type { PostgresSecurityEventBroker } from "../security-events.js";
 import type { CloudV2Store, CloudV2Workspace, CloudV2WorkerBinding, CloudV2AppGrant } from "./store.js";
 import { requireWorkspaceCreator } from "./workspace-access.js";
@@ -15,7 +16,7 @@ import { isCloudV2Token } from "./tokens.js";
 import type { CloudExecutionContexts } from "./execution/store.js";
 import { ExecutionContextRevoked } from "./execution/errors.js";
 import { cloudClientReadFrame } from "./execution/clients.js";
-import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsMcp, workerSupportsSetup, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsBootTimings, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
+import { dialWorker, WorkerConnectionFailure, workerSupportsActingUser, workerSupportsCreatorLogins, workerSupportsCreatorModels, workerSupportsCreatorCommitIdentity, workerSupportsApi, workerSupportsLocalCommands, workerSupportsLocalCommandReason, workerSupportsNotifyUser, workerSupportsCheckout, workerSupportsMcp, workerSupportsSetup, workerSupportsRepositoryBehavior, workerSupportsRepositorySetup, workerSupportsGithub, workerSupportsGitIdentity, workerSupportsGithubUserTokens, workerSupportsAgentInteractions, workerSupportsCodeReview, workerSupportsHistoryReplacement, workerSupportsHistoryDigests, workerSupportsHistoryBatch, workerSupportsTurnEvents, workerSupportsBootTimings, workerSupportsEnvironment, workerSupportsEnvironmentReload, workerSupportsRuntimeUpdate, workerSupportsPushSignals, workerSupportsPush, type WorkerRoute } from "./worker-connection.js";
 import { LIVE_CONNECTION_UNAVAILABLE, type CloudLiveRecovery } from "./live-recovery.js";
 import { workerGitIdentity } from "./worker-git-identity.js";
 import { emitCloudV2Timing, type CloudV2TimingRecord } from "./lifecycle.js";
@@ -89,12 +90,15 @@ type ConfigFlight = { worker: WebSocket; requested: boolean; force: boolean; pro
 type DeliveredPrompt = { worker: WebSocket; agentId?: string };
 type Authority = "allowed" | "revoked" | "unavailable";
 type ClientReadProof = { worker: WebSocket; contextId: string; revision: number; until: number };
+type RelayClient = { ws: WebSocket; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout;
+  rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof; openedOn?: WebSocket; opening?: Promise<boolean> };
 type Room = {
   workspace: CloudV2Workspace; accessEpoch: string; revoked: boolean; acting?: boolean;
   worker: WebSocket | null; ready: boolean; loginRevision: string | null; configAt: number;
   workerBinding?: CloudV2WorkerBinding;
   runtimeUpdateHints?: boolean;
   lastPersonActivityMarkAt?: number;
+  pendingPersonActivityAt?: number;
   personActivityMarkFailed?: boolean;
   configFlight?: ConfigFlight; dialing?: Promise<void>; idleTimer?: NodeJS.Timeout;
   authorityFlight?: Promise<Authority>; authorityCheckAt: number;
@@ -103,10 +107,11 @@ type Room = {
   /** Ends a connect retry wait early; a hint that lands outside the wait is kept. */
   retryNow?: () => void; readyHinted?: boolean;
   readyWaitAbort?: AbortController;
-  clients: Map<string, { ws: WebSocket; sessionId: string | null; grant?: CloudV2AppGrant; contextId?: string; tokenTimer?: NodeJS.Timeout; rollover?: boolean; authSent?: boolean; readProof?: ClientReadProof }>; queued: Map<string, unknown[]>;
+  clients: Map<string, RelayClient>; queued: Map<string, unknown[]>;
   admitting: Map<string, WebSocket>;
   delivered: Map<string, Map<string, DeliveredPrompt>>;
   forwarding?: Map<string, Promise<void>>;
+  archiveStops?: Set<string>;
   stops: Map<string, (ok: boolean) => void>; abort: AbortController; wakeRequested: boolean; wakeAllowed: boolean;
 };
 function reject(socket: Duplex): void {
@@ -117,6 +122,17 @@ function terminalWrite(frame: unknown): TerminalWrite | null {
   const write = frame as { type?: unknown; sessionId?: unknown; data?: unknown } | null;
   return write?.type === "PTY_WRITE" && typeof write.sessionId === "string" && typeof write.data === "string"
     ? write as TerminalWrite : null;
+}
+const gitActions = new Set<string>(CLOUD_V2_CLIENT_OPERATIONS.filter(op => op.startsWith("git.") && op !== "git.status"));
+function personInput(frame: unknown, write: TerminalWrite | null): boolean {
+  if (write) return write.source === "browser" && typeof write.id === "string" && Number.isFinite(write.timestamp) &&
+    !!write.sessionId && !!write.data && (write.inputSource === "user" || write.inputSource === undefined);
+  const request = frame as { type?: unknown; id?: unknown; op?: unknown; params?: { fetch?: unknown } } | null;
+  if (!request || typeof request.id !== "string" || !request.id || request.id.length > 256) return false;
+  if (request.type === "AGENT_PROMPT" || request.type === "AGENT_STEER") return true;
+  if (request.type !== "WORKSPACE_REQUEST" || typeof request.op !== "string") return false;
+  if (request.op === "git.repoBranchCatalog") return request.params?.fetch === true;
+  return request.op === "file.write" || request.op === "workspace.prepareGithub" || gitActions.has(request.op);
 }
 function parse(data: RawData): unknown {
   return JSON.parse(Buffer.isBuffer(data) ? data.toString("utf8") : Buffer.concat(data as Buffer[]).toString("utf8"));
@@ -134,7 +150,6 @@ function acceptsWork(workspace: CloudV2Workspace): boolean {
 }
 
 export class CloudV2Relay {
-  private readonly relayClosedApps = new WeakSet<WebSocket>();
   private readonly server = new WebSocketServer({ noServer: true, maxPayload: CLOUD_V2_MAX_FRAME_BYTES, perMessageDeflate: false,
     handleProtocols: protocols => protocols.has(CLOUD_V2_BRIDGE_PROTOCOL)
       ? protocols.has(CLOUD_V2_EXPLICIT_WAKE_PROTOCOL) ? CLOUD_V2_EXPLICIT_WAKE_PROTOCOL : CLOUD_V2_BRIDGE_PROTOCOL : false });
@@ -246,9 +261,10 @@ export class CloudV2Relay {
     return new Promise(resolve => {
       const id = randomUUID();
       const timer = setTimeout(() => finish(false), timeoutMs);
-      const finish = (ok: boolean) => { clearTimeout(timer); room.stops.delete(id); this.idle(room); resolve(ok); };
+      const finish = (ok: boolean) => { clearTimeout(timer); room.stops.delete(id); room.archiveStops?.delete(id); this.idle(room); resolve(ok); };
       room.stops.set(id, finish);
-      if (room.ready) send(room.worker, { t: "stop", id });
+      if (workspace.archivedAt) (room.archiveStops ??= new Set()).add(id);
+      if (room.ready) send(room.worker, { t: "stop", id, ...(room.worker && workspace.archivedAt && workerSupportsRepositoryBehavior(room.worker) ? { archive: true } : {}) });
       else this.ensureConnected(room);
     });
   }
@@ -270,6 +286,7 @@ export class CloudV2Relay {
   }
 
   private revoke(room: Room, code = 1013, reason = "workspace_verification_unavailable"): void {
+    this.flushPersonActivity(room);
     room.revoked = true; room.ready = false; room.abort.abort(); room.queued.clear(); room.delivered.clear(); clearTimeout(room.idleTimer);
     room.worker?.close(code, reason); room.worker = null;
     for (const finish of room.stops.values()) finish(false);
@@ -382,6 +399,9 @@ export class CloudV2Relay {
     // Transport liveness is not a permission poll. Security/login notifications
     // and actual workspace traffic own their bounded authority refreshes.
     void this.deps.securityEvents?.start().catch(() => {});
+    for (const room of this.rooms.values()) {
+      if (this.clock() - (room.lastPersonActivityMarkAt ?? 0) >= PERSON_ACTIVITY_MARK_INTERVAL_MS) this.flushPersonActivity(room);
+    }
     for (const room of this.rooms.values()) for (const socket of [room.worker, ...[...room.clients.values()].map(client => client.ws)]) {
       if (!socket || socket.readyState !== WebSocket.OPEN) continue;
       if (!this.alive.has(socket)) { this.unanswered.add(socket); socket.terminate(); continue; }
@@ -397,6 +417,7 @@ export class CloudV2Relay {
     room.idleTimer = setTimeout(() => {
       delete room.idleTimer;
       if (this.wanted(room)) return;
+      this.flushPersonActivity(room);
       room.abort.abort(); room.revoked = true; room.worker?.close(1000); room.worker = null;
       if (this.rooms.get(room.workspace.id) === room) this.rooms.delete(room.workspace.id);
     }, this.deps.idleMs ?? 30_000);
@@ -518,7 +539,7 @@ export class CloudV2Relay {
             room.queued.clear();
             await Promise.all(forwarding);
             if (room.worker !== ws || room.revoked) return;
-            for (const id of room.stops.keys()) send(ws, { t: "stop", id });
+            for (const id of room.stops.keys()) send(ws, { t: "stop", id, ...(room.archiveStops?.has(id) && workerSupportsRepositoryBehavior(ws) ? { archive: true } : {}) });
             return;
           }
           ws.terminate();
@@ -571,8 +592,10 @@ export class CloudV2Relay {
       if (typeof requestId === "string") room.delivered.get(frame.clientId)?.delete(requestId);
       const response = frame.frame as { type?: string; op?: string; result?: { publishedFirstCommit?: boolean; firstCommitRepository?: unknown } } | null;
       if (response?.type === "WORKSPACE_RESPONSE" && response.op === "git.push" && response.result?.publishedFirstCommit === true) {
-        const repository = response.result.firstCommitRepository;
-        void this.deps.firstCommitPublished?.(room.workspace, typeof repository === "string" ? repository : room.workspace.repository)
+        const named = response.result.firstCommitRepository;
+        // Older workers omit the destination. Only a single-checkout workspace identifies it unambiguously.
+        const repository = typeof named === "string" ? named : named === undefined && !room.workspace.folder ? room.workspace.repository : null;
+        if (repository) void this.deps.firstCommitPublished?.(room.workspace, repository)
           .catch(() => this.deps.logger?.warn("[cloud-v2] could not mark ready copies stale after first push"));
       }
       if (frame.clientId === "*") for (const { ws: client } of room.clients.values()) send(client, frame.frame);
@@ -657,7 +680,7 @@ export class CloudV2Relay {
     if (!client || room.revoked || room.worker !== worker) return;
     if (room.acting && this.deps.execution) {
       try {
-        if (!client.contextId && !await this.openClient(room, worker, clientId)) return;
+        if (client.openedOn !== worker && !await this.openClient(room, worker, clientId)) return;
         const read = cloudClientReadFrame(frame);
         if (read && !this.currentRead(room, clientId, worker)) {
           const waited = this.clock();
@@ -696,19 +719,15 @@ export class CloudV2Relay {
       if (legacySend && typeof request.id === "string" && request.id.length <= 256) {
         const pending = room.delivered.get(clientId) ?? new Map<string, DeliveredPrompt>();
         if (pending.size >= MAX_QUEUED_FRAMES && !pending.has(request.id)) { this.closeApp(client.ws, 1013, "too_many_prompts"); return; }
-        this.markPersonActivity(room);
         pending.set(request.id, { worker, ...(typeof request.agentId === "string" ? { agentId: request.agentId } : {}) });
         room.delivered.set(clientId, pending);
       }
     }
     if (room.revoked || room.worker !== worker || room.clients.get(clientId) !== client) return;
     const write = terminalWrite(frame);
-    if (write?.source === "browser" && typeof write.id === "string" && Number.isFinite(write.timestamp) &&
-        write.sessionId && write.data && (write.inputSource === "user" || write.inputSource === undefined)) {
-      this.markPersonActivity(room);
-    }
     const admitted = this.clock() - admitting;
     const handed = send(worker, { t: "frame", clientId, frame });
+    if (handed && personInput(frame, write)) this.markPersonActivity(room);
     if (write) {
       // Admission (in a shared workspace, the per-write execution check) by mode; forwarded only when the worker
       // socket took the frame (the transport has no receipt).
@@ -720,13 +739,18 @@ export class CloudV2Relay {
 
   private markPersonActivity(room: Room): void {
     const now = this.clock();
+    room.pendingPersonActivityAt = now;
     if (room.lastPersonActivityMarkAt !== undefined && now - room.lastPersonActivityMarkAt < PERSON_ACTIVITY_MARK_INTERVAL_MS) return;
-    room.lastPersonActivityMarkAt = now;
-    this.recordPersonActivity(room, room.accessEpoch);
+    this.flushPersonActivity(room);
   }
 
-  private recordPersonActivity(room: Room, epoch: string): void {
-    void this.deps.store.markMachinePersonActivity?.(room.workspace.id, epoch).catch(() => {
+  private flushPersonActivity(room: Room): void {
+    if (room.pendingPersonActivityAt === undefined) return;
+    const now = this.clock(), ageMs = Math.max(0, now - room.pendingPersonActivityAt);
+    delete room.pendingPersonActivityAt;
+    room.lastPersonActivityMarkAt = now;
+
+    void this.deps.store.markMachinePersonActivity?.(room.workspace.id, room.accessEpoch, ageMs).catch(() => {
       if (room.personActivityMarkFailed) return;
       room.personActivityMarkFailed = true;
       this.deps.logger?.warn("[cloud-v2] could not mark machine person activity", { workspaceId: room.workspace.id.slice(0, 8) });
@@ -791,10 +815,14 @@ export class CloudV2Relay {
       if (room.worker !== ws || room.revoked) return false;
       const { api: _api, agentLogins, agentModels, localCommands: _localCommands, localCommandReason: _localCommandReason, notifyUser, mcpServers, githubPullRequests, githubUserTokens, gitIdentity: _gitIdentity, gitIdentitySource: _gitIdentitySource, agentInteractions, codeReview, historyReplacement: _historyReplacement, historyDigest: _historyDigest, historyBatch: _historyBatch, turnEvents: _turnEvents, bootTimings: _bootTimings, environment, environmentReload, runtimeUpdate, pushSignals, ...legacy } = config;
       if (environment && !workerSupportsEnvironment(ws)) throw new Error("Cloud environment runtime support is required.");
-      const { setup, setupScript, baseCommit, github, ...workspaceConfig } = config.workspace;
+      if (config.workspace.devFixture && !workerSupportsDevFixtureGit(ws)) throw new Error("Dev fixture Git runtime support is required.");
+      const { setup, setupScript, baseCommit, github, behavior, repositories, ...workspaceConfig } = config.workspace;
+      const supportsBehavior = workerSupportsRepositoryBehavior(ws);
       if (setupScript !== undefined && !workerSupportsRepositorySetup(ws)) throw new Error("Repository setup runtime support is required.");
       const acceptPushSignals = workerSupportsPushSignals(ws) && config.promptOutbox === 1 && pushSignals === 1;
       send(ws, { ...legacy, workspace: { ...workspaceConfig,
+        ...(behavior && supportsBehavior ? { behavior } : {}),
+        ...(repositories ? { repositories: supportsBehavior ? repositories : repositories.map(({ behavior: _behavior, ...entry }) => entry) } : {}),
         ...(setupScript !== undefined ? { setupScript } : {}),
         ...(workerSupportsGithub(ws) && github ? { github } : {}),
         ...(workerSupportsSetup(ws) && setup !== undefined ? { setup } : {}),
@@ -881,7 +909,7 @@ export class CloudV2Relay {
       clearTimeout(room.idleTimer); delete room.idleTimer;
       if (room.worker && workspace.state !== "running") { room.worker.terminate(); room.worker = null; room.ready = false; }
       if (!room.worker) room.workspace = workspace;
-      const client: Room["clients"] extends Map<string, infer C> ? C : never = { ws, sessionId, ...(grant ? { grant } : {}),
+      const client: RelayClient = { ws, sessionId, ...(grant ? { grant } : {}),
         rollover: rollover && !!grant?.execution?.clientInstanceId };
       room.clients.set(clientId, client);
       this.metrics.count(workspace.id, "attaches"); this.metrics.max(workspace.id, "clients", room.clients.size);
@@ -890,9 +918,6 @@ export class CloudV2Relay {
         if (room.revoked || room.clients.get(clientId) !== client || ws.readyState !== WebSocket.OPEN) return;
         this.armClientExpiry(room, clientId);
       }
-      // Never await this write here: the client is already in room.clients, so a worker that becomes ready
-      // meanwhile opens it, and a second open makes the worker close the whole leg (4003).
-      this.recordPersonActivity(room, epoch);
       // The window predates this session's expiry; the next app frame re-reads.
       delete room.authorizedUntil;
       if (room.ready && room.worker) await this.openClient(room, room.worker, clientId);
@@ -901,7 +926,7 @@ export class CloudV2Relay {
         this.ensureConnected(room);
       }
     }).catch(() => this.closeApp(ws, 1013)).finally(() => { room.admitting.delete(clientId); this.idle(room); });
-    ws.on("error", () => this.relayClosedApps.add(ws));
+    ws.on("error", () => {}); // ws emits close after an error.
     ws.on("message", (data, binary) => {
       if (binary) { this.closeApp(ws, 4003, "invalid_frame"); return; }
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -958,21 +983,33 @@ export class CloudV2Relay {
         reason: /^[a-z_]{1,48}$/.test(text) ? text : text ? "other" : "", heartbeat: this.unanswered.has(ws),
         attached: room.clients.has(clientId), workerReady: room.ready, openMs: Date.now() - openedAt });
       this.metrics.count(room.workspace.id, "closes");
-      // Only person apps use this relay. Passive sync and recovery connect directly to the worker.
-      if (code !== 1006 && !this.relayClosedApps.has(ws) && room.clients.has(clientId) && !room.revoked)
-        void this.deps.store.markMachinePersonActivity?.(room.workspace.id, room.accessEpoch).catch(() => {});
       this.detachApp(room, clientId);
     });
   }
 
   private closeApp(ws: WebSocket, code: number, reason?: string): void {
-    this.relayClosedApps.add(ws);
     ws.close(code, reason);
   }
   private async openClient(room: Room, worker: WebSocket, clientId: string): Promise<boolean> {
     const client = room.clients.get(clientId);
     if (!client || client.ws.readyState !== WebSocket.OPEN || room.worker !== worker || room.revoked) return false;
-    if (!room.acting) { send(worker, { t: "open", clientId }); return true; }
+    if (client.openedOn === worker) return true;
+    if (client.opening) {
+      await client.opening;
+      return this.openClient(room, worker, clientId);
+    }
+    const opening = this.openOnWorker(room, worker, clientId, client);
+    client.opening = opening;
+    try { return await opening; }
+    finally { delete client.opening; }
+  }
+
+  private async openOnWorker(room: Room, worker: WebSocket, clientId: string, client: RelayClient): Promise<boolean> {
+    if (!room.acting) {
+      if (!send(worker, { t: "open", clientId })) return false;
+      client.openedOn = worker;
+      return true;
+    }
     try {
       if (!client.grant?.execution || !this.deps.execution || !workerSupportsActingUser(worker)) throw new HttpError(409, "actor_changed", "Client authority is no longer current");
       const revision = this.securityRevision;
@@ -990,8 +1027,10 @@ export class CloudV2Relay {
         client.contextId = context.contextId;
         until = context.expiresAt;
       }
+      if (room.clients.get(clientId) !== client || client.ws.readyState !== WebSocket.OPEN || room.worker !== worker || room.revoked) return false;
+      if (!send(worker, { t: "open", clientId, userId: client.grant.userId, contextId: client.contextId })) return false;
+      client.openedOn = worker;
       this.rememberRead(room, clientId, worker, { contextId: client.contextId, revision, until });
-      send(worker, { t: "open", clientId, userId: client.grant.userId, contextId: client.contextId });
       if (client.rollover && !client.authSent) {
         send(client.ws, { type: "CLOUD_CONNECTION_AUTH", ...clientAuthenticationSchedule(client.grant.execution.tokenEnd) });
         client.authSent = true;

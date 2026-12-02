@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { SyncEngine, SyncRootError, type SyncIdentity, type SyncSource } from "./engine";
 import { SyncConnectError } from "./connection";
-import type { ArchivedSyncCleanup, ArchivedSyncCleanupResult, WorkspaceSyncStatus } from "../../shared/workspace-sync";
+import { availableWorkspaceSyncFolder, type ArchivedSyncCleanup, type ArchivedSyncCleanupResult, type WorkspaceSyncStatus } from "../../shared/workspace-sync";
 
 export interface SyncConnection extends SyncSource { close(): void }
 export interface SyncManagerDeps {
@@ -25,7 +25,7 @@ const UNREACHABLE_FIRST_MS = 2_000, UNREACHABLE_MAX_MS = 300_000, UNREACHABLE_ER
 /** Turning sync off never waits longer than this for a run to end (a stuck pull must not keep the switch on). */
 const STOP_WAIT_MS = 250;
 
-interface Run { stop: AbortController; wake: () => void; wakePromise: Promise<void>; status: WorkspaceSyncStatus; done: Promise<void> }
+interface Run { stop: AbortController; wake: () => void; wakePromise: Promise<void>; status: WorkspaceSyncStatus; done: Promise<void>; folder: string; identity: { accountId: string; deviceId: string } }
 type ArchivedFolder = Omit<ArchivedSyncCleanup, "workspaceId">;
 
 /** Every workspace this Mac mirrors, each in its own loop: connect passively,
@@ -91,6 +91,12 @@ export class SyncManager {
 
   statuses(): WorkspaceSyncStatus[] { return [...this.runs.values()].map(run => run.status); }
   folderFor(workspaceId: string): string | undefined { return this.folders()[workspaceId]; }
+  itemFolderFor(workspaceId: string): string | undefined {
+    const identity = this.deps.identity(), run = this.runs.get(workspaceId);
+    if (!run || run.stop.signal.aborted || identity?.accountId !== run.identity.accountId || identity.deviceId !== run.identity.deviceId)
+      return undefined;
+    return availableWorkspaceSyncFolder({ ...run.status, folder: run.folder });
+  }
   archivedCleanups(): ArchivedSyncCleanup[] {
     const active = this.folders();
     return Object.entries(this.archived()).filter(([id]) => !active[id]).map(([workspaceId, entry]) => ({ workspaceId, ...entry }));
@@ -128,7 +134,7 @@ export class SyncManager {
       if (!current()) return null;
       const result = await engine.removeArchivedFiles(current);
       if (!current()) return null;
-      this.clearArchivedCleanup(workspaceId);
+      if (!result.failed) this.clearArchivedCleanup(workspaceId);
       this.publish();
       return result;
     })().finally(() => this.cleaning.delete(key));
@@ -213,7 +219,7 @@ export class SyncManager {
     const becameUnavailable = (reason: string) => { if (reason !== unavailable) { unavailable = reason; this.deps.unavailable?.(); } };
     const stop = new AbortController();
     let wake!: () => void;
-    const run: Run = { stop, wake: () => wake(), wakePromise: Promise.resolve(), status: { workspaceId, state: "syncing", problems: 0 }, done: Promise.resolve() };
+    const run: Run = { stop, wake: () => wake(), wakePromise: Promise.resolve(), status: { workspaceId, state: "syncing", problems: 0 }, done: Promise.resolve(), folder, identity };
     const rearm = () => { run.wakePromise = new Promise<void>(resolve => { wake = resolve; }); };
     rearm();
     const set = (status: Omit<WorkspaceSyncStatus, "workspaceId">) => { run.status = { workspaceId, ...(run.status.storage ? { storage: run.status.storage } : {}), ...status }; if (this.runs.get(workspaceId) === run) this.publish(); };

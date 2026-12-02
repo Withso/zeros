@@ -265,6 +265,18 @@ describe("historical migration filename compatibility", () => {
   });
 });
 
+describe("the 0281 collision between #1478 and #1492", () => {
+  // Both PRs took 0281 on main; repository behavior moved to 0282. A database that applied it as 0281 records 0282
+  // from that row instead of running CREATE TABLE again.
+  it("maps 0282 repository behavior to its released 0281 name", () => {
+    expect(renamedMigrationAliasesFor("0282_cloud_repository_behavior.sql")).toEqual(["0281_cloud_repository_behavior.sql"]);
+  });
+
+  it("keeps the dev chat write migration at 0281 with no alias", () => {
+    expect(renamedMigrationAliasesFor("0281_dev_chat_write_observations.sql")).toEqual([]);
+  });
+});
+
 describe("a patch release's revocation fix (0255 there, 0270 here)", () => {
   // A patch on the 0.1.30 line carries the revocation fix as 0255_cloud_v2_security_revoke_tokens.sql (its next number);
   // main carries the same function as 0270. A database that took the patch must boot on main, apply main's own 0255 to

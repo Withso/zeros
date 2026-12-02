@@ -8,6 +8,7 @@ import type { SteerOutcome } from "@zeros/protocol/messages";
 import { FallbackModelSelection } from "../shared/fallback-model-selection";
 import { isCuratedModel } from "../shared/curated-models";
 import modelCatalogJson from "../../../../../../../catalogs/models-v1.json";
+import { bedrockCatalogModel, claudeSdkModel, claudeUsesBedrock, isBedrockCredentialError } from "@zeros/protocol/claude-bedrock";
 import { exactModelFallbackError, requireExplicitModel } from "../shared/exact-model-selection";
 import { isZerosControlShellCommand } from "./zeros-control-commands";
 import {
@@ -643,6 +644,7 @@ interface SdkSession {
   model?: string;
   modelSelection: FallbackModelSelection;
   pendingModelReapply: { model: string } | null;
+  reviewModelActive?: boolean;
   pendingModelControlStop: (() => void) | null;
   /** The SDK's own session id, captured from `system/init`. Used for
    *  `resume`; null until the first turn has started. Persisted to the
@@ -787,6 +789,20 @@ interface SdkSession {
 }
 
 const SDK_SESSION_FILE = "claude-sdk.json";
+
+function normalizeClaudeError(error: unknown, env?: Record<string, string>) {
+  const normalized = normalizeProviderError("claude", error);
+  if (!claudeUsesBedrock(env?.CLAUDE_CODE_USE_BEDROCK)) return normalized;
+  // Bedrock's HTTP body may omit AWS and its exception name. Keep the route
+  // with the failure so persisted history still offers the correct repair.
+  return {
+    ...normalized,
+    category: normalized.category === "cloud-credentials-unavailable" ||
+      isBedrockCredentialError(`${error instanceof Error ? error.name : ""} ${normalized.code ?? ""} ${normalized.message}`)
+      ? "auth-required" as const : normalized.category,
+    message: `Amazon Bedrock: ${normalized.message}`,
+  };
+}
 
 export class ClaudeSdkAdapter implements AgentAdapter {
   readonly agentId = "claude";
@@ -1082,7 +1098,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     return this.modelDiscovery.discover(state.modelState, async () => {
       const infos = await q.supportedModels();
       const models: AdvertisedModel[] = (infos ?? []).map((mi) => {
-        const value = mi.resolvedModel?.trim() || mi.value;
+        const wire = mi.resolvedModel?.trim() || mi.value;
+        const value = claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK) ? bedrockCatalogModel(wire) : wire;
         const baseValue = value.replace(/\[1m\]$/i, "").replace(/-\d{8}$/, "");
         const curated = modelCatalogJson.families.claude.find(
           (model) => model.value.replace(/\[1m\]$/i, "") === baseValue,
@@ -1312,8 +1329,12 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         sessionId: zerosSessionId,
         onLog: this.providerLog(zerosSessionId),
         emit: (n) => {
-          const update = n.update;
           const state = this.sessions.get(zerosSessionId);
+          if (n.update.sessionUpdate === "model_fallback" && claudeUsesBedrock(state?.env?.CLAUDE_CODE_USE_BEDROCK)) {
+            n = { ...n, update: { ...n.update, toModel: bedrockCatalogModel(n.update.toModel),
+              ...(n.update.fromModel ? { fromModel: bedrockCatalogModel(n.update.fromModel) } : {}) } };
+          }
+          const update = n.update;
           if (state && update.sessionUpdate === "model_fallback") {
             if (this.stopUnexpectedExactModel(state, update.toModel)) {
               this.ctx.emit.onSessionUpdate(this.agentId, n);
@@ -1627,6 +1648,18 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       }
       this.ensureQuery(state);
 
+      const review = opts.prompt.length === 1 && opts.prompt[0]?.type === "text" && opts.prompt[0].text.trim() === "/review"
+        ? state.env?.ZEROS_REVIEW_MODEL?.trim() : undefined;
+      if (review?.startsWith("claude-")) {
+        state.pendingModelReapply = { model: review };
+        state.reviewModelActive = true;
+      } else if (state.reviewModelActive) {
+        const previous = state.model ?? state.env?.ANTHROPIC_MODEL?.trim();
+        if (previous) state.pendingModelReapply = { model: previous };
+        else if (state.query) await this.setQueryModelWithinDeadline(state.query);
+        state.reviewModelActive = false;
+      }
+
       while (state.pendingModelReapply && state.query) {
         const pending = state.pendingModelReapply;
         const query = state.query;
@@ -1634,10 +1667,10 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         const stopControl = () => stopped.resolve();
         state.pendingModelControlStop = stopControl;
         try {
-          await Promise.race([this.setQueryModelWithinDeadline(query, pending.model), stopped.promise]);
+          await Promise.race([this.setQueryModelWithinDeadline(query, claudeSdkModel(pending.model, state.env)), stopped.promise]);
         } catch (error) {
           if (!state.cancelRequested && !state.disposed)
-            throw providerErrorFailure("claude", normalizeProviderError("claude", error), "prompt");
+            throw providerErrorFailure("claude", normalizeClaudeError(error, state.env), "prompt");
         } finally {
           if (state.pendingModelControlStop === stopControl) state.pendingModelControlStop = null;
         }
@@ -1689,7 +1722,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         // sorted priciest-first for the usage popover and can lead with an
         // expensive subagent/fallback instead of the foreground turn model.
         const effectiveModel =
-          state.model ||
+          (state.reviewModelActive ? review : undefined) || state.model ||
           usage?.perModel?.find((entry) => entry.model)?.model ||
           undefined;
         // (The context-gauge usage refresh fires in runConsumer on every
@@ -1813,7 +1846,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       state.query = null;
       this.clearCommandDiscovery(state);
       throw err instanceof AgentFailureError ? err : providerErrorFailure(
-        "claude", normalizeProviderError("claude", err), "prompt",
+        "claude", normalizeClaudeError(err, state.env), "prompt",
       );
     }
     state.consumer = this.runConsumer(state);
@@ -2381,7 +2414,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
               const error = state.translator.terminalFailure;
               if (error) {
                 const failure = providerErrorFailure(
-                  "claude", normalizeProviderError("claude", error), "prompt",
+                  "claude", normalizeClaudeError(error, state.env), "prompt",
                 ).failure;
                 reportContinuation("claude-background-failed", sanitizeProviderDisplayText(failure.message) || "Claude could not finish its background work.", false, failure.kind);
                 continuationFailure = true;
@@ -2403,7 +2436,11 @@ export class ClaudeSdkAdapter implements AgentAdapter {
           }
           if (terminalError) {
             reportedStartupFailure = typeof m.startup_failure_reason === "string" && m.startup_failure_reason.trim().length > 0;
-            const native = normalizeProviderError("claude", state.translator.terminalFailure);
+            const native = normalizeClaudeError(state.translator.terminalFailure, state.env);
+            if (native.category === "auth-required" && claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK)) {
+              // Rerun the AWS credential chain on Retry, including external processes.
+              state.pendingRestart = true;
+            }
             if (native.category === "session-expired") {
               state.query = null;
               state.translator.endActivity();
@@ -2440,7 +2477,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
       // belongs to the NEW query. Bail without settling it (the `finally` is
       // likewise guarded, so it won't null the new query either).
       if (state.query !== q) return;
-      const nativeError = normalizeProviderError("claude", state.translator.pendingUserActionFailure ?? err);
+      const nativeError = normalizeClaudeError(state.translator.pendingUserActionFailure ?? err, state.env);
       streamError = nativeError.message;
       const failure = err instanceof AgentFailureError ? err : providerErrorFailure(
         "claude", nativeError, "prompt",
@@ -2474,7 +2511,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         const lostBackgroundWork = state.translator.hasActiveWork || state.providerRunActive;
         const pendingError = state.translator.pendingUserActionFailure;
         const actionFailure = pendingError ? providerErrorFailure(
-          "claude", normalizeProviderError("claude", pendingError), "prompt",
+          "claude", normalizeClaudeError(pendingError, state.env), "prompt",
         ) : null;
         // A clean iterator return is still a disconnect when the current send
         // never received its result. Detach before settling so a continuation
@@ -2646,7 +2683,8 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   // ── cancel / setMode ──────────────────────────────────
 
   private stopUnexpectedExactModel(state: SdkSession, model: string): boolean {
-    const failure = exactModelFallbackError(state.env, "ANTHROPIC_MODEL", model);
+    const observed = claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK) ? bedrockCatalogModel(model) : model;
+    const failure = exactModelFallbackError(state.env, "ANTHROPIC_MODEL", observed);
     if (!failure) return false;
     state.exactModelFailure ??= failure;
     state.turn?.reject(state.exactModelFailure);
@@ -3020,6 +3058,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
   async setModel(opts: { sessionId: string; model: string }): Promise<void> {
     const state = this.sessions.get(opts.sessionId);
     if (!state || !opts.model.trim()) return;
+    const sdkModel = claudeSdkModel(opts.model.trim(), state.env);
     state.model = opts.model.trim();
     state.modelSelection.select(state.model);
     state.pendingModelReapply = { model: state.model };
@@ -3032,7 +3071,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     state.contextUsageModelControl = control;
     state.contextUsageRevision++;
     try {
-      await this.setQueryModelWithinDeadline(query, state.model);
+      await this.setQueryModelWithinDeadline(query, sdkModel);
     } catch {
       /* A pending model selection is reapplied before the next prompt. */
     } finally {
@@ -3043,7 +3082,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
     }
   }
 
-  private async setQueryModelWithinDeadline(query: NonNullable<SdkSession["query"]>, model: string): Promise<void> {
+  private async setQueryModelWithinDeadline(query: NonNullable<SdkSession["query"]>, model?: string): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([query.setModel(model), new Promise<never>((_, reject) => {
@@ -4490,7 +4529,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
               ),
           }
         : {}),
-      ...(this.oauthTokenProvider && !hasExplicitClaudeCredential(state.env) &&
+      ...(this.oauthTokenProvider && !claudeUsesBedrock(state.env?.CLAUDE_CODE_USE_BEDROCK) && !hasExplicitClaudeCredential(state.env) &&
         (!state.env?.CLAUDE_CONFIG_DIR || state.env.CLAUDE_CONFIG_DIR === process.env.CLAUDE_CONFIG_DIR)
         ? {
             // The pinned CLI emits this control request only when it needs an
@@ -4618,7 +4657,7 @@ export class ClaudeSdkAdapter implements AgentAdapter {
         if (line) this.ctx.emit.onAgentStderr(this.agentId, line);
       },
       ...(state.claudeSessionId ? { resume: state.claudeSessionId } : {}),
-      ...(model ? { model } : {}),
+      ...(model ? { model: claudeSdkModel(model, env) } : {}),
       // effort/fast/ultracode + permissions (additionalDirectories, allow,
       // deny) all ride the flag-settings layer now (live-mutable via
       // applyFlagSettings). Only the "max" tier — which Settings.effortLevel

@@ -1,4 +1,5 @@
 import { cloudV2RetentionListSignal } from "../store.js";
+import { fileEditAgeMs } from "../file-edit-activity.js";
 import { Hono, type Context, type Handler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -89,7 +90,7 @@ export function createCloudTeamRoutes(sharing: CloudTeamSharing, document: (c: C
   /** Retention S3: a manager's own change to the workspace counts toward its 30-day clock. */
   const touched = (id: string) => sharing.workspaces.personActivity(id).catch(() => {});
   app.post(`${path}/activity`,share(async c => activityLimit(c,async () => {
-    c.res = c.json(await sharing.activity(uuid(c.req.param("id")!),c.get("user")));
+    c.res = c.json(await sharing.activity(uuid(c.req.param("id")!),c.get("user"), fileEditAgeMs(await c.req.json().catch(() => null))));
   })));
   app.post(`${path}/history`,share(async c => {
     const id = uuid(c.req.param("id")!), request = await c.req.json().catch(() => null);

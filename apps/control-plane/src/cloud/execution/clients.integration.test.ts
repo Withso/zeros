@@ -20,6 +20,14 @@ database("acting-user live client authority", () => {
     return { clientId, context, grant: grant! };
   };
 
+  it("applies archive management authority before preparing an archive", async () => {
+    const member = await open(), creator = await open(f.creator);
+    const request = { type: "WORKSPACE_REQUEST", id: "prepare", op: "workspace.get", params: { archiveCheck: true } };
+    await expect(f.cp.execution.clients.forward(f.workspace.id, member.context.contextId, request))
+      .rejects.toMatchObject({ code: "workspace_management_denied" });
+    await expect(f.cp.execution.clients.forward(f.workspace.id, creator.context.contextId, request)).resolves.toBeUndefined();
+  });
+
   it("allows members to connect without agent credentials and binds every operation to its forwarded request", async () => {
     const client = await open();
     expect(client.context.userId).toBe(f.viewer.id);

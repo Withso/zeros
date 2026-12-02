@@ -1,4 +1,3 @@
-import { useCloudFocusActivity } from "./state/use-cloud-focus-activity";
 import { hasPendingCloudChatEdit, hasPendingCloudChatReopen, onCloudChatEditFallback } from "./state/cloud-chat-edits";
 import { LocalCommandApprovalHost } from "./features/agent/local-command-approvals";
 import { NotifyUserHost } from "./features/agent/notify-user-host";
@@ -186,15 +185,6 @@ try {
   useSessionsStore.getState().seedScrollPositions(loadScrollPositions());
 } catch (err) {
   console.warn("[Zeros] scroll-position boot hydration failed:", err);
-}
-
-/** Pre-warm agent subprocesses once per engine session so the first real
- *  session skips cold start: the active chat's agent, then agents attached to
- *  chats, then every enabled registry agent. Fire-and-forget; already-warm
- *  agents are skipped. */
-function CloudFocusActivity() {
-  useCloudFocusActivity();
-  return null;
 }
 
 function PreWarmAgents() {
@@ -1091,7 +1081,6 @@ export function AppShellBody() {
           <HydrateAiApiKey />
           <AnalyticsBoot />
           <PreWarmAgents />
-          <CloudFocusActivity />
           <ReloadOnProjectChange />
           <ChatsPersistence />
           <LocalLinkNavigation readChat={rowToThread} />
@@ -1189,6 +1178,10 @@ function ArchivedSyncCleanupNotifications() {
             if (remove) {
               const result = await removeArchivedSyncFiles(workspaceId);
               if (!result) throw new Error("Cleanup is unavailable.");
+              if (result.failed) {
+                if (active) toast.error(archivedSyncCleanupMessage(result));
+                return;
+              }
               if (active) toast.success(archivedSyncCleanupMessage(result));
             } else if (!await keepArchivedSyncFiles(workspaceId)) {
               throw new Error("Cleanup is unavailable.");

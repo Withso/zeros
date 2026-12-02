@@ -156,41 +156,14 @@ it("advertises sync-batch-v1 and reads several small files in one round trip, re
   for (const files of [[], [{ path: "../x", sha256: sha("x") }]]) expect(await f.request(CLIENT_A, "sync.readBatch", { files })).toMatchObject({ type: "WORKSPACE_ERROR", code: "VALIDATION_FAILED" });
 });
 
-it("keeps the VM awake while a sync transfers (60 s after its last read), never for an in-sync mirror, and at most 30 continuous minutes", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  try {
-    const f = await fixture();
-    const busy = () => (f.worker as unknown as { busy: boolean }).busy;
-    await f.relay.receive({ t: "open", clientId: CLIENT_A, passive: true, device: DEVICE });
-    vi.advanceTimersByTime(RECENT + 1);   // past the configuration's own recent activity
-    // An in-sync mirror: snapshots and hints only.
-    await f.snapshot(CLIENT_A);
-    expect(busy()).toBe(false);
-    // A transfer: busy for 60 s after the last read.
-    await f.request(CLIENT_A, "sync.read", { path: "readme.txt", sha256: sha("initial\n"), offset: 0, length: 4 });
-    expect(busy()).toBe(true);
-    vi.advanceTimersByTime(59_000); expect(busy()).toBe(true);
-    vi.advanceTimersByTime(2_000); expect(busy()).toBe(false);
-    // Continuous reads count for at most 30 minutes.
-    for (let minute = 0; minute <= 31; minute++) {
-      await f.request(CLIENT_A, "sync.readBatch", { files: [{ path: "readme.txt", sha256: sha("initial\n") }] });
-      if (minute < 30) expect(busy(), `minute ${minute}`).toBe(true);
-      vi.advanceTimersByTime(59_000);   // under the 60 s window: one continuous run
-    }
-    await f.request(CLIENT_A, "sync.read", { path: "readme.txt", sha256: sha("initial\n"), offset: 0, length: 4 });
-    expect(busy()).toBe(false);
-    // A retry loop cannot restart the allowance: a new socket from the same Mac within the window continues its run.
-    await f.relay.receive({ t: "close", clientId: CLIENT_A });
-    await f.relay.receive({ t: "open", clientId: CLIENT_B, passive: true, device: DEVICE });
-    await f.request(CLIENT_B, "sync.read", { path: "readme.txt", sha256: sha("initial\n"), offset: 0, length: 4 });
-    expect(busy()).toBe(false);
-    // After a real pause (past the window), a new run gets a new allowance.
-    vi.advanceTimersByTime(61_000);
-    await f.request(CLIENT_B, "sync.read", { path: "readme.txt", sha256: sha("initial\n"), offset: 0, length: 4 });
-    expect(busy()).toBe(true);
-  } finally { vi.useRealTimers(); }
+it("passive sync transfers do not report agent work", async () => {
+  const f = await fixture();
+  await f.relay.receive({ t: "open", clientId: CLIENT_A, passive: true });
+  await f.snapshot(CLIENT_A);
+  expect(await f.request(CLIENT_A, "sync.read", { path: "readme.txt", sha256: sha("initial\n"), offset: 0, length: 4 }))
+    .toMatchObject({ type: "WORKSPACE_RESPONSE", result: { bytes: 4 } });
+  expect((f.worker as unknown as { busy: boolean }).busy).toBe(false);
 });
-const RECENT = 60_000, DEVICE = "7f1f6c1e-3b0a-4f7e-9d43-8a0b2b9c6d11";
 
 it("reuses the same bundle for a retried bootstrap (same HEAD and have) for its lifetime, instead of rebuilding it", async () => {
   const f = await fixture();
