@@ -29,3 +29,18 @@ it("does not ask for another connection to a workspace the control plane says is
   await expect(client.warmWorkspace(target)).rejects.toBeDefined();
   expect(open).toHaveBeenCalledTimes(3);
 });
+
+it("stops holding the refusal once the workspace row changes, such as another Mac waking it", async () => {
+  const refused = () => new ControlPlaneError(409, "cloud_workspace_not_running", "This cloud workspace is not ready for a connection");
+  const open = vi.fn(async (_target: CloudWorkspaceTarget, _options?: { wake?: boolean }): Promise<CloudPeer> => { throw refused(); });
+  let revision = "7:ready";
+  const client = new WorkspaceRuntimeClient({ open, workspaces: () => [], canAccess: () => true, revision: () => revision });
+  clients.push(client);
+  await expect(client.warmWorkspace(target)).rejects.toBeDefined();
+  await expect(client.warmWorkspace(target)).rejects.toBeDefined();
+  expect(open).toHaveBeenCalledTimes(1);
+  // The other Mac's wake publishes a newer row: the next background read connects.
+  revision = "9:ready";
+  await expect(client.warmWorkspace(target)).rejects.toBeDefined();
+  expect(open).toHaveBeenCalledTimes(2);
+});

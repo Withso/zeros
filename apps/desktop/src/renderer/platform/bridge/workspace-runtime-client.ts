@@ -61,6 +61,9 @@ export interface WorkspaceRuntimeOptions {
   identity?: (target: CloudWorkspaceTarget) => string;
   /** The control plane refused a connection because the workspace is not running (its catalog row is stale). */
   notRunning?: (target: CloudWorkspaceTarget) => void;
+  /** The workspace row's confirmed revision (version and status). A refusal is held only while it is unchanged: a newer
+   * row (stopped, or woken by another Mac) ends the hold. */
+  revision?: (target: CloudWorkspaceTarget) => string | undefined;
   /** Explicit wake ownership follows replacements and in-progress rollbacks.
    * Undefined revokes run access; passive connections remain exact-generation. */
   wakeOwner?: (target: CloudWorkspaceTarget) => WakeOwner | undefined;
@@ -224,7 +227,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private readonly opening = new Map<string, OpeningPeer>();
   private readonly refusedAdmissions = new Map<string, RefusedAdmission>();
   /** A passive connection refused as not running: background reads reuse the refusal instead of each asking again. */
-  private readonly notRunningHolds = new Map<string, { identity: string; until: number; error: unknown }>();
+  private readonly notRunningHolds = new Map<string, { identity: string; revision: string | undefined; until: number; error: unknown }>();
   private readonly speculative = new Map<string, ReturnType<typeof setTimeout>>();
   private ongoingOpens = 0;
   private peerUseSequence = 0;
@@ -1265,7 +1268,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     if (refused?.identity !== identity) this.refusedAdmissions.delete(key);
     else if (!wake) return Promise.reject(refused.error);
     const hold = this.notRunningHolds.get(key);
-    if (hold && !wake && hold.identity === identity && Date.now() < hold.until) return Promise.reject(hold.error);
+    if (hold && !wake && hold.identity === identity && hold.revision === this.routing.revision?.(target) && Date.now() < hold.until)
+      return Promise.reject(hold.error);
     if (hold) this.notRunningHolds.delete(key);
     // Keep admission charged through native settlement and hydration, even if a caller cancels.
     const live = [...this.peers.values()].filter(entry => !entry.retired && !entry.opening && entry !== existing);
@@ -1313,7 +1317,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
           rememberRefusal(error);
           if (!wake && notRunningRefusal(error) && epoch === this.accountEpoch && !this.closed) {
             this.notRunningHolds.delete(key);
-            this.notRunningHolds.set(key, { identity, until: Date.now() + NOT_RUNNING_HOLD_MS, error });
+            this.notRunningHolds.set(key, { identity, revision: this.routing.revision?.(target), until: Date.now() + NOT_RUNNING_HOLD_MS, error });
             while (this.notRunningHolds.size > 128) this.notRunningHolds.delete(this.notRunningHolds.keys().next().value!);
             try { this.routing.notRunning?.(target); } catch { /* the catalog re-read is best effort */ }
           }

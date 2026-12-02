@@ -9,8 +9,8 @@ export type CloudGithubHttpOptions = {
   /** User access token or PAT. Never an installation token for user actions. */
   token: string;
   assertCurrent(): Promise<void>;
-  /** Called as each request is sent, after its authority check. */
-  sent?(): void;
+  /** Called as each request is sent (after its authority check) and as its response or failure arrives. */
+  exchanged?(): void;
   fetch?: typeof fetch;
   /** Exact server-owned owner/workspace/checkout/connection identity. */
   cacheScope?: string;
@@ -105,7 +105,7 @@ export class CloudGithubHttp {
     }
     for (let redirects = 0; ; redirects++) {
       await this.options.assertCurrent();
-      this.options.sent?.();
+      this.options.exchanged?.();
       try {
         response = await (this.options.fetch ?? fetch)(url, {
           method: input.method ?? "GET",
@@ -129,6 +129,8 @@ export class CloudGithubHttp {
         });
       } catch {
         throw unavailable();
+      } finally {
+        this.options.exchanged?.();
       }
       if (
         !input.repositoryLookup ||
@@ -159,6 +161,8 @@ export class CloudGithubHttp {
     }
     if (response.status === 304) {
       if (!cached || !cacheKey) throw unavailable();
+      // A response's data is always checked after it arrived; no earlier check covers it.
+      this.options.exchanged?.();
       await this.options.assertCurrent();
       rememberConditional(cacheKey, cached.etag, cached.text);
       return input.text ? cached.text : JSON.parse(cached.text) as unknown;
@@ -215,7 +219,7 @@ export class CloudGithubHttp {
       throw new GithubTemporaryError("github_unavailable", githubRetryAfter(response));
     }
     if (response.status === 204) {
-      if (!mutation) await this.options.assertCurrent();
+      if (!mutation) { this.options.exchanged?.(); await this.options.assertCurrent(); }
       return null;
     }
     const reader = response.body?.getReader();
@@ -252,7 +256,7 @@ export class CloudGithubHttp {
     // A confirmed write is an outcome, even if access was revoked while it was
     // in flight. Its caller fences presentation and returns that receipt without
     // replaying it. Protected reads always revalidate before releasing data.
-    if (!mutation) await this.options.assertCurrent();
+    if (!mutation) { this.options.exchanged?.(); await this.options.assertCurrent(); }
     if (input.text) {
       if (cacheKey) rememberConditional(cacheKey, response.headers.get("etag"), text);
       return text;

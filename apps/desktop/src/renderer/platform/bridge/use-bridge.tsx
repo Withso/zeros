@@ -61,6 +61,7 @@ export function BridgeProvider({ children }: { children: React.ReactNode }) {
         identity: target => `${cloudCatalogGeneration()}:${cloudWorkspaceDocument(target)?.generation.number ?? "unknown"}`,
         // A stale "running" row made background reads ask for a stopped VM: re-read it once.
         notRunning: target => { void refreshCloudWorkspace(target).catch(() => {}); },
+        revision: target => { const doc = cloudWorkspaceDocument(target); return doc ? `${doc.version}:${doc.status}` : undefined; },
         wakeOwner: target => {
           const doc = cloudWorkspaceDocument(target);
           return canReadCloudWorkspace(doc) && doc?.capabilities.canWrite &&

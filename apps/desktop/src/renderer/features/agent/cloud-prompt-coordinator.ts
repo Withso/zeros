@@ -24,9 +24,11 @@ export class CloudPromptCoordinator {
     private readonly live: (owner: CloudPromptOwner) => boolean = () => false) {}
   private parked(job: Job): boolean { return !job.channel.needsDelivery && this.waiting(job.channel.owner); }
   /** A plain status poll (nothing requested it) waits longer while the live connection is up. Checked at each tick,
-   * so a dropped connection returns to the short interval at once. */
+   * so a dropped connection returns to the short interval at once. A Send or Stop still to deliver keeps the short
+   * retry: the server cannot announce work that never reached it. */
   private dueAt(job: Job): number {
-    return !job.requested && job.due !== Infinity && job.due > 0 && this.live(job.channel.owner) ? job.due - POLL_MS + LIVE_POLL_MS : job.due;
+    return !job.requested && job.due !== Infinity && job.due > 0 && !job.channel.needsDelivery && this.live(job.channel.owner)
+      ? job.due - POLL_MS + LIVE_POLL_MS : job.due;
   }
   owns(channel: CloudPromptChannel): boolean {
     const job = this.jobs.get(promptOwnerKey(channel.owner));

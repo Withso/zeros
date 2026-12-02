@@ -64,7 +64,10 @@ export function cloudGithubRequestContext(deps: {
     const authority = coalescedAuthorityCheck(async (transaction?: Tx) => {
       const check = (tx: Tx) => read(tx, { context, generation: credential.generation });
       const current = await (transaction ? check(transaction) : withSystemTx(deps.pool, check));
-      if (!current.admission || Date.now() >= Math.min(admission.until, current.admission.until)) throw expired();
+      const until = current.admission ? Math.min(admission.until, current.admission.until) : -Infinity;
+      if (Date.now() >= until) throw expired();
+      // A later call this check covers is still bound by the admission it observed.
+      return until;
     });
     // The admission deadline is enforced on every call, including one a recent check covers.
     const assertCurrent = async (transaction?: Tx) => {
@@ -78,7 +81,7 @@ export function cloudGithubRequestContext(deps: {
       login: credential.identity.login,
       assertCurrent,
       api: new CloudGithubApi({ apiBaseUrl: deps.connections.config?.apiBaseUrl ?? "https://api.github.com",
-        token: credential.material.accessToken, assertCurrent, sent: authority.sent, fetch: deps.fetch,
+        token: credential.material.accessToken, assertCurrent, exchanged: authority.exchanged, fetch: deps.fetch,
         cacheScope: JSON.stringify([context.organizationId, context.actorUserId ?? context.creatorUserId, workspaceId, context.revision, credential.generation]) }),
     };
     return { context, access };

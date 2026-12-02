@@ -149,3 +149,18 @@ it("re-reads a running prompt's status every 15 s while the live connection deli
   await vi.advanceTimersByTimeAsync(2_100); expect(reads()).toBe(first + 4);
   coordinator.stop();
 });
+
+it("retries an undelivered Send every 2 s even while the live connection is up", async () => {
+  vi.useFakeTimers();
+  const f = fixture(), value = api();
+  const coordinator = new CloudPromptCoordinator(f.journal, () => {}, () => false, () => true);
+  vi.mocked(value.enqueue).mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValue({ workspaceId: owner.workspaceId, chatId: owner.chatId, userMessageId: "retry", sequence: "1", epoch: "0", acceptedAt: new Date(0).toISOString(), workspaceState: "running" });
+  const chat = coordinator.channel(owner, value, () => true, vi.fn());
+  await chat.enqueue(async () => ({ chatId: owner.chatId, userMessageId: "retry", agentId: "codex", prompt: [{ type: "text", text: "ok" }], startedAt: 1 }));
+  await coordinator.flush(chat).catch(() => {}); await vi.advanceTimersByTimeAsync(0);
+  expect(value.enqueue).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(2_100);
+  expect(value.enqueue).toHaveBeenCalledTimes(2);
+  coordinator.stop();
+});
