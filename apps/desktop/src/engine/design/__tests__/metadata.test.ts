@@ -127,8 +127,8 @@ describe("portable Design metadata", () => {
     expect(readCanvasFixture(root, directory)).toMatchObject(model);
     expect(existsSync(path.join(root, ".zeros"))).toBe(false);
     const rules = read(`${directory}/rules.md`);
-    expect(rules).toMatch(/Do not gitignore/);
-    expect(rules).toContain("Follow the user's request.");
+    expect(rules).toMatch(/do not gitignore/);
+    expect(rules).toContain("Write this project's design rules here");
     expect(rules).toContain("Zeros Settings or Design lifecycle tools");
     expect(rules.trim().split("\n").length).toBeLessThanOrEqual(8);
     const before = read(`${directory}/design.toml`);

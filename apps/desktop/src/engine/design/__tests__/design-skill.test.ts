@@ -73,17 +73,17 @@ describe("Zeros Design skill package", () => {
     }
   });
 
-  it("states the authoring contract early and documents each warning that checks it", () => {
+  it("explains the Design medium, puts the project first, and gives no task instructions", () => {
     const skillFile = path.join(process.cwd(), DESIGN_SKILL_SOURCE, DESIGN_SKILL_FILE);
     const skill = readFileSync(skillFile, "utf8");
-    const contract = skill.indexOf("## Authoring contract");
-    expect(contract).toBeGreaterThan(0);
-    expect(contract).toBeLessThan(skill.indexOf("## Verify"));
-    expect([...skill.slice(contract, skill.indexOf("## Verify")).matchAll(/^\d\. \*\*/gm)]).toHaveLength(8);
-    // Repository guidance outranks the product skill; new UI never overwrites an existing frame.
-    expect(skill.indexOf("The repository's own rules, skills and design system come first")).toBeLessThan(contract);
-    expect(skill).toContain("New UI is a new frame.");
-    expect(skill).toContain("never replace or overwrite the original");
+    const sections = ["## The folder and its pages", "## Frames", "## Styles", "## Components", "## Layers", "## People, Git and checks"]
+      .map((heading) => skill.indexOf(heading));
+    expect(sections.every((index) => index > 0)).toBe(true);
+    expect([...sections].sort((a, b) => a - b)).toEqual(sections);
+    expect(skill.indexOf("How a design should look comes from the project")).toBeLessThan(sections[0]!);
+    // How to approach a task belongs to the user and the project, not the product skill.
+    for (const directive of ["New UI is a new frame", "Validate each frame you wrote once", "Capture other themes only when", "## Authoring contract"])
+      expect(skill).not.toContain(directive);
     const verify = readFileSync(path.join(path.dirname(skillFile), "reference", "verify.md"), "utf8");
     for (const ruleId of ["repeated-inline-style", "literal-token-value", "repeated-markup"])
       expect(verify).toContain(`\`${ruleId}\``);
@@ -121,7 +121,8 @@ describe("Zeros Design skill package", () => {
       expect(format).toContain(`\`${ruleId}\``);
       expect(reference("verify.md")).toContain(`\`${ruleId}\``);
     }
-    expect(readFileSync(skillFile, "utf8")).toContain("Never write `zd-style-<part>` or a visual style on an instance");
+    expect(format).toContain("zd-style-<part>");
+    expect(readFileSync(skillFile, "utf8")).toContain("people change only its controls, slots, size and position");
   });
 
   it("keeps SKILL.md a short contract whose table links every shipped reference page", () => {

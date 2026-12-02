@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   DESIGN_MAX_FRAMES_PER_PAGE,
@@ -18,24 +20,34 @@ import {
   PREVIOUS_CONTRACT_DESIGN_RULES,
   PREVIOUS_MAIN_FRAME_DESIGN_RULES,
   PREVIOUS_GLOBAL_CLASSES_DESIGN_RULES,
+  PREVIOUS_INTENT_DESIGN_RULES,
+  PREVIOUS_INTENT_ROOT_DESIGN_RULES,
   upgradedDesignRules,
 } from "../design-rules";
+import { DESIGN_SKILL_FILE, DESIGN_SKILL_SOURCE } from "../design-skill";
+
+const format = readFileSync(
+  path.join(process.cwd(), DESIGN_SKILL_SOURCE, path.dirname(DESIGN_SKILL_FILE), "reference", "format.md"),
+  "utf8",
+);
 
 describe("page authoring guidance", () => {
-  it("describes adding native pages with stable identities and portable folders", () => {
-    expect(DESIGN_RULES).toContain("meta/canvas.json pages");
-    expect(DESIGN_RULES).toContain(
-      '{"id":"checkout","title":"Checkout","folder":"checkout","frames":[]}',
+  it("starts a project-owned rules.md and leaves how Design works to the skill", () => {
+    for (const rules of [DESIGN_RULES, ROOT_DESIGN_RULES]) {
+      expect(rules).toContain("Write this project's design rules here");
+      expect(rules).toContain("zeros-design skill");
+      expect(rules).toContain("do not gitignore it");
+      expect(rules.length).toBeLessThan(600);
+      expect(rules).not.toContain("Authoring contract");
+    }
+    expect(DESIGN_RULES).toContain("meta/canvas.json");
+    // Page records and folder rules are documented once, in the skill reference.
+    expect(format).toContain('{ "id", "title", "folder", "frames": [] }');
+    expect(format).toContain("never `meta`, `assets` or `components`");
+    expect(format).toContain("A lowercase slug is best");
+    expect(format).toContain(
+      `1–${DESIGN_MAX_PAGES} pages and at most ${DESIGN_MAX_FRAMES_PER_PAGE.toLocaleString("en-US")} frames per page`,
     );
-    expect(DESIGN_RULES).toContain("create the folder");
-    expect(DESIGN_RULES).toContain("one portable segment");
-    expect(DESIGN_RULES).toContain("lowercase slug");
-    expect(DESIGN_RULES).toContain("meta, assets or components");
-    expect(DESIGN_RULES).toContain("../tokens.css");
-    expect(DESIGN_RULES).toContain(
-      `1-${DESIGN_MAX_PAGES} pages and at most ${DESIGN_MAX_FRAMES_PER_PAGE.toLocaleString("en-US")} frames per page`,
-    );
-    expect(DESIGN_RULES).not.toContain("256");
   });
 
   it("keeps shipped generated rules recognizable with their additions intact", () => {
@@ -71,6 +83,8 @@ describe("page authoring guidance", () => {
     expect(GENERATED_DESIGN_RULES).toContain(PREVIOUS_GLOBAL_CLASSES_DESIGN_RULES);
     for (const previous of [
       ROOT_DESIGN_RULES,
+      PREVIOUS_INTENT_DESIGN_RULES,
+      PREVIOUS_INTENT_ROOT_DESIGN_RULES,
       PREVIOUS_COMPOSER_ROOT_DESIGN_RULES,
       PREVIOUS_COMPOSER_DESIGN_RULES,
       LEGACY_DESIGN_RULES,
@@ -88,23 +102,7 @@ describe("page authoring guidance", () => {
     expect(upgradedDesignRules(custom, 2)).toBe(custom);
   });
 
-  it("carries the authoring contract into upgraded directories and leaves edited rules alone", () => {
-    for (const rule of [
-      "Classes are global or a component's",
-      "Other frames define no classes of their own",
-      "used only inside that component and its instances",
-      "rule 1, 3, 4 or 8",
-      '<zd-variant name="hover" zd-state="hover">',
-      "never a second copy",
-      "var(--name)",
-      "Inline style is for one-off values",
-      "data-oid is optional",
-      "data-name",
-      "data-zd-captured on its root",
-      "The contract checks skip marked markup",
-      "repeated three or more times becomes a component",
-    ])
-      expect(DESIGN_RULES).toContain(rule);
+  it("upgrades generated rules to the project-owned file and leaves edited rules alone", () => {
     const project = "\n## Project\nKeep the supplied brand.\n";
     expect(upgradedDesignRules(PREVIOUS_PER_PAGE_DESIGN_RULES + project, 2)).toBe(DESIGN_RULES + project);
     // Upgrading twice changes nothing more.
@@ -124,26 +122,20 @@ describe("page authoring guidance", () => {
     expect(upgradedDesignRules(edited, 2)).toBe(edited);
   });
 
-  it("makes controls the only way to change an instance from outside", () => {
+  it("documents controls as the only way to change an instance from outside", () => {
     for (const rule of [
       "Anything an instance should change is a control",
-      "Never write zd-style-<part>",
-      "its own style holds only its place and size",
-      "design validate warns",
+      "zd-style-<part>",
     ])
-      expect(DESIGN_RULES).toContain(rule);
-    expect(DESIGN_RULES).not.toContain("name the parts its instances override");
+      expect(format).toContain(rule);
   });
 
   it("has agents author components as main frames on the canvas, never new components/ files", () => {
-    expect(DESIGN_RULES).toContain('"component":"card"');
-    expect(DESIGN_RULES).toContain("<template data-zd-options>");
-    expect(DESIGN_RULES).toContain('<zd-option name="heading" type="text" default="Untitled"></zd-option>');
-    expect(DESIGN_RULES).toContain("data-zd-slot");
-    expect(DESIGN_RULES).toContain("Never add components/<name>.html");
+    expect(format).toContain("<template data-zd-options>");
+    expect(format).toContain("data-zd-slot");
+    expect(format).toContain("Never add `components/<name>.html`");
     // title is an attribute an instance keeps, so it cannot name an option.
-    expect(DESIGN_RULES).not.toContain('title="Plans"');
-    expect(DESIGN_RULES).not.toContain("with <slot> and data-zd-attr");
+    expect(format).not.toContain('<zd-card title="Plans">');
     expect(DESIGN_GUIDES.components).toContain('"component"');
     expect(DESIGN_GUIDES.components).not.toContain("Define a reusable component as one direct components/name.html file");
     expect(DESIGN_GUIDES.components).not.toContain("an instance restyles a part with zd-style-<part>");

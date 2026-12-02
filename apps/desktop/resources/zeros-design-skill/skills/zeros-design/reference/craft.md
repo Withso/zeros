@@ -22,7 +22,7 @@ Use already-declared styles and tokens when they fit. A standalone reference put
 ## Content and states
 
 - Use real copy from the request, the codebase or the reference. Where a fact is missing, a visible placeholder such as `[Repository name]` reads better than invented content.
-- Show the states the surface has (`reference/states.md`) and check other themes when the change is theme-specific or the user asks.
+- Show the states the surface has (`reference/states.md`) and check each theme the design supports.
 - Draw controls with the elements they are: `<button>`, `<a href>`, `<input>` with a `<label>`. Text contrast of 4.5:1 (3:1 from 24px) keeps a mockup honest about legibility, and colors that must be told apart read best when they also differ in lightness.
 
 ## Follow the existing vocabulary
