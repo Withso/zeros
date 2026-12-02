@@ -46,6 +46,7 @@ type CreateOptions = {
   key?: string | undefined;
   canary?: string | undefined;
   requestHash?: string;
+  authorization?: string | undefined;
   workspaceTokenCreate?: true;
   createdBySessionId?: string | null;
   env?: Record<string, string> | undefined;
@@ -120,10 +121,6 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     const plainPick = (buildBranch: string | null) => input.baseBranch === undefined && buildBranch !== null && continued(buildBranch) !== undefined;
     const runtimeCanary = canary === undefined ? undefined : deps.runtimeCanary!.verify(canary,
       { creatorUserId: userId, organizationId: input.organizationId, createKey: key });
-    let computer = await deps.store.activeComputer(input.organizationId);
-    // Ready copies off, on a base from when they were on: creates come from the legacy build it replaced, as before.
-    if (!deps.projects && computer?.baseOnly) computer = (await deps.store.legacyComputer(input.organizationId)) ?? computer;
-    if (!computer && !deps.projects) throw await computerUnavailable(input.organizationId, userId);
     const record = async (create: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]) => {
       await options.authorize?.();
       // The one message naming submodules this create skipped; a replayed receipt says it again.
@@ -142,6 +139,27 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
       const workspace = await deps.store.createWorkspace(create);
       return { status: 201 as const, response: noticed(await options.document(workspace)) };
     };
+    const requestedFixture = input.repository?.toLowerCase();
+    if (requestedFixture && deps.devGithub?.isFixtureRepository(requestedFixture)) {
+      if (runtimeCanary || input.projectId || input.repositories?.length || options.workspaceTokenCreate ||
+          Object.keys(options.env ?? {}).length)
+        throw new HttpError(422, "invalid_request", "Select a single Dev fixture repository to create this workspace.");
+      const receipt = await deps.devGithub.prepare({ organizationId: input.organizationId, userId }, requestedFixture, options.authorization);
+      if ((input.branch && input.branch !== receipt.branch) || (input.baseBranch && input.baseBranch !== receipt.baseBranch))
+        throw new HttpError(409, "github_authorization_changed", "The fixture uses the branch and base assigned to this Dev run.");
+      const executionRuntime = deps.actingUserDefault ? await deps.activeCreateRuntime?.() : undefined;
+      if (deps.actingUserDefault && !executionRuntime) throw executionWorkerRequired();
+      await deps.authorizeSourceTargets?.(input.organizationId, userId,
+        [{ repository: receipt.repository, repositoryId: String(receipt.repositoryId) }]);
+      return record({ id: randomUUID(), organizationId: input.organizationId, creatorUserId: userId,
+        name: input.name ?? "zd-fixture-1", repository: receipt.repository, sourceRepositoryId: String(receipt.repositoryId),
+        branch: receipt.branch, baseBranch: receipt.baseBranch, computerBuildId: null, devFixture: true,
+        ...(executionRuntime ? { executionRuntime } : {}) });
+    }
+    let computer = await deps.store.activeComputer(input.organizationId);
+    // Ready copies off, on a base from when they were on: creates come from the legacy build it replaced, as before.
+    if (!deps.projects && computer?.baseOnly) computer = (await deps.store.legacyComputer(input.organizationId)) ?? computer;
+    if (!computer && !deps.projects) throw await computerUnavailable(input.organizationId, userId);
     // Ready copies: the Cloud Computer is tools only and a create is answered
     // from the one-repository project for this repository, the organization's
     // first, then the caller's own. Access is checked as the caller's own GitHub.

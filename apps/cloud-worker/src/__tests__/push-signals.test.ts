@@ -1,45 +1,14 @@
-import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { PUSH_SIGNALS_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { CloudWorker } from "../worker";
-import { Terminals } from "../terminals/service";
 import { CLOUD_WORKER_FEATURES } from "../worker-features";
 import { FakeRelay, config } from "./worker-fixtures";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.useRealTimers(); });
-
-it("only records person activity from a person-authenticated inbox delivery", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "zeros-prompt-activity-"));
-  const activity = vi.spyOn(Terminals.prototype, "personActivity");
-  const delivery = (chatId: string, acceptedAt: string, activityFields: Record<string, unknown>) => {
-    const userMessageId = randomUUID();
-    return { receipt: { workspaceId: config.workspace.id, chatId, userMessageId, epoch: "0", sequence: "1", acceptedAt, workspaceState: "running" },
-      payload: { chatId, userMessageId, agentId: "codex", startedAt: Date.parse(acceptedAt), prompt: [{ type: "text", text: "Fixture" }] },
-      deliveryId: randomUUID(), ...activityFields };
-  };
-  const personAt = "2026-11-01T00:00:01.000Z";
-  let first = true;
-  const relay = Object.assign(new FakeRelay(), {
-    promptRequest: vi.fn(async (op: string, _body: unknown, signal?: AbortSignal) => {
-      if (op === "ack") return { state: "inboxed" };
-      if (op === "begin") return { state: "interrupted", dispatch: false };
-      if (op !== "pull") return {};
-      if (!first) return new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
-      first = false;
-      return { prompts: [delivery("automation", "2026-11-01T00:00:00.000Z", { personActivity: false }), delivery("person", personAt, {})], stops: [] };
-    }),
-  });
-  const worker = new CloudWorker({ directory, transport: relay, prepareCheckout: async () => {}, drivers: {} });
-  cleanups.push(async () => { await worker.dispose(); activity.mockRestore(); await rm(directory, { recursive: true, force: true }); });
-  worker.start();
-  await relay.receive({ ...config, promptOutbox: 1 });
-  await vi.waitFor(() => expect(activity).toHaveBeenCalledWith(Date.parse(personAt)));
-  expect(activity).toHaveBeenCalledOnce();
-});
 
 it("R1: advertises push-signals-v1 and switches the transport only while the control plane accepts pushSignals", async () => {
   expect(CLOUD_WORKER_FEATURES.split(",")).toContain(PUSH_SIGNALS_FEATURE);

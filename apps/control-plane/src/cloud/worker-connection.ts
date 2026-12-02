@@ -1,6 +1,6 @@
 import { ENVIRONMENT_RELOAD_FEATURE } from "./environment-contract.js";
 import WebSocket from "ws";
-import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CHECKOUT_SOURCE_FEATURE } from "./contract.js";
+import { CLOUD_V2_MAX_FRAME_BYTES, CLOUD_V2_WORKER_BRIDGE_PATH, CLOUD_V2_WORKER_BRIDGE_PROTOCOL, CHECKOUT_SOURCE_FEATURE, DEV_FIXTURE_GIT_FEATURE } from "./contract.js";
 import type { CloudV2Workspace } from "./store.js";
 
 /** Port credentials stay out of ordinary documents; only an authorized sync
@@ -18,6 +18,7 @@ export const workerSupportsLocalCommandReason = (socket: WebSocket): boolean => 
 export const workerSupportsNotifyUser = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("notify-user-v1") ?? false;
 export const workerSupportsMcp = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("mcp-v1") ?? false;
 export const workerSupportsSetup = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("workspace-setup-v1") ?? false;
+export const workerSupportsRepositoryBehavior = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("repository-behavior-v1") ?? false;
 export const workerSupportsRepositorySetup = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("repository-setup-v1") ?? false;
 export const workerSupportsCheckout = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("checkout-v2") ?? false;
 export const workerSupportsCheckoutSource = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(CHECKOUT_SOURCE_FEATURE) ?? false;
@@ -32,6 +33,7 @@ export const workerSupportsGitIdentity = (socket: WebSocket): boolean => peerFea
 export const workerSupportsCodeReview = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("code-review-v1") ?? false;
 export const workerSupportsEnvironmentReload = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(ENVIRONMENT_RELOAD_FEATURE) ?? false;
 export const workerSupportsEnvironment = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("workspace-environment-v1") ?? false;
+export const workerSupportsDevFixtureGit = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has(DEV_FIXTURE_GIT_FEATURE) ?? false;
 export const workerSupportsRuntimeUpdate = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("runtime-update-v1") ?? false;
 export const workerSupportsPushSignals = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("push-signals-v1") ?? false;
 export const workerSupportsPush = (socket: WebSocket): boolean => peerFeatures.get(socket)?.has("worker-push-v1") ?? false;

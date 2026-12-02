@@ -13,10 +13,9 @@ import { validateDatabaseConnections } from "./database-config.js";
 import { developmentIdentity, previewRouterProof, type DevelopmentIdentity } from "./development-environment.js";
 import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { cloudWorkspaceChannelEnabled } from "./cloud/channel-policy.js";
-import { cloudV2ResourcePrefix } from "./cloud/resource-names.js";
 import { previewStorageCredentials, type CloudStorage, type PreviewCloudStorage } from "./cloud/storage-credentials.js";
 import { loadZerosDevAuthConfig, type ZerosDevAuthConfig } from "./zeros-dev-auth-config.js";
-import { BOAT_BILLING_ORG_PATTERN } from "./cloud/boat-client.js";
+import type { BoatCredentials } from "./cloud/boat-client.js";
 import { DEFAULT_SLOW_REQUEST_LOG_MS } from "./request-timing.js";
 import { loadWorkerPollIntervals, type WorkerPollIntervals } from "./worker-polling-config.js";
 import { validateReleaseLedgerUrl } from "./client-compatibility.js";
@@ -214,6 +213,7 @@ export type Config = {
   /** WorkOS secrets live only on Railway. Null only for embedders and tests
    * that run without WorkOS management credentials. */
   workos: WorkOSBackendConfig | null;
+  previewWorkOS?: { id: string; proof: string; appOrigin: string };
   /** Fixed Alpha test identity; omitted/disabled everywhere else. No password. */
   zerosDevAuth?: ZerosDevAuthConfig | null;
   /** Exact, environment-bound invitation landing page (without a query). */
@@ -310,7 +310,7 @@ export type CloudV2Config = {
   /** How long after start a replica waits before async creates. Defaults to
    * one lifecycle scan interval, or none on the development channel. */
   asyncCreateDelayMs?: number;
-  boat: { apiKey: string; billingOrg?: string };
+  boat: BoatCredentials;
   /** https:// origin of the API service; agents reach the model proxy here. */
   apiUrl: string;
   /** wss:// origin of the realtime service; the Mac app connects here. */
@@ -330,8 +330,19 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
     return null;
   }
   const apiKey = env.BOAT_API_KEY?.trim();
-  if (!apiKey) throw new Error("Invalid environment: CLOUD_V2_ENABLED requires BOAT_API_KEY");
   const billingOrg = env.BOAT_BILLING_ORG?.trim();
+  const preview = development && "kind" in development && development.kind === "preview" ? development : undefined;
+  let boat: BoatCredentials;
+  if (preview) {
+    const proof = env.ZEROS_PREVIEW_BOAT_PROOF ?? "";
+    if (channel !== "development" || !/^[0-9a-f]{64}$/.test(proof) || apiKey || billingOrg)
+      throw new Error("Invalid environment: preview Boat requires the lease credential");
+    boat = { preview: { id: preview.id, proof } };
+  } else {
+    if (env.ZEROS_PREVIEW_BOAT_PROOF) throw new Error("Invalid environment: unexpected preview Boat credential");
+    if (!apiKey) throw new Error("Invalid environment: CLOUD_V2_ENABLED requires BOAT_API_KEY");
+    boat = { apiKey, ...(billingOrg ? { billingOrg } : {}) };
+  }
   const promptOutbox = env.CLOUD_V2_PROMPT_OUTBOX_ENABLED?.trim().toLowerCase();
   if (promptOutbox && !["true", "false"].includes(promptOutbox)) throw new Error("Invalid environment: CLOUD_V2_PROMPT_OUTBOX_ENABLED must be true or false");
   const messageAuthority = env.CLOUD_V2_MESSAGE_AUTHORITY_ENABLED?.trim().toLowerCase();
@@ -369,10 +380,9 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (sharedBaseSetting && sharedBaseSetting !== "off" && sharedBaseSetting !== "auto" && !/^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/.test(sharedBaseSetting))
     throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must be a Boat snapshot name, off or auto");
   const sharedBaseSnapshot = sharedBaseSetting === "off" || sharedBaseSetting === "auto" ? undefined : sharedBaseSetting;
-  const preview = development && "kind" in development && development.kind === "preview" ? development : undefined;
-  if (preview && sharedBaseSnapshot && !sharedBaseSnapshot.startsWith(cloudV2ResourcePrefix(channel, preview)))
-    throw new Error("Invalid environment: CLOUD_V2_SHARED_BASE_SNAPSHOT must belong to this preview lease");
-  const sharedBaseOverride: CloudV2SharedBaseOverride | null = sharedBaseSetting === "off" ? { kind: "off" }
+  if (preview && (readyCopies === "true" || (sharedBaseSetting && sharedBaseSetting !== "off")))
+    throw new Error("Invalid environment: preview Boat requires ready copies and shared base off");
+  const sharedBaseOverride: CloudV2SharedBaseOverride | null = preview || sharedBaseSetting === "off" ? { kind: "off" }
     : sharedBaseSetting === "auto" ? { kind: "auto" } : sharedBaseSetting ? { kind: "name", name: sharedBaseSetting } : null;
   const executionAuthCache = env.CLOUD_V2_EXECUTION_AUTH_CACHE?.trim().toLowerCase() || "off";
   if (!["off", "shadow", "on"].includes(executionAuthCache)) throw new Error("Invalid environment: CLOUD_V2_EXECUTION_AUTH_CACHE must be off, shadow or on");
@@ -420,7 +430,7 @@ function loadCloudV2Config(env: NodeJS.ProcessEnv, channel: string, development:
   if (runtimeCanary?.keys.some(key => workerPublicKeys.has(key.publicKey))) throw new Error("Invalid environment: runtime canaries require a dedicated signing key");
   const release = loadRuntimeRelease(env.CLOUD_V2_RUNTIME_RELEASE_METADATA);
   return {
-    boat: { apiKey, ...(billingOrg ? { billingOrg } : {}) },
+    boat,
     promptOutbox: promptOutbox === "true",
     messageAuthority: messageAuthority !== "false",
     checkpointRetry: checkpointRetry === "true",
@@ -634,7 +644,7 @@ function loadWorkOSBackendConfig(
 
 function validateWorkOSOriginSeparation(
   auth: AuthBackendConfig,
-  backend: WorkOSBackendConfig,
+  backend: Pick<WorkOSBackendConfig, "appOrigin" | "opsOrigin">,
 ): void {
   let audienceOrigin: string | null = null;
   try {
@@ -1031,7 +1041,11 @@ function traceExportUrl(raw: string | undefined): string | undefined {
 
 const RETIRED_RAILWAY_ENVIRONMENTS = new Set(["beta"]);
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: ConfigDiagnostics = console): Config {
+export function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  diagnostics: ConfigDiagnostics = console,
+  options: { migrationOnly?: boolean } = {},
+): Config {
   const development = developmentIdentity(env);
   const routerProof = previewRouterProof(env);
   const parsed = EnvSchema.safeParse(env);
@@ -1054,19 +1068,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
   const appOrigin = e.APP_ORIGIN
     ? validatedAppOrigin(e.APP_ORIGIN, e.NODE_ENV)
     : null;
-  const workos = loadWorkOSBackendConfig(e, appOrigin);
+  const preview = development && "kind" in development && development.kind === "preview" ? development : null;
+  const workos = preview ? null : loadWorkOSBackendConfig(e, appOrigin);
+  const proof = env.ZEROS_PREVIEW_WORKOS_PROOF;
+  if (preview && (env.WORKOS_API_KEY !== undefined || env.WORKOS_DEV_API_KEY !== undefined)) {
+    throw new Error("Invalid environment: Dev preview must not have a WorkOS API key");
+  }
+  if (preview && !options.migrationOnly && !/^[0-9a-f]{64}$/.test(proof ?? "")) {
+    throw new Error("Invalid environment: ZEROS_PREVIEW_WORKOS_PROOF is required");
+  }
+  const origins = workos ?? { appOrigin: appOrigin!, opsOrigin: null };
   const inviteLinkBase = loadInviteLinkBase(
     e.INVITE_LINK_BASE,
-    workos.appOrigin,
+    origins.appOrigin,
     e.NODE_ENV,
   );
-  validateWorkOSOriginSeparation(auth, workos);
+  validateWorkOSOriginSeparation(auth, origins);
   validateRailwayEnvironment(
     env,
     e.AUTH_AUDIENCE,
-    workos.appOrigin,
+    origins.appOrigin,
     inviteLinkBase,
-    workos.opsOrigin,
+    origins.opsOrigin,
     e.ZEROS_SELF_HOSTED === "true",
   );
 
@@ -1118,6 +1141,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",
     auth,
     workos,
+    ...(preview && proof && { previewWorkOS: { id: preview.id, proof, appOrigin: origins.appOrigin } }),
     zerosDevAuth: loadZerosDevAuthConfig(env, deploymentChannel, auth),
     inviteLinkBase,
     port: e.PORT,

@@ -89,6 +89,8 @@ export async function readCloudMcpRepositories(key: string) {
     const userId = (JSON.parse(key) as string[])[1]!;
     const connection = await readCloudGithubConnection(userId, organizationId);
     assertMcpOwnerKey(key);
+    if (connection.fixtureOnly)
+      throw new Error("Dev fixture GitHub provides repository metadata only. Cloud MCP configuration requires a full GitHub connection.");
     if (!connection.selectedMethod || connection.methods[connection.selectedMethod].health !== "connected")
       throw new Error("Connect cloud GitHub in this organization's settings to choose repositories.");
     const repositories = new Map<string, { value: string; label: string }>();

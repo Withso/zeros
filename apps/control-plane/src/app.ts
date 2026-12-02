@@ -13,7 +13,8 @@ import { DatabaseAcquireTimeoutError } from "./db.js";
 import { createReleaseIdentityRoutes } from "./release-identity.js";
 import { ClientCompatibility, createClientCompatibilityMiddleware } from "./client-compatibility.js";
 import { createAuthMiddleware } from "./auth.js";
-import { previewGithubRouter } from "./github-preview-oauth.js";
+import { mountPreviewGithubReceivers, previewGithubRouter } from "./github-preview-oauth.js";
+import { createDevGithubChooser } from "./cloud/dev-github-chooser.js";
 import { createCloudV2ProxyRoutes, CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./cloud/proxy.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./cloud/routes.js";
 import { createMcpServices } from "./mcp/composition.js";
@@ -42,6 +43,7 @@ import {
   enqueueSessionsRevokedNotification,
 } from "./workos-desktop-revocation.js";
 import { createWorkOSDesktopAuthorizationRoutes } from "./workos-desktop-authorization.js";
+import { previewDesktopAuthorization } from "./preview-workos.js";
 import { createDevAuthConfigurationRoutes } from "./dev-auth-configuration.js";
 import { createZerosDevAuthRoutes, zerosDevAuthEnabled, ZEROS_DEV_AUTH_PATHS, type ZerosDevAuthDependencies } from "./zeros-dev-auth.js";
 import { DatabaseZerosDevAuthRepository } from "./zeros-dev-auth-repository.js";
@@ -306,6 +308,13 @@ export function createApp(
     );
   }
 
+  if (config.previewWorkOS) {
+    app.route("/", createWorkOSDesktopAuthorizationRoutes(
+      previewDesktopAuthorization(config.auth),
+      config.previewWorkOS.appOrigin,
+    ));
+  }
+
   // /v1 uses explicit bearer tokens, with credentialed CORS disabled;
   // wildcard origins grant no ambient cookie authentication.
   app.use(
@@ -355,11 +364,14 @@ export function createApp(
   // bearer. Mount it before auth, including the unconfigured 503 response;
   // remaining GitHub routes keep normal auth, body limits and per-user limits.
   const cloudGithub = dependencies.cloudV2?.routes.githubConnections;
+  const devGithubChooser = cloudGithub && createDevGithubChooser(config, cloudGithub.store);
+  const previewRouter = previewGithubRouter(config, app, !!devGithubChooser);
   if (config.github) {
     app.route("/", createGithubPublicRoutes(pool, config.github, cloudGithub
       ? { cloudCallback: (state,code,denied,setupAction) => cloudGithub.callback(state,code,denied,setupAction) } : {},
-      previewGithubRouter(config, app)));
+      previewRouter));
   } else {
+    if (previewRouter) mountPreviewGithubReceivers(app, previewRouter);
     console.warn(
       "[control-plane] GitHub App sign-in is not configured — " +
         "/v1/github/* answers 503 github_not_configured.",
@@ -430,7 +442,7 @@ export function createApp(
       dependencies.securityEventBroker ?? new PostgresSecurityEventBroker(pool),
     ),
   );
-  if (dependencies.cloudV2) app.route("/", createCloudV2Routes(dependencies.cloudV2.routes));
+  if (dependencies.cloudV2) app.route("/", createCloudV2Routes(dependencies.cloudV2.routes, devGithubChooser));
   if (dependencies.cloudApi) app.route("/", createCloudApiManagementRoutes(dependencies.cloudApi.credentials));
   app.route(
     "/",

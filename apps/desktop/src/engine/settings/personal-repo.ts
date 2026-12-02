@@ -334,7 +334,7 @@ export function readPersonalRepoSettings(
     if (!current.exists && !legacy.exists) return current;
     const supported = sanitizeLayer(legacy.doc, "repo").doc;
     const inherited: RawSettingsDoc = {};
-    for (const key of ["scripts", "git", "prompts", "design"]) {
+    for (const key of ["scripts", "git", "prompts", "design", "models", "workspaces"]) {
       if (supported[key] !== undefined) inherited[key] = supported[key];
     }
     const doc = applySettingsPatch(inherited, current.doc);

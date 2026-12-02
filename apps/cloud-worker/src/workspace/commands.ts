@@ -15,8 +15,7 @@ export interface CommandOptions {
 export interface CommandResult { stdout: string; code: number }
 export type CommandRunner = (program: "git" | "gh", args: string[], options?: CommandOptions) => Promise<CommandResult>;
 
-/** Why a Git command failed, as a closed detail read from its stderr inside the worker; the stderr itself (remote
- * URLs, credentials) never leaves. The first matching class wins. */
+/** Why a Git command failed, as a closed detail. Raw Git output never leaves the worker. */
 export const GIT_FAILURE_DETAILS = ["credential_missing", "auth_rejected", "permission_denied", "repository_not_found", "protected_branch",
   "hook_declined", "remote_rejected", "network", "timeout", "other"] as const;
 export type GitFailureDetail = typeof GIT_FAILURE_DETAILS[number];
@@ -48,10 +47,13 @@ const DETAIL_FOR_REASON: Record<CloudGithubUnavailableReason, GitFailureDetail> 
 };
 /** A failed Git command's error: a broker refusal (the credential helper printed one of our fixed messages before telling
  * Git to quit) keeps that reason and its copy; anything else is classified from stderr, which never leaves. */
-export function gitCommandError(stderr: string, error: { killed?: boolean; signal?: string | null } | null): GitCommandError {
+export function gitCommandError(stderr: string, error: { killed?: boolean; signal?: string | null } | null, porcelain = ""): GitCommandError {
   const reason = githubFailureReasonIn(stderr);
-  return reason ? new GitCommandError(DETAIL_FOR_REASON[reason], githubAuthenticationMessage(githubAuthenticationError(reason)))
-    : new GitCommandError(gitFailureDetail(stderr, error), undefined, /\[rejected\]|non-fast-forward|fetch first|stale info/i.test(stderr));
+  if (reason) return new GitCommandError(DETAIL_FOR_REASON[reason], githubAuthenticationMessage(githubAuthenticationError(reason)));
+  // Porcelain puts per-ref rejections on stdout. Classify only their summaries, without URLs or ref names.
+  const rejections = [...porcelain.matchAll(/^!\t[^\t\r\n]+\t([^\r\n]+)$/gm)].map(match => match[1]).join("\n");
+  const classified = rejections ? `${stderr}\n${rejections}` : stderr;
+  return new GitCommandError(gitFailureDetail(classified, error), undefined, /\[rejected\]|non-fast-forward|fetch first|stale info/i.test(classified));
 }
 
 /** No shell interpolation and no ambient provider/worker credentials. stderr
@@ -69,7 +71,7 @@ export function commandRunner(cwd: string, wiring: NodeJS.ProcessEnv = {}): Comm
       else if (program === "git" && /^(?:Author|Committer) identity unknown$|^fatal: (?:empty ident name|no email was given|unable to auto-detect email address)/m.test(stderr))
         reject(new WorkspaceError("GIT_IDENTITY_REQUIRED", "Reconnect GitHub in Zeros to configure your commit identity, or set a repository-local Git identity."));
       else if (error?.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") reject(new WorkspaceError("GIT_OUTPUT_TOO_LARGE", "This result is too large. Select a file to view its changes."));
-      else reject(program === "git" ? gitCommandError(stderr, error)
+      else reject(program === "git" ? gitCommandError(stderr, error, args[0] === "push" && args.includes("--porcelain") ? stdout : "")
         : new WorkspaceError("GIT_COMMAND_FAILED", "The Git command could not be completed. Check the repository state and try again."));
     });
     child.stdin?.on("error", () => {});

@@ -59,7 +59,9 @@ describe("worker bridge routing through a fake relay", () => {
     git(directory, "init", "-q", "-b", config.workspace.branch, source);
     git(directory, "clone", "-q", source, checkoutPath);
     git(checkoutPath, "symbolic-ref", "HEAD", `refs/heads/${config.workspace.branch}`);
-    const setupRunner = vi.fn(async () => 0);
+    let completeSetup!: (exitCode: number) => void;
+    const script = new Promise<number>(resolve => { completeSetup = resolve; });
+    const setupRunner = vi.fn(() => script);
     const reportSetup = vi.fn(async (_status: CloudV2SetupStatus) => {});
     const url = `https://github.com/${config.workspace.repository}.git`;
     const run = commandRunner(checkoutPath);
@@ -116,6 +118,11 @@ describe("worker bridge routing through a fake relay", () => {
       await relay.request(CLIENT_A, request);
       await expect.poll(() => relay.response(request.id)).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { publishedFirstCommit: true } });
     }
+    try {
+      await vi.waitFor(() => expect(setupRunner).toHaveBeenCalledOnce());
+      expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: false });
+    } finally { completeSetup(0); }
+    await vi.waitFor(() => expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: true }));
     await vi.waitFor(() => expect(reportSetup.mock.calls.slice(-2).map(([status]) => status.state)).toEqual(["running", "succeeded"]));
     if (arrival === "pull" || arrival === "rebase") await integrate();
     await worker.dispose();

@@ -11,9 +11,12 @@ import { hasIndependentHeadRoots, validateGitReset, requireGitPaths, gitResetArg
 
 type ConflictState = "merge" | "rebase" | "cherry-pick" | "revert" | null;
 interface GitOptions {
+  published?: (branch: string, repository: string) => Promise<void>;
   run?: CommandRunner;
   baseBranch?: () => string;
+  archiveOnMerge?: () => boolean;
   githubRepository?: () => string;
+  devFixtureUrl?: () => string | undefined;
   setBaseBranch?: (branch: string) => Promise<void>;
   changed?: () => void;
   historyDiff?: (params: Record<string, unknown>) => Promise<unknown>;
@@ -110,6 +113,7 @@ export class GitService {
   }
 
   private async githubPushRepository(url: string): Promise<string | null> {
+    if (url === this.options.devFixtureUrl?.()) return this.scope.workspace.repository;
     const direct = githubRemoteRepository(url);
     if (direct) return direct;
     const alias = await (this.options.resolveSshAlias?.(url) ??
@@ -141,6 +145,14 @@ export class GitService {
         return { url, empty: true, branch, repository };
       } catch { return { url, empty: true, branch: null, repository }; }
     } catch { return null; }
+  }
+
+  private async recordPublication(output: string, branch: string, destination: string) {
+    const repository = githubRemoteRepository(destination), ref = `refs/heads/${branch}`;
+    if (repository && output.split("\n").some(line => {
+      const [flag, refs] = line.split("\t");
+      return flag === "*" && refs?.endsWith(`:${ref}`);
+    })) await this.options.published?.(branch, repository);
   }
 
   private async requirePublishedDestination(remote: string) {
@@ -183,7 +195,7 @@ export class GitService {
     const firstPush = destination?.branch && destination.repository?.toLowerCase() === repository.toLowerCase()
       ? { branch: destination.branch, committed: Boolean(await this.probe(["ls-tree", "--name-only", "HEAD"])) }
       : null;
-    return { ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
+    return { ...(this.options.archiveOnMerge?.() ? { archiveOnMerge: true } : {}), ...bucketPorcelain(raw), conflictState, ...tracking, shallow: shallow === "true",
       ...(firstPushProbeNeeded === undefined ? {} : { firstPushProbeNeeded }),
       ...(destination === undefined ? {} : { firstPush, firstPushRequired: destination?.empty === true, firstPushProbeUnavailable: destination === null }) };
   }
@@ -468,8 +480,8 @@ export class GitService {
   }
   /** A continued GitHub branch can be pushed from several workspaces (each VM is its own clone), so a refusal
    * because it moved says so, as Local does. */
-  private async continuedPush(branch: string, push: () => Promise<string>): Promise<void> {
-    try { await push(); }
+  private async continuedPush(branch: string, push: () => Promise<string>): Promise<string> {
+    try { return await push(); }
     catch (error) {
       if (error instanceof GitCommandError && error.remoteMoved && this.scope.workspace.sourceExisting && branch === this.scope.workspace.branch)
         throw new GitCommandError(error.detail, `Someone else pushed to ${branch}. Pull their changes, then push again.`, true);
@@ -502,11 +514,15 @@ export class GitService {
           throw new WorkspaceError("GIT_STATE_CHANGED", "The workspace branch changed. Refresh before creating the pull request.");
         if (await this.conflictState()) throw new WorkspaceError("GIT_STATE_CHANGED", "Finish the current Git operation before publishing this branch.");
         const destination = await this.requirePublishedDestination("origin");
-        if (githubRemoteRepository(destination)?.toLowerCase() !== repository.toLowerCase())
+        if ((destination === this.options.devFixtureUrl?.() ? this.scope.workspace.repository : githubRemoteRepository(destination))?.toLowerCase() !== repository.toLowerCase())
           throw new WorkspaceError("GITHUB_REMOTE_CHANGED", "Origin no longer points to this workspace's GitHub repository. Refresh its connection before publishing.");
         // Capture the commit and destination: a terminal edit of HEAD or origin
         // during the request cannot silently publish a different branch/repo.
-        await this.continuedPush(branch, () => this.git(["push", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 }));
+        await this.continuedPush(branch, async () => {
+          const output = await this.git(["push", "--porcelain", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
+          await this.recordPublication(output, branch, destination);
+          return output;
+        });
         const currentDestination = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
         if (destination !== currentDestination || branch !== await this.branch() || headSha !== await this.head() || baseBranch !== this.baseBranch ||
           repository !== (this.options.githubRepository?.() ?? this.scope.workspace.repository))
@@ -603,8 +619,12 @@ export class GitService {
         const branch = await this.requireBranch();
         // A qualified source, so a tag of the same name never makes it ambiguous; no destination, so Git still applies
         // a configured remote.<name>.push mapping.
-        await this.continuedPush(branch, () => this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, `refs/heads/${branch}`], { timeout: 120_000 }));
-        if (!destination.multiple) await this.rememberPush(remote, branch, destination.url);
+        const output = await this.continuedPush(branch, () => this.git(["push", "--porcelain", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, `refs/heads/${branch}`], { timeout: 120_000 }));
+        if (!destination.multiple) {
+          await this.rememberPush(remote, branch, destination.url);
+          if (remote === "origin" && (await this.probe(["remote", "get-url", "--push", "--all", remote])) === destination.url)
+            await this.recordPublication(output, branch, destination.url);
+        }
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);
         return { remoteRef: `${remote}/${branch}`, ahead, behind };
       }

@@ -22,7 +22,8 @@ export type CloudV2RuntimeStore = StaticCloudStorage;
 /** The pinned runtime. `url` presigns it, or another published runtime by its sha256. */
 export type CloudV2Runtime = { sha256: string; url(sha256?: string): Promise<string> };
 
-export const cloudV2RuntimeKey = (sha256: string) => `cloud-v2/runtime/${sha256}.tar.gz`;
+export const cloudV2RuntimeKey = (sha256: string, previewScope?: string) =>
+  `cloud-v2/runtime/${previewScope ? `${previewScope}/` : ""}${sha256}.tar.gz`;
 
 export function cloudV2Runtime(sha256: string, store: CloudStorage, previewScope?: string): CloudV2Runtime {
   if (!SHA256.test(sha256)) throw new Error("Invalid runtime sha256");
@@ -31,8 +32,7 @@ export function cloudV2Runtime(sha256: string, store: CloudStorage, previewScope
     sha256,
     url: async (target = sha256) => {
       if (!SHA256.test(target)) throw new Error("Invalid runtime sha256");
-      const Key = previewScope ? `cloud-v2/runtime/${previewScope}/${target}.tar.gz` : cloudV2RuntimeKey(target);
-      return presignCloudStorage(client, new GetObjectCommand({ Bucket: store.bucket, Key }), URL_TTL_SECONDS, store);
+      return presignCloudStorage(client, new GetObjectCommand({ Bucket: store.bucket, Key: cloudV2RuntimeKey(target, previewScope) }), URL_TTL_SECONDS, store);
     },
   };
 }

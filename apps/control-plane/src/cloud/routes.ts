@@ -13,6 +13,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import { CLOUD_CLIENT_ROLLOVER_FEATURE } from "./client-auth-contract.js";
 import { WORKSPACE_REPOSITORIES_FEATURE } from "./contract.js";
+import { fileEditAgeMs } from "./file-edit-activity.js";
 import type { CloudWorkspaceSync } from "./workspace-sync/store.js";
 import { createCloudWorkspaceSyncRoutes } from "./workspace-sync/routes.js";
 import type { CloudWorkspaceGithubReadTokens } from "./workspace-sync/github-read-token.js";
@@ -32,6 +33,7 @@ import { type CloudSourceTarget, type CloudSourceContinuation, type CloudSourceP
 import { CloudGithubPrService } from "./github-pr-service.js";
 import type { CloudGithubConnections } from "./github-connections.js";
 import { createCloudGithubConnectionRoutes } from "./github-connection-routes.js";
+import type { DevGithubChooser } from "./dev-github-chooser.js";
 import type { CloudGithubUnavailableReason } from "./github-connection-contract.js";
 import type { CloudEnvironments } from "./environment-store.js";
 import { createCloudEnvironmentRoutes } from "./environment-routes.js";
@@ -43,6 +45,7 @@ import { createCloudTeamRoutes } from "./team-sharing/routes.js";
 import type { CloudTeamSharing } from "./team-sharing/store.js";
 import { TEAM_SHARING_HEADER, TEAM_OWNERSHIP_HEADER, teamOwnershipRequired } from "./team-sharing/contract.js";
 import { WORKSPACE_NAME_LIMIT, WORKSPACE_TITLE_CODE_POINTS_FEATURE } from "./workspace-display-name.js";
+import { createDevChatWriteProbeRoutes, type DevChatWriteProbe } from "./dev-chat-write-probe.js";
 
 export type CloudGithubWorkspaceDocument = CloudV2Workspace & {
   checkoutPath?: string;
@@ -79,6 +82,7 @@ const ChatEditSchema = z.object({ title: CloudV2SessionNameSchema.transform(valu
   .strict().refine(value => value.title !== undefined || value.archived !== undefined);
 
 export type CloudV2RouteDeps = {
+  devChatWrites?: { lease: string; probe: DevChatWriteProbe };
   connectReady?: boolean;
   actingUserDefault?: boolean;
   activeCreateRuntime?(canary?: RuntimeCanaryAdmission): Promise<RuntimeCapabilities>;
@@ -87,7 +91,7 @@ export type CloudV2RouteDeps = {
   workspaceSync?: CloudWorkspaceSync;
   workspaceGithubReadTokens?: CloudWorkspaceGithubReadTokens;
   localDevices?: CloudLocalDeviceRoutes;
-  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markActive" | "rename"> & Partial<Pick<CloudV2Store, "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
+  store: Pick<CloudV2Store, "activeComputer" | "legacyComputer" | "createWorkspace" | "createWorkspaceOnce" | "readCreateReceipt" | "get" | "promptContext" | "list" | "requestLifecycle" | "transition" | "issueToken" | "listChats" | "messageWindow" | "searchMessages" | "messageRange" | "messageSince" | "markMachinePersonActivity" | "rename"> & Partial<Pick<CloudV2Store, "prompts" | "getByNumber" | "chatEdits" | "requestExecutionLifecycle" | "dismissLostWork" | "personActivity" | "setKeep" | "recoverFailedWorkspace">>;
   /** Roll out only with a runtime that advertises durable prompt delivery. */
   promptOutbox?: boolean;
   computers: Pick<CloudV2Computers, "requireMember" | "requireAdmin" | "overview" | "enqueue" | "buildConfigured" | "buildSourceTargets" | "saveRecipe" | "discardRecipe" | "reactivate" | "log" | "logRepositories" | "ensureBase" | "baseState">
@@ -105,6 +109,8 @@ export type CloudV2RouteDeps = {
   resolveMemberRepository?(organizationId: string, userId: string, repository: string): Promise<{ repository: string; repositoryId: string; defaultBranch: string }>;
   /** Projects' and GitHub connections' own routes. */
   projectRoutes?: ProjectRouteDeps;
+  devGithub?: DevGithubChooser;
+  devFixturePr?(workspaceId: string, userId: string, body: unknown): Promise<object | undefined>;
   /** Present only when ready copies are on (CloudV2Config.readyCopies). */
   readyCopies?: {
     /** Per project id. */
@@ -140,6 +146,7 @@ export type CloudV2RouteDeps = {
   github?: { service: Pick<CloudGithubPrService, "execute">; documents(workspaces: readonly CloudV2Workspace[]): Promise<CloudGithubWorkspaceDocument[]> };
   githubConnections?: CloudGithubConnections;
   environments?: CloudEnvironments;
+  repositoryBehavior?: Hono;
   runtimeCanary?: RuntimeCanaryAuthority;
   runtimeCanaryStatus?(userId: string, grantId: string): Promise<RuntimeCanaryStatus | null>;
 };
@@ -160,8 +167,9 @@ function workspaceDocument(c: Context, workspace: CloudGithubWorkspaceDocument, 
 /** A person's pull request writes, which count as workspace activity; syncs, lists, checks and reads do not. */
 const GITHUB_WRITES = new Set(["gh.prCreate", "gh.prUpdate", "gh.prMarkReady", "gh.prMerge", "gh.prComment", "gh.prRerunFailed"]);
 
-export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
+export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: DevGithubChooser): Hono {
   const app = new Hono();
+  if (deps.devChatWrites) app.route("/", createDevChatWriteProbeRoutes(deps.devChatWrites.lease, deps.devChatWrites.probe));
   const chatEdits = deps.store.chatEdits;
   const connections = new WeakMap<Context, Promise<Awaited<ReturnType<CloudExecutionContexts["connectionWorkspace"]>>>>();
   const activeWorkspaces = new WeakMap<Context, Promise<boolean>>();
@@ -194,8 +202,9 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
   if (deps.localDevices) app.route("/", createCloudLocalDeviceRoutes(deps.localDevices));
   if (deps.workspaceSync) app.route("/", createCloudWorkspaceSyncRoutes(deps.workspaceSync));
   if (deps.workspaceGithubReadTokens) app.route("/", createCloudWorkspaceGithubReadTokenRoutes(deps.workspaceGithubReadTokens));
+  if (deps.repositoryBehavior) app.route("/", deps.repositoryBehavior);
   if (deps.environments) app.route("/", createCloudEnvironmentRoutes(deps.environments));
-  if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections));
+  if (deps.githubConnections) app.route("/",createCloudGithubConnectionRoutes(deps.githubConnections, devGithubChooser));
   if (deps.projectRoutes) app.route("/", createProjectRoutes(deps.projectRoutes));
   const documents = async (c: Context, workspaces: readonly CloudV2Workspace[]) =>
     (deps.github ? await deps.github.documents(workspaces) : workspaces).map(workspace => toWorkspaceDocument(c, workspace));
@@ -235,7 +244,8 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     if (!id.success || !deps.github) throw new HttpError(404, "not_found", "Cloud pull requests are not available.");
     c.header("Cache-Control", "no-store");
     const body = await c.req.json().catch(() => null);
-    const result = await deps.github.service.execute(id.data, c.get("user").id, body);
+    const userId = c.get("user").id;
+    const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body);
     // A person's pull request write is activity, and may happen while the workspace sleeps; reads and syncs are not.
     if (GITHUB_WRITES.has((body as { op?: unknown } | null)?.op as string)) await personActivity(id.data);
     return c.json(result);
@@ -254,7 +264,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     const parsed = CloudWorkspaceCreateSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "invalid_request", "Invalid cloud workspace request");
     const result = await createWorkspace(c.get("user").id, parsed.data, {
-      key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER),
+      key: c.req.header("Idempotency-Key"), canary: c.req.header(RUNTIME_CANARY_HEADER), authorization: c.req.header("Authorization"),
       receiptDocument: workspace => ({ workspace: toWorkspaceDocument(c, workspace) }),
       document: async workspace => ({ workspace: await document(c, workspace) }),
     });
@@ -353,16 +363,18 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps): Hono {
     });
   });
 
-  /** A focused app window counts as activity, like the worker's reports.
-   * It keeps a running VM awake and never wakes a stopped one; the store
-   * writes at most every 30 seconds per workspace. */
-  app.post("/v1/cloud-v2/workspaces/:id/activity", rateLimit("cloud-workspace-activity", 12, 60_000), async c => {
+  /** Older desktops send empty focus pings. Only explicit editor input resets the machine clocks. */
+  app.post("/v1/cloud-v2/workspaces/:id/activity", json, rateLimit("cloud-workspace-activity", 12, 60_000), async c => {
     const id = uuid.safeParse(c.req.param("id"));
     if (!id.success) throw new HttpError(404, "not_found", "Cloud workspace not found");
+    const edit = fileEditAgeMs(await c.req.json().catch(() => null));
+    if (edit !== undefined) {
+      const { workspace, proof } = await deps.store.promptContext(id.data, c.get("user").id);
+      if (workspace.state === "running") await deps.store.markMachinePersonActivity(id.data, proof.accessEpoch, edit);
+      return c.json({ running: workspace.state === "running" });
+    }
     const workspace = await deps.store.get(id.data, c.get("user").id);
-    const running = workspace.state === "running";
-    if (running) await deps.store.markActive(workspace.id);
-    return c.json({ running });
+    return c.json({ running: workspace.state === "running" });
   });
 
   /** Retention: the person has seen that a restore came back without some work (`lostWork`). */

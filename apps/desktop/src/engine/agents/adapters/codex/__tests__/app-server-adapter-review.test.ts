@@ -129,6 +129,17 @@ describe("Codex native review command", () => {
     await instance.dispose();
   });
 
+  it("runs the repository review model without changing the following chat model", async () => {
+    const instance = adapter();
+    const created = await instance.newSession({ cwd: "/tmp/proj", env: { ZEROS_REVIEW_MODEL: "gpt-5.6-sol" } });
+    await instance.prompt({ sessionId: created.session.sessionId, prompt: [{ type: "text", text: "/review" }] });
+    expect(runtime.requestTyped).toHaveBeenCalledWith("thread/settings/update",
+      expect.objectContaining({ model: "gpt-5.6-sol" }));
+    expect(runtime.requestTyped).toHaveBeenLastCalledWith("thread/settings/update",
+      expect.objectContaining({ model: "gpt-5" }));
+    await instance.dispose();
+  });
+
   it.each([
     ["gpt-5.6-terra", { serviceTier: "fast" }],
     ["gpt-5.6-sol", { serviceTier: null }],

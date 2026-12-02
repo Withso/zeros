@@ -110,6 +110,28 @@ describe("cloud workspace rename", () => {
 });
 
 describe("cloud v2 creation", () => {
+  it("creates an assigned fixture through the normal route using only the trusted run receipt", async () => {
+    const repository = "zeros-dev-tester-1/zd-fixture-1", branch = `zd-ghfix001-${"a".repeat(32)}`;
+    const prepare = vi.fn(async () => ({ repository, branch, baseBranch: "main", repositoryId: 73,
+      capability: "d".repeat(64), expiresAt: Date.now() + 60_000 }));
+    const f = fixture(null, { devGithub: { prepare, isFixtureRepository: name => name === repository } as CloudV2RouteDeps["devGithub"] });
+    const create = (input: Record<string, unknown>) => f.app.request("/v1/cloud-v2/workspaces", {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer synthetic" },
+      body: JSON.stringify({ organizationId: org, repository, ...input }),
+    });
+    expect((await create({ branch: "unrelated" })).status).toBe(409);
+    expect((await create({ baseBranch: "release" })).status).toBe(409);
+    expect(f.createWorkspace).not.toHaveBeenCalled();
+    const created = await create({});
+    expect(created.status).toBe(201);
+    expect(prepare).toHaveBeenLastCalledWith({ organizationId: org, userId: member }, repository, "Bearer synthetic");
+    expect(f.createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      repository, sourceRepositoryId: "73", branch, baseBranch: "main", computerBuildId: null, devFixture: true,
+    }));
+    expect(f.createWorkspace.mock.calls[0]?.[0]).not.toHaveProperty("capability");
+    expect(f.activeComputer).not.toHaveBeenCalled();
+  });
+
   it("advertises no chat edit route when its store is absent", async () => {
     const f = fixture(), id = "55555555-5555-4555-8555-555555555555";
     const document = await (await f.app.request(`/v1/cloud-v2/workspaces/${id}`)).json();
@@ -750,6 +772,8 @@ describe("cloud v2 focused-window activity", () => {
   function setup(state: string, refused = false) {
     const store = {
       get: vi.fn(async () => { if (refused) throw new HttpError(404, "not_found", "Cloud workspace not found"); return { id, state }; }),
+      promptContext: vi.fn(async () => ({ workspace: { id, state }, proof: { accessEpoch: "1" } })),
+      markMachinePersonActivity: vi.fn(async () => {}),
       markActive: vi.fn(async () => {}),
     };
     const app = new Hono();
@@ -761,14 +785,21 @@ describe("cloud v2 focused-window activity", () => {
   }
   const ping = (app: Hono) => app.request(`/v1/cloud-v2/workspaces/${id}/activity`, { method: "POST" });
 
-  it("keeps a running workspace awake for the creator's focused window without waking a stopped one", async () => {
+  it("answers legacy focused-window pings without extending either sleep clock", async () => {
     const running = setup("running");
     expect(await (await ping(running.app)).json()).toEqual({ running: true });
     expect(running.store.get).toHaveBeenCalledWith(id, member);
-    expect(running.store.markActive).toHaveBeenCalledWith(id);
+    expect(running.store.markActive).not.toHaveBeenCalled();
     const stopped = setup("stopped");
     expect(await (await ping(stopped.app)).json()).toEqual({ running: false });
     expect(stopped.store.markActive).not.toHaveBeenCalled();
+  });
+
+  it("records an explicit unsaved file edit against the current creator grant", async () => {
+    const running = setup("running");
+    const response = await running.app.request(`/v1/cloud-v2/workspaces/${id}/activity`, { method: "POST", body: JSON.stringify({ kind: "file-edit" }) });
+    expect(response.status).toBe(200);
+    expect(running.store.markMachinePersonActivity).toHaveBeenCalledWith(id, "1", 0);
   });
 
   it("refuses anyone the workspace does not belong to", async () => {

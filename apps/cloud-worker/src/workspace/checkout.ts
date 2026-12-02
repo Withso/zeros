@@ -129,6 +129,23 @@ const CLONE_TIMEOUT_MS = 15 * 60_000;
  * bootstrap lease. An existing checkout is left alone, and a folder that holds
  * anything else is never cloned over. True when it cloned.
  */
+export function fixtureGitEnvironment(base: NodeJS.ProcessEnv, repository: string,
+  fixture: NonNullable<WorkerConfig["workspace"]["devFixture"]>): NodeJS.ProcessEnv {
+  const settings = [
+    [`url.${fixture.url}.insteadOf`, `https://github.com/${repository}.git`],
+    [`http.${fixture.url}/.extraHeader`, `Authorization: Bearer ${fixture.capability}`],
+    [`http.${fixture.url}/.followRedirects`, "false"],
+    ["user.name", "Zeros Dev Fixture"],
+    ["user.email", "fixture@zeros.example"],
+  ];
+  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(settings.length) };
+  settings.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return mergeGitEnvironment(base, env);
+}
+
 export async function cloneMissingCheckout(workspace: WorkerConfig["workspace"], repository: string, gitEnvironment: NodeJS.ProcessEnv = {},
   origin = `https://github.com/${repository}.git`): Promise<boolean> {
   if (!REPOSITORY.test(repository)) throw new WorkspaceError("VALIDATION_FAILED", "Invalid repository.");
@@ -173,6 +190,21 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
     const branchRef = `refs/heads/${branch}`;
     const current = await run(["symbolic-ref", "-q", "HEAD"]).then(value => value.trim(), () => "");
     const unborn = !exists && current && !await run(["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
+    if (!exists && !current) {
+      const archivedRef = `refs/zeros/archived/${branch}`;
+      const restoredRef = "refs/zeros/restored-head";
+      const refs = await run(["for-each-ref", "--format=%(refname) %(objectname)", archivedRef, restoredRef]);
+      const anchors = refs.trim().split("\n").map(line => line.split(" "))
+        .filter(([ref]) => ref === archivedRef || ref === restoredRef);
+      if (anchors.length) {
+        const head = (await run(["rev-parse", "--verify", "HEAD"])).trim();
+        const matching = anchors.filter(([, oid]) => oid === head);
+        if (!matching.length) throw new Error("Detached checkout no longer matches its saved head.");
+        await run(["switch", "--no-track", "-c", branch, head]);
+        for (const [ref] of matching) await run(["update-ref", "--no-deref", "-d", ref!, head]);
+        return { createdBranch: false };
+      }
+    }
     if (unborn) {
       if (current === branchRef) {
         // A resumed empty workspace owns its index and worktree even if origin now has commits.

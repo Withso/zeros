@@ -358,9 +358,9 @@ export const CloudV2ConnectSchema = z.object({
   features: z.array(z.string().max(64)).max(32).optional(),
 });
 /** Activity extends a running lease without waking a stopped VM. */
-export async function pingCloudV2WorkspaceActivity(target: CloudWorkspaceTarget): Promise<void> {
+export async function pingCloudV2WorkspaceActivity(target: CloudWorkspaceTarget, kind?: "file-edit", ageMs?: number): Promise<void> {
   await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}/activity`, z.object({ running: z.boolean() }),
-    { body: {}, idempotencyKey: crypto.randomUUID() }, sharingFor(target.workspaceId));
+    { body: { kind, ageMs }, idempotencyKey: crypto.randomUUID() }, sharingFor(target.workspaceId));
 }
 
 // Pass wake policy in the query to preserve older strict connect bodies.

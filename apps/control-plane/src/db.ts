@@ -13,7 +13,7 @@
 // ──────────────────────────────────────────────────────────
 
 import pg from "pg";
-import {parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
+import {migrationDriverConnectionString, parseDatabaseTarget, validateMigrationRole} from "./database-target.js";
 import { assertWorkOSProviderLockHeld } from "./workos-provider-lock-context.js";
 import { observeDatabaseTransaction, recordPoolWait, recordTransactionTiming } from "./request-timing.js";
 import { SqlFragment } from "./sql-fragment.js";
@@ -157,15 +157,15 @@ export function createPool(
  * transaction, or owner check. Ambient PGOPTIONS never selects authority. */
 export function createMigrationPool(
   databaseUrl: string,
-  options: {maxConnections?: number; applicationName?: string; role?: string} = {},
+  options: {maxConnections?: number; applicationName?: string; role?: string; connectionTimeoutMillis?: number} = {},
 ): pg.Pool {
   const role = validateMigrationRole(options.role ?? process.env.DATABASE_MIGRATION_ROLE);
   const pool = new pg.Pool({
-    connectionString: parseDatabaseTarget(databaseUrl).toString(),
+    connectionString: migrationDriverConnectionString(parseDatabaseTarget(databaseUrl)),
     options: `-c role=${role ?? "none"}`,
     max: options.maxConnections ?? 1,
     application_name: options.applicationName ?? "zeros-migrator",
-    connectionTimeoutMillis: 10_000,
+    connectionTimeoutMillis: options.connectionTimeoutMillis ?? 10_000,
     statement_timeout: 30_000,
     idle_in_transaction_session_timeout: 30_000,
     maxLifetimeSeconds: DATABASE_CONNECTION_LIFETIME_SECONDS,

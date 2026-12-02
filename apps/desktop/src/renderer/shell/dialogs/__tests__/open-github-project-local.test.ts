@@ -16,6 +16,24 @@ vi.mock("../../../features/team/team-store", async (original) => ({
   useTeams: () => ({ me: { user: { id: "member" } } }),
 }));
 vi.mock("../../../features/team/cloud-workspace-pause", () => ({ useOrganizationCloudPaused: () => false }));
+const createWorkspace = vi.hoisted(() => vi.fn(() => new Promise(() => {})));
+vi.mock("../../../platform/cloud-workspaces", async (original) => ({
+  ...(await original<typeof import("../../../platform/cloud-workspaces")>()),
+  createCloudWorkspaceDocument: createWorkspace,
+}));
+vi.mock("../../dispatcher/cloud-create", () => ({
+  useCloudCreateAvailability: () => ({ reason: null, warm: () => {} }),
+}));
+vi.mock("../../../features/settings/cloud-computer-v2-create-gate", () => ({
+  useCloudComputerV2CreateGate: () => ({ reason: "Build the Cloud Computer first.", required: true, repositories: [], warm: () => {} }),
+  CloudComputerV2CreateNotice: () => null,
+}));
+vi.mock("../../../features/settings/cloud-repository-picker", () => ({
+  CloudRepositoryPicker: ({ onChange }: { onChange: (repositories: unknown[], fixtureOnly?: boolean) => void }) =>
+    createElement("button", { onClick: () => onChange([{
+      id: "73", owner: "zeros-dev-tester-1", name: "zd-fixture-1", private: true,
+    }], true) }, "Select assigned fixture"),
+}));
 
 import { OpenGithubProjectDialog } from "../open-github-project";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
@@ -50,5 +68,17 @@ describe("Open GitHub project from Create's This Mac side", () => {
   it("keeps the organization's cloud flow otherwise", () => {
     render(false);
     expect(document.body.textContent).toContain("Create a cloud workspace in Withso");
+  });
+
+  it("creates a Cloud workspace from an assigned fixture without a Cloud Computer", () => {
+    render(false);
+    const button = (label: string) => [...document.querySelectorAll("button")].find(item => item.textContent?.includes(label))!;
+    expect(button("Create workspace").disabled).toBe(true);
+    act(() => button("Select assigned fixture").click());
+    expect(button("Create workspace").disabled).toBe(false);
+    act(() => button("Create workspace").click());
+    expect(createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      organizationId: organization.id, repository: { owner: "zeros-dev-tester-1", name: "zd-fixture-1" },
+    }));
   });
 });
