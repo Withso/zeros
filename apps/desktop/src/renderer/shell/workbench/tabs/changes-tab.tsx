@@ -36,7 +36,6 @@ import {
   gitDiff,
   gitShowCommit,
   gitInitInPlace,
-  isGitErrorShape,
   workspaceInspectFolder,
   type Commit,
   type ChangeCounts,
@@ -831,7 +830,7 @@ export function useChangesModel({
       cancelled = true;
       retries.commits = undefined;
     };
-  }, [active, workspaceId, baseBranch, commitKey, refreshKey]);
+  }, [active, workspaceId, baseBranch, commitKey, refreshKey, folder]);
 
   // Turns for this workspace (newest first) — powers the turn-filter dropdown.
   // The selected turn resolves against this fresh list (see `turnFilter`
