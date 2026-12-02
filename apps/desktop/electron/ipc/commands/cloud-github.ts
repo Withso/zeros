@@ -4,28 +4,43 @@ import { requestCloudGithub } from "../../cloud-github-client";
 import { CloudPrReadError, createCloudPrReader } from "../../cloud-pr-reader";
 import { NativeCommandError } from "@zeros/protocol/native-error";
 import { controlPlaneFetch } from "../../control-plane-fetch";
-import { refreshGithubAppCredential } from "../../github-app-flow";
+import { onGithubAppCredentialChanged, refreshGithubAppCredential } from "../../github-app-flow";
 import { controlPlaneBaseUrl } from "../../workos-desktop-account";
 import { cloudWorkspaceDesktopCapabilityEnabled } from "../../../src/engine/cloud-workspace-capability";
-import { getValidSessionForMain } from "./auth-session";
+import { getValidSessionForMain, onMainAuthSessionChanged, onMainAuthSessionRetired } from "./auth-session";
 import type { CommandHandler } from "../router";
 
-// Conductor's model: this Mac reads a cloud workspace's PR status from GitHub itself, with the person's own GitHub
-// App token held only in this process. One reader per process; tokens are per account and organization, in memory.
+// Conductor's model: this Mac reads a cloud workspace's PR status from GitHub itself, with the GitHub App credential
+// this Mac already holds for the signed-in person (main process only). One reader per process; it keeps no token.
 let prReader: ReturnType<typeof createCloudPrReader> | undefined;
+function cloudPrReader() {
+  if (prReader) return prReader;
+  const reader = createCloudPrReader({
+    credential: async force => {
+      const credential = await refreshGithubAppCredential(force ? { force: true } : {});
+      return credential ? { accessToken: credential.accessToken, githubUserId: credential.githubUserId } : null;
+    },
+    githubFetch: fetch,
+  });
+  // Replies to reads started before a sign-out, account switch or GitHub change are not delivered.
+  const clear = () => reader.clear();
+  onMainAuthSessionChanged(clear);
+  onMainAuthSessionRetired(clear);
+  onGithubAppCredentialChanged(clear);
+  return (prReader = reader);
+}
 export const cloudPrStatus: CommandHandler = (args) => {
   if (!cloudWorkspaceDesktopCapabilityEnabled())
     throw new Error("Cloud pull requests are unavailable in this build.");
-  prReader ??= createCloudPrReader({ session: getValidSessionForMain, baseUrl: controlPlaneBaseUrl,
-    controlPlaneFetch: controlPlaneFetch, githubFetch: fetch });
+  // Hosted Dev references read through Zeros.
+  if (hostedDevGithubReferencesEnabled())
+    return Promise.reject(new NativeCommandError("This pull request is read through Zeros.", "MAC_READ_UNAVAILABLE"));
   // Only fixed codes and copy cross to the renderer (NativeCommandError carries the code over IPC).
-  return prReader.read(args).catch((error: unknown) => {
+  return cloudPrReader().read(args).catch((error: unknown) => {
     if (error instanceof CloudPrReadError) throw new NativeCommandError(error.message, error.code);
     throw new NativeCommandError("GitHub could not be reached. Try again.", "GITHUB_API_ERROR");
   });
 };
-/** Sign-out or account change: forget every cloud PR read token. */
-export function clearCloudPrReadTokens(): void { prReader?.clear(); }
 
 export const ghCloud: CommandHandler = (args) => {
   if (!cloudWorkspaceDesktopCapabilityEnabled())

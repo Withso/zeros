@@ -1,22 +1,26 @@
-import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { createCloudPrReader, projectCloudPrStatus } from "../cloud-pr-reader";
+import { createCloudPrReader, projectCloudPrStatus, type CloudPrReaderCredential } from "../cloud-pr-reader";
 
-const organizationId = "11111111-1111-4111-8111-111111111111";
-const request = { organizationId, repository: "withso/zeros-dev-fixture", prNumber: 56 };
-const session = { accessToken: "zeros-session", sub: "user_1", accountId: "acct_1", sessionId: "sess_1" };
+const request = { repository: "withso/zeros-dev-fixture", repositoryId: "4242", branch: "feature", prNumber: 56, login: "Contributor" };
 const head = "a".repeat(40);
-const graph = (overrides: Record<string, unknown> = {}) => ({
+const repo = { databaseId: 4242 };
+type Graph = { viewer?: unknown; repository?: unknown; rateLimit?: unknown };
+const graph = (overrides: Record<string, unknown> = {}, top: Partial<Graph> = {}): Graph => ({
   rateLimit: { cost: 1, remaining: 4990, resetAt: "2026-12-02T18:00:00Z" },
+  viewer: { login: "contributor", databaseId: 77 },
   repository: {
-    isPrivate: true, viewerPermission: "WRITE", squashMergeAllowed: true, mergeCommitAllowed: false, rebaseMergeAllowed: true,
+    databaseId: 4242, isPrivate: true, viewerPermission: "WRITE", squashMergeAllowed: true, mergeCommitAllowed: false, rebaseMergeAllowed: true,
     pullRequest: {
       number: 56, url: "https://github.com/withso/zeros-dev-fixture/pull/56", title: "Add todo CLI", body: "", state: "OPEN",
       isDraft: false, createdAt: "2026-12-02T14:08:20Z", updatedAt: "2026-12-02T14:08:25Z", mergedAt: null,
-      mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", baseRefName: "main", headRefName: "feature", headRefOid: head,
-      additions: 10, deletions: 2, changedFiles: 8, headRepository: { nameWithOwner: "withso/zeros-dev-fixture" }, mergeCommit: null,
-      author: { login: "agent", avatarUrl: null }, reviewRequests: { nodes: [] }, assignees: { nodes: [] }, labels: { nodes: [] },
-      commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [
+      mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", baseRefName: "main", headRefName: "feature", headRefOid: head, baseRefOid: "b".repeat(40),
+      additions: 10, deletions: 2, changedFiles: 8, baseRepository: repo, headRepository: { ...repo, nameWithOwner: "withso/zeros-dev-fixture" },
+      mergeCommit: null, author: { login: "agent", avatarUrl: null }, reviewRequests: { nodes: [] }, assignees: { nodes: [] }, labels: { nodes: [] },
+      baseRef: { branchProtectionRule: { requiredStatusCheckContexts: ["test", "build"] }, rules: { nodes: [
+        { type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: [{ context: "security" }] } },
+        { type: "PULL_REQUEST", parameters: {} },
+      ] } },
+      commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { totalCount: 3, pageInfo: { hasNextPage: false }, nodes: [
         { __typename: "CheckRun", name: "test", status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: null, startedAt: null,
           completedAt: null, isRequired: true, checkSuite: { app: { slug: "github-actions" } } },
         { __typename: "CheckRun", name: "lint", status: "IN_PROGRESS", conclusion: null, detailsUrl: null, startedAt: null,
@@ -26,75 +30,133 @@ const graph = (overrides: Record<string, unknown> = {}) => ({
       ...overrides,
     },
   },
+  ...top,
 });
 
-function harness(options: { expiresInMs?: number | null } = {}) {
-  let now = 1_000_000;
-  let issued = 0;
-  const controlPlaneFetch = vi.fn<typeof fetch>(async () => {
-    issued++;
-    return Response.json({ accessToken: `ghu_synthetic_token_${issued}_padding`, login: "contributor", generation: "g1",
-      expiresAtMs: options.expiresInMs === null ? null : now + (options.expiresInMs ?? 3_600_000) });
+function harness(options: { credential?: CloudPrReaderCredential | null } = {}) {
+  let now = 1_000_000, issued = 0;
+  const credential = vi.fn(async (force: boolean) => {
+    if (options.credential === null) return null;
+    if (force || issued === 0) issued++;
+    return options.credential ?? { accessToken: `ghu_synthetic_token_${issued}_padding`, githubUserId: "77" };
   });
   const githubFetch = vi.fn<typeof fetch>(async () => Response.json({ data: graph() }));
-  const reader = createCloudPrReader({ session: async () => session, baseUrl: () => "https://api.example.test", controlPlaneFetch,
-    githubFetch, now: () => now });
-  return { reader, controlPlaneFetch, githubFetch, advance: (ms: number) => { now += ms; } };
+  const reader = createCloudPrReader({ credential, githubFetch, now: () => now });
+  return { reader, credential, githubFetch, advance: (ms: number) => { now += ms; } };
 }
+const code = (promise: Promise<unknown>) => promise.then(() => "ok", (error: { code?: string }) => error.code);
 
 describe("cloud PR status read on the Mac", () => {
-  it("projects GitHub's reply into the PR and checks the views use", () => {
+  it("projects GitHub's reply into the PR and checks the views use, with unreported required checks as expected", () => {
     const { pr, checks } = projectCloudPrStatus(graph());
     expect(pr).toMatchObject({ number: 56, state: "ready", headSha: head, mergeableState: "clean", isMergeable: true, canMerge: true,
       allowedMergeMethods: ["squash", "rebase"], baseRepositoryPrivate: true });
-    expect(checks).toMatchObject({ total: 2, passed: 1, failed: 0, pending: 1 });
+    expect(checks).toMatchObject({ total: 2, passed: 1, failed: 0, pending: 1, expected: [{ name: "build" }, { name: "security" }] });
     expect(checks.checks[0]).toMatchObject({ name: "test", status: "completed", conclusion: "success", required: true, rerunnable: true });
     expect(checks.deployments).toEqual([{ environment: "vercel preview", state: "success", description: null, url: "https://example.test" }]);
     expect(projectCloudPrStatus(graph({ state: "OPEN", isDraft: true })).pr.state).toBe("draft");
     expect(projectCloudPrStatus(graph({ state: "MERGED" })).pr.state).toBe("merged");
   });
 
-  it("reuses the token until shortly before it expires, then asks the control plane for a new one", async () => {
-    const { reader, controlPlaneFetch, githubFetch, advance } = harness({ expiresInMs: 3_600_000 });
+  it("reads with this Mac's App credential, never asks the control plane, and keeps no token of its own", async () => {
+    const { reader, credential, githubFetch } = harness();
     await reader.read(request); await reader.read(request);
-    expect(controlPlaneFetch).toHaveBeenCalledOnce();
+    expect(credential.mock.calls).toEqual([[false], [false]]);
     expect(new Headers(githubFetch.mock.calls[0]![1]!.headers).get("authorization")).toBe("Bearer ghu_synthetic_token_1_padding");
-    advance(3_600_000 - 30_000);
-    await reader.read(request);
-    expect(controlPlaneFetch).toHaveBeenCalledTimes(2);
-    const body = JSON.parse(String(controlPlaneFetch.mock.calls[0]![1]!.body));
-    expect(body).toEqual({ organizationId });
+    expect(String(githubFetch.mock.calls[0]![0])).toBe("https://api.github.com/graphql");
   });
 
-  it("on a 401 reports the failed token by its hash once and retries with the replacement", async () => {
-    const { reader, controlPlaneFetch, githubFetch } = harness();
+  it("on a 401 asks for a renewed credential once, then hands the PR to the control plane", async () => {
+    const { reader, credential, githubFetch } = harness();
     githubFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
-    const result = await reader.read(request);
-    expect(result.pr.number).toBe(56);
-    const retry = JSON.parse(String(controlPlaneFetch.mock.calls[1]![1]!.body));
-    expect(retry.rejectedTokenHash).toBe(createHash("sha256").update("ghu_synthetic_token_1_padding").digest("hex"));
+    expect((await reader.read(request)).pr.number).toBe(56);
+    expect(credential.mock.calls).toEqual([[false], [true]]);
     githubFetch.mockResolvedValue(new Response(null, { status: 401 }));
-    await expect(reader.read(request)).rejects.toMatchObject({ code: "NOT_AUTHENTICATED" });
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
   });
 
-  it("never puts the token in a result or an error, and maps refusals to fixed codes", async () => {
-    const { reader, githubFetch, controlPlaneFetch } = harness();
-    const result = await reader.read(request);
-    expect(JSON.stringify(result)).not.toContain("ghu_");
-    githubFetch.mockResolvedValueOnce(new Response("ghu_leak upstream text", { status: 403 }));
-    const denied = await reader.read(request).then(() => null, (error: unknown) => error as Error & { code: string });
-    expect(denied).toMatchObject({ code: "GITHUB_ACCESS_DENIED" });
-    expect(denied?.message).not.toContain("ghu_");
-    githubFetch.mockResolvedValueOnce(Response.json({ data: { rateLimit: null, repository: { pullRequest: null } } }));
-    await expect(reader.read(request)).rejects.toMatchObject({ code: "PR_NOT_FOUND" });
-    controlPlaneFetch.mockResolvedValueOnce(new Response(null, { status: 409 }));
+  it("hands the PR to the control plane without an App credential here", async () => {
+    const { reader, githubFetch } = harness({ credential: null });
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    expect(githubFetch).not.toHaveBeenCalled();
+  });
+
+  it("shows only the pinned repository's PR for the workspace branch, read as the cloud connection's account", async () => {
+    const cases: Array<[string, Graph]> = [
+      ["renamed: another repository now has this name", graph({}, { repository: { ...graph().repository as object, databaseId: 9 } })],
+      ["fork PR", graph({ headRepository: { databaseId: 9, nameWithOwner: "someone/fork" } })],
+      ["another branch's PR", graph({ headRefName: "other" })],
+      ["another GitHub account", graph({}, { viewer: { login: "someone-else", databaseId: 78 } })],
+      ["same login, another user id", graph({}, { viewer: { login: "contributor", databaseId: 78 } })],
+    ];
+    for (const [name, reply] of cases) {
+      const { reader, githubFetch } = harness();
+      githubFetch.mockResolvedValue(Response.json({ data: reply }));
+      expect([name, await code(reader.read(request))]).toEqual([name, "MAC_READ_UNAVAILABLE"]);
+    }
+  });
+
+  it("never shows incomplete checks as complete", async () => {
+    const contexts = (value: object) => ({ commits: { nodes: [{ commit: { statusCheckRollup: { contexts: value } } }] } });
+    const { reader, githubFetch } = harness();
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph(contexts({ totalCount: 101, pageInfo: { hasNextPage: true }, nodes: [] })) }));
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    // HTTP 200 with a field error and the checks missing.
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph(contexts(null as never)),
+      errors: [{ type: "INTERNAL", path: ["repository", "pullRequest", "commits", "nodes", 0, "commit", "statusCheckRollup", "contexts"] }] }));
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    // A requirement source failing leaves only the unreported required checks unknown, as on the server.
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({ baseRef: { branchProtectionRule: null, rules: null } }),
+      errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequest", "baseRef", "branchProtectionRule"] },
+        { type: "FORBIDDEN", path: ["repository", "pullRequest", "baseRef", "rules"] }] }));
+    const read = await reader.read(request);
+    expect(read.checks.expected).toBeUndefined();
+    expect(read.checks.total).toBe(2);
+  });
+
+  it("honors GitHub's backoff across every view, and treats other refusals as the control plane's to explain", async () => {
+    const { reader, githubFetch, advance } = harness();
+    githubFetch.mockResolvedValueOnce(new Response("ghu_leak upstream text", { status: 403, headers: { "retry-after": "30", "x-ratelimit-remaining": "12" } }));
+    const limited = await reader.read(request).then(() => null, (error: Error & { code: string }) => error);
+    expect(limited).toMatchObject({ code: "GITHUB_RATE_LIMITED" });
+    expect(limited?.message).not.toContain("ghu_");
+    expect(await code(reader.read({ ...request, prNumber: 57 }))).toBe("GITHUB_RATE_LIMITED");
+    expect(githubFetch).toHaveBeenCalledOnce();
+    advance(31_000);
+    expect(await code(reader.read(request))).toBe("ok");
+    githubFetch.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph(), errors: [{ type: "RATE_LIMITED" }] }));
+    expect(await code(reader.read(request))).toBe("GITHUB_RATE_LIMITED");
+  });
+
+  it("shares a read with views asking while it is outstanding", async () => {
+    const { reader, githubFetch, credential } = harness();
+    const [one, two] = await Promise.all([reader.read(request), reader.read(request)]);
+    expect(one).toBe(two);
+    expect(githubFetch).toHaveBeenCalledOnce();
+    expect(credential).toHaveBeenCalledOnce();
+  });
+
+  it("does not deliver a reply to a read started before a sign-out, account switch or GitHub change", async () => {
+    const { reader, githubFetch } = harness();
+    let release!: (response: Response) => void;
+    githubFetch.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    const pending = reader.read(request);
+    await vi.waitFor(() => expect(githubFetch).toHaveBeenCalledOnce());
     reader.clear();
-    await expect(reader.read(request)).rejects.toMatchObject({ code: "GITHUB_UNSUPPORTED" });
+    release(Response.json({ data: graph() }));
+    expect(await code(pending)).toBe("MAC_READ_UNAVAILABLE");
+    // A new read after the change is not joined to the old one.
+    expect(await code(reader.read(request))).toBe("ok");
+    expect(githubFetch).toHaveBeenCalledTimes(2);
   });
 
-  it("refuses a request that names something other than an organization, repository and PR number", async () => {
+  it("never puts the token in a result, and refuses requests that are not a pinned repository's PR", async () => {
     const { reader } = harness();
-    await expect(reader.read({ ...request, repository: "../etc" })).rejects.toBeDefined();
-    await expect(reader.read({ ...request, extra: true })).rejects.toBeDefined();
+    expect(JSON.stringify(await reader.read(request))).not.toContain("ghu_");
+    for (const bad of [{ ...request, repository: "../etc" }, { ...request, extra: true }, { ...request, repositoryId: "x" },
+      { organizationId: "11111111-1111-4111-8111-111111111111", repository: request.repository, prNumber: 56 }])
+      expect(await code(reader.read(bad))).toBe("MAC_READ_UNAVAILABLE");
   });
 });

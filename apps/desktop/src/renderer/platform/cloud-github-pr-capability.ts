@@ -5,7 +5,9 @@ import {
 import type { CloudWorkspaceDocument } from "./cloud-workspace-contract";
 
 // Keep the catalog capability independent of UI and state so reads and writes share one authority.
-type CatalogContext = Readonly<{ signature: string; presentation: string; version: number }>;
+/** The admitted catalog's pin for one repository: the server-pinned GitHub repository and the workspace's branch. */
+export type CloudGithubPrPin = Readonly<{ repository: string; repositoryId: string; branch: string }>;
+type CatalogContext = Readonly<{ signature: string; presentation: string; version: number; pin: CloudGithubPrPin | null }>;
 let contexts: ReadonlyMap<string, CatalogContext> = new Map();
 let version = 0;
 const listeners = new Set<(key: string, retainPresentation: boolean) => void>();
@@ -25,7 +27,11 @@ export function publishCloudGithubPrCapabilities(
     const presentation = JSON.stringify([repository, github?.repositoryId, github?.branch, github?.baseBranch]);
     const signature = JSON.stringify([presentation, github?.headSha]);
     const previous = contexts.get(key);
-    next.set(key, previous?.signature === signature ? previous : { signature, presentation, version: ++version });
+    const slug = typeof repository === "string" ? repository
+      : repository && typeof repository === "object" && "owner" in repository && "name" in repository
+        ? `${String(repository.owner)}/${String(repository.name)}` : null;
+    const pin = slug && github?.repositoryId && github.branch ? { repository: slug, repositoryId: github.repositoryId, branch: github.branch } : null;
+    next.set(key, previous?.signature === signature ? previous : { signature, presentation, version: ++version, pin });
   };
   for (const document of workspaces) {
     if (document.capabilities?.githubPullRequests !== 1) continue;
@@ -66,4 +72,10 @@ export function cloudGithubPrCatalogContext(
 
 export function cloudGithubPrCatalogKeys(): IterableIterator<string> {
   return contexts.keys();
+}
+
+/** The pin for exactly this key (a workspace of one, or one repository of several), with no fallback; null when the
+ * catalog does not admit GitHub pull requests there or has not pinned the repository and branch yet. */
+export function cloudGithubPrPin(key: string): CloudGithubPrPin | null {
+  return contexts.get(key)?.pin ?? null;
 }

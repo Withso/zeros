@@ -1,60 +1,92 @@
 // Conductor's model for a cloud workspace's PR status: this Mac reads it from GitHub itself (Electron main, with the
-// person's own GitHub App token), so polling it costs the control plane nothing. The details and checks a view asks
-// for in the same moment share one read (one GitHub query returns both); nothing is kept after a read settles.
-// A connection the Mac cannot read with (a personal access token, a Dev fixture) or a build without the command
-// answers null, and the caller uses the control-plane path as before.
+// GitHub App credential this Mac holds for the person), so polling it costs the control plane nothing. The details
+// and checks views asking for the same PR share one read (one GitHub query returns both) until it settles.
+//
+// Main is asked only for a PR the admitted catalog pins (repository ID and branch) while the cloud connection uses
+// the GitHub App, and checks GitHub's reply against that pin and the connection's GitHub login. Anything else
+// answers null or MAC_READ_UNAVAILABLE, and the caller reads through the control plane as before.
 
 import { isElectron, nativeInvoke } from "./runtime";
-import { cloudGithubPrRoute, noteCloudPrDisplayed } from "./cloud-github-pr";
+import { cloudGithubPrRoute, cloudPrDisplayStamp, noteCloudPrDisplayed } from "./cloud-github-pr";
+import { cloudGithubPrPin } from "./cloud-github-pr-capability";
+import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
+import { getTeamStoreState } from "../features/team/team-store";
 import type { PR, PrChecksResult } from "./git";
 
 type Direct = { pr: PR; checks: PrChecksResult };
 type Part = "pr" | "checks";
 type Waiter = { part: Part; resolve(value: unknown): void; reject(error: unknown): void };
+type Batch = { waiters: Waiter[]; settled: boolean };
 
-/** Organizations whose connection reads through Zeros (a PAT or Dev fixture), for this session. */
-const unsupported = new Set<string>();
-const batches = new Map<string, Waiter[]>();
-let documentRepository: ((target: { organizationId: string; workspaceId: string }) => string | null) | undefined;
+/** After main declines a PR, read it through the control plane for this long before asking main again. */
+const DECLINED_MS = 5 * 60_000;
+const batches = new Map<string, Batch>();
+const declined = new Map<string, number>();
+// Loaded lazily to avoid an import cycle through the cloud transport.
+let connections: typeof import("./cloud-github-connection") | undefined;
+let loadingConnections: Promise<unknown> | undefined;
+const changed = () => new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
 
-/** The catalog supplies a workspace's own repository (`owner/name`); registered to avoid an import cycle. */
-export function setCloudPrDirectRepository(read: typeof documentRepository): void { documentRepository = read; }
+/** The cloud connection's GitHub App login from its last confirmed status, or null (and a status read is started). */
+function appLogin(organizationId: string): string | null {
+  const userId = getTeamStoreState().me?.user.id;
+  if (!userId) return null;
+  if (!connections) {
+    loadingConnections ??= import("./cloud-github-connection").then(module => { connections = module; }, () => { loadingConnections = undefined; });
+    return null;
+  }
+  const key = connections.cloudGithubConnectionKey(userId, organizationId);
+  const snapshot = connections.cloudGithubConnectionCache.peekSnapshot(key);
+  if (!snapshot.data && !snapshot.loading && !snapshot.error) {
+    const read = connections.readCloudGithubConnection;
+    void connections.cloudGithubConnectionCache.load(key, () => read(userId, organizationId)).catch(() => {});
+  }
+  const status = snapshot.data, app = status?.methods["github-app"];
+  return status?.selectedMethod === "github-app" && app?.health === "connected" && app.login ? app.login : null;
+}
 
-/** Sign-out or account change: try the Mac path again for every organization. */
-export function resetCloudPrDirect(): void { unsupported.clear(); }
-
-function route(workspaceId: string, prNumber: number) {
+function request(workspaceId: string, prNumber: number) {
   const scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber });
-  if (!scope || unsupported.has(scope.target.organizationId)) return null;
-  const repository = scope.repository?.repository ?? documentRepository?.(scope.target) ?? null;
-  return repository ? { organizationId: scope.target.organizationId, repository } : null;
+  if (!scope) return null;
+  const pin = cloudGithubPrPin(scope.repository?.key ?? cloudWorkspaceKey(scope.target));
+  const login = pin && appLogin(scope.target.organizationId);
+  return pin && login ? { organizationId: scope.target.organizationId,
+    body: { repository: pin.repository, repositoryId: pin.repositoryId, branch: pin.branch, prNumber, login } } : null;
 }
 
 /** A cloud workspace's PR details or checks read on this Mac, or null to use the control-plane path. */
 export function readCloudPrDirect(workspaceId: string, part: "pr", prNumber: number): Promise<PR> | null;
 export function readCloudPrDirect(workspaceId: string, part: "checks", prNumber: number): Promise<PrChecksResult> | null;
 export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: number): Promise<unknown> | null {
-  // Only the Mac app's main process holds the token; anywhere else the control-plane path applies.
+  // Only the Mac app's main process holds the credential; anywhere else the control-plane path applies.
   if (!isElectron()) return null;
-  let target: ReturnType<typeof route>;
-  try { target = route(workspaceId, prNumber); } catch { return null; }
+  let target: ReturnType<typeof request>;
+  try { target = request(workspaceId, prNumber); } catch { return null; }
   if (!target) return null;
-  const request = { ...target, prNumber }, key = JSON.stringify(request);
+  // The account and connection generation this read starts in; the reply is shown only under the same one.
+  const stamp = cloudPrDisplayStamp(target.organizationId);
+  const key = JSON.stringify([stamp, workspaceId, target.body]);
+  if ((declined.get(key) ?? 0) > Date.now()) return null;
   return new Promise((resolve, reject) => {
-    const waiting = batches.get(key);
-    if (waiting) { waiting.push({ part, resolve, reject }); return; }
-    const batch: Waiter[] = [{ part, resolve, reject }];
+    const joined = batches.get(key);
+    if (joined && !joined.settled) { joined.waiters.push({ part, resolve, reject }); return; }
+    const batch: Batch = { waiters: [{ part, resolve, reject }], settled: false };
     batches.set(key, batch);
-    queueMicrotask(() => {
-      if (batches.get(key) === batch) batches.delete(key);
-      nativeInvoke<Direct>("cloud_pr_status", request).then(result => {
-        // A write is applied only against a server read that matches the revision shown here.
-        noteCloudPrDisplayed(workspaceId, prNumber, result.pr.headSha, result.pr.baseSha);
-        for (const waiter of batch) waiter.resolve(waiter.part === "pr" ? result.pr : result.checks);
-      }, error => {
-        if ((error as { code?: unknown } | null)?.code === "GITHUB_UNSUPPORTED") unsupported.add(target.organizationId);
-        for (const waiter of batch) waiter.reject(error);
-      });
+    const settle = () => { batch.settled = true; if (batches.get(key) === batch) batches.delete(key); };
+    nativeInvoke<Direct>("cloud_pr_status", target.body).then(result => {
+      settle();
+      if (cloudPrDisplayStamp(target.organizationId) !== stamp) { for (const waiter of batch.waiters) waiter.reject(changed()); return; }
+      // A write to this PR is checked against the revision its details view shows; a checks-only read shows none.
+      if (batch.waiters.some(waiter => waiter.part === "pr"))
+        noteCloudPrDisplayed(workspaceId, prNumber, result.pr.headSha, result.pr.baseSha, stamp);
+      for (const waiter of batch.waiters) waiter.resolve(waiter.part === "pr" ? result.pr : result.checks);
+    }, error => {
+      settle();
+      if ((error as { code?: unknown } | null)?.code === "MAC_READ_UNAVAILABLE") {
+        declined.set(key, Date.now() + DECLINED_MS);
+        while (declined.size > 256) declined.delete(declined.keys().next().value!);
+      }
+      for (const waiter of batch.waiters) waiter.reject(error);
     });
   });
 }

@@ -381,18 +381,3 @@ describe("selected cloud GitHub credentials", () => {
     expect(store.save).not.toHaveBeenCalled();
   });
 });
-
-describe("desktop token", () => {
-  const scope = { organizationId: "11111111-1111-4111-8111-111111111111", userId: "22222222-2222-4222-8222-222222222222" };
-  it("returns the App connection's own token after checking it is current, and passes a reported failure through", async () => {
-    const f = fixture("github-app");
-    expect(await f.service.desktopToken(scope)).toEqual({ accessToken: "synthetic-app-token",
-      expiresAtMs: f.snapshot.material.expiresAt, login: "contributor", generation: "g1" });
-    expect(f.assertCurrent).toHaveBeenCalled();
-    await f.service.desktopToken(scope, "d".repeat(64));
-    expect(f.store.credential).toHaveBeenLastCalledWith(scope, expect.any(Function), "d".repeat(64));
-  });
-  it("refuses a personal access token, which keeps the server path", async () => {
-    await expect(fixture("pat").service.desktopToken(scope)).rejects.toMatchObject({ status: 409, code: "github_method_unsupported" });
-  });
-});

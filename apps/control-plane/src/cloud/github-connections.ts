@@ -192,18 +192,6 @@ export class CloudGithubConnections {
       }),
     };
   }
-  /** The person's own GitHub App user token for this organization, for their Mac's own PR reads (Conductor's model):
-   * renewed when near expiry, or replaced after the Mac reports a failed token by its hash. A PAT connection keeps the
-   * server path, since a personal access token cannot be limited to this use. */
-  async desktopToken(scope: CloudGithubConnectionScope, rejectedTokenHash?: string) {
-    const access = await this.access(scope, rejectedTokenHash);
-    if (access.material.method !== "github-app")
-      throw new HttpError(409, "github_method_unsupported", "This connection reads pull requests through Zeros.");
-    await access.assertCurrent();
-    return { accessToken: access.material.accessToken, expiresAtMs: access.material.expiresAt, login: access.identity.login,
-      generation: access.generation };
-  }
-
   /** Only an authenticated desktop holding the signed grant for this row can renew it. */
   async deviceAppCredential(scope: CloudGithubConnectionScope, credentialId: string, rejectedTokenHash?: string) {
     const snapshot = await this.store.deviceAppCredential(scope, credentialId, (material, account) => this.refresh(material, account), rejectedTokenHash);
