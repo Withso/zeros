@@ -199,3 +199,18 @@ describe("database histogram reporting", () => {
     expect(getter).not.toHaveBeenCalled();
   });
 });
+
+it("keeps one series per operation of a multiplexed route, under the same route template", () => {
+  const lines: string[] = [];
+  const reporter = createDatabaseTimingReporter({ log: line => { lines.push(line); } });
+  const span = { kind: "transaction", purpose: null, durationMs: 10, failed: false } as never;
+  for (const operation of ["gh.prSync", "gh.prChecks", "gh.prSync"])
+    reporter.observe({ version: 1, scope: "transaction-helpers-and-provider-locks", method: "POST", route: "/v1/x/:id/github",
+      status: 200, operation, spans: [span], droppedSpans: 0 });
+  reporter.flush();
+  const series = JSON.parse(lines[0]!.replace("[database] timing ", "")).series as { route: string; operation?: string; count: number }[];
+  expect(series).toEqual([
+    expect.objectContaining({ route: "/v1/x/:id/github", operation: "gh.prSync", count: 2 }),
+    expect.objectContaining({ route: "/v1/x/:id/github", operation: "gh.prChecks", count: 1 }),
+  ]);
+});
