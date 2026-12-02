@@ -45,6 +45,7 @@ import {
   type PaletteIcon,
   type PaletteWorkspaceFilter,
 } from "./command-palette-model";
+import { resolveNavigationShortcut } from "../shared/lib/navigation-shortcuts";
 
 const ICONS: Record<PaletteIcon, LucideIcon> = {
   workspace: Folder,
@@ -150,6 +151,21 @@ export function CommandPalette({
       <PaletteCommand
         shouldFilter={false}
         loop
+        onKeyDown={(event) => {
+          // App shortcuts stand down inside dialogs, so ⌘N would be swallowed
+          // here. Run the palette's own Create workspace action instead.
+          if (resolveNavigationShortcut(event.nativeEvent)?.kind !== "create-workspace") return;
+          const create = entries.find(
+            (entry) => entry.target.type === "action" && entry.target.action === "create-workspace",
+          );
+          if (!create) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (onSelect(create)) {
+            restoreFocus.current = false;
+            onDismiss();
+          }
+        }}
         value={selected}
         onValueChange={(value) => {
           setSelection(value);
