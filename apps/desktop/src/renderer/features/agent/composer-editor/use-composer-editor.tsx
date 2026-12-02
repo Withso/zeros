@@ -742,7 +742,9 @@ export function useComposerEditor(
     extensions,
     content: opts.initialContent?.json ?? "",
     editorProps: {
-      attributes: { class: EDITOR_CLASS, "aria-label": "Message" },
+      // A multi-line textbox that offers the @ / # / slash suggestion lists;
+      // the suggestion popup wires aria-controls/aria-activedescendant.
+      attributes: { class: EDITOR_CLASS, "aria-label": "Message", role: "textbox", "aria-multiline": "true", "aria-autocomplete": "list" },
       handleDOMEvents: {
         compositionstart: () => { ime.onCompositionStart(); return false; },
         compositionend: () => { ime.onCompositionEnd(); return false; },

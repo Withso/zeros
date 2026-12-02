@@ -322,7 +322,7 @@ export async function runToolsSmoke({ page, check }) {
   await expect(page.locator("#command-opens")).toHaveText("1");
   await expect(page.locator("#command-submissions")).toHaveText("0");
   await page.getByRole("button", { name: /^Skills/ }).click();
-  await expect(page.getByRole("button", { name: /simplify/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /simplify/ })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(editor).toBeFocused();
   check(

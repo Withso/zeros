@@ -25,6 +25,9 @@ interface MentionPickerProps {
   highlightIndex: number;
   onHover: (index: number) => void;
   onPick: (item: MentionItem) => void;
+  /** DOM id for the listbox; rows are `${listId}-${index}` so the editor can
+   *  point aria-activedescendant at the highlighted one. */
+  listId?: string;
 }
 
 const KIND_LABEL: Record<MentionKind, string> = {
@@ -40,6 +43,7 @@ export function MentionPicker({
   highlightIndex,
   onHover,
   onPick,
+  listId,
 }: MentionPickerProps) {
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -82,7 +86,7 @@ export function MentionPicker({
       <div className={PICKER_HEADER_CLS}>
         Mention · {items.length} result{items.length === 1 ? "" : "s"}
       </div>
-      <div ref={listRef} className={PICKER_LIST_CLS}>
+      <div ref={listRef} id={listId} role="listbox" aria-label="Files" className={PICKER_LIST_CLS}>
         {items.map((item, i) => {
           const active = i === highlightIndex;
           const matched = matches(item);
@@ -91,6 +95,10 @@ export function MentionPicker({
               key={item.id}
               variant="ghost"
               type="button"
+              role="option"
+              id={listId ? `${listId}-${i}` : undefined}
+              aria-selected={active}
+              tabIndex={-1}
               data-selected={active || undefined}
               onMouseEnter={() => onHover(i)}
               onMouseDown={(e) => {
