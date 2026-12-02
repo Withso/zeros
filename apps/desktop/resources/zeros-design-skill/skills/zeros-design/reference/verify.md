@@ -25,7 +25,7 @@ Use the exact command and URL from your context:
   - `component-control-unread`, `component-control-shadowed` and `component-instance-override` check that a component changes only through its controls (`reference/format.md`, Controls are the only way in). They are warnings too.
   - `repeated-markup`: the same tree of tags and classes (state classes such as `is-active` aside, text and other attributes ignored), at least four elements and two levels deep, appears three or more times. Make it a component. Component instances, inline `<svg>` and shadow content are not compared, and a repeat inside a reported repeat is not reported again.
 - `capture` writes a PNG with animations stopped, scaled into 2048 × 2048 at most. Open the PNG and look at it: a capture is not a visual review.
-- Without `--theme`, capture and preview show the default theme. `--theme <id>` shows a theme the canvas Themes menu offers — one the `themes` list names, tokens.css declares or an imported style source maps — by setting `data-zd-theme` on the frame's `<html>`, as the canvas does. Capture every theme the design supports. An unknown id fails and lists the available themes. The revision stays the same: a theme is a view of the same source.
+- Without `--theme`, capture and preview show the default theme. `--theme <id>` shows a theme the canvas Themes menu offers — one the `themes` list names, tokens.css declares or an imported style source maps — by setting `data-zd-theme` on the frame's `<html>`, as the canvas does. Capture other themes when the user asks or the change is theme-specific. An unknown id fails and lists the available themes. The revision stays the same: a theme is a view of the same source.
 - `preview` returns an HTTP URL for a browser your provider actually offers. Never use `file://`.
 - Add `--revision <rev>` to require the exact revision you validated. URLs expire 30 minutes after the context was issued; ask for fresh context when one expires.
 - If the supplied command cannot start (for example, `Script not found "design"`), check that exact command with `--help`. Use an available Design API or HTTP preview for verification if the context exposes one, and report the failing command or unverified step. Keep the authored draft; a frame-editing task does not require searching or repairing the Zeros installation. Do that only when the user requests troubleshooting.
@@ -34,7 +34,7 @@ The optional Design API (`design_capabilities`, `design_document_open`, `design_
 
 ## Verify in proportion
 
-- **One frame or a few.** Validate each one, capture it in every theme the design supports, and look at each PNG.
+- **One frame or a few.** Validate each one, capture it in the default theme, and look at each PNG; add other themes when the user asks or the change is theme-specific.
 - **Many frames** (a generated catalog, a state matrix, a page of variants):
   - validate every frame; it is fast and reports file and line errors;
   - capture a representative sample: one frame per template or generator path, each distinct layout, the largest and the smallest, and every frame `validate` flagged;

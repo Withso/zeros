@@ -11,7 +11,8 @@ import {
 } from "../document";
 import {
   nativeDesignContext,
-  designPromptContext, ConversationDesignTools,
+  designPromptContext,
+  localDesignContext,
 } from "../conversation-tools";
 import { DesignCodeTools, type DesignCodeToolTarget } from "../code-tools";
 import { withDesignDirectoryNameLease } from "../directory-registry";
@@ -20,7 +21,6 @@ import { selectDesignPageHint } from "../page-selection";
 import { DesignPageTargetError } from "../pages";
 import { resetWorkspaceDesignApisForTests } from "../design-api";
 import { serializeDesignRegistration } from "../manifest";
-import { prepareDesignBrief } from "../design-brief";
 
 describe("page context and agent frame targeting", () => {
   let root: string;
@@ -68,88 +68,6 @@ describe("page context and agent frame targeting", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("sends one bounded brief then page deltas, refreshing custom rules", async () => {
-    const next = new ConversationDesignTools({
-      resolveTarget: async () => target, assertOwner() {}, nativeVerification: false,
-      mode: { get: () => ({ mode: "code", revision: 0 }), set() { throw Error(); } },
-    });
-    const rules = path.join(root, directory, "rules.md");
-    writeFileSync(rules, readFileSync(rules, "utf8") + "Prefer editorial compositions.");
-    writeFileSync(path.join(root, directory, "tokens.css"), ":root{--ink:red}.banner{color:var(--ink)}");
-    try {
-      const first = await next.preparePrompt();
-      expect(first).toContain("Design brief");
-      expect(first).toContain("Prefer editorial compositions.");
-      expect(first).not.toContain("Commit this folder together.");
-      expect(first).toContain("--ink");
-      expect(first).toContain(".banner");
-      expect(first).toContain(initialPage().id);
-      const delta = await next.preparePrompt();
-      expect(delta).not.toContain("Design brief");
-      expect(delta).toContain(initialPage().id);
-      writeFileSync(rules, "Custom rule. ".repeat(2000));
-      const updated = await next.preparePrompt();
-      expect(updated).toContain("Design brief");
-      expect(updated).toContain("Custom rule.");
-      expect(updated).toContain("rules.md");
-      expect(updated.length).toBeLessThanOrEqual(10_000);
-    } finally { next.dispose(); }
-  });
-
-  it("lists the active directory's plain component options and refreshes on a switch", async () => {
-    const other = "Mobile - Design";
-    await mkdir(path.join(root, other));
-    createDesignDirectoryPages(root, other, { frames: {}, frame_info: {} });
-    const componentFolder = path.join(root, directory, "components");
-    await mkdir(componentFolder, { recursive: true });
-    writeFileSync(path.join(componentFolder, "card.html"), '<!doctype html><html><body><slot data-zd-attr="heading">Title</slot></body></html>');
-    let selected = target;
-    const next = new ConversationDesignTools({
-      resolveTarget: async () => selected, assertOwner() {}, nativeVerification: false,
-      mode: { get: () => ({ mode: "code", revision: 0 }), set() { throw Error(); } },
-    });
-    try {
-      const first = await next.preparePrompt({ native: true });
-      expect(first).toContain("zd-card(heading)");
-      expect(first).toContain(other);
-      selected = { ...target, directory: other, directoryId: designDirectoryEntry(root, other)!.id };
-      const switched = await next.preparePrompt();
-      expect(switched).toContain("Design brief");
-      expect(switched).not.toContain("zd-card(");
-      expect(await next.preparePrompt()).not.toContain("Design brief");
-    } finally { next.dispose(); }
-  });
-
-  it("preserves Markdown rules and emits the source-read instruction once", async () => {
-    const rules = "## Voice\n\n- Use the project’s labels.\n- Preserve punctuation.";
-    writeFileSync(path.join(root, directory, "rules.md"), rules);
-    const { text } = await prepareDesignBrief(target, undefined, "claude", false);
-    expect(text).toContain("\n" + rules + "\n");
-    expect(text.match(/read only the source you will edit/gi)).toHaveLength(1);
-    expect(text).toContain("don't re-read SKILL.md, rules.md or canvas.json");
-  });
-
-  it("lists whole vocabulary entries with source and exact omitted counts", async () => {
-    const numbers = Array.from({ length: 75 }, (_, i) => String(i).padStart(2, "0"));
-    const css = numbers.map(i => `.shared-label-${i}{--theme-value-${i}:red}`).join("\n");
-    writeFileSync(path.join(root, directory, "ui.css"), css);
-    writeFileSync(path.join(root, directory, "pages.css"), ".page-title{font-weight:bold}");
-    const folder = path.join(root, directory, "components");
-    await mkdir(folder, { recursive: true });
-    for (const i of numbers.slice(0, 30)) {
-      writeFileSync(path.join(folder, `banner-${i}.html`), '<html><body><slot data-zd-attr="display-title">Title</slot></body></html>');
-    }
-    const { text } = await prepareDesignBrief(target, undefined, "codex", false);
-    const visible = (re: RegExp) => [...text.matchAll(re)].length;
-    expect(text).toContain("pages.css: .page-title");
-    expect(text).toMatch(/ui\.css: \.shared-label-\d\d/);
-    expect(text).toContain(`+${75 - visible(/\.shared-label-\d\d/g)} more in ui.css`);
-    expect(text).toContain(`+${75 - visible(/--theme-value-\d\d/g)} more in ui.css`);
-    expect(text).toContain(`+${30 - visible(/zd-banner-\d\d\(display-title\)/g)} more`);
-    expect(text).not.toMatch(/(?:\.shared-label-|--theme-value-|zd-banner-)[^\n]*…/);
-    expect(text.length).toBeLessThanOrEqual(9_500);
-  });
-
   it("names the sole page in native and API prompt context and exposes the catalog in capabilities", async () => {
     const before = canvasSource();
     for (const method of ["native", "api"] as const) {
@@ -171,6 +89,27 @@ describe("page context and agent frame targeting", () => {
       activePageId: initialPage().id,
     });
     expect(canvasSource()).toBe(before);
+  });
+
+  it("gives Local turns one short line: folder, open page, skill and verification", async () => {
+    const checkout = await run(() => createDesignPage(root, { title: "Checkout" }));
+    const unopened = await localDesignContext(async () => target, () => {});
+    expect(unopened).toContain(`Zeros Design folder "${directory}", page "Page 1" in page-1/ (no page is open in the Design tab).`);
+    selectDesignPageHint(target.workspaceId, root, { directoryId: target.directoryId, pageId: checkout.id });
+    const context = await localDesignContext(async () => target, () => {});
+    expect(context.split("\n")[0]).toBe(`Zeros Design folder "${directory}", page "Checkout" in checkout/.`);
+    expect(context).toContain("this repository's own rules, skills and design system come first");
+    expect(context).toMatch(/Verify: .* validate --url '[^']+' --frame '<page\.folder>\/<name>\.html'/);
+    // How the Design tab works lives in the skill, not in every turn.
+    expect(context).not.toContain("meta/canvas.json");
+    expect(context).not.toContain("Follow the user's request");
+    expect(context).not.toContain(initialPage().id);
+    // The engine command path varies by host; the rest stays a couple of lines.
+    expect(context.split("\nVerify: ")[0]!.length).toBeLessThan(450);
+  });
+
+  it("adds nothing to a Local turn without an active Design folder", async () => {
+    await expect(localDesignContext(async () => null, () => {})).resolves.toBe("");
   });
 
   it.each(["invalid canvas", "competing manifests"])(

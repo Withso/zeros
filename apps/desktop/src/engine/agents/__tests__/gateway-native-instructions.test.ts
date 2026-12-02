@@ -28,11 +28,9 @@ import { testExecutionBoundary } from "./helpers/test-execution-boundary";
 
 function makeGateway(
   executionBoundary: ExecutionBoundary = testExecutionBoundary(),
-  sessionToolFactory?: import("../session-tools").AgentSessionToolFactory,
 ) {
   return new AgentGateway({
     projectRoot: "/tmp/zeros-test",
-    sessionToolFactory,
     executionBoundary,
     events: {
       onSessionUpdate: () => {},
@@ -168,28 +166,14 @@ describe("gateway native system-instruction routing", () => {
     }
   });
 
-  it.each(["claude", "codex", "cursor"])("routes the first Design brief and later deltas for %s", async agentId => {
-    const native = agentId !== "cursor";
-    let delivered = false;
-    const gw = makeGateway(testExecutionBoundary(), async () => ({
-      env: {}, mcpServers: [], revoke() {}, async dispose() {},
-      async prepareNativeDesignBrief() { delivered = true; return "Orbit Design brief"; },
-      preparePrompt(preparation) {
-        if (delivered) return "Active page: start";
-        preparation?.onDelivery?.(() => { delivered = true; });
-        return "Orbit Design brief";
-      },
-    }));
-    const captured = calls();
-    (gw as unknown as GwInternals).adapters.set(agentId, fakeAdapter({ agentId, native, sessionId: "design", calls: captured }));
+  it.each(["claude", "codex", "cursor"])("offers the packaged Design skill to %s without adding Design prose", async agentId => {
+    const gw = makeGateway();
+    const c = calls();
+    (gw as unknown as GwInternals).adapters.set(agentId, fakeAdapter({ agentId, native: agentId !== "cursor", sessionId: `skill-${agentId}`, calls: c }));
     try {
-      const session = await gw.newSession(agentId, { cwd: CWD });
-      await gw.prompt(agentId, session.executionId, [text("Create a banner")]);
-      await gw.prompt(agentId, session.executionId, [text("Create another variant")]);
-      expect(String(captured.newSessionOpts[0]?.systemInstruction).includes("Orbit Design brief")).toBe(native);
-      expect(JSON.stringify(captured.prompts[0]).includes("Orbit Design brief")).toBe(!native);
-      expect(captured.prompts[1]).toContainEqual(text("Active page: start"));
-      expect(JSON.stringify(captured.prompts[1])).not.toContain("Orbit Design brief");
+      await gw.newSession(agentId, { cwd: CWD });
+      expect(c.newSessionOpts[0]!.designSkill).toBe(true);
+      expect(String(c.newSessionOpts[0]!.systemInstruction ?? "")).not.toContain("Authoring contract");
     } finally { await gw.dispose(); }
   });
 

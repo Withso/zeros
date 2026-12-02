@@ -591,11 +591,6 @@ function readDeclaration(
   return declaration;
 }
 
-export function designComponentOptionNames(name: string, registered: string | undefined, source: string): string[] {
-  const { definition } = analyzedDefinition(name, registered, source);
-  return (definition.template?.declaration.options ?? definition.slots?.options ?? []).map(option => option.name);
-}
-
 export function designComponentVariantFromSource(
   source: string,
   variantName: string,

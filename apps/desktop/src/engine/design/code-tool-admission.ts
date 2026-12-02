@@ -13,7 +13,7 @@ import type {
 import { getWorkspaceById, type Workspace } from "../git";
 import { opSettingsResolve } from "../settings/ops";
 import type { DesignCodeToolTarget } from "./code-tools";
-import { ConversationDesignTools, designPromptContext } from "./conversation-tools";
+import { ConversationDesignTools, designPromptContext, localDesignContext } from "./conversation-tools";
 import type { ConversationModePort } from "./conversation-mode";
 import {
   DESIGN_AGENT_CAPABILITY_ENV,
@@ -153,20 +153,6 @@ export class DesignCodeToolAdmissions {
   private unavailable(input: AgentSessionToolInput, reason: string, nativeAllowed = false, assertOwner: () => void = () => {}): AgentSessionTools | null {
     const mode = this.options.mode?.(input);
     if (!mode) return null;
-    if (nativeAllowed && !this.options.cloudWorker) {
-      const local = new ConversationDesignTools({
-        agentId: input.agentId, mode, assertOwner: () => { input.signal.throwIfAborted(); assertOwner(); },
-        resolveTarget: () => (this.options.resolveTarget ?? ((value) => resolveCodeDesignTarget(value, this.options)))(input),
-      });
-      return {
-        env: {}, mcpServers: [],
-        prepareNativeDesignBrief: () => local.preparePrompt({ native: true }),
-        preparePrompt: preparation => local.preparePrompt(preparation),
-        beginPrompt: () => local.beginPrompt(), cancel: () => local.cancel(),
-        suspend: () => local.suspend(), revoke: () => local.dispose(),
-        dispose: async () => local.dispose(),
-      };
-    }
     // Local and cloud author natively; the API is an optional helper.
     let revoked = false;
     return {
@@ -182,7 +168,13 @@ export class DesignCodeToolAdmissions {
           mode.get(); // Validates the bound conversation even without an MCP transport.
           if (revoked) throw new Error("Session tools were retired.");
         };
-        const context = nativeAllowed ? await designPromptContext(() => (this.options.resolveTarget ?? ((value) => resolveCodeDesignTarget(value, this.options)))(input), assertCurrent) : reason;
+        const resolveTarget = () => (this.options.resolveTarget ?? ((value) => resolveCodeDesignTarget(value, this.options)))(input);
+        if (!this.options.cloudWorker) {
+          const context = nativeAllowed ? await localDesignContext(resolveTarget, assertCurrent) : "";
+          assertCurrent();
+          return wrapSystemInstruction(context);
+        }
+        const context = nativeAllowed ? await designPromptContext(resolveTarget, assertCurrent) : reason;
         assertCurrent();
         const notice = this.options.cloudWorker ? ` ${CLOUD_EXECUTION_NOTICE}` : "";
         return wrapSystemInstruction(`${composerModeInstruction("code")}${notice} ${context} Design API tools are unavailable in this execution. ${reason}`);
@@ -243,7 +235,6 @@ export class DesignCodeToolAdmissions {
       };
       assertOwner();
       handler = new ConversationDesignTools({
-        agentId: input.agentId,
         mode: this.options.mode?.(input) ?? {
           get: () => ({ mode: "code", revision: 0 }),
           set: () => { throw new Error("A conversation is required to switch Design mode."); },
@@ -275,8 +266,7 @@ export class DesignCodeToolAdmissions {
       return {
         env: { [DESIGN_AGENT_CAPABILITY_ENV]: `Bearer ${handler.token}` },
         mcpServers: [server.registration],
-        prepareNativeDesignBrief: () => admittedHandler.preparePrompt({ native: true }),
-        preparePrompt: preparation => admittedHandler.preparePrompt(preparation),
+        preparePrompt: () => admittedHandler.preparePrompt(),
         beginPrompt: () => admittedHandler.beginPrompt(),
         cancel: () => admittedHandler.cancel(),
         suspend: () => admittedHandler.suspend(),

@@ -15,10 +15,10 @@ describe("native Design authoring instructions", () => {
     expect(instruction).toContain("data-name");
     expect(instruction).toContain("data-oid");
   });
-  it("limits normal reads to the edit source when Design context is supplied", () => {
+  it("points Design agents at the skill and rules.md for details", () => {
     const instruction = composerModeInstruction("code");
-    expect(instruction).toContain("Read only the source you will edit");
-    expect(instruction).not.toContain("read the Zeros Design skill named in context");
+    expect(instruction).toContain("read the Zeros Design skill named in context");
+    expect(instruction).toContain("root rules.md and meta/canvas.json");
     expect(instruction).toContain("Registration at meta/design.toml changes only through Zeros lifecycle operations");
     expect(instruction).not.toContain("Link ../tokens.css");
     expect(instruction).not.toContain("Legacy root design.toml");

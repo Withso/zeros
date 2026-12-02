@@ -7,11 +7,20 @@ compatibility: Zeros desktop on macOS, in Local Personal and organization-owned 
 
 # Zeros Design
 
+This skill explains how the Zeros Design tab works. The repository's own rules, skills and design system come first; follow them for how the design should look and use this file for where and how frames are written.
+
+## Context
+
+Each turn Zeros names the active Design folder, the page open in the Design tab and a verification command. When the user sends from the Design tab, the selected frames or layers are attached with their source. Read the folder's `rules.md` and `meta/canvas.json` when you need them, and read only the source you will edit. Without a registered Design folder, ask the user to create one in the Design tab; never write `meta/design.toml` yourself.
+
 ## Core
 
-Follow the user's request. Edit Design source in the active directory and page unless asked for application code. A selected frame is a revision snapshot. Use normal tools under existing Plan and permissions. Saving updates the canvas directly.
-Write HTML/CSS in <page.folder>/<name>.html first. Register its unique stable ID in meta/canvas.json frames (kind, source, title, x, y, width, height) and append that ID to the page's frames array. Keep unrelated records, bounds and IDs. Only Zeros lifecycle operations change the directory registration in meta/design.toml. Never stage or commit implicitly.
-Frames run no authored JS, events, TSX or framework runtime. Link shared CSS relative to the frame. Use CSS transitions and keyframes for motion.
+- Follow the user's request. Design work goes in the active folder and page unless the user names another; implement application code only when asked.
+- New UI is a new frame. Edit an existing frame only when it is attached or the user names it. A variant is a new frame next to the original; never replace or overwrite the original.
+- Write HTML/CSS in `<page.folder>/<name>.html` first, then register its unique stable ID in `meta/canvas.json` frames (kind, source, title, x, y, width, height) and append that ID to the page's frames array. Place it clear of existing frames, size the frame to its content and keep content inside its bounds.
+- Keep unrelated records, bounds and IDs. Only Zeros lifecycle operations change `meta/design.toml`. Saving updates the canvas directly; never stage or commit implicitly.
+- Frames run no authored JS, events, TSX or framework runtime. Link shared CSS relative to the frame. Use CSS transitions and keyframes for motion.
+- Change docs, notes or other files only when the user or the project's rules ask for it.
 
 ## Authoring contract
 
@@ -24,9 +33,9 @@ Frames run no authored JS, events, TSX or framework runtime. Link shared CSS rel
 7. **Captured markup** mark actual external captures with `data-zd-captured`.
 8. **Components** turn three repeats into a main frame with "component":"card". Declare controls in <head><template data-zd-options> with <zd-option>. Bind {{ name }}, data-zd-if or var(--zd-name). Place <zd-card> instances with option attributes and named slots. Never write `zd-style-<part>` or a visual style on an instance. Zeros evaluates the template. Keep existing components/ files, create new mains on canvas.
 
-## Workflow
+## Verify
 
-The brief above is current, so read only the source you will edit and don't re-read SKILL.md, rules.md or canvas.json unless you need a detail it omits. Preserve concurrent edits and use the supplied verification command to inspect the rendered frame in the requested themes.
+Validate each frame you wrote once with the supplied command, then capture it in the default theme and look at the PNG. Capture other themes only when the user asks or the change is theme-specific. Fix what validation or the capture shows before you report.
 
 ## References for specific details
 

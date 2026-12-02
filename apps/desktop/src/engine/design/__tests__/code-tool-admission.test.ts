@@ -95,9 +95,7 @@ describe("Code Design target admission", () => {
       const tools = await owner.admit(input);
       try {
         if (stage === "prompt") conflictManifest();
-        expect(await tools!.preparePrompt!()).toContain(
-          "Follow the user's request",
-        );
+        expect(await tools!.preparePrompt!()).toContain("repair");
         mode = "design";
         await expect(tools!.preparePrompt!()).resolves.toContain("repair");
         mode = "code";
@@ -129,9 +127,7 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       conflictManifest();
-      expect(await tools!.preparePrompt!()).toContain(
-        "Follow the user's request",
-      );
+      expect(await tools!.preparePrompt!()).toContain("repair");
       workspace = null;
       await expect(tools!.preparePrompt!()).rejects.toThrow("workspace owning");
     } finally {
@@ -175,8 +171,7 @@ describe("Code Design target admission", () => {
       expect(instruction).toContain("Native frame verification is available through ordinary shell commands");
       expect(instruction).toContain("<list|styles|validate|capture|preview>");
       expect(instruction).toContain("add --theme <id> for another theme the canvas Themes menu offers");
-      expect(instruction).not.toContain("Design brief");
-      expect(instruction).toMatch(/Additional Design details, if needed: '[^']*zeros-design-skill\/skills\/zeros-design\/SKILL\.md'/);
+      expect(instruction).toMatch(/Read the Zeros Design skill before Design work: '[^']*zeros-design-skill\/skills\/zeros-design\/SKILL\.md'/);
       // Optional helpers stay available and need no Design mode to write.
       expect(tools!.mcpServers).toHaveLength(1);
     } finally {
@@ -191,10 +186,11 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       const instruction = await tools!.preparePrompt!();
-      expect(instruction).toContain("Design brief");
-      expect(instruction).toContain("validate --url");
-      expect(instruction).toMatch(/read only the source you will edit/i);
-      expect(await tools!.preparePrompt!()).not.toContain("Design brief");
+      expect(instruction).toContain(`Zeros Design folder "${DESIGN_DIRECTORY_NAME}"`);
+      expect(instruction).toMatch(/Verify: .* validate --url '/);
+      expect(instruction).not.toContain("Native file writes to Design are unavailable");
+      expect(instruction).toMatch(/Use the zeros-design skill \([^)]*zeros-design-skill\/skills\/zeros-design\/SKILL\.md\)/);
+      expect(instruction).toContain("this repository's own rules, skills and design system come first");
     } finally { await tools?.dispose(); }
   });
 
@@ -239,8 +235,8 @@ describe("Code Design target admission", () => {
     const tools = await owner.admit(input);
     try {
       expect(tools!.mcpServers).toEqual([]);
-      expect(await tools!.prepareNativeDesignBrief!()).toContain("Design brief");
-      expect(await tools!.preparePrompt!()).toContain("Active page:");
+      expect(await tools!.preparePrompt!()).toContain(`Zeros Design folder "${DESIGN_DIRECTORY_NAME}"`);
+      expect(await tools!.preparePrompt!()).toContain(DESIGN_DIRECTORY_NAME);
     } finally { await tools?.dispose(); }
   });
 
@@ -285,7 +281,7 @@ describe("Code Design target admission", () => {
       expect(await tools!.preparePrompt!()).toContain(DESIGN_DIRECTORY_NAME);
       expect(await readFile(manifestFile, "utf8")).toBe(legacy);
       mode = "design";
-      expect(await tools!.preparePrompt!()).toContain("Active page:");
+      expect(await tools!.preparePrompt!()).toContain(`Zeros Design folder "${DESIGN_DIRECTORY_NAME}"`);
       expect(await readFile(manifestFile, "utf8")).toBe(legacy);
     } finally { await tools!.dispose(); }
   });
@@ -389,7 +385,7 @@ describe("Code Design target admission", () => {
     expect(await pending).toBeInstanceOf(Error);
   });
 
-  it("reports unavailable tools before a Design prompt instead of silently running without the API", async () => {
+  it("adds no Design context to a Local conversation outside a registered workspace", async () => {
     workspace = null;
     let mode: "code" | "design" = "code";
     const owner = new DesignCodeToolAdmissions({
@@ -403,9 +399,9 @@ describe("Code Design target admission", () => {
     try {
       expect(tools).not.toBeNull();
       expect(tools!.mcpServers).toEqual([]);
-      expect(await tools!.preparePrompt!()).toContain("Follow the user's request");
+      expect(await tools!.preparePrompt!()).toBe("");
       mode = "design";
-      await expect(tools!.preparePrompt!()).resolves.toContain("Design API tools are unavailable");
+      await expect(tools!.preparePrompt!()).resolves.toBe("");
     } finally {
       await tools?.dispose();
     }

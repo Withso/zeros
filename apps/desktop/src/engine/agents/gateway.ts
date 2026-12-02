@@ -184,6 +184,7 @@ import {
 import { providerAccountProfile } from "./provider-credentials";
 import { completeAgentSpawnEnv } from "./adapters/shared/config-isolation";
 import { CODEX_AUTH_ENV } from "./adapters/shared/provider-connection";
+import { designSkillPackage } from "../design/design-skill";
 import {
   localPreviewGatewayFactory,
   type BoundaryPreviewGateway,
@@ -5210,7 +5211,7 @@ export class AgentGateway {
       ),
       agentRole: "code" as const,
     };
-    let systemInstruction = this.nativeInstructionFor(
+    const systemInstruction = this.nativeInstructionFor(
       adapter,
       cwd,
       instructionCtx,
@@ -5322,9 +5323,6 @@ export class AgentGateway {
     let session: NewSessionResponse;
     const providerStartedAt = Date.now();
     try {
-      const designBrief = adapter.nativeSystemInstruction
-        ? await this.sessionTools.preparePrompt(executionId, { native: true }) : undefined;
-      if (designBrief) systemInstruction = [systemInstruction, designBrief].filter(Boolean).join("\n\n");
       const startup = this.startProviderWithPathRecovery(agentId, "newSession", {
         cwd, env: providerEnv, cliBinary: spawn.cliBinary,
         executionBoundary: preparedBoundary, originalPath,
@@ -5342,7 +5340,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
-        ...(designBrief ? { designSkill: true } : {}),
+        ...(designSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory && actor === "agent-code" ? { territory } : {}),
         executionBoundary,
@@ -5543,7 +5541,7 @@ export class AgentGateway {
       territory?.designDirectory,
       territory?.protectedDesignDirectories,
     );
-    let systemInstruction = this.nativeInstructionFor(
+    const systemInstruction = this.nativeInstructionFor(
       adapter,
       cwd,
       instructionCtx,
@@ -5646,9 +5644,6 @@ export class AgentGateway {
     let response: LoadSessionResponse;
     const providerStartedAt = Date.now();
     try {
-      const designBrief = adapter.nativeSystemInstruction
-        ? await this.sessionTools.preparePrompt(executionId, { native: true }) : undefined;
-      if (designBrief) systemInstruction = [systemInstruction, designBrief].filter(Boolean).join("\n\n");
       const loadOptions = {
         authenticationContext: authFingerprint,
         executionId,
@@ -5660,7 +5655,7 @@ export class AgentGateway {
         cliBinary: spawn.cliBinary,
         mcpServers,
         ...(browserUse ? { browserUse } : {}),
-        ...(designBrief ? { designSkill: true } : {}),
+        ...(designSkillPackage() ? { designSkill: true } : {}),
         ...(systemInstruction ? { systemInstruction } : {}),
         ...(territory ? { territory } : {}),
         executionBoundary: preparedBoundary,
@@ -6529,9 +6524,7 @@ export class AgentGateway {
     // repo prompts.general), then the cwd hint for agents that don't self-report
     // their cwd. Both one-shot per session; system instruction goes outermost so
     // it's the very first block the model reads.
-    const accepts: Array<() => void> = [];
-    const delivered = () => { for (const accept of accepts.splice(0)) accept(); };
-    const productInstruction = await this.sessionTools.preparePrompt(sessionId, { onDelivery: accept => accepts.push(accept) });
+    const productInstruction = await this.sessionTools.preparePrompt(sessionId);
     if (signal.aborted) return { stopReason: "cancelled" };
     const outgoing = this.withSystemInstruction(
       sessionId,
@@ -6539,11 +6532,10 @@ export class AgentGateway {
         ? [{ type: "text", text: productInstruction }, ...prompt] : prompt),
     );
     let nativeObservationActive = true;
-    const observeNativeStage = (onNativePromptStage || reservation || accepts.length) ? (stage: NativePromptStage) => {
+    const observeNativeStage = (onNativePromptStage || reservation) ? (stage: NativePromptStage) => {
       if (!nativeObservationActive || this.executionBoundaries.get(sessionId) !== boundary ||
           this.executionToAgent.get(sessionId) !== agentId ||
           !["native_write", "native_acceptance_ack", "sdk_run_created"].includes(stage)) return;
-      delivered();
       if (stage === "native_write" || stage === "native_acceptance_ack") reservation?.release();
       try { void Promise.resolve(onNativePromptStage?.(stage)).catch(() => {}); } catch { /* observation is inert */ }
     } : undefined;
@@ -6563,7 +6555,6 @@ export class AgentGateway {
           ...(observeNativeOutput ? { onNativeOutput: observeNativeOutput } : {}),
         }),
       );
-      if (response.stopReason !== "cancelled") delivered();
       // A completed provider response confirms usable credentials. A Stop can
       // settle before dispatch and provides no new authentication evidence.
       if (
@@ -6651,18 +6642,15 @@ export class AgentGateway {
       throw new Error(`agent ${adapter.agentId} does not support steering`);
     }
     let instruction: string | undefined;
-    const accepts: Array<() => void> = [];
     try {
-      instruction = await this.sessionTools.preparePrompt(sessionId, { onDelivery: accept => accepts.push(accept) });
+      instruction = await this.sessionTools.preparePrompt(sessionId);
     } catch {
       // Preparation failed or was cancelled before native dispatch. Delivery
       // is known not to have happened, so preserve editable queue ownership.
       return "queued";
     }
     if (isCurrent && !isCurrent()) return "queued";
-    const result = await steer({ sessionId, prompt: instruction ? [{ type: "text", text: instruction }, ...prompt] : prompt });
-    if (!result || result === "delivered") for (const accept of accepts) accept();
-    return result;
+    return steer({ sessionId, prompt: instruction ? [{ type: "text", text: instruction }, ...prompt] : prompt });
   }
 
   async setMode(

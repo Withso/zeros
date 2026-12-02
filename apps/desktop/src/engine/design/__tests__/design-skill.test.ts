@@ -78,8 +78,12 @@ describe("Zeros Design skill package", () => {
     const skill = readFileSync(skillFile, "utf8");
     const contract = skill.indexOf("## Authoring contract");
     expect(contract).toBeGreaterThan(0);
-    expect(contract).toBeLessThan(skill.indexOf("## Workflow"));
-    expect([...skill.slice(contract, skill.indexOf("## Workflow")).matchAll(/^\d\. \*\*/gm)]).toHaveLength(8);
+    expect(contract).toBeLessThan(skill.indexOf("## Verify"));
+    expect([...skill.slice(contract, skill.indexOf("## Verify")).matchAll(/^\d\. \*\*/gm)]).toHaveLength(8);
+    // Repository guidance outranks the product skill; new UI never overwrites an existing frame.
+    expect(skill.indexOf("The repository's own rules, skills and design system come first")).toBeLessThan(contract);
+    expect(skill).toContain("New UI is a new frame.");
+    expect(skill).toContain("never replace or overwrite the original");
     const verify = readFileSync(path.join(path.dirname(skillFile), "reference", "verify.md"), "utf8");
     for (const ruleId of ["repeated-inline-style", "literal-token-value", "repeated-markup"])
       expect(verify).toContain(`\`${ruleId}\``);

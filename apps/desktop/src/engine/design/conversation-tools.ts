@@ -16,8 +16,6 @@ import {
 import type { DesignMcpToolHandler } from "./design-agent-mcp";
 import type { ConversationModePort } from "./conversation-mode";
 import { readDirectoryDesignManifest } from "./metadata";
-import { prepareDesignBrief, type DesignBriefRevision } from "./design-brief";
-import type { PromptPreparation } from "../agents/session-tools";
 import { designSkillFile } from "./design-skill";
 import { openDesignVerification } from "./verification-service";
 import { readDesignPageContext } from "./page-selection";
@@ -69,7 +67,7 @@ export async function designPromptContext(
     target = await resolveTarget();
     const skill = target ? designSkillFile() : null;
     const context = `${await nativeDesignContext(target, assertCurrent)}${skill
-      ? `\nAdditional Design details, if needed: '${skill}' and the specialized pages under reference/.`
+      ? `\nRead the Zeros Design skill before Design work: '${skill}'. Its table names the page under reference/ beside it to read first for each task: format, styling, editor, states, craft, verify and implement.`
       : ""}`;
     if (!nativeVerification || !target || !readDirectoryDesignManifest(target.workspacePath, target.directory)) return context;
     const verification = await openDesignVerification(target);
@@ -86,6 +84,49 @@ export async function designPromptContext(
           "The Design canvas or registration is currently unavailable. Normal tools remain available to inspect and repair the existing source and Git conflicts. Preserve directory/frame IDs; do not recreate registration to bypass a conflict. Refresh the canvas after resolving the source."
       : unavailable +
           "Design inspection is currently unavailable. Resolve the Design directory configuration before using Design tools.";
+  }
+}
+
+/** Local turns carry only what changes between turns. How the Design tab works
+ * lives in the zeros-design skill, and repository guidance takes precedence. */
+export async function localDesignContext(
+  resolveTarget: () => Promise<DesignCodeToolTarget | null>,
+  assertCurrent: () => void,
+  nativeVerification = true,
+): Promise<string> {
+  assertCurrent();
+  let target: DesignCodeToolTarget | null = null;
+  try {
+    target = await resolveTarget();
+    assertCurrent();
+    if (!target) return "";
+    const assertTarget = target.assertInspectionCurrent ?? target.assertCurrent;
+    assertTarget();
+    const context = await readDesignPageContext(target);
+    assertCurrent();
+    assertTarget();
+    const folder = `Zeros Design folder ${JSON.stringify(target.directory)}`;
+    if (!context.pages)
+      return `${folder}: pages unavailable (${context.pagesError}). Repair its existing metadata before authoring; keep directory and frame IDs.`;
+    const page = context.pages.find((candidate) => candidate.id === context.activePageId)!;
+    const location = page.folder ? `${page.folder}/` : "the Design root";
+    const open = context.hinted || context.pages.length === 1 ? "" : " (no page is open in the Design tab)";
+    const skill = designSkillFile();
+    const lines = [
+      `${folder}, page ${JSON.stringify(page.title)} in ${location}${open}.`,
+      `Use the zeros-design skill${skill ? ` (${skill})` : ""} for how the Design tab works; this repository's own rules, skills and design system come first.`,
+    ];
+    if (nativeVerification && readDirectoryDesignManifest(target.workspacePath, target.directory)) {
+      const verification = await openDesignVerification(target);
+      assertCurrent();
+      lines.push(`Verify: ${verification.command} validate --url '${verification.url}' --frame '<page.folder>/<name>.html'${verification.captureAvailable ? "; capture adds --output '<png>' [--theme <id>]" : ""}.`);
+    }
+    return lines.join("\n");
+  } catch (error) {
+    assertCurrent();
+    (target?.assertInspectionCurrent ?? target?.assertCurrent)?.();
+    if (error instanceof DesignTargetError) throw error;
+    return `Zeros Design pages unavailable: ${error instanceof Error ? error.message : String(error)}. Inspect and repair existing source before authoring; keep directory and frame IDs.`;
   }
 }
 
@@ -120,12 +161,10 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
   /** Settles when the last directory transition resumes these grants. */
   private resumed?: { promise: Promise<void>; resolve: () => void };
   private directoryAcknowledged = false;
-  private briefRevision?: DesignBriefRevision;
 
   constructor(
     private readonly options: {
       mode: ConversationModePort;
-      agentId?: string;
       assertOwner(): void;
       resolveTarget(): Promise<DesignCodeToolTarget | null>;
       authoringMethod?: DesignAuthoringMethod;
@@ -201,7 +240,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
     });
   }
 
-  async preparePrompt(preparation?: PromptPreparation): Promise<string> {
+  async preparePrompt(): Promise<string> {
     // Every attempt belongs to the turn this preparation started in.
     const turn = this.turn.signal;
     for (;;) {
@@ -213,7 +252,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       }
       const document = this.document.signal;
       try {
-        return await this.prepareCurrentPrompt(turn, document, preparation);
+        return await this.prepareCurrentPrompt(turn, document);
       } catch (error) {
         // A transition that began mid-preparation retires only this attempt.
         if (!document.aborted || this.abort.signal.aborted || turn.aborted)
@@ -225,7 +264,6 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
   private async prepareCurrentPrompt(
     turn: AbortSignal,
     document: AbortSignal,
-    preparation?: PromptPreparation,
   ): Promise<string> {
     const generation = AbortSignal.any([turn, document]);
     const assertCurrent = () => {
@@ -234,36 +272,10 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       if (this.paused) throw new Error(DIRECTORY_CHANGING);
     };
     if (this.options.authoringMethod !== "api" && !this.options.executionNotice) {
-      let target: DesignCodeToolTarget | null = null;
-      try {
-        target = await this.options.resolveTarget();
-        assertCurrent();
-        if (!target) {
-          const removed = !!this.briefRevision;
-          const clear = () => { this.briefRevision = undefined; };
-          if (preparation?.onDelivery) preparation.onDelivery(clear);
-          else clear();
-          return removed ? wrapSystemInstruction("No active Design directory.") : "";
-        }
-        const assertTarget = target.assertInspectionCurrent ?? target.assertCurrent;
-        assertTarget();
-        const result = await prepareDesignBrief(target, this.briefRevision, this.options.agentId, this.options.nativeVerification);
-        assertCurrent();
-        assertTarget();
-        const accept = () => { this.briefRevision = result.state; };
-        if (preparation?.onDelivery) preparation.onDelivery(accept);
-        else accept();
-        return preparation?.native ? result.text : wrapSystemInstruction(result.text);
-      } catch (error) {
-        assertCurrent();
-        (target?.assertInspectionCurrent ?? target?.assertCurrent)?.();
-        if (error instanceof DesignTargetError) throw error;
-        if (preparation?.native) return "";
-        return wrapSystemInstruction("Follow the user's request. Design pages unavailable. Inspect and repair existing source before authoring. " +
-          (error instanceof Error ? error.message : String(error)));
-      }
+      const context = await localDesignContext(() => this.options.resolveTarget(), assertCurrent, this.options.nativeVerification ?? true);
+      assertCurrent();
+      return wrapSystemInstruction(context);
     }
-    if (preparation?.native) return "";
     const context = await designPromptContext(() => this.options.resolveTarget(), assertCurrent, this.options.authoringMethod, this.options.nativeVerification);
     assertCurrent();
     return wrapSystemInstruction(`${this.instruction()} ${context}`);
