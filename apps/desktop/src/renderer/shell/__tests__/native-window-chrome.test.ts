@@ -31,7 +31,7 @@ describe("native window header wiring", () => {
       /<div\s+data-tauri-drag-region\s+data-testid="workbench-header"/,
     );
     expect(tabs).toMatch(
-      /<div className="min-w-0 flex-1" aria-hidden="true" data-tauri-drag-region\s*\/>/,
+      /<div className="[^"]+" aria-hidden="true" data-tauri-drag-region\s*\/>/,
     );
   });
 });
@@ -122,7 +122,24 @@ describe.each([
   });
 
   it("keeps nested Workbench tab content outside drag regions while preserving blank drag space", async () => {
+    const tabStripSource = source(shell + "workbench/tab-strip.tsx");
+    const spacerClasses = tabStripSource.match(
+      /<div className="([^"]+)" aria-hidden="true" data-tauri-drag-region\s*\/>/,
+    )?.[1];
+    expect(spacerClasses).toBeDefined();
+    if (!spacerClasses) throw new Error("Workbench drag spacer is missing");
+
     await page.setContent(`
+      <style>
+        #header { display:flex; align-items:center; width:800px; height:40px; }
+        #tab-strip-container { flex:1; height:100%; min-width:0; }
+        #strip-host { display:flex; align-items:center; height:100%; min-width:0; }
+        #viewport { flex:0 0 240px; height:100%; }
+        #plus-slot { flex:0 0 28px; height:100%; }
+        .min-w-0 { min-width:0; }
+        .flex-1 { flex:1; }
+        .self-stretch { align-self:stretch; }
+      </style>
       <div id="header">
         <div id="tab-strip-container">
           <div id="strip-host">
@@ -140,9 +157,10 @@ describe.each([
               </div>
             </div>
             <div id="plus-slot"><button id="plus">+</button></div>
-            <div id="blank" data-tauri-drag-region>Blank header area</div>
+            <div id="blank" class="${spacerClasses}" data-tauri-drag-region></div>
           </div>
         </div>
+        <button id="toggle" style="flex:0 0 40px;width:40px;height:40px">Toggle</button>
       </div>
     `);
     await page.addStyleTag({ content: source("styles/global/platform.css") });
@@ -153,6 +171,10 @@ describe.each([
       return {
         header: region("header"),
         blank: region("blank"),
+        blankRect: (() => {
+          const rect = document.getElementById("blank")!.getBoundingClientRect();
+          return { width: rect.width, height: rect.height };
+        })(),
         tabTree: ["strip-host", "viewport", "tablist", "row", "setup-tab", "icon", "icon-svg", "icon-circle", "label", "close-wrapper", "close"].map(id => [id, region(id)]),
         closeWrapperPointerEvents: getComputedStyle(document.getElementById("close-wrapper")!).pointerEvents,
         closePointerEvents: getComputedStyle(document.getElementById("close")!).pointerEvents,
@@ -161,6 +183,8 @@ describe.each([
 
     expect(state.header).not.toBe("drag");
     expect(state.blank).toBe("drag");
+    expect(state.blankRect.width).toBeGreaterThan(0);
+    expect(state.blankRect.height).toBe(40);
     for (const [id, region] of state.tabTree) expect(region, id).not.toBe("drag");
     expect(state.closeWrapperPointerEvents).toBe("none");
     expect(state.closePointerEvents).toBe("auto");
