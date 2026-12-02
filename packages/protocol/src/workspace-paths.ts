@@ -55,6 +55,44 @@ function scorePath(
   return null;
 }
 
+/** Indexes into `entry.path` of the letters that earned its score, following
+ * the same tiers as {@link workspacePathScore} so the highlighted letters
+ * explain the rank. `[]` means nothing to highlight (empty query, or a path
+ * whose lowercase form changes length); null means no match. */
+export function workspacePathMatch(
+  query: string,
+  entry: WorkspaceEntry,
+): number[] | null {
+  const full = entry.path.toLowerCase();
+  const baseStart = full.lastIndexOf("/") + 1;
+  const base = full.slice(baseStart);
+  if (scorePath(query, full, base, entry.kind) === null) return null;
+  if (!query || full.length !== entry.path.length) return [];
+  const run = (from: number, length: number) =>
+    Array.from({ length }, (_, i) => from + i);
+  if (entry.kind === "folder" && query.endsWith("/")) {
+    if (query === `${full}/`) return run(0, full.length);
+    if (query === `${base}/`) return run(baseStart, base.length);
+  }
+  const bi = base.indexOf(query);
+  if (bi >= 0) return run(baseStart + bi, query.length);
+  const fi = full.indexOf(query);
+  if (fi >= 0) return run(fi, query.length);
+  return subsequence(query, base, baseStart) ?? subsequence(query, full, 0) ?? [];
+}
+
+function subsequence(query: string, value: string, offset: number): number[] | null {
+  const indexes: number[] = [];
+  let from = 0;
+  for (let i = 0; i < query.length; i++) {
+    const found = value.indexOf(query[i], from);
+    if (found === -1) return null;
+    indexes.push(offset + found);
+    from = found + 1;
+  }
+  return indexes;
+}
+
 export interface ScoredWorkspaceEntry {
   entry: WorkspaceEntry;
   score: number;
