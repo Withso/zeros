@@ -148,6 +148,11 @@ export class CloudGithubApi {
     return new CloudGithubApi(this.options, repository);
   }
 
+  /** For a composite read whose caller runs one authority check after every response, before releasing anything. */
+  withDeferredRelease() {
+    return new CloudGithubApi({ ...this.options, deferRelease: true }, this.resolvedRepository);
+  }
+
   repository(target: CloudGithubRepositoryTarget) {
     if (this.resolvedRepository && target.repositoryId === this.resolvedRepository.repositoryId)
       return Promise.resolve(this.resolvedRepository);

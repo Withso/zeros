@@ -51,6 +51,7 @@ const expected = CloudGithubPrAuthoritySchema.optional();
 const read = (
   op:
     | "gh.prGet"
+    | "gh.prOverview"
     | "gh.prChecks"
     | "gh.prCommits"
     | "gh.prReviews"
@@ -105,6 +106,7 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
     })
     .strict(),
   read("gh.prGet"),
+  read("gh.prOverview"),
   read("gh.prChecks"),
   read("gh.prCommits"),
   read("gh.prReviews"),
@@ -233,6 +235,7 @@ export const CLOUD_GITHUB_PR_OPERATIONS: ReadonlySet<string> = new Set([
   "gh.prSync",
   "gh.prList",
   "gh.prGet",
+  "gh.prOverview",
   "gh.prChecks",
   "gh.prCommits",
   "gh.prReviews",

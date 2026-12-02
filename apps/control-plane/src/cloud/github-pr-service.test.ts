@@ -350,3 +350,27 @@ describe("cloud PR service authority", () => {
     ).resolves.toMatchObject({ result: { number: 7 } });
   });
 });
+
+describe("one PR overview read", () => {
+  it("returns the PR, checks, commits and reviews from one request, each part settled on its own", async () => {
+    const { service, deps } = fixture();
+    const reply = await service.execute("workspace", "creator", { op: "gh.prOverview", params: { prNumber: 7 } }) as
+      { authority: unknown; result: Record<string, { ok: boolean; value?: unknown; error?: { code: string } }> };
+    expect(reply.result.pr).toMatchObject({ ok: true, value: expect.objectContaining({ number: 7 }) });
+    for (const part of ["checks", "commits", "reviews"]) expect(reply.result[part]).toHaveProperty("ok");
+    expect(deps.recordPr).toHaveBeenCalled();
+  });
+
+  it("refuses the whole overview when access is revoked while it is being read", async () => {
+    const { service, fetch, revoke } = fixture();
+    const original = fetch.getMockImplementation()!;
+    let revokedOnce = false;
+    fetch.mockImplementation(async (url, input) => {
+      const response = await original(url, input);
+      if (!revokedOnce && String(url).includes("/pulls/7")) { revokedOnce = true; revoke(); }
+      return response;
+    });
+    await expect(service.execute("workspace", "creator", { op: "gh.prOverview", params: { prNumber: 7 } }))
+      .rejects.toMatchObject({ code: "github_authorization_changed" });
+  });
+});

@@ -63,6 +63,20 @@ const changed = () =>
     "Your GitHub connection or workspace changed. Refresh before continuing.",
   );
 
+/** Authority and identity failures refuse the whole overview, as a separate read would; anything else (GitHub
+ * unavailable, a response too large) is reported for that part alone. */
+const OVERVIEW_TERMINAL = new Set(["github_authorization_changed", "github_authorization_expired", "github_verification_expired",
+  "github_connection_required", "github_sso_required", "github_cloud_access_denied", "github_repository_unavailable",
+  "github_repository_changed", "github_pr_changed", "not_found"]);
+async function settledPart<T>(read: () => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; error: { code: string; message: string } }> {
+  try { return { ok: true, value: await read() }; }
+  catch (error) {
+    const code = error instanceof HttpError ? error.code : "github_unavailable";
+    if (OVERVIEW_TERMINAL.has(code) || (error instanceof HttpError && error.status === 429)) throw error;
+    return { ok: false, error: { code, message: error instanceof HttpError ? error.message : "GitHub could not be reached. Try again." } };
+  }
+}
+
 export function assertCloudGithubPrContext(expected: CloudGithubPrContext, current: CloudGithubPrContext, checkout = true): void {
   if (current.workspaceId !== expected.workspaceId || current.organizationId !== expected.organizationId ||
     current.creatorUserId !== expected.creatorUserId || current.actorUserId !== expected.actorUserId || current.authorityRevision !== expected.authorityRevision || (checkout && (current.revision !== expected.revision ||
@@ -237,6 +251,20 @@ export class CloudGithubPrService {
       case "gh.prChecks":
         result = await api.checks(canonical, request.params.prNumber);
         break;
+      case "gh.prOverview": {
+        // One request for what every PR view polls. Each GitHub request is still preceded by an authority check;
+        // nothing is released until the final check below, after every response has arrived.
+        const composite = api.withDeferredRelease(), number = request.params.prNumber;
+        const [pr, checks, commits, reviews] = await Promise.all([
+          composite.get(canonical, number),
+          settledPart(() => composite.checks(canonical, number)),
+          settledPart(() => composite.commits(canonical, number)),
+          settledPart(() => composite.reviews(canonical, number)),
+        ]);
+        remembered = pr;
+        result = { pr: { ok: true, value: pr }, checks, commits, reviews };
+        break;
+      }
       case "gh.prCommits":
         result = await api.commits(canonical, request.params.prNumber);
         break;

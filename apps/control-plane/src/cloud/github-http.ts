@@ -11,6 +11,9 @@ export type CloudGithubHttpOptions = {
   assertCurrent(): Promise<void>;
   /** Called as each request is sent (after its authority check) and as its response or failure arrives. */
   exchanged?(): void;
+  /** A composite read releases nothing until its own final authority check: each request is still preceded by a
+   * check, but a response's data is not checked on arrival (the caller's final check runs after every response). */
+  deferRelease?: boolean;
   fetch?: typeof fetch;
   /** Exact server-owned owner/workspace/checkout/connection identity. */
   cacheScope?: string;
@@ -168,9 +171,9 @@ export class CloudGithubHttp {
     }
     if (response.status === 304) {
       if (!cached || !cacheKey) throw unavailable();
-      // A response's data is always checked after it arrived; no earlier check covers it.
+      // A response's data is always checked after it arrived (here, or by a deferring caller before release).
       this.options.exchanged?.();
-      await this.options.assertCurrent();
+      if (!this.options.deferRelease) await this.options.assertCurrent();
       rememberConditional(cacheKey, cached.etag, cached.text);
       return input.text ? cached.text : JSON.parse(cached.text) as unknown;
     }
@@ -226,7 +229,7 @@ export class CloudGithubHttp {
       throw new GithubTemporaryError("github_unavailable", githubRetryAfter(response));
     }
     if (response.status === 204) {
-      if (!mutation) { this.options.exchanged?.(); await this.options.assertCurrent(); }
+      if (!mutation) { this.options.exchanged?.(); if (!this.options.deferRelease) await this.options.assertCurrent(); }
       return null;
     }
     const reader = response.body?.getReader();
@@ -263,7 +266,7 @@ export class CloudGithubHttp {
     // A confirmed write is an outcome, even if access was revoked while it was
     // in flight. Its caller fences presentation and returns that receipt without
     // replaying it. Protected reads always revalidate before releasing data.
-    if (!mutation) { this.options.exchanged?.(); await this.options.assertCurrent(); }
+    if (!mutation) { this.options.exchanged?.(); if (!this.options.deferRelease) await this.options.assertCurrent(); }
     if (input.text) {
       if (cacheKey) rememberConditional(cacheKey, response.headers.get("etag"), text);
       return text;

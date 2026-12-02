@@ -157,3 +157,14 @@ it("never binds a pinned checkout to a reused old name", async () => {
     "https://api.github.com/repositories/42",
   );
 });
+
+it("defers the post-read check to the caller's own release check, still checking before each request", async () => {
+  const assertCurrent = vi.fn(async () => {});
+  const exchanged = vi.fn();
+  const http = new CloudGithubHttp({ apiBaseUrl: "https://api.github.com", token: "synthetic-deferred", assertCurrent, exchanged,
+    deferRelease: true, fetch: vi.fn<typeof fetch>(async () => Response.json({ number: 7 })) });
+  await http.json("/repositories/42/pulls/7", z.object({ number: z.number() }));
+  // One check before sending; the response is released by the composite's final check, not here.
+  expect(assertCurrent).toHaveBeenCalledTimes(1);
+  expect(exchanged.mock.calls.length).toBeGreaterThanOrEqual(2);
+});
