@@ -336,8 +336,14 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
   useEffect(() => {
     if (optionsRef.current) optionsRef.current.scrollTop = 0;
   }, [index]);
+  // Only when the user turns "Other" on: a question that opens (or is paged
+  // back to) with it already chosen still starts at its first option.
+  const otherShownFor = useRef<{ index: number; active: boolean }>({ index, active: qs.otherActive });
   useEffect(() => {
-    if (qs.otherActive) optionsRef.current?.querySelector("[data-question-other]")?.scrollIntoView({ block: "nearest" });
+    const previous = otherShownFor.current;
+    otherShownFor.current = { index, active: qs.otherActive };
+    if (previous.index !== index || previous.active || !qs.otherActive) return;
+    optionsRef.current?.querySelector("[data-question-other]")?.scrollIntoView({ block: "nearest" });
   }, [qs.otherActive, index]);
   const armedAtRef = useRef(0);
   useEffect(() => {
@@ -459,8 +465,8 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
           </IconButton>
         </div>
 
-        {/* Option rows: the card's only scroller, full card width so its
-          scrollbar sits at the card's edge. While options are cut off above
+        {/* Option rows: the card's main scroller (only a very long question
+          also scrolls), full card width so its scrollbar sits at the card's edge. While options are cut off above
           or below, a hairline marks that edge (an idle overlay scrollbar
           shows nothing). */}
         <div

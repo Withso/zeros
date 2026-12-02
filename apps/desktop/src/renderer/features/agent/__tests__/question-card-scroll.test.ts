@@ -75,4 +75,17 @@ describe("a long agent question", () => {
     act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "0", bubbles: true, cancelable: true })); });
     expect(reveal.mock.instances.at(-1)).toBe(host.querySelector("[data-question-other]"));
   });
+
+  it("opens a question whose Other answer is already chosen at its first option", () => {
+    const reveal = vi.fn();
+    Element.prototype.scrollIntoView = reveal;
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    const preset = request(14);
+    (preset.questions[0] as { defaultFreeText?: string }).defaultFreeText = "auth first";
+    act(() => root.render(createElement(TooltipProvider, null, createElement(QuestionCard, { request: preset, onRespond: () => {} }))));
+    cleanup = () => act(() => root.unmount());
+    expect(host.querySelector("[data-question-other] textarea")).not.toBeNull();
+    expect(reveal).not.toHaveBeenCalled();
+  });
 });
