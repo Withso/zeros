@@ -144,9 +144,10 @@ export type DispatcherComposerConfiguration = Pick<DispatcherCreatePayload,
 interface DispatcherComposerProps {
   active?: boolean;
   /** Put the caret in the prompt once it can take input; the page asks for
-   *  this when Create opens, then `onFocused` clears the request. */
+   *  this when Create opens. `onFocused` clears the request and returns any
+   *  text typed before the prompt was ready. */
   focusOnReady?: boolean;
-  onFocused?: () => void;
+  onFocused?: () => string | void;
   allowAdditionalDirectories?: boolean;
   /** null means the destination has not resolved yet; undefined is ephemeral. */
   draftKey?: string | null;
@@ -392,14 +393,17 @@ export function DispatcherComposer({
   // placement later remounts this composer without the request, so keyboard
   // focus on those controls stays put. An open dialog or menu keeps focus.
   const { focus: focusComposer } = composer;
-  const focused = useLatestCallback(() => onFocused?.());
+  const focused = useLatestCallback(() => onFocused?.() || "");
   useEffect(() => {
     const editor = composer.editor;
     if (!focusOnReady || !active || !editor || draftKey === null) return;
-    focused();
+    const early = focused();
+    // A menu animating closed (the one that opened Create) no longer owns focus.
     const owner = document.activeElement?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]');
-    if (owner && !owner.closest("[inert], [aria-hidden='true']") && !owner.contains(editor.view.dom)) return;
+    if (owner && owner.getAttribute("data-state") !== "closed" && !owner.closest("[inert], [aria-hidden='true']") &&
+      !owner.contains(editor.view.dom)) return;
     focusComposer();
+    if (early && editor.isEditable) editor.view.dispatch(editor.state.tr.insertText(early));
   }, [focusOnReady, active, composer.editor, draftKey, focusComposer, focused]);
   useEffect(() => {
     if (!draftKey) return;

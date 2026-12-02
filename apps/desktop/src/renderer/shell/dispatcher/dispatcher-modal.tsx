@@ -2,6 +2,7 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 // Create owns a draft before either a Local checkout or a cloud VM exists.
 // Project/source select its destination; attachment previews use app storage.
 
+import { useCreateOpenFocus } from "./create-open-focus";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Cloud, FolderOpen, Laptop, Plus } from "lucide-react";
 
@@ -207,7 +208,7 @@ function ActiveDispatcherPage({
   const [composerConfiguration, setComposerConfiguration] = useState<DispatcherComposerConfiguration>();
   const [busy, setBusy] = useState(false);
   // The page mounts each time Create opens; its prompt takes focus once.
-  const [focusPromptOnOpen, setFocusPromptOnOpen] = useState(true);
+  const openFocus = useCreateOpenFocus();
   const cloudCreateIntent = useRef<{ fingerprint: string; key: string } | null>(null);
   const createInFlight = useRef(false);
   const wasActiveRef = useRef(false);
@@ -942,8 +943,8 @@ function ActiveDispatcherPage({
             <DispatcherComposer
               key={draftKey ?? JSON.stringify([draftOwner, placement])}
               draftKey={draftKey}
-              focusOnReady={focusPromptOnOpen}
-              onFocused={() => setFocusPromptOnOpen(false)}
+              focusOnReady={openFocus.requested}
+              onFocused={openFocus.take}
               initialConfiguration={getCloudCreateRecovery(draftKey)?.configuration ?? composerConfiguration}
               onConfigurationChange={setComposerConfiguration}
               active={active}
