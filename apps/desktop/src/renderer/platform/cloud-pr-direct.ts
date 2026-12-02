@@ -24,6 +24,12 @@ const batches = new Map<string, Batch>();
 const declined = new Map<string, number>();
 const changed = () => new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
 const declinedByMain = (error: unknown) => (error as { code?: unknown } | null)?.code === "MAC_READ_UNAVAILABLE";
+/** Everything a reply, refusal or fallback is bound to: the stamp (account, connection scope, catalog pin) and main's
+ * change markers (confirmed connection generation, checkout and ref lifetime). */
+const lifetimeOf = (workspaceId: string, prNumber: number) => {
+  const stamp = cloudPrDisplayStamp(workspaceId, prNumber), markers = stamp ? cloudPrChangeMarkers(workspaceId, prNumber) : null;
+  return stamp && markers ? { markers, key: JSON.stringify([stamp, markers]) } : null;
+};
 
 /** Sign-out or account switch: forget what main declined and the reads in flight. */
 export function resetCloudPrDirect(): void {
@@ -58,11 +64,12 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
   // Main's change markers, as Conductor's result handler checks the workspace's current branch and PR: a new
   // account or connection generation re-reads the organization's connection, a new checkout lifetime (branch, head
   // or acknowledged ref) re-reads that workspace and never joins a read from before it.
-  const markers = cloudPrChangeMarkers(workspaceId, prNumber);
-  if (!markers) return null;
-  const invoke = { ...body, hint: markers };
-  const key = JSON.stringify([stamp, workspaceId, invoke]);
-  if ((declined.get(JSON.stringify([stamp, workspaceId, body])) ?? 0) > Date.now()) return null;
+  const lifetime = lifetimeOf(workspaceId, prNumber);
+  if (!lifetime) return null;
+  const invoke = { ...body, hint: lifetime.markers };
+  const key = JSON.stringify([lifetime.key, workspaceId, body]);
+  const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
+  if ((declined.get(key) ?? 0) > Date.now()) return null;
   return new Promise((resolve, reject) => {
     const joined = batches.get(key);
     if (joined && !joined.settled) { joined.waiters.push({ part, resolve, reject }); return; }
@@ -71,14 +78,15 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
     const settle = () => { batch.settled = true; if (batches.get(key) === batch) batches.delete(key); };
     nativeInvoke<Direct>("cloud_pr_status", invoke).then(result => {
       settle();
-      if (cloudPrDisplayStamp(workspaceId, prNumber) !== stamp) { for (const waiter of batch.waiters) waiter.reject(changed()); return; }
+      if (!current()) { for (const waiter of batch.waiters) waiter.reject(changed()); return; }
       for (const waiter of batch.waiters) waiter.resolve(waiter.part === "pr" ? result.pr : result.checks);
     }, error => {
       settle();
-      // A refusal under an earlier account or pin must not start a control-plane read for it now.
-      if (cloudPrDisplayStamp(workspaceId, prNumber) !== stamp) { for (const waiter of batch.waiters) waiter.reject(changed()); return; }
+      // A refusal under an earlier account, connection generation or pin neither starts a control-plane read now nor
+      // is remembered for the current lifetime.
+      if (!current()) { for (const waiter of batch.waiters) waiter.reject(changed()); return; }
       if (declinedByMain(error)) {
-        declined.set(JSON.stringify([stamp, workspaceId, body]), Date.now() + DECLINED_MS);
+        declined.set(key, Date.now() + DECLINED_MS);
         while (declined.size > 256) declined.delete(declined.keys().next().value!);
       }
       for (const waiter of batch.waiters) waiter.reject(error);
@@ -90,13 +98,13 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
  * under the account, connection generation and catalog pin lifetime it started in, checked as the fallback starts. */
 export function readCloudPr<T>(workspaceId: string, part: "pr" | "checks", prNumber: number,
   server: () => Promise<T> | null): Promise<T> | null {
-  const stamp = cloudPrDisplayStamp(workspaceId, prNumber);
+  const lifetime = lifetimeOf(workspaceId, prNumber)?.key ?? null;
   const direct = (part === "pr" ? readCloudPrDirect(workspaceId, "pr", prNumber)
     : readCloudPrDirect(workspaceId, "checks", prNumber)) as Promise<T> | null;
   if (!direct) return server();
   return direct.catch(error => {
     if (!declinedByMain(error)) throw error;
-    if (cloudPrDisplayStamp(workspaceId, prNumber) !== stamp) throw changed();
+    if ((lifetimeOf(workspaceId, prNumber)?.key ?? null) !== lifetime) throw changed();
     return server() ?? Promise.reject(error);
   });
 }

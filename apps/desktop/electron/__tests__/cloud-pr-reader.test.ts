@@ -497,3 +497,60 @@ describe("review round 6", () => {
     expect(controlPlane.mock.calls.filter(([path]) => path.startsWith("/v1/cloud-v2/workspaces/"))).toHaveLength(1);
   });
 });
+
+describe("review round 7", () => {
+  const g1 = "a".repeat(64), g2 = "b".repeat(64);
+  it("a read after this Mac confirms another Mac's switch re-reads the connection, however many checkouts were visited", async () => {
+    const { reader, state, controlPlane } = harness();
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", generation: g1 } }))).toBe("ok");
+    // Many checkouts visited since: their markers would once have evicted the organization's.
+    for (let i = 0; i < 140; i++) await reader.read({ ...request, folder: `f${i}`, hint: { connection: "c1", checkout: String(i), generation: g1 } }).catch(() => {});
+    state.status = { ...connection("pat"), generation: g2 };
+    controlPlane.mockClear();
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", generation: g2 } }))).toBe("MAC_READ_UNAVAILABLE");
+    expect(controlPlane.mock.calls.map(([path]) => path)).toContain(`/v1/cloud-v2/github/connection?organizationId=${organizationId}`);
+  });
+
+  it("re-reads once per newly confirmed generation, not on every poll", async () => {
+    const { reader, controlPlane } = harness();
+    await reader.read({ ...request, hint: { connection: "c1", checkout: "1", generation: g1 } });
+    controlPlane.mockClear();
+    // The renderer confirmed a generation the server no longer reports; main asks once, then uses what it learned.
+    for (let i = 0; i < 3; i++) await reader.read({ ...request, hint: { connection: "c1", checkout: "1", generation: g2 } });
+    expect(controlPlane.mock.calls.filter(([path]) => path.startsWith("/v1/cloud-v2/github/connection"))).toHaveLength(1);
+  });
+
+  it("waits for a sibling repository's document re-read, then delivers an unchanged repository's reply", async () => {
+    const { reader, state, githubFetch, controlPlane } = harness();
+    state.doc = workspaceDoc({ root: "/home/user/project", repositories: [
+      { repository: "withso/zeros-dev-fixture", checkoutPath: "/home/user/project/web", branch: "feature", baseBranch: "main", github: pinned },
+      { repository: "withso/zeros-dev-fixture", checkoutPath: "/home/user/project/api", branch: "feature", baseBranch: "main", github: pinned },
+    ] });
+    await reader.read({ ...request, folder: "web", hint: { connection: "c1", checkout: "1" } });
+    await reader.read({ ...request, folder: "api", hint: { connection: "c1", checkout: "1" } });
+    let releaseGithub!: (response: Response) => void, releaseDoc!: () => void;
+    githubFetch.mockImplementationOnce(() => new Promise(resolve => { releaseGithub = resolve; }));
+    const web = reader.read({ ...request, folder: "web", hint: { connection: "c1", checkout: "1" } });
+    await vi.waitFor(() => expect(releaseGithub).toBeTypeOf("function"));
+    const original = controlPlane.getMockImplementation()!;
+    controlPlane.mockImplementationOnce(async path => { const reply = await original(path); await new Promise<void>(resolve => { releaseDoc = resolve; }); return reply; });
+    // A new head in the sibling repository re-reads the shared document.
+    const api = reader.read({ ...request, folder: "api", hint: { connection: "c1", checkout: "2" } });
+    await vi.waitFor(() => expect(releaseDoc).toBeTypeOf("function"));
+    releaseGithub(Response.json({ data: graph() }));
+    releaseDoc();
+    expect(await code(web)).toBe("ok");
+    expect(await code(api)).toBe("ok");
+  });
+
+  it("applies the identity and backoff checks to a replacement credential after a 401", async () => {
+    const githubFetch = vi.fn<typeof fetch>(async () => Response.json({ data: graph() }));
+    githubFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    const reader = createCloudPrReader({ githubFetch, session: async () => session,
+      credential: async rejected => rejected ? { accessToken: "ghu_synthetic_token_other_padding", githubUserId: "78" }
+        : { accessToken: "ghu_synthetic_token_old_padding", githubUserId: "77" },
+      controlPlane: controlPlaneFake({ doc: workspaceDoc(), status: connection() }) });
+    expect(await code(reader.read(request))).toBe("MAC_READ_UNAVAILABLE");
+    expect(githubFetch).toHaveBeenCalledOnce();
+  });
+});

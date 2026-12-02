@@ -42,7 +42,9 @@ export const CloudPrStatusRequestSchema = z.object({
   expected: z.object({ repositoryId: githubId, branch: z.string().min(1).max(255) }).strict().optional(),
   /** The renderer's change markers: a new `connection` (account, connection generation) re-reads the organization's
    * connection, a new `checkout` (branch or head lifetime) re-reads the workspace. They only prompt reads. */
-  hint: z.object({ connection: z.string().min(1).max(256), checkout: z.string().min(1).max(64) }).strict().optional(),
+  hint: z.object({ connection: z.string().min(1).max(256), checkout: z.string().min(1).max(64),
+    /** The cloud connection generation the renderer last confirmed (Settings or status read). */
+    generation: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict().optional(),
 }).strict();
 export type CloudPrStatusRequest = z.infer<typeof CloudPrStatusRequestSchema>;
 /** What main reads: the control plane's pin for that repository and the cloud connection's GitHub account. */
@@ -278,16 +280,19 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   const accounts = new Map<string, Cached<Account>>(), documents = new Map<string, Cached<unknown>>();
   /** The renderer's last change markers, per organization (connection) and per workspace repository (checkout). A
    * new one re-reads that evidence with a request started after the change. It can only prompt a read. */
-  const hints = new Map<string, string>();
-  /** True when the marker changed from one seen before; a first sighting finds current evidence (or loads it). */
-  const marker = (key: string, value: string | undefined) => {
+  const hints = new Map<string, string>(), connectionHints = new Map<string, string>();
+  /** True when the marker changed from one seen before; a first sighting finds current evidence (or loads it).
+   * Organizations keep their own map, so checkout activity never evicts a connection marker. */
+  const marker = (map: Map<string, string>, key: string, value: string | undefined) => {
     if (value === undefined) return false;
-    const previous = hints.get(key);
+    const previous = map.get(key);
     if (previous === value) return false;
-    hints.delete(key); hints.set(key, value);
-    while (hints.size > 128) hints.delete(hints.keys().next().value!);
+    map.delete(key); map.set(key, value);
+    while (map.size > 128) map.delete(map.keys().next().value!);
     return previous !== undefined;
   };
+  /** Per organization, the renderer-confirmed generation main last re-read the connection for. */
+  const generationsAsked = new Map<string, string>();
   /** Evidence the control plane reports for this session, shared by concurrent reads, fresh for AUTHORITY_TTL_MS. A
    * refusal or failure is re-asked after AUTHORITY_RETRY_MS; meanwhile, and once evidence expires, nothing is admitted.
    * `refresh`: "soon" re-reads evidence older than AUTHORITY_RETRY_MS, "now" re-reads it unconditionally. */
@@ -311,13 +316,21 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     JSON.stringify([session.sub, session.accountId ?? null, session.sessionId ?? null]);
   /** The pin and GitHub account this read may use, from main's own evidence, and a check that the account evidence it
    * came from is still the current one; null hands the read to the control plane. */
-  const target = async (request: CloudPrStatusRequest): Promise<{ read: ReadTarget; lifetime: unknown[]; current(): boolean } | null> => {
+  const target = async (request: CloudPrStatusRequest): Promise<{ read: ReadTarget; lifetime: unknown[]; current(): Promise<boolean> } | null> => {
     const session = await deps.session();
     if (!session) return null;
     const who = owner(session), org = JSON.stringify([who, request.organizationId]);
     const docKey = JSON.stringify([who, request.organizationId, request.workspaceId]);
-    const connectionChanged = marker(org, request.hint?.connection);
-    const checkoutChanged = marker(JSON.stringify([docKey, request.folder ?? null]), request.hint?.checkout);
+    // As in Conductor, a read that starts after the person's selection is confirmed uses that selection: a confirmed
+    // generation other than the one main's App evidence was read under re-reads the connection first, however long
+    // ago main last saw this organization's marker.
+    const confirmed = request.hint?.generation;
+    const heldAccount = accounts.get(org);
+    const generationChanged = confirmed !== undefined && heldAccount?.ok === true &&
+      heldAccount.value?.generation !== confirmed && generationsAsked.get(org) !== confirmed;
+    if (generationChanged) { generationsAsked.set(org, confirmed); while (generationsAsked.size > 64) generationsAsked.delete(generationsAsked.keys().next().value!); }
+    const connectionChanged = marker(connectionHints, org, request.hint?.connection) || generationChanged;
+    const checkoutChanged = marker(hints, JSON.stringify([docKey, request.folder ?? null]), request.hint?.checkout);
     const heldPin = (() => { const doc = documents.get(docKey); return doc?.ok ? pinOf(doc.value, request) : null; })();
     // The renderer seeing another pin prompts a sooner re-read; the control plane's answer decides.
     const differs = !!request.expected && (!heldPin || heldPin.repositoryId !== request.expected.repositoryId || heldPin.branch !== request.expected.branch);
@@ -343,10 +356,13 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       lifetime: [account.value?.generation ?? null, request.hint?.connection ?? null, request.hint?.checkout ?? null],
       // Current while the account evidence is the same entry and this repository's pin is unchanged (a sibling
       // repository's re-read of the same workspace document leaves it current).
-      current: () => {
-        const nowAccount = accounts.get(org), nowDoc = documents.get(docKey);
-        return nowAccount === account && account.ok && !account.pending && !!nowDoc?.ok &&
-          JSON.stringify(pinOf(nowDoc.value, request)) === resolvedPin;
+      // A sibling repository's pending re-read of the document is awaited, then this repository's pin compared.
+      current: async () => {
+        const nowAccount = accounts.get(org);
+        if (nowAccount !== account || !account.ok || account.pending) return false;
+        const nowDoc = documents.get(docKey);
+        if (nowDoc?.pending) await nowDoc.pending;
+        return accounts.get(org) === account && !!nowDoc?.ok && JSON.stringify(pinOf(nowDoc.value, request)) === resolvedPin;
       } };
   };
   const query = async (credential: CloudPrReaderCredential, request: ReadTarget) => {
@@ -403,6 +419,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       // meanwhile is used as is and never reported (Conductor's report-failure).
       held = await credential(held.accessToken);
       current();
+      // The replacement passes the same checks as the first credential.
+      if (held.githubUserId !== undefined && held.githubUserId !== request.githubUserId) throw failure.fallback();
+      if (now() < (blocked.get(identity(held)) ?? 0)) throw failure.limited();
       response = await query(held, request);
       current();
     }
@@ -448,7 +467,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       // Eligibility first: an organization this Mac does not read for goes to the control plane, backoff or not.
       const resolved = await target(parsed.data);
       // Evidence replaced while it resolved (a switch, a new pin) starts no GitHub work.
-      if (epoch !== started || !resolved || !resolved.current()) throw failure.fallback();
+      if (epoch !== started || !resolved || !(await resolved.current())) throw failure.fallback();
       // Views asking for the same resolved checkout and account, in the same connection and checkout lifetime (a
       // switch or a push starts a new one), share one read until it settles.
       const key = JSON.stringify([started, resolved.read, resolved.lifetime]);
@@ -459,11 +478,13 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       }
       const status = await pending;
       // Delivered only while the evidence this caller resolved is still main's current evidence.
-      if (epoch !== started || !resolved.current()) throw failure.fallback();
+      if (epoch !== started || !(await resolved.current())) throw failure.fallback();
       return status;
     },
     /** Account change or sign-out: replies to earlier reads are not delivered. */
-    clear(): void { epoch++; flights.clear(); accounts.clear(); documents.clear(); hints.clear(); blocked.clear(); },
+    clear(): void {
+      epoch++; flights.clear(); accounts.clear(); documents.clear(); hints.clear(); connectionHints.clear(); generationsAsked.clear(); blocked.clear();
+    },
     /** The GitHub App credential changed: reads in flight start once more with the current one. */
     credentialChanged(): void { credentialEpoch++; },
   };

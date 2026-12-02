@@ -149,16 +149,20 @@ export function noteCloudGithubConnectionGeneration(organizationId: string, gene
 /** The two change markers main keys its evidence by: the account and confirmed connection generation (per
  * organization), and the checkout's lifetime (per workspace repository: its catalog version, which a new branch or
  * head advances, and its acknowledged ref version, which a worker's ref notice advances first). */
-export function cloudPrChangeMarkers(workspaceId: string, prNumber: number): { connection: string; checkout: string } | null {
+export function cloudPrChangeMarkers(workspaceId: string, prNumber: number):
+  { connection: string; checkout: string; generation?: string } | null {
   let scope: CloudGithubPrRoute | null;
   try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
   if (!scope) return null;
   const version = cloudGithubPrCatalogContext(scope.target, scope.repository?.key)?.version;
-  const organizationId = scope.target.organizationId;
+  const organizationId = scope.target.organizationId, generation = connectionGenerations.get(organizationId);
+  // A worker's ref notice names the workspace; a repository of several takes it along with its own.
+  const root = cloudWorkspaceKey(scope.target);
+  const refs = Math.max(workspacePrRefVersion(workspaceId), workspacePrRefVersion(root),
+    scope.repository ? workspacePrRefVersion(scope.repository.key) : 0);
   return version === undefined ? null : {
-    connection: JSON.stringify([getOrganizationStoreGeneration(), epoch, scopeEpochs.get(organizationId) ?? 0,
-      connectionGenerations.get(organizationId) ?? null]),
-    checkout: `${version}:${workspacePrRefVersion(workspaceId)}` };
+    connection: JSON.stringify([getOrganizationStoreGeneration(), epoch, scopeEpochs.get(organizationId) ?? 0, generation ?? null]),
+    checkout: `${version}:${refs}`, ...(generation ? { generation } : {}) };
 }
 /** The account, connection generation and exact catalog lifetime (repository and branch pin) a Mac read of this PR
  * starts in; null for a PR that is not a cloud workspace's. A reply or refusal under another one is not used. */

@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const f = vi.hoisted(() => ({ invoke: vi.fn(), route: vi.fn(), pin: vi.fn(), stamp: "s1" as string | null,
   /** Replaces the stamp from the Nth lookup on, to change the lifetime between two steps of one read. */
-  changeAt: Infinity, lookups: 0 }));
+  changeAt: Infinity, lookups: 0, generation: "a".repeat(64) }));
 vi.mock("../runtime", () => ({ nativeInvoke: f.invoke, isElectron: () => true }));
 vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
-  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1" }) }));
+  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }) }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
 import { readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
 import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
@@ -21,7 +21,7 @@ beforeEach(() => {
   f.invoke.mockReset(); f.route.mockReset(); f.pin.mockReset();
   f.route.mockReturnValue({ target });
   f.pin.mockReturnValue(pinned);
-  f.stamp = "s1"; f.changeAt = Infinity; f.lookups = 0;
+  f.stamp = "s1"; f.changeAt = Infinity; f.lookups = 0; f.generation = "a".repeat(64);
 });
 
 describe("cloud PR status read on this Mac", () => {
@@ -31,7 +31,7 @@ describe("cloud PR status read on this Mac", () => {
     expect(got).toEqual(pr); expect(checked).toEqual(checks);
     expect(f.invoke).toHaveBeenCalledOnce();
     expect(f.invoke).toHaveBeenCalledWith("cloud_pr_status", { ...target, prNumber: 7,
-      expected: { repositoryId: "4242", branch: "feature" }, hint: { connection: "s1", checkout: "1" } });
+      expected: { repositoryId: "4242", branch: "feature" }, hint: { connection: "s1", checkout: "1", generation: "a".repeat(64) } });
   });
 
   it("names the repository folder of a workspace of several", async () => {
@@ -98,6 +98,22 @@ describe("the request main receives", () => {
       await readCloudPrDirect(id, "pr", 7);
       expect(CloudPrStatusRequestSchema.safeParse(f.invoke.mock.calls[0]![1]).success).toBe(true);
     }
+  });
+});
+
+describe("a refusal made under an earlier confirmed generation", () => {
+  it("starts no server read and is not remembered for the current one", async () => {
+    let fail!: (error: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const server = vi.fn(async () => pr);
+    const late = readCloudPr(id, "pr", 7, server);
+    // Settings confirms the same healthy App again (a new generation); the old read's refusal arrives afterwards.
+    f.generation = "b".repeat(64);
+    fail(declined());
+    await expect(late).rejects.toThrow(/changed/);
+    expect(server).not.toHaveBeenCalled();
+    f.invoke.mockResolvedValue({ pr, checks });
+    await expect(readCloudPrDirect(id, "pr", 7)).resolves.toEqual(pr);
   });
 });
 
