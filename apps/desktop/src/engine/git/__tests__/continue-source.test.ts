@@ -92,15 +92,20 @@ describe("continuing a selected branch or pull request", () => {
     expect(await git(["rev-parse", "refs/heads/topic/pr"], origin)).toBe(mine);
     await expect(git(["rev-parse", "--verify", `refs/heads/${workspace.branch}`], origin)).rejects.toThrow();
 
-    // Another workspace pushes to the same PR branch first.
-    const other = path.join(workdir, "other");
-    await git(["pull", "-q", "--ff-only", "origin", "topic/pr"], other);
+    // Another machine (its own clone, so this repository's refs don't see it)
+    // pushes to the same PR branch first.
+    const other = path.join(workdir, "elsewhere");
+    await git(["clone", "-q", "--branch", "topic/pr", origin, other], workdir);
+    await git(["config", "user.name", "test"], other);
+    await git(["config", "user.email", "test@test"], other);
     const theirs = await commitFile(other, "theirs.txt");
     await git(["push", "-q", "origin", "topic/pr"], other);
     await commitFile(created.path, "second.txt");
     await expect(push({ workspaceId: created.workspaceId })).rejects.toThrow(
       "Someone else pushed to topic/pr. Pull their changes, then push again.",
     );
+    // The refusal refreshes the source's tracking ref, so Pull is offered at once.
+    expect(await status(created.workspaceId)).toMatchObject({ behind: 1 });
     await pull({ workspaceId: created.workspaceId, strategy: "rebase" });
     expect(await git(["merge-base", "--is-ancestor", theirs, "HEAD"], created.path)).toBe("");
     await expect(push({ workspaceId: created.workspaceId })).resolves.toMatchObject({ remoteRef: "origin/topic/pr" });

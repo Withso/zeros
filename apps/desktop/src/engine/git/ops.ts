@@ -894,7 +894,13 @@ export async function push(opts: PushOptions): Promise<PushResult> {
     });
   } catch (error) {
     const stderr = isGitError(error) ? String(error.context?.stderr ?? "") : "";
-    if (target && isPushRejected(stderr)) throw pushRejectedError(remoteBranch, error);
+    if (isPushRejected(stderr)) {
+      // The remote branch moved. Refresh its tracking ref so status reports the
+      // new commits and Pull is offered at once; best-effort.
+      await runGit(ws.path, ["fetch", "--no-tags", "--", pushRemote,
+        `+refs/heads/${remoteBranch}:refs/remotes/${pushRemote}/${remoteBranch}`], { timeoutMs: 30_000 }).catch(() => {});
+      if (target) throw pushRejectedError(remoteBranch, error);
+    }
     throw error;
   }
   const ref = `refs/heads/${branch}`;

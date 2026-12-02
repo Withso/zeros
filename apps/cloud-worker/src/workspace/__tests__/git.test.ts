@@ -687,6 +687,8 @@ it("explains a continued branch's push that another clone got to first, and push
   await expect(continued.handle("git.push", {})).rejects.toMatchObject({
     code: "GIT_COMMAND_FAILED", message: "Someone else pushed to feature/topic. Pull their changes, then push again.",
   });
+  // The refusal refreshes the tracking ref, so status reports the new commit and Pull is offered at once.
+  expect(await git("rev-list", "--count", "HEAD..origin/feature/topic")).toBe("1");
   await expect(continued.handle("git.pull", { strategy: "rebase" })).resolves.toMatchObject({ applied: true });
   await expect(continued.handle("git.push", {})).resolves.toMatchObject({ remoteRef: "origin/feature/topic", ahead: 0, behind: 0 });
 });
