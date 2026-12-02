@@ -452,12 +452,19 @@ export function PrStatusCard({
   onMarkReady: () => void;
   onAddToChat: (text: string) => void;
 }) {
-  if (loading) return <PrStatusLoadingCard action={view.action !== null} />;
-  if (unavailable) return <PrStatusUnavailableCard />;
-  const summary = [view.detail, view.done].filter(Boolean).join(" · ");
+  const readyAction = view.action === "ready";
+  if (loading && !readyAction) return <PrStatusLoadingCard action={view.action !== null} />;
+  if (unavailable && !readyAction) return <PrStatusUnavailableCard />;
+  const statusUnknown = loading || unavailable;
+  const summary = unavailable
+    ? "Merge readiness unavailable"
+    : loading
+      ? view.detail
+      : [view.detail, view.done].filter(Boolean).join(" · ");
+  const blockers = statusUnknown ? [] : view.blockers;
   const Verdict = VERDICT_ICON[view.tone];
   return (
-    <div data-review-pr-status="" className={REVIEW_CARD}>
+    <div data-review-pr-status={loading ? "loading" : unavailable ? "unavailable" : ""} aria-busy={loading || undefined} className={REVIEW_CARD}>
       <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
         <Verdict.icon aria-hidden className={cn("size-4 shrink-0", Verdict.className)} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -485,7 +492,7 @@ export function PrStatusCard({
           />
         ) : null}
       </div>
-      {view.blockers.map((blocker) => {
+      {blockers.map((blocker) => {
         const Icon = BLOCKER_ICON[blocker.kind] ?? BLOCKER_ICON.requirements;
         return (
           <div key={blocker.id} data-review-blocker={blocker.kind} className={ROW}>

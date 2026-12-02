@@ -8,7 +8,8 @@ import type { ReviewProvider } from "../../../pr/review-provider";
 import { GitStatusCard } from "../../../pr/git-status-card";
 import { ReviewCommentsSkeleton } from "../review-comments";
 import { PrStatusCard, ReviewHeader, ReviewHeaderLoading, ReviewKnownHeader, ReviewOverviewLoading } from "../review-overview";
-import type { PrStatusView } from "../review-model";
+import { derivePrStatusView, type PrStatusView } from "../review-model";
+import { reviewStatusPending, reviewStatusUnavailable } from "../review-data";
 
 it("reserves the Review Overview status, comments, and details footprint on cold load", () => {
   const html = renderToString(createElement(ReviewOverviewLoading, {
@@ -95,6 +96,46 @@ it("reserves the PR verdict card while checks and reviews are pending", () => {
   expect(html).toContain('data-review-pr-status="loading"');
   expect(html).not.toContain("Ready to merge");
   expect(html).not.toContain("53 checks passed");
+});
+
+it("keeps a draft Ready action available while merge status reads are unknown", () => {
+  const pr = {
+    state: "draft",
+    number: 1507,
+    title: "Draft feature",
+    baseBranch: "main",
+    headBranch: "feature",
+    mergeableState: "draft",
+  } as unknown as PR;
+  const view = derivePrStatusView({ pr, branch: pr.headBranch, checks: null, timeline: null });
+  const baseProps = {
+    view,
+    provider: {} as unknown as ReviewProvider,
+    pr,
+    islandKind: "draft",
+    agentWorking: false,
+    acting: null,
+    busy: false,
+    commitCount: null,
+    baseBranch: "main",
+    onMerge: () => {},
+    onMarkReady: () => {},
+    onAddToChat: () => {},
+  };
+  const pending = { checks: null, timeline: null, resourceErrors: { checks: null, timeline: null } };
+  const failed = { checks: null, timeline: null, resourceErrors: { checks: new Error(), timeline: new Error() } };
+  expect(view.action).toBe("ready");
+  const pendingHtml = renderToString(createElement(PrStatusCard, { ...baseProps, loading: reviewStatusPending(pending) }));
+  const unavailableHtml = renderToString(createElement(PrStatusCard, { ...baseProps, unavailable: reviewStatusUnavailable(failed) }));
+  for (const html of [pendingHtml, unavailableHtml]) {
+    const readyButton = new DOMParser().parseFromString(html, "text/html").querySelector("button");
+    expect(html).toContain("Draft");
+    expect(readyButton?.textContent).toContain("Ready for review");
+    expect(readyButton?.disabled).toBe(false);
+    expect(html).not.toContain("Ready to merge");
+    expect(html).not.toContain('data-review-pr-action-skeleton=""');
+  }
+  expect(unavailableHtml).toContain("Merge readiness unavailable");
 });
 
 it("replaces the branch loading sentence with a shaped skeleton", () => {
