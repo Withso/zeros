@@ -7,7 +7,7 @@
 
 // --- IMPORTS ---
 
-import { presentDesignCanvas } from "./state/visible-design-canvas";
+import { presentDesignCanvas, visibleCanvasFrames } from "./state/visible-design-canvas";
 import { takeDesignSyncAgentRequest } from "../../state/design-sync-intent";
 import { useChats } from "../../state/workspace-store";
 import { useAnyChatAgentActivity } from "../agent/sessions-store";
@@ -202,7 +202,7 @@ export function DesignWorkspaceColumn({
     if (!surfaceActive || !workspace || workspace.placement === "cloud" || presentedHistory ||
         bootPreview || !pageSnapshot?.directoryId) return;
     return presentDesignCanvas({ workspace, directoryId: pageSnapshot.directoryId, pageId: activePageId,
-      pageTitle: pageSnapshot.pages?.find(page => page.id === activePageId)?.title, frames: pageSnapshot.frames });
+      pageTitle: pageSnapshot.pages?.find(page => page.id === activePageId)?.title, frames: visibleCanvasFrames(pageSnapshot) });
   }, [surfaceActive, workspace, presentedHistory, bootPreview, pageSnapshot, activePageId]);
   const authoritativePages = useMemo(() => {
     const data = snapshot.data;

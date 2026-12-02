@@ -30,6 +30,19 @@ export function isAutomaticDesignFrameAttachment(attachment: { attachmentId?: st
   return (attachment.attachmentId ?? attachment.contextAttachmentId ?? "").startsWith("att-design-context-");
 }
 
+/** An edited message takes Design context from the canvas visible when it is
+ * submitted, never from the selection that rode along with the original. */
+export function withoutAutomaticDesignFrames<
+  Segment extends { type: string; attachmentId?: string },
+  Attachment extends { attachmentId?: string },
+>(message: { text: string; segments?: Segment[]; attachments?: Attachment[] }) {
+  return {
+    text: message.text,
+    segments: message.segments?.filter(segment => segment.type !== "attachment" || !isAutomaticDesignFrameAttachment(segment)),
+    attachments: message.attachments?.filter(attachment => !isAutomaticDesignFrameAttachment(attachment)),
+  };
+}
+
 export function designFrameAttachmentTargets(selection: DesignFrameAttachmentSelection): DesignFrameAttachmentTarget[] {
   const targets = Array.isArray(selection) ? selection : [selection];
   if (targets.length > DESIGN_SELECTION_NODE_LIMIT) throw new Error("Too many selected Design targets.");

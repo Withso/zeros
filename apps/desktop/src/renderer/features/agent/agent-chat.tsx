@@ -140,7 +140,7 @@ import {
 import { COMPOSER_DOCK_FADE } from "@/renderer/shared/ui/composer-surface";
 import { ComposerAttachmentMenu } from "./composer-attachment-menu";
 import { ComposerDesignFramePill, useComposerDesignFrame } from "./composer-design-frame";
-import { isAutomaticDesignFrameAttachment, prepareDesignFrameAttachments, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
+import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames, type DesignFrameAttachmentSelection } from "./design-frame-attachment";
 import { replaceAutomaticDesignFrameAttachments } from "./refresh-prompt-attachments";
 import { hasDesignFrameAttachmentSelection } from "./design-frame-selection";
 import { permissionModesAvailable, turnCheckpointsAvailable } from "./chat-feature-availability";
@@ -666,6 +666,9 @@ function AgentChatBody({
 
   // Editing a past prompt truncates history at that message and resends it. It
   // never reverts files on disk; that is a separate operation.
+  // The canvas hook and bridge are declared below; read them at submission time.
+  const designFrameCaptureRef = useRef<() => DesignFrameAttachmentSelection | null>(() => null);
+  const capabilitiesBridgeRef = useRef<ReturnType<typeof useBridge>>(null);
   const editAndResubmit = useCallback(
     async (
       messageId: string,
@@ -687,7 +690,12 @@ function AgentChatBody({
         if (!cloud && session.status === "streaming") {
           try { await session.cancel?.(); } catch { /* Local cancellation remains best-effort. */ }
         }
-        const { blocks: newBlocks, bubbleAttachments: newBubbleMeta, bubbleAttachmentById, skipped: skippedOnEdit } = await encodeAttachments(attachments, {
+        const editedDesignFrame = cloud ? null : designFrameCaptureRef.current();
+        const bridge = capabilitiesBridgeRef.current;
+        if (editedDesignFrame && !bridge) throw new Error("The frame context connection is unavailable.");
+        const designAttachments = editedDesignFrame ? await prepareDesignFrameAttachments(bridge!, editedDesignFrame) : [];
+        if (!action.isCurrent()) return false;
+        const { blocks: newBlocks, bubbleAttachments: newBubbleMeta, bubbleAttachmentById, skipped: skippedOnEdit } = await encodeAttachments([...attachments, ...designAttachments], {
           supportsImage: session.initialize?.agentCapabilities?.promptCapabilities?.image !== false,
           cwd: session.cwd || null, chatId, agentId: session.agentId,
         });
@@ -695,6 +703,10 @@ function AgentChatBody({
         reportSkippedAttachments(skippedOnEdit, toast.warning);
         if (skippedOnEdit.length > 0) return false;
         const messageSegments = toMessageSegments(segments ?? [], attachments, bubbleAttachmentById);
+        for (const attachment of designAttachments) {
+          messageSegments.push(...toMessageSegments([{ type: "attachment", attachmentId: attachment.id,
+            name: attachment.name, mimeType: attachment.mimeType, kind: attachment.kind }], [attachment], bubbleAttachmentById));
+        }
         if (!cloud) useSessionsStore.getState().truncateMessagesFromInMemory(chatId, messageId);
         try { await ipcTruncateMessagesFrom(chatId, messageId); }
         catch {
@@ -911,6 +923,7 @@ function AgentChatBody({
     [agentSessions, chatId, dispatch, interactive],
   );
   const capabilitiesBridge = useBridge();
+  capabilitiesBridgeRef.current = capabilitiesBridge;
   const preparationOwner = JSON.stringify([
     chatId,
     session.agentId ?? chatThread?.agentId,
@@ -1887,6 +1900,7 @@ function AgentChatBody({
     messageOwner: JSON.stringify([chatId, editingQueuedId]),
     active: Boolean(chatId && capabilitiesBridge && interactive && !readOnly),
   });
+  designFrameCaptureRef.current = designFrameContext.capture;
   const editingQueuedRef = useRef<string | null>(null);
   editingQueuedRef.current = editingQueuedId;
   /** The draft that was in the composer when a queued-message edit began —
@@ -4123,11 +4137,7 @@ function AgentChatBody({
     setQueueSelectedId(id);
     setQueueCollapsed(false);
     setComposerContent(
-      (cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id) : undefined) ?? messageToEditorContent({
-        text: target.text,
-        segments: target.segments?.filter(segment => segment.type !== "attachment" || !isAutomaticDesignFrameAttachment(segment)),
-        attachments: target.attachments?.filter(attachment => !isAutomaticDesignFrameAttachment(attachment)),
-      }),
+      (cloudComputerV2 && isCloudWorkspace(chatThread?.folder) ? session.getQueuedDraft?.(id) : undefined) ?? messageToEditorContent(withoutAutomaticDesignFrames(target)),
     );
     queueMicrotask(() => focusComposer());
   };

@@ -130,7 +130,8 @@ export async function encodeAttachments(
     let snapshot: string | undefined;
     const inlineLimit = Math.min(16 * 1024, inlineBudget);
     if (a.kind === "text" && a.designFrame && a.contextAttachmentId.startsWith("att-design-context-") && written.bytes <= inlineLimit) {
-      const body = a.sourceFile ? await a.sourceFile.text() : a.text ?? await readTextAttachment({
+      // A reconstructed reference carries an empty placeholder; its bytes are on disk.
+      const body = a.sourceFile ? await a.sourceFile.text() : a.text || await readTextAttachment({
         cwd: ctx.cwd, attachmentId: a.contextAttachmentId, diskPath: written.relativePath,
       }).catch(() => null);
       const size = body ? new TextEncoder().encode(body).length : 0;

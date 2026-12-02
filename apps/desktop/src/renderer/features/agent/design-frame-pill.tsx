@@ -63,17 +63,23 @@ export function DesignFramePill({
     };
   }, [intent]);
   const [missing, setMissing] = useState<typeof intent | null>(null);
+  // The destination lives in another registered directory; a click switches to it.
+  const [elsewhere, setElsewhere] = useState<string | null>(null);
   const warm = () => {
     if (!clickable || intent.loading) return;
     intent.loading = true;
     void import("./design-frame-jump")
       .then(async (navigation) => {
         const jump = await navigation.warmFrameJump(cwd, items);
+        const inactive = jump ? null : await navigation.warmInactiveFrameDirectory(cwd, items).catch(() => null);
         if (!intent.active) return;
         intent.open = jump
           ? () => navigation.openFrameJump(cwd, items[0], jump)
-          : undefined;
+          : inactive
+            ? () => { void navigation.openInactiveFrameJump(cwd, items, inactive); return true; }
+            : undefined;
         setMissing(jump ? null : intent);
+        setElsewhere(inactive?.directory ?? null);
         if (intent.clicked) intent.open?.();
       })
       .catch(() => {
@@ -87,7 +93,7 @@ export function DesignFramePill({
   const icon = <Frame size={13} />;
   const name = <span className="max-w-[16rem] truncate">{label}</span>;
   return (
-    <Tooltip label={missing === intent ? "Frame no longer exists" : tooltip}>
+    <Tooltip label={missing === intent ? elsewhere ? `${tooltip} · in ${elsewhere}` : "Frame no longer exists" : tooltip}>
       <span
         data-composer-design-pill={onDismiss ? "" : undefined}
         data-design-frame-pill=""

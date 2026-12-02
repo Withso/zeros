@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeClient } from "../../../platform/bridge/ws-client";
-import { prepareDesignFrameAttachments } from "../design-frame-attachment";
+import { prepareDesignFrameAttachments, withoutAutomaticDesignFrames } from "../design-frame-attachment";
 
 const bridge = {} as RuntimeClient;
 const mocks = vi.hoisted(() => ({ create: vi.fn(), inspect: vi.fn(), capture: vi.fn(), images: vi.fn() }));
@@ -85,5 +85,16 @@ describe("submitted Design frame attachments", () => {
   it.each(["workspaceId", "directoryId", "pageId"])("rejects a mixed %s group before preparing any source", async key => {
     await expect(prepareDesignFrameAttachments(bridge, [target, { ...target, [key]: "foreign" }])).rejects.toThrow(/different workspaces or pages/);
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("editing a sent or queued message", () => {
+  it("drops the automatic Design context it carried and keeps everything else", () => {
+    const frame = { type: "attachment" as const, name: "design-start/welcome.html.md", mimeType: "text/markdown", kind: "text" as const, attachmentId: "att-design-context-1" };
+    const file = { type: "attachment" as const, name: "notes.md", mimeType: "text/markdown", kind: "text" as const, attachmentId: "att-notes" };
+    const text = { type: "text" as const, text: "Make it larger" };
+    expect(withoutAutomaticDesignFrames({ text: "Make it larger", segments: [text, frame, file], attachments: [frame, file] }))
+      .toEqual({ text: "Make it larger", segments: [text, file], attachments: [file] });
+    expect(withoutAutomaticDesignFrames({ text: "Plain" })).toEqual({ text: "Plain", segments: undefined, attachments: undefined });
   });
 });

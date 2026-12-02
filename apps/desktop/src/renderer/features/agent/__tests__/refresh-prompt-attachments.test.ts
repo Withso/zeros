@@ -67,6 +67,17 @@ describe("attachment references at dispatch", () => {
     expect(inactive.bubbleAttachments).toEqual([file]);
     expect(inactive.attachments).toEqual([extra, block(file)]);
   });
+  it("keeps a queued message's own text when Send now adds Design context to a payload without segments", () => {
+    const frame = original("att-design-context-new", "file");
+    const result = replaceAutomaticDesignFrameAttachments(
+      { attachments: [{ type: "text", text: "Create a PR" }] },
+      { attachments: [block(frame)], bubbleAttachments: [frame], segments: [{ type: "attachment", ...frame }] },
+    );
+    // Without segments the bubble renders its display text and the flat attachment list.
+    expect(result.segments).toBeUndefined();
+    expect(result.bubbleAttachments).toEqual([frame]);
+    expect(result.attachments).toEqual([{ type: "text", text: "Create a PR" }, block(frame)]);
+  });
   it("retains the Design destination when re-encoding a queued reference", async () => {
     const designFrame = { workspaceId: "w", directoryId: "d", pageId: "start", frameId: "welcome",
       frame: "start/welcome.html", nodeId: "heading", label: "Welcome / Heading", pageTitle: "Start here" };

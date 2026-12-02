@@ -6,7 +6,7 @@ import type { DesignWorkspaceSnapshotWire } from "../../../platform/git";
 import { TooltipProvider } from "../../../shared/ui/primitives/tooltip";
 import { TextMessage } from "../renderers/text-message";
 import type { RendererContext } from "../renderers/types";
-import { resolveFrameJump } from "../design-frame-jump";
+import { inactiveFrameDirectory, resolveFrameJump } from "../design-frame-jump";
 
 const first = {
   workspaceId: "orbit",
@@ -105,5 +105,17 @@ describe("sent frame pills", () => {
     );
     expect(html).toContain(">Welcome<");
     expect(html).not.toMatch(/<button[^>]*data-design-frame-jump/);
+  });
+});
+
+describe("frame pills from another Design directory", () => {
+  it("treats a registered directory as inactive, not missing", () => {
+    const listing = { directoryIds: { "Product - Design": "design", "Brand - Design": "brand" } };
+    expect(resolveFrameJump([first], { ...catalog, directoryId: "brand" })).toBeNull();
+    expect(inactiveFrameDirectory([first], { directoryId: "brand" }, listing))
+      .toEqual({ directory: "Product - Design", directoryId: "design" });
+    // Already active, or no longer registered: nothing to switch to.
+    expect(inactiveFrameDirectory([first], { directoryId: "design" }, listing)).toBeNull();
+    expect(inactiveFrameDirectory([first], { directoryId: "brand" }, { directoryIds: { "Brand - Design": "brand" } })).toBeNull();
   });
 });

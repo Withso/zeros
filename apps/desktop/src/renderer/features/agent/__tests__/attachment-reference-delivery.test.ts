@@ -86,6 +86,20 @@ it.each([128, 32_768])("inlines a bounded Design snapshot and keeps its pill rec
   expect(JSON.stringify(result.blocks).includes("&lt;h1&gt;Welcome&lt;/h1&gt;")).toBe(size === 128);
 });
 
+it("inlines a small Design snapshot again when a queued reference is re-encoded", async () => {
+  const designFrame = { directoryId: "orbit", workspaceId: "w", pageId: "start", frame: "start/home.html", label: "Welcome" };
+  const reference = {
+    name: "design-start/home.html.md", mimeType: "text/markdown", kind: "text" as const, delivery: "reference" as const,
+    size: 24, diskPath: ".context/local/attachments/att-design-context-home/design-start/home.html.md",
+    attachmentId: "att-design-context-home", designFrame,
+  };
+  readText.mockResolvedValue("<h1>Queued welcome</h1>");
+  const { attachments } = messageToEditorContent({ text: "", attachments: [reference] });
+  const result = await encodeAttachments(attachments, ctx);
+  expect(JSON.stringify(result.blocks)).toContain("&lt;h1&gt;Queued welcome&lt;/h1&gt;");
+  expect(result.bubbleAttachments[0]?.designFrame).toEqual(designFrame);
+});
+
 describe.each(["claude", "codex", "cursor"])(
   "%s attachment references",
   (agentId) => {

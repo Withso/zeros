@@ -30,6 +30,10 @@ import {
 } from "../design-workspace/state/design-workspace-cache";
 import { isDesignWorkspaceBootPreview } from "../design-workspace/state/design-workspace-boot-cache";
 import { useDesignWorkspaceUiStore } from "../design-workspace/state/design-workspace-ui";
+import type { DesignDirectoryListingWire } from "../../platform/bridge/design-bridge";
+import { bridgeDesignListDirectories } from "../../platform/bridge/design-bridge";
+import { getActiveBridge } from "../../platform/bridge/active-bridge";
+import { designDirectoryListingCache } from "../../state/read-caches";
 
 export function resolveFrameJump(
   items: readonly MessageDesignFrame[],
@@ -69,6 +73,46 @@ export function resolveFrameJump(
         camera: targets.length > 1 ? ("fit" as const) : ("center" as const),
       }
     : null;
+}
+
+/** A destination in another registered directory is inactive, not missing:
+ * opening it switches folders the way the directory menu does. */
+export function inactiveFrameDirectory(
+  items: readonly MessageDesignFrame[],
+  snapshot: Pick<DesignWorkspaceSnapshotWire, "directoryId">,
+  listing: Pick<DesignDirectoryListingWire, "directoryIds">,
+): { directory: string; directoryId: string } | null {
+  const first = items[0];
+  if (!first || snapshot.directoryId === first.directoryId) return null;
+  const directory = Object.entries(listing.directoryIds ?? {}).find(([, id]) => id === first.directoryId)?.[0];
+  return directory ? { directory, directoryId: first.directoryId } : null;
+}
+
+export async function warmInactiveFrameDirectory(cwd: string, items: readonly MessageDesignFrame[]) {
+  const first = items[0];
+  if (!first || !ownerFor(cwd, first.workspaceId)) return null;
+  const snapshot = await warmDesignWorkspaceSnapshot(first.workspaceId);
+  if (!snapshot || snapshot.directoryId === first.directoryId) return null;
+  const listing = await designDirectoryListingCache.load(first.workspaceId, async () => {
+    const bridge = getActiveBridge();
+    if (!bridge) throw new Error("Not connected to the Zeros engine yet.");
+    return bridgeDesignListDirectories(bridge, first.workspaceId);
+  }, { maxAgeMs: 10_000 });
+  return inactiveFrameDirectory(items, snapshot, listing);
+}
+
+/** Switch to the pill's directory, then resolve and open its frames there. */
+export async function openInactiveFrameJump(
+  cwd: string,
+  items: readonly MessageDesignFrame[],
+  target: { directory: string; directoryId: string },
+): Promise<boolean> {
+  const workspace = ownerFor(cwd, items[0]!.workspaceId);
+  if (!workspace) return false;
+  const { activateDesignDirectory } = await import("../design-workspace/design-directory-menu");
+  if (!(await activateDesignDirectory(workspace, target.directory, target.directoryId))) return false;
+  const jump = await warmFrameJump(cwd, items);
+  return jump ? openFrameJump(cwd, items[0]!, jump) : false;
 }
 
 function ownerFor(cwd: string, workspaceId: string) {

@@ -50,6 +50,7 @@ import {
 } from "../../state/store";
 
 import { editSeedSource } from "./edit-seed";
+import { withoutAutomaticDesignFrames } from "./design-frame-attachment";
 import { isPristineEditDraft } from "./edit-draft-content";
 import { registerLiveEditDraft } from "./edit-live-drafts";
 import type { Turn } from "./turn-grouping";
@@ -431,11 +432,11 @@ function TurnPromptEditor({
   // original message reconstructed inline (edit-seed.ts explains why the middle
   // rung matters).
   const originalContentRef = useRef<ComposerInitialContent | null>(null);
-  originalContentRef.current ??= messageToEditorContent({
+  originalContentRef.current ??= messageToEditorContent(withoutAutomaticDesignFrames({
     text: originalText,
     segments: originalSegments,
     attachments: originalAttachments,
-  });
+  }));
   const initialContentRef = useRef<ComposerInitialContent>(
     (() => {
       switch (editSeedSource(stash)) {

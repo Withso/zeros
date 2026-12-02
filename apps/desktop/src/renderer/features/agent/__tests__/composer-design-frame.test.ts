@@ -4,7 +4,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useComposerDesignFrame } from "../composer-design-frame";
 import { resetDesignRuntimeStoreForTests, useDesignRuntimeStore } from "../../design-workspace/state/design-runtime-store";
-import { presentDesignCanvas, visibleDesignCanvas } from "../../design-workspace/state/visible-design-canvas";
+import { presentDesignCanvas, visibleCanvasFrames, visibleDesignCanvas } from "../../design-workspace/state/visible-design-canvas";
+import type { DesignWorkspaceSnapshotWire } from "../../../platform/git";
 import { resetDesignWorkspaceUiForTests, useDesignWorkspaceUiStore } from "../../design-workspace/state/design-workspace-ui";
 
 const mocks = vi.hoisted(() => ({
@@ -123,6 +124,17 @@ describe("composer selection at send", () => {
     select("phone.html");
     expect(readContext(options).capture()).toMatchObject({organizationId:"org", frame:"phone.html"});
     hide();
+  });
+
+  it("attaches a selected frame whose source is still preparing", () => {
+    const snapshot = { frames: [frames[0]], preparation: { revision: "a".repeat(64), epoch: 1, current: ["phone.html"], errors: {},
+      descriptions: [{ file: "phone.html", frameId: "frame_phone", title: "phone", preparation: "unprepared" },
+        { file: "tablet.html", frameId: "frame_tablet", title: "tablet", preparation: "unprepared" }] } } as unknown as DesignWorkspaceSnapshotWire;
+    presentDesignCanvas({ workspace, directoryId: "design_directory", frames: visibleCanvasFrames(snapshot), pageTitle: "Start here" });
+    select("tablet.html");
+    const target = readContext(options).capture();
+    expect(target).toMatchObject({ frame: "tablet.html", frameId: "frame_tablet" });
+    expect((target as { revision?: string }).revision).toBeUndefined();
   });
 
   it("skips missing targets in a mixed canvas selection", () => {

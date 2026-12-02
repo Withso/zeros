@@ -34,10 +34,12 @@ export function replaceAutomaticDesignFrameAttachments(
       ...(payload.bubbleAttachments?.filter(attachment => !isAutomaticDesignFrameAttachment(attachment)) ?? []),
       ...(replacement.bubbleAttachments ?? []),
     ],
-    segments: [
-      ...(payload.segments?.filter(segment => segment.type !== "attachment" || !isAutomaticDesignFrameAttachment(segment)) ?? []),
+    // A payload without segments renders its display text and flat attachments;
+    // adding segments here would replace that text with the pill alone.
+    ...(payload.segments ? { segments: [
+      ...payload.segments.filter(segment => segment.type !== "attachment" || !isAutomaticDesignFrameAttachment(segment)),
       ...(replacement.segments ?? []),
-    ],
+    ] } : {}),
   };
 }
 
