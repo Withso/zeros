@@ -46,6 +46,8 @@ interface SlashCommandPickerProps {
   highlightIndex: number;
   onHover: (index: number) => void;
   onPick: (command: AvailableCommand) => void;
+  /** DOM id for the listbox; rows are `${listId}-${index}`. */
+  listId?: string;
 }
 
 const SLASH_TABS: { id: SlashTab; label: string }[] = [
@@ -62,6 +64,7 @@ export function SlashCommandPicker({
   highlightIndex,
   onHover,
   onPick,
+  listId,
 }: SlashCommandPickerProps) {
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -126,7 +129,7 @@ export function SlashCommandPicker({
           {slashTab === "skills" ? "No skills match." : "No commands match."}
         </div>
       ) : (
-        <div ref={listRef} className={PICKER_LIST_CLS}>
+        <div ref={listRef} id={listId} role="listbox" aria-label="Commands and skills" className={PICKER_LIST_CLS}>
           {visible.map((cmd, i) => {
             const active = i === highlightIndex;
             // Tell the user a command opens a terminal (Claude /mcp, /login, …).
@@ -142,6 +145,10 @@ export function SlashCommandPicker({
                 key={`${cmd.kind ?? "command"}:${cmd.name}`}
                 variant="ghost"
                 type="button"
+                role="option"
+                id={listId ? `${listId}-${i}` : undefined}
+                aria-selected={active}
+                tabIndex={-1}
                 data-selected={active || undefined}
                 onMouseEnter={() => onHover(i)}
                 onMouseDown={(e) => {

@@ -16,6 +16,7 @@ import {
   acceptSimulatorHubSnapshot,
   followSimulatorHub,
   loadSimulatorHub,
+  setSimulatorBootError,
   resetSimulatorHubForTests,
   SIMULATOR_HUB_FOLLOW_MS,
   simulatorDevice,
@@ -24,6 +25,7 @@ import {
 } from "../simulator-hub-store";
 
 const PHONE = "FBF8387E-9B7A-4F2A-9ACE-6BDF338E0108";
+const PIXEL = "Pixel_10_API_37";
 
 function snapshot(state: "shutdown" | "booted" = "shutdown"): SimulatorHubSnapshot {
   return {
@@ -40,6 +42,25 @@ function snapshot(state: "shutdown" | "booted" = "shutdown"): SimulatorHubSnapsh
       },
     ],
     setup: [{ platform: "ios", state: "ready", toolLabel: "Xcode 27.0", download: null }],
+    idleWarnings: [],
+  };
+}
+
+function androidSnapshot(state: "shutdown" | "booted" = "shutdown"): SimulatorHubSnapshot {
+  return {
+    version: 1,
+    devices: [
+      {
+        id: PIXEL,
+        platform: "android",
+        name: "Pixel 10",
+        osLabel: "Android 17",
+        formFactor: "phone",
+        state,
+        bootedByZeros: state === "booted",
+      },
+    ],
+    setup: [{ platform: "android", state: "ready", toolLabel: "Android Emulator", download: null }],
     idleWarnings: [],
   };
 }
@@ -93,6 +114,27 @@ describe("simulator hub store", () => {
     reply.resolve(snapshot("shutdown"));
     await load;
     expect(simulatorDevice(simulatorHubState().snapshot, PHONE)?.state).toBe("booted");
+  });
+
+  it("retains an Android boot error while the device is shut down and clears it when booted", () => {
+    const message = "Couldn't start Pixel 10.";
+    setSimulatorBootError(PIXEL, message);
+    expect(simulatorHubState().bootErrors.get(PIXEL)).toBe(message);
+
+    expect(acceptSimulatorHubSnapshot(androidSnapshot())).toBe(true);
+    expect(simulatorHubState().bootErrors.get(PIXEL)).toBe(message);
+
+    expect(acceptSimulatorHubSnapshot(androidSnapshot("booted"))).toBe(true);
+    expect(simulatorHubState().bootErrors.has(PIXEL)).toBe(false);
+  });
+
+  it("clears a retained Android boot error when an initial read sees the device booted", async () => {
+    setSimulatorBootError(PIXEL, "a previous startup failure");
+    native.invoke.mockResolvedValueOnce(androidSnapshot("booted"));
+
+    await loadSimulatorHub();
+
+    expect(simulatorHubState().bootErrors.has(PIXEL)).toBe(false);
   });
 
   it("ignores malformed snapshots from main", () => {

@@ -12,7 +12,6 @@ describe("native window header wiring", () => {
   it.each([
     ["app-sidebar.tsx", /<div\s[^>]*className="flex h-10 shrink-0 items-center gap-1 pr-3"[^>]*>/],
     ["sidebar-toggle.tsx", /<div\s[^>]*data-collapsed-sidebar-controls=""[^>]*>/],
-    ["workbench/workbench-pane.tsx", /<div\s[^>]*data-testid="workbench-header"[^>]*>/],
     ["conversation/conversation-header.tsx", /<div\s[^>]*className=\{TOPBAR_CLS\}[^>]*>/g],
     ["../features/settings/settings-page.tsx", /<div\s[^>]*className="flex h-10 shrink-0 items-center justify-between pr-3"[^>]*>/],
   ])("uses native regions in %s, including headers mounted after loading", (path, pattern) => {
@@ -23,6 +22,17 @@ describe("native window header wiring", () => {
     // An effect over a ref only attaches to the initial DOM node. Native CSS
     // must also own headers revealed after setup or replaced by navigation.
     expect(text).not.toContain("useCustomWindowDrag");
+  });
+
+  it("moves Workbench window dragging to its empty trailing slot", () => {
+    const pane = source(shell + "workbench/workbench-pane.tsx");
+    const tabs = source(shell + "workbench/tab-strip.tsx");
+    expect(pane).not.toMatch(
+      /<div\s+data-tauri-drag-region\s+data-testid="workbench-header"/,
+    );
+    expect(tabs).toMatch(
+      /<div className="[^"]+" aria-hidden="true" data-tauri-drag-region\s*\/>/,
+    );
   });
 });
 
@@ -109,6 +119,75 @@ describe.each([
         .map(node => ({ control: node.outerHTML, region: getComputedStyle(node).getPropertyValue("-webkit-app-region") })),
     );
     for (const { control, region: value } of controls) expect(value, control).toBe("no-drag");
+  });
+
+  it("keeps nested Workbench tab content outside drag regions while preserving blank drag space", async () => {
+    const tabStripSource = source(shell + "workbench/tab-strip.tsx");
+    const spacerClasses = tabStripSource.match(
+      /<div className="([^"]+)" aria-hidden="true" data-tauri-drag-region\s*\/>/,
+    )?.[1];
+    expect(spacerClasses).toBeDefined();
+    if (!spacerClasses) throw new Error("Workbench drag spacer is missing");
+
+    await page.setContent(`
+      <style>
+        #header { display:flex; align-items:center; width:800px; height:40px; }
+        #tab-strip-container { flex:1; height:100%; min-width:0; }
+        #strip-host { display:flex; align-items:center; height:100%; min-width:0; }
+        #viewport { flex:0 0 240px; height:100%; }
+        #plus-slot { flex:0 0 28px; height:100%; }
+        .min-w-0 { min-width:0; }
+        .flex-1 { flex:1; }
+        .self-stretch { align-self:stretch; }
+      </style>
+      <div id="header">
+        <div id="tab-strip-container">
+          <div id="strip-host">
+            <div id="viewport">
+              <div id="tablist" role="tablist">
+                <div id="row">
+                  <div id="setup-tab" role="tab" data-workbench-tab="true">
+                    <span id="icon"><svg id="icon-svg"><circle id="icon-circle" /></svg></span>
+                    <span id="label">Setup</span>
+                    <div id="close-wrapper" style="pointer-events:none;opacity:0">
+                      <button id="close" style="pointer-events:auto">x</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div id="plus-slot"><button id="plus">+</button></div>
+            <div id="blank" class="${spacerClasses}" data-tauri-drag-region></div>
+          </div>
+        </div>
+        <button id="toggle" style="flex:0 0 40px;width:40px;height:40px">Toggle</button>
+      </div>
+    `);
+    await page.addStyleTag({ content: source("styles/global/platform.css") });
+
+    const state = await page.locator("#header").evaluate(() => {
+      const region = (id: string) =>
+        getComputedStyle(document.getElementById(id)!).getPropertyValue("-webkit-app-region");
+      return {
+        header: region("header"),
+        blank: region("blank"),
+        blankRect: (() => {
+          const rect = document.getElementById("blank")!.getBoundingClientRect();
+          return { width: rect.width, height: rect.height };
+        })(),
+        tabTree: ["strip-host", "viewport", "tablist", "row", "setup-tab", "icon", "icon-svg", "icon-circle", "label", "close-wrapper", "close"].map(id => [id, region(id)]),
+        closeWrapperPointerEvents: getComputedStyle(document.getElementById("close-wrapper")!).pointerEvents,
+        closePointerEvents: getComputedStyle(document.getElementById("close")!).pointerEvents,
+      };
+    });
+
+    expect(state.header).not.toBe("drag");
+    expect(state.blank).toBe("drag");
+    expect(state.blankRect.width).toBeGreaterThan(0);
+    expect(state.blankRect.height).toBe(40);
+    for (const [id, region] of state.tabTree) expect(region, id).not.toBe("drag");
+    expect(state.closeWrapperPointerEvents).toBe("none");
+    expect(state.closePointerEvents).toBe("auto");
   });
 
   it.each(["dialog", "alertdialog", "menu", "listbox"])(

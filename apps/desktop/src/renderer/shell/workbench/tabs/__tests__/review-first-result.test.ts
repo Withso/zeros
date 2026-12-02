@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
-import type { PR, PrChecksResult } from "../../../../platform/git";
+import type { PR, PrChecksResult, PrTimelineItem } from "../../../../platform/git";
 import type { ReviewProvider } from "../../../pr/review-provider";
-import { peekReviewLiveData, prefetchReviewLiveData } from "../review-data";
+import { peekReviewLiveData, prefetchReviewLiveData, reviewStatusPending, reviewStatusUnavailable } from "../review-data";
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;
@@ -41,6 +41,41 @@ it.each(["personal-workspace", "organization-local-workspace", cloud])(
       expect(source.getChecks).toHaveBeenCalledOnce();
       expect(peekReviewLiveData(source, workspaceId, 42)).toMatchObject({ pr, checks: null, refreshing: true });
     } finally { held.resolve(checks); await pending; }
+  },
+);
+
+it.each(["personal-workspace", "organization-local-workspace", cloud])(
+  "keeps the PR verdict pending until checks and timeline settle for %s", async workspaceId => {
+    const heldChecks = deferred<PrChecksResult>(), heldTimeline = deferred<PrTimelineItem[]>();
+    const source = provider(`status-pending-${workspaceId}`);
+    source.getChecks = vi.fn(() => heldChecks.promise);
+    source.getTimeline = vi.fn(() => heldTimeline.promise);
+    const pending = prefetchReviewLiveData(source, workspaceId, 42);
+    try {
+      await flush();
+      const snapshot = peekReviewLiveData(source, workspaceId, 42);
+      expect(snapshot).toMatchObject({ pr, checks: null, timeline: null, refreshing: true });
+      expect(reviewStatusPending(snapshot)).toBe(true);
+    } finally {
+      heldChecks.resolve(checks);
+      heldTimeline.resolve([]);
+      await pending;
+    }
+    expect(reviewStatusPending(peekReviewLiveData(source, workspaceId, 42))).toBe(false);
+  },
+);
+
+it.each(["personal-workspace", "organization-local-workspace", cloud])(
+  "settles an unavailable PR verdict after a checks read fails for %s", async workspaceId => {
+    const source = provider(`status-error-${workspaceId}`);
+    source.getChecks = vi.fn(async () => { throw new Error("checks unavailable"); });
+    const pending = prefetchReviewLiveData(source, workspaceId, 42);
+    await pending;
+    const snapshot = peekReviewLiveData(source, workspaceId, 42);
+    expect(snapshot.checks).toBeNull();
+    expect(snapshot.resourceErrors.checks).toBeInstanceOf(Error);
+    expect(reviewStatusPending(snapshot)).toBe(false);
+    expect(reviewStatusUnavailable(snapshot)).toBe(true);
   },
 );
 

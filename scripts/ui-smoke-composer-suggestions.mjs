@@ -56,7 +56,7 @@ export async function runCreateReferenceSafetySmoke({ page, check, harnessBase }
     const popup = await mentions.boundingBox();
     return !!trigger && !!popup && Math.abs(popup.x - trigger.x) < 2 && Math.abs(popup.y - trigger.y - trigger.height - 6) < 3;
   }).toBe(true);
-  await page.getByRole("button").filter({ hasText: /^App\.tsx/ }).click();
+  await page.getByRole("option").filter({ hasText: /^App\.tsx/ }).click();
   const mention = card.locator("[data-mention-pill]");
   await expect(mention).toBeVisible();
   const before = await page.evaluate(() => window.folderWorkspaceRequests.length);
@@ -83,7 +83,7 @@ export async function runCreateReferenceSafetySmoke({ page, check, harnessBase }
     const popup = await commands.boundingBox();
     return !!trigger && !!popup && Math.abs(popup.x - trigger.x) < 2 && Math.abs(popup.y - trigger.y - trigger.height - 6) < 3;
   }).toBe(true);
-  await page.getByRole("button").filter({ hasText: /Review the source/ }).click();
+  await page.getByRole("option").filter({ hasText: /Review the source/ }).click();
   const skill = card.locator("[data-skill-pill]");
   await expect(skill).toBeVisible();
   const beforeSkill = await page.evaluate(() => window.folderWorkspaceRequests.length);
@@ -128,11 +128,11 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
     await page.goto(`${harnessBase}/harness-composer-editor.html?suggestions&codex-slash-collision&workspace=${encodeURIComponent(cwd)}`);
     const editor = page.locator(".composer-pm");
     const menu = page.locator('[data-composer-suggestions="/"]');
-    const prompt = menu.getByRole("button", { name: /review-agent.*File prompt/i });
-    const skill = menu.getByRole("button", { name: /review-agent.*\bskill\b/i });
+    const prompt = menu.getByRole("option", { name: /review-agent.*File prompt/i });
+    const skill = menu.getByRole("option", { name: /review-agent.*\bskill\b/i });
 
     await editor.fill("Use /review-agent");
-    await expect(menu.getByRole("button", { name: /^review-agent/ })).toHaveCount(2);
+    await expect(menu.getByRole("option", { name: /^review-agent/ })).toHaveCount(2);
     await expect(prompt).toContainText("Review the diff from a file prompt");
     await expect(skill).toContainText("Review the source");
     await menu.getByRole("button", { name: /^Commands/ }).click();
@@ -167,7 +167,7 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
       return scope?.tabs.find(tab => tab.id === scope.activeId);
     }, cwd);
     await editor.fill("Please run /ini");
-    const init = page.getByRole("button").filter({ hasText: /Generate a CLAUDE\.md/ });
+    const init = page.getByRole("option").filter({ hasText: /Generate a CLAUDE\.md/ });
     await expect(init).toBeVisible();
     await expect(menu).toHaveAttribute("data-side", "top");
     await expect.poll(async () => {
@@ -218,7 +218,7 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
 
     await editor.fill("Read @App");
     const mentions = page.locator('[data-composer-suggestions="@"]');
-    await expect(mentions.getByRole("button").filter({ hasText: /^App\.tsx/ })).toBeVisible();
+    await expect(mentions.getByRole("option").filter({ hasText: /^App\.tsx/ })).toBeVisible();
     await expect(mentions).toHaveAttribute("data-side", "top");
     await expect.poll(async () => {
       const card = await host.boundingBox(), popup = await mentions.boundingBox();
@@ -229,7 +229,7 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
     check(`${label}: file mentions share the above-composer placement and its fade`, true);
 
     await editor.fill("Please use /review-agent");
-    await page.getByRole("button").filter({ hasText: /Review the source/ }).click();
+    await page.getByRole("option").filter({ hasText: /Review the source/ }).click();
     const skill = editor.locator("[data-skill-pill]");
     await expect(skill).toBeVisible();
     const serialized = await page.evaluate(() => window.__composerHarness.serialize());
@@ -245,7 +245,7 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
     check(`${label}: skills are source references, retain their invocation and reopen the same source tab`, true);
 
     await editor.fill("Use /library-review");
-    await page.getByRole("button").filter({ hasText: /Review from the provider library/ }).click();
+    await page.getByRole("option").filter({ hasText: /Review from the provider library/ }).click();
     await skill.getByRole("button", { name: /^Open / }).click();
     expect((await activeTab()).skillSource).toMatchObject({ agentId: "claude", path: "/home/fixture/.claude/skills/library-review/SKILL.md" });
     await expect(viewer.getByRole("heading", { name: "Library source", exact: true })).toBeVisible();
@@ -256,7 +256,7 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
     check(`${label}: provider library source opens through its own runtime and reuses cached discovery`, true);
 
     await editor.fill("Use /model");
-    await page.getByRole("button").filter({ hasText: /A skill sharing a built-in name/ }).click();
+    await page.getByRole("option").filter({ hasText: /A skill sharing a built-in name/ }).click();
     await expect(skill).toBeVisible();
     expect(await page.evaluate(() => window.__composerActionCalls.includes("model-action"))).toBe(false);
     await expect(skill.getByRole("button", { name: /^Open / })).toBeDisabled();
@@ -287,7 +287,7 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
   await editor.press("Tab");
   await expect(editor.locator("[data-slash-command]")).toHaveText("/init");
   await editor.pressSequentially(" /review-agent");
-  await page.getByRole("button").filter({ hasText: /Review the source/ }).click();
+  await page.getByRole("option").filter({ hasText: /Review the source/ }).click();
   await editor.pressSequentially(" /ini");
   await expect(menu).toBeVisible();
   await editor.press("Escape");
@@ -329,7 +329,7 @@ export async function runComposerSuggestionsSmoke({ page, check, harnessBase }) 
   await page.waitForFunction(() => window.__composerHarness?.editor);
   await page.evaluate(() => window.__setComposerAgent("cursor"));
   await page.locator(".composer-pm").fill("/comp");
-  await page.getByRole("button").filter({ hasText: "Summarize the conversation to free up context" }).click();
+  await page.getByRole("option").filter({ hasText: "Summarize the conversation to free up context" }).click();
   const compactActions = await page.evaluate(() => window.__composerActionCalls
     .filter(action => action === "compact-action" || action === "submit"));
   expect(compactActions).toEqual(["compact-action"]);
@@ -343,7 +343,7 @@ export async function runLateSkillSourceSmoke({ page, check, harnessBase }) {
   await page.waitForFunction(() => window.__composerHarness?.editor);
   const editor = page.locator(".composer-pm");
   await editor.fill("Use /review-agent");
-  await page.getByRole("button").filter({ hasText: /Review the source/ }).click();
+  await page.getByRole("option").filter({ hasText: /Review the source/ }).click();
   const open = editor.locator("[data-skill-pill]").getByRole("button", { name: /^Open / });
   await expect(open).toBeDisabled();
   const text = await editor.innerText();
@@ -368,7 +368,7 @@ async function runStoppedCloudSkillsSmoke({ page, check, harnessBase }) {
   await page.waitForFunction(() => window.__composerHarness?.editor);
   const editor = page.locator(".composer-pm");
   await editor.fill("Use /review-agent");
-  await page.getByRole("button").filter({ hasText: /Review the source/ }).click();
+  await page.getByRole("option").filter({ hasText: /Review the source/ }).click();
   const open = editor.locator("[data-skill-pill]").getByRole("button", { name: /^Open / });
   await expect(open).toBeDisabled();
   expect(await page.evaluate(() => window.__composerActionCalls)).toEqual([]);

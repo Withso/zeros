@@ -1,7 +1,9 @@
 import { expect } from "@playwright/test";
 
 /** The Agents tab groups children like the sidebar's Group › Status, never
- * lists a side chat, keeps its right side to Open or Viewing, and a side chat's
+ * lists a side chat, keeps its right side to Open or Viewing, lists only
+ * parents with a child session or native subagent in a strip that scrolls
+ * without a scrollbar and fades the edges that hide tabs, and a side chat's
  * branch banner shows two lines, the second cut at half width. */
 export async function runAgentsTabSmoke({ page, check, harnessBase }) {
   await page.goto(`${harnessBase}/harness-agents-tab.html`);
@@ -46,6 +48,29 @@ export async function runAgentsTabSmoke({ page, check, harnessBase }) {
   expect(widths.left).toBe(0);
   expect(widths.card).toBeLessThanOrEqual(520);
   check("parent tabs float in the cards' 520px column, 8px above the first card", true);
+
+  await expect(tab.locator('[data-agents-parent="p2"]')).toBeVisible();
+  await expect(tab.locator('[data-agents-parent="p3"]')).toHaveCount(0);
+  check("a parent with only a native subagent is listed, one with neither is not", true);
+
+  const strip = await tabsList.evaluate((list) => ({
+    overflows: list.scrollWidth > list.clientWidth,
+    bar: list.offsetHeight - list.clientHeight,
+    left: list.hasAttribute("data-more-left"),
+    right: list.hasAttribute("data-more-right"),
+    mask: getComputedStyle(list).maskImage,
+  }));
+  expect(strip).toMatchObject({ overflows: true, bar: 0, left: false, right: true });
+  expect(strip.mask).not.toBe("none");
+  await tabsList.evaluate((list) => { list.scrollLeft = list.scrollWidth; });
+  await expect(tabsList).toHaveAttribute("data-more-left", "");
+  await expect(tabsList).not.toHaveAttribute("data-more-right");
+  await tabsList.evaluate((list) => { list.scrollLeft = list.scrollWidth / 2 - list.clientWidth / 2; });
+  await expect(tabsList).toHaveAttribute("data-more-left", "");
+  await expect(tabsList).toHaveAttribute("data-more-right", "");
+  await tabsList.evaluate((list) => { list.scrollLeft = 0; });
+  await expect(tabsList).not.toHaveAttribute("data-more-left");
+  check("the parent strip scrolls without a scrollbar and fades each edge that hides a tab", true);
 
   const banner = page.locator("[data-side-chat-banner]").first();
   await expect(banner.locator("[data-side-chat-source]")).toHaveText("Branched from Research multi-agent chat UX");

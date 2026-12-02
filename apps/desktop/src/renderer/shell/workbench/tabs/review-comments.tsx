@@ -4,11 +4,12 @@
 // opens its comment (at its line in Changes, or in a preview); hovering shows
 // Hide and Add to chat, which stages the comment as a composer pill.
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Circle, CircleCheck, ScanSearch } from "lucide-react";
 
 import { Button, LIST_ROW_IN_GROUP, ListRow } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { AgentIcon } from "@/renderer/features/agent/agent-icon";
 import {
   reviewCommentLocation,
@@ -25,8 +26,33 @@ import { REVIEW_CARD, ReviewSection } from "./review-overview";
 
 const ROW_LIMIT = 50;
 const INCOMPLETE = "Some comments couldn't be loaded, so this list may be incomplete.";
+const ROW_LAYOUT = "relative flex min-h-10 min-w-0 items-center gap-2.5 py-1 pr-2 pl-3.5";
 const ROW =
-  "group border-border1 relative flex min-h-10 min-w-0 items-center gap-2.5 py-1 pr-2 pl-3.5 hover:bg-bg1-raised-hover has-[[data-list-row-disclosure]:focus-visible]:inset-ring has-[[data-list-row-disclosure]:focus-visible]:inset-ring-accent [&+&]:border-t";
+  cn("group border-border1", ROW_LAYOUT, "hover:bg-bg1-raised-hover has-[[data-list-row-disclosure]:focus-visible]:inset-ring has-[[data-list-row-disclosure]:focus-visible]:inset-ring-accent [&+&]:border-t");
+const EMPTY_COMMENT_ITEMS: readonly ReviewCommentItem[] = Object.freeze([]);
+const retainedCommentSnapshots = new Map<string, readonly ReviewCommentItem[]>();
+
+function cacheComments(key: string, items: readonly ReviewCommentItem[]) {
+  retainedCommentSnapshots.delete(key);
+  retainedCommentSnapshots.set(key, items);
+  if (retainedCommentSnapshots.size > 16) {
+    retainedCommentSnapshots.delete(retainedCommentSnapshots.keys().next().value!);
+  }
+}
+
+export function ReviewCommentsSkeleton() {
+  return (
+    <div data-review-comments="" data-review-comments-skeleton="" aria-busy="true" className={cn(REVIEW_CARD, "border-transparent")}>
+      {[0, 1, 2].map((row) => (
+        <div key={row} aria-hidden className={cn(ROW_LAYOUT, "border-transparent [&+&]:border-t")}>
+          <SkeletonLine className="size-3.5 rounded-full" />
+          <SkeletonLine className="size-5 rounded-full" />
+          <SkeletonLine className="h-3 w-40 max-w-full flex-1 shrink" />
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** A title's `code` spans set as code. */
 function CommentTitle({ text }: { text: string }) {
@@ -143,6 +169,7 @@ export function CommentsSection({
   owner,
   prNumber,
   cwd,
+  snapshotKey,
   onAddToChat,
 }: {
   items: readonly ReviewCommentItem[];
@@ -154,8 +181,28 @@ export function CommentsSection({
   owner: string;
   prNumber: number;
   cwd: string;
+  snapshotKey: string;
   onAddToChat: (items: readonly ReviewCommentItem[]) => void;
 }) {
+  const key = snapshotKey;
+  const retained = useRef<{ key: string; items: readonly ReviewCommentItem[] | null }>({
+    key,
+    items: retainedCommentSnapshots.get(key) ?? null,
+  });
+  if (retained.current.key !== key) {
+    retained.current = { key, items: retainedCommentSnapshots.get(key) ?? null };
+  }
+  if (!loading && !incomplete) retained.current.items = items;
+  useEffect(() => {
+    if (!loading && !incomplete) cacheComments(key, items);
+  }, [key, loading, incomplete, items]);
+  const initialLoading = loading && retained.current.items === null;
+  const visibleItems =
+    loading && retained.current.items !== null
+      ? retained.current.items
+      : initialLoading
+        ? EMPTY_COMMENT_ITEMS
+        : items;
   const hiddenKeys = useHiddenReviewComments(owner, prNumber);
   const [showResolved, setShowResolved] = useState(false);
   const [showHidden, setShowHidden] = useState(false);
@@ -167,18 +214,18 @@ export function CommentsSection({
       resolved: [] as ReviewCommentItem[],
       hidden: [] as ReviewCommentItem[],
     };
-    for (const item of items) {
+    for (const item of visibleItems) {
       if (hiddenKeys.has(item.reference.key)) groups.hidden.push(item);
       else if (item.reference.resolved) groups.resolved.push(item);
       else groups.open.push(item);
     }
     return groups;
-  }, [items, hiddenKeys]);
-  if (items.length === 0)
+  }, [visibleItems, hiddenKeys]);
+  if (visibleItems.length === 0)
     return (
       <ReviewSection title="Comments">
-        {loading ? (
-          <div data-review-comments="" aria-busy="true" className={cn(REVIEW_CARD, "min-h-10")} />
+        {initialLoading ? (
+          <ReviewCommentsSkeleton />
         ) : (
           <p className="text-fg3 m-0 text-xs">
             {incomplete ? INCOMPLETE : "No comments yet."}

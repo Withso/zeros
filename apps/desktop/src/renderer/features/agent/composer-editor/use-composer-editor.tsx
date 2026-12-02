@@ -742,7 +742,9 @@ export function useComposerEditor(
     extensions,
     content: opts.initialContent?.json ?? "",
     editorProps: {
-      attributes: { class: EDITOR_CLASS, "aria-label": "Message" },
+      // A multi-line textbox that offers the @ / # / slash suggestion lists;
+      // the suggestion popup wires aria-controls/aria-activedescendant.
+      attributes: { class: EDITOR_CLASS, "aria-label": "Message", role: "textbox", "aria-multiline": "true", "aria-autocomplete": "list" },
       handleDOMEvents: {
         compositionstart: () => { ime.onCompositionStart(); return false; },
         compositionend: () => { ime.onCompositionEnd(); return false; },
@@ -999,6 +1001,7 @@ export function useComposerEditor(
       label?: string;
       preview?: ComposerAttachmentPreview;
       reference?: unknown;
+      managedHandoff?: boolean;
     }, options?: { focus?: boolean; atEnd?: boolean }): AttachmentValidation | null => {
       const ed = editorRef.current;
       // isDestroyed too: the ref is never nulled, and a read landing after unmount
@@ -1013,6 +1016,7 @@ export function useComposerEditor(
         ...attachment,
         sourceKey: input.sourceKey,
         preview: input.preview,
+        ...(input.managedHandoff ? { managedHandoff: true } : {}),
       });
       const content = [
         {

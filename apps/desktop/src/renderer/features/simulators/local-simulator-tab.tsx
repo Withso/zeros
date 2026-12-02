@@ -110,7 +110,7 @@ function ScreenMessage({
 
 /** What the device's screen shows in each state. Only a running device has
  * a live view. */
-function DeviceScreen({
+export function DeviceScreen({
   device,
   screen,
   turns,
@@ -118,6 +118,7 @@ function DeviceScreen({
   live,
   agentInControl,
   push,
+  bootError,
 }: {
   device: SimulatorDevice;
   screen: Size;
@@ -126,6 +127,7 @@ function DeviceScreen({
   live: boolean;
   agentInControl: boolean;
   push: (input: SimulatorInput) => void;
+  bootError: string | null;
 }) {
   switch (device.state) {
     case "booted":
@@ -152,6 +154,11 @@ function DeviceScreen({
     case "shutdown":
       return (
         <ScreenMessage active={active} message={`${device.name} is shut down.`}>
+          {bootError && (
+            <p role="alert" aria-live={active ? "assertive" : "off"} className="text-red-text m-0 text-xs">
+              {bootError}
+            </p>
+          )}
           <Button
             variant="primary"
             size="compact"
@@ -294,6 +301,7 @@ function useStopSimulatorAgent(holder: DeviceUseHolder | null) {
 function SimulatorStage({
   tabId,
   device,
+  bootError,
   devices,
   platform,
   active,
@@ -304,6 +312,7 @@ function SimulatorStage({
 }: {
   tabId: string;
   device: SimulatorDevice;
+  bootError: string | null;
   devices: readonly SimulatorDevice[];
   platform: SimulatorPlatform;
   active: boolean;
@@ -414,6 +423,7 @@ function SimulatorStage({
                   live={active && visible && !frozen}
                   agentInControl={holder !== null}
                   push={push}
+                  bootError={bootError}
                 />
               </div>
               {frozen && <SimulatorAnnotator annotation={frozen} turns={turns} active={active} />}
@@ -553,6 +563,7 @@ export function LocalSimulatorTab({
           key={view.device.id}
           tabId={tabId}
           device={view.device}
+          bootError={platform === "android" ? hub.bootErrors.get(view.device.id) ?? null : null}
           devices={snapshot?.devices ?? EMPTY_DEVICES}
           platform={platform}
           active={active}

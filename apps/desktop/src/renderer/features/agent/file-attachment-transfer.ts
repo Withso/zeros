@@ -154,6 +154,7 @@ export async function ensureFileAttachment(
       filename: attachment.name,
       mimeType: attachment.mimeType,
       diskPath: attachment.diskPath,
+      ...(attachment.managedHandoff ? { managedHandoff: true } : {}),
     };
     const previous = states.get(key);
     // A queued transfer owns its immutable source independently of the caller's
