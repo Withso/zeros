@@ -192,7 +192,7 @@ export function CommentsSection({
   }
   if (!loading && !incomplete) retained.current.items = items;
   useEffect(() => {
-  if (!loading && !incomplete) cacheComments(key, items);
+    if (!loading && !incomplete) cacheComments(key, items);
   }, [key, loading, incomplete, items]);
   const initialLoading = loading && retained.current.items === null;
   const visibleItems =
