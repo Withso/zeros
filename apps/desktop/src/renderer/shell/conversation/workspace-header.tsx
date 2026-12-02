@@ -120,7 +120,7 @@ export function WorkspaceHeaderView({ identity, sessionFolder, actions, readOnly
   // No divider: the header's bg1 runs straight into the chat below; a split
   // pane's own fill and corners set it apart.
   return <PanelHeader size="window" divider={false} aria-label="Workspace header" data-workspace-header="" data-tauri-drag-region="">
-    {windowControlsInset && <span className="block h-full w-[108px] shrink-0" aria-hidden="true" data-window-controls-reserve="" />}
+    {windowControlsInset && <span className="block h-full w-[calc(var(--traffic-light-reserve,80px)+28px)] shrink-0" aria-hidden="true" data-window-controls-reserve="" />}
     <div className="flex min-w-0 flex-1 items-center gap-1">{identity}<span className="ml-auto" />{sessionFolder && <SessionActionsMenu folder={sessionFolder} readOnly={readOnly} />}</div>
     {sharing}
     {!readOnly && <div className="flex shrink-0 items-center gap-1" data-workspace-header-actions="">{actions}{trailing}</div>}
