@@ -32,9 +32,9 @@ import { fileMediaType } from "@zeros/protocol/file-media";
 export { fileRefPath } from "./markdown-file-path";
 
 // Configure marked once. GFM (tables, strikethrough, task lists)
-// enabled because that's what most agent CLIs emit. `breaks: false`
-// matches GitHub's behaviour — single newlines do NOT become <br>;
-// agents rely on this for multi-line code/JSON without forced breaks.
+// enabled because that's what most agent CLIs emit. `breaks: false` is
+// CommonMark, as GitHub renders Markdown files; chat answers opt into
+// `breaks` per call (SegmentOptions). Code blocks are verbatim either way.
 marked.use({
   gfm: true,
   breaks: false,
@@ -252,7 +252,11 @@ export type MarkdownSegment =
   | { type: "code"; lang: string; code: string };
 
 /** One active Local message owns this parser; completed/hidden messages drop it. */
-export function createStreamingMarkdownRenderer(): (text: string) => MarkdownSegment[] {
+/** Chat answers keep single line breaks (`breaks`), as chat apps and GitHub comments do: an agent's
+ *  "1\n2\n3" is three lines, not "1 2 3". Markdown files keep CommonMark soft breaks. */
+type SegmentOptions = { breaks?: boolean };
+
+export function createStreamingMarkdownRenderer({ breaks = false }: SegmentOptions = {}): (text: string) => MarkdownSegment[] {
   let previousInput = "";
   let previousSegments: MarkdownSegment[] = [];
   let prefixChars = 0;
@@ -264,7 +268,7 @@ export function createStreamingMarkdownRenderer(): (text: string) => MarkdownSeg
       prefixChars = 0;
       prefix = [];
     }
-    const tokens = marked.lexer(input.slice(prefixChars));
+    const tokens = marked.lexer(input.slice(prefixChars), { ...marked.defaults, breaks });
     // A top-level, closed fence followed by a newline cannot be extended by
     // later prose. Reference links are different: a later definition can alter
     // earlier prose, so any bracket-bearing prose keeps that suffix reparsable.
@@ -318,10 +322,10 @@ type FileLink = (href: string) => string | null;
  *  resolves become file chips, and inline code stays code. */
 export function renderMarkdownSegments(
   text: string,
-  { fileLink }: { fileLink?: FileLink } = {},
+  { fileLink, breaks = false }: { fileLink?: FileLink } & SegmentOptions = {},
 ): MarkdownSegment[] {
   if (!text) return [];
-  return renderMarkdownTokenSegments(marked.lexer(markdownSegmentInput(text)), fileLink);
+  return renderMarkdownTokenSegments(marked.lexer(markdownSegmentInput(text), { ...marked.defaults, breaks }), fileLink);
 }
 
 function renderMarkdownTokenSegments(tokens: TokensList, fileLink?: FileLink): MarkdownSegment[] {
