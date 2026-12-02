@@ -383,6 +383,99 @@ describe("attachment chunk transfer", () => {
     expect(status).not.toContain(path.join("folder[1]", handoff.relativePath));
   });
 
+  it.each(["read-only", "symlinked"] as const)(
+    "keeps managed handoffs ignored when Git's local excludes are %s",
+    async (excludeMode) => {
+      const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+      git("init", "--quiet");
+      const excludeFile = path.join(root, ".git", "info", "exclude");
+      let sentinelDirectory: string | undefined;
+      if (excludeMode === "read-only") {
+        await fs.writeFile(excludeFile, "# existing rules\n");
+        await fs.chmod(excludeFile, 0o444);
+      } else {
+        sentinelDirectory = await fs.mkdtemp(path.join(os.tmpdir(), "zeros-exclude-sentinel-"));
+        const sentinel = path.join(sentinelDirectory, "exclude");
+        await fs.writeFile(sentinel, "# do not follow this symlink\n");
+        await fs.unlink(excludeFile);
+        await fs.symlink(sentinel, excludeFile);
+      }
+
+      try {
+        const handoff = await transferContextAttachment(
+          root,
+          {
+            ...args(),
+            attachmentId: `managed-exclude-${excludeMode}`,
+            uploadId: undefined,
+            filename: "untitled-chat.handoff.txt",
+            mimeType: "text/plain",
+            base64: Buffer.from("managed test attachment").toString("base64"),
+            managedHandoff: true,
+          },
+          { allowLocalGitExclude: true },
+        );
+        const resolved = await transferContextAttachment(root, {
+          ...args(),
+          attachmentId: `managed-exclude-${excludeMode}`,
+          uploadId: undefined,
+          filename: "untitled-chat.handoff.txt",
+          mimeType: "text/plain",
+          base64: "",
+          managedHandoff: true,
+          resolve: true,
+          diskPath: handoff.relativePath,
+        }, { allowLocalGitExclude: true });
+        const status = git("status", "--short", "--untracked-files=all");
+        const ignorePath = `${path.posix.dirname(handoff.relativePath)}/.gitignore`;
+        expect(resolved.relativePath).toBe(handoff.relativePath);
+        expect(status).not.toContain(handoff.relativePath);
+        expect(status).not.toContain(ignorePath);
+        if (sentinelDirectory) {
+          expect(await fs.readFile(path.join(sentinelDirectory, "exclude"), "utf8"))
+            .toBe("# do not follow this symlink\n");
+        }
+      } finally {
+        if (sentinelDirectory) await fs.rm(sentinelDirectory, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it("keeps managed handoffs ignored when a repository .gitignore re-includes them", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git("init", "--quiet");
+    git("config", "user.name", "Zeros Test");
+    git("config", "user.email", "zeros-test@example.invalid");
+    await fs.writeFile(
+      path.join(root, ".gitignore"),
+      ".context/attachments/*/untitled-chat.handoff.txt\n!.context/attachments/*/untitled-chat.handoff.txt\n",
+    );
+    git("add", ".gitignore");
+    git("commit", "--quiet", "-m", "test fixture");
+
+    const handoff = await transferContextAttachment(
+      root,
+      {
+        ...args(),
+        attachmentId: "managed-negation",
+        uploadId: undefined,
+        filename: "untitled-chat.handoff.txt",
+        mimeType: "text/plain",
+        base64: Buffer.from("managed test attachment").toString("base64"),
+        managedHandoff: true,
+      },
+      { allowLocalGitExclude: true },
+    );
+    const intentionalFile = path.join(path.posix.dirname(handoff.relativePath), "notes.txt");
+    await fs.writeFile(path.join(root, intentionalFile), "intentional test file");
+
+    const status = git("status", "--short", "--untracked-files=all");
+    expect(status).not.toContain(handoff.relativePath);
+    expect(status).not.toContain(`${path.posix.dirname(handoff.relativePath)}/.gitignore`);
+    expect(status).toContain(intentionalFile);
+    expect(() => git("add", "--", handoff.relativePath)).toThrow();
+  });
+
   it("uses Git's local excludes in a linked worktree", async () => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
     git("init", "--quiet");

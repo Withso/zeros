@@ -12,6 +12,7 @@ import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
 import { runGitProbeSync } from "./git-exec";
 
 const MAX_EXCLUDE_BYTES = 4 * 1024 * 1024;
+const LOCAL_HANDOFF_IGNORE_MARKER = "# zeros-managed-handoff-exclusions";
 
 function isInside(root: string, target: string): boolean {
   const relative = path.relative(root, target);
@@ -25,6 +26,68 @@ function escapeIgnorePattern(relative: string): string {
 
 function probeFailureReason(error: unknown): string | undefined {
   return (error as { context?: { reason?: string } } | null)?.context?.reason;
+}
+
+function isUntrackedAndVisible(repositoryRoot: string, relative: string): boolean {
+  const listed = runGitProbeSync(
+    repositoryRoot,
+    "ls_files",
+    ["ls-files", "--others", "--exclude-standard", "-z", "--", `:(literal)${relative}`],
+    { timeoutMs: 5_000, maxBufferBytes: 1024 * 1024 },
+  );
+  return listed.split("\0").includes(relative);
+}
+
+function excludeInAttachmentDirectory(repositoryRoot: string, relative: string): void {
+  const target = path.resolve(repositoryRoot, relative);
+  const directory = path.dirname(target);
+  if (!isInside(repositoryRoot, directory))
+    throw new Error("Managed handoff exclusions must stay inside the repository.");
+
+  const ignorePath = path.join(directory, ".gitignore");
+  const ignoreRelative = path.relative(repositoryRoot, ignorePath).split(path.sep).join("/");
+  if (runGitProbeSync(repositoryRoot, "ls_files", [
+    "--literal-pathspecs", "ls-files", "--", ignoreRelative,
+  ], { timeoutMs: 5_000, maxBufferBytes: 1024 * 1024 }))
+    throw new Error("A tracked attachment-directory .gitignore prevents a safe handoff exclusion.");
+
+  const flags = constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  let descriptor: number;
+  let created = false;
+  try {
+    descriptor = openSync(ignorePath, flags | constants.O_CREAT | constants.O_EXCL, 0o600);
+    created = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    descriptor = openSync(ignorePath, flags);
+  }
+
+  try {
+    const info = fstatSync(descriptor);
+    if (!info.isFile() || info.nlink !== 1)
+      throw new Error("Attachment-directory exclusions must use a regular file with one link.");
+    const content = readBoundedUtf8DescriptorSync(descriptor, MAX_EXCLUDE_BYTES);
+    const lines = content.split(/\r?\n/);
+    const targetRule = `/${escapeIgnorePattern(path.basename(relative))}`;
+    const rules = [targetRule, "/.gitignore"];
+    if (!created && !lines.includes(LOCAL_HANDOFF_IGNORE_MARKER))
+      throw new Error("An existing attachment-directory .gitignore cannot be changed safely.");
+    const missing = rules.filter((rule) => !lines.includes(rule));
+    if (created) {
+      appendFileSync(
+        descriptor,
+        `${LOCAL_HANDOFF_IGNORE_MARKER}\n${rules.join("\n")}\n`,
+      );
+    } else if (missing.length) {
+      appendFileSync(descriptor, `${missing.join("\n")}\n`);
+    }
+  } finally {
+    closeSync(descriptor);
+  }
+
+  if (isUntrackedAndVisible(repositoryRoot, relative) ||
+      isUntrackedAndVisible(repositoryRoot, ignoreRelative))
+    throw new Error("Managed handoff exclusions could not hide their workspace-local rules.");
 }
 
 export function excludeLocalGitPath(workspaceRoot: string, workspacePath: string): void {
@@ -52,36 +115,44 @@ export function excludeLocalGitPath(workspaceRoot: string, workspacePath: string
     maxBufferBytes: 1024 * 1024,
   })) return;
 
-  const excludePath = path.resolve(
-    repositoryRoot,
-    runGitProbeSync(repositoryRoot, "rev_parse", ["rev-parse", "--git-path", "info/exclude"], {
-      timeoutMs: 5_000,
-      maxBufferBytes: 1024 * 1024,
-    }).trim(),
-  );
-  mkdirSync(path.dirname(excludePath), { recursive: true });
-  const descriptor = openSync(
-    excludePath,
-    constants.O_RDWR |
-      constants.O_APPEND |
-      constants.O_CREAT |
-      constants.O_NOFOLLOW |
-      constants.O_NONBLOCK,
-    0o600,
-  );
+  let localExcludeFailed = false;
   try {
-    const info = fstatSync(descriptor);
-    if (!info.isFile() || info.nlink !== 1)
-      throw new Error("Git exclusions must use a regular file with one link.");
-    const content = readBoundedUtf8DescriptorSync(descriptor, MAX_EXCLUDE_BYTES);
-    const rule = `/${escapeIgnorePattern(relative)}`;
-    if (!content.split(/\r?\n/).includes(rule)) {
-      appendFileSync(
-        descriptor,
-        `${content && !content.endsWith("\n") ? "\n" : ""}${rule}\n`,
-      );
+    const excludePath = path.resolve(
+      repositoryRoot,
+      runGitProbeSync(repositoryRoot, "rev_parse", ["rev-parse", "--git-path", "info/exclude"], {
+        timeoutMs: 5_000,
+        maxBufferBytes: 1024 * 1024,
+      }).trim(),
+    );
+    mkdirSync(path.dirname(excludePath), { recursive: true });
+    const descriptor = openSync(
+      excludePath,
+      constants.O_RDWR |
+        constants.O_APPEND |
+        constants.O_CREAT |
+        constants.O_NOFOLLOW |
+        constants.O_NONBLOCK,
+      0o600,
+    );
+    try {
+      const info = fstatSync(descriptor);
+      if (!info.isFile() || info.nlink !== 1)
+        throw new Error("Git exclusions must use a regular file with one link.");
+      const content = readBoundedUtf8DescriptorSync(descriptor, MAX_EXCLUDE_BYTES);
+      const rule = `/${escapeIgnorePattern(relative)}`;
+      if (!content.split(/\r?\n/).includes(rule)) {
+        appendFileSync(
+          descriptor,
+          `${content && !content.endsWith("\n") ? "\n" : ""}${rule}\n`,
+        );
+      }
+    } finally {
+      closeSync(descriptor);
     }
-  } finally {
-    closeSync(descriptor);
+  } catch {
+    localExcludeFailed = true;
   }
+
+  if (localExcludeFailed || isUntrackedAndVisible(repositoryRoot, relative))
+    excludeInAttachmentDirectory(repositoryRoot, relative);
 }
