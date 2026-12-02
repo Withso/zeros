@@ -13,6 +13,7 @@ import React, {
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
 import { createPortal } from "react-dom";
 import type { BrowserAppearance } from "@zeros/protocol/browser-tools";
+import { browserIframeResizeFreezeProps } from "./browser-iframe-resize-freeze";
 import { matchesShortcutLetter } from "../../../shared/lib/shortcut-letter";
 import { workspacePreviewAvailable } from "../../../platform/cloud-workspace-access";
 import { isCloudWorkspace, parseCloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key";
@@ -2172,11 +2173,9 @@ function IframeBrowserTab({ tab, active, scope }: BrowserTabProps) {
                   // The accessible name. Not a Tooltip: the iframe swallows pointerleave, so a
                   // tooltip could stick open.
                   title={tab.title}
-                  // Pinned to its pre-gesture size during seam drags (resize-gesture-freeze.ts):
-                  // re-laying out the guest every frame is the most expensive thing a drag can
-                  // trigger. In canvas mode the freeze divides by the wrapper's zoom, so the pin
-                  // stays a no-op there.
-                  data-zeros-resize-freeze=""
+                  // Retained Local frames and Cloud previews stay pinned during seam drags; the
+                  // live Local page follows the pane. Canvas zoom is normalized by the freeze.
+                  {...browserIframeResizeFreezeProps({ cloudBrowser, live })}
                   className="bg-bg1 absolute inset-0 block size-full border-0"
                   // No pointer events during a resize drag, Space+pan, or while the chip is open:
                   // Electron's sibling overlays don't always win hit testing over iframes.
