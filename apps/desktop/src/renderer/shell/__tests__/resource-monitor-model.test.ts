@@ -152,12 +152,14 @@ function trendSnapshot(
   cpuReady = true,
   processMetrics: ProcessResourceMetric[] = processes,
   samplingIntervalMs = 1_000,
+  memorySource: "resident" | "footprint" = "resident",
 ) {
   const base = snapshot(sampledAt, excludingTerminals);
   return {
     ...base,
     samplingIntervalMs,
     cpuReady,
+    memorySource,
     processes: processMetrics,
     totals: {
       all: { ...allTotals, cpuPercent, memoryBytes },
@@ -231,6 +233,30 @@ describe("resource monitor trend history", () => {
     const memory = buildResourceTrend(history, "memory", true);
 
     expect(cpu.sampleCount).toBe(2);
+    expect(memory.sampleCount).toBe(3);
+    expect(memory.path.match(/M/g)).toHaveLength(2);
+  });
+
+  it("starts a new memory trend segment when measurement changes from resident to footprint", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 50, 100, null, true, processes, 1_000, "resident"),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_000, 55, 200, null, true, processes, 1_000, "resident"),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(3_000, 60, 400, null, true, processes, 1_000, "footprint"),
+    );
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.sampleCount).toBe(3);
+    expect(cpu.path.match(/M/g)).toHaveLength(1);
     expect(memory.sampleCount).toBe(3);
     expect(memory.path.match(/M/g)).toHaveLength(2);
   });

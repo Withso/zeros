@@ -75,6 +75,7 @@ export interface ResourceTrendScope {
 export interface ResourceTrendSample {
   sampledAt: number;
   breakBefore: boolean;
+  memorySource: ProcessMetricsSnapshot["memorySource"];
   all: ResourceTrendScope;
   excludingTerminals: ResourceTrendScope | null;
 }
@@ -103,6 +104,7 @@ export function appendResourceTrendSample(
   const next: ResourceTrendSample = {
     sampledAt: snapshot.sampledAt,
     breakBefore: !snapshot.cpuReady,
+    memorySource: snapshot.memorySource,
     all: {
       cpuPercent: snapshot.totals.all.cpuPercent,
       memoryBytes: snapshot.totals.all.memoryBytes,
@@ -156,6 +158,13 @@ export function buildResourceTrend(
   let path = "";
   for (let index = 0; index < samples.length; index += 1) {
     if (samples[index].breakBefore) drawing = false;
+    if (
+      metric === "memory" &&
+      index > 0 &&
+      samples[index].memorySource !== samples[index - 1].memorySource
+    ) {
+      drawing = false;
+    }
     const value = values[index];
     if (value == null) {
       drawing = false;
