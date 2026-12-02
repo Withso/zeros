@@ -280,4 +280,13 @@ describe("R1 catalog-events-v1 current state", () => {
     (monitor as unknown as { setCatalogEvents(on: boolean): void }).setCatalogEvents(false);
     expect(cloudCatalogStreamState()).toEqual({ catalogEvents: false });
   });
+
+  it("announces every ready stream with its own ID, even when the catalog feature is unchanged", () => {
+    const emit = vi.fn();
+    const monitor = new WorkOSDesktopSecurityMonitor({ baseUrl: "https://api.example.test", connectStreams: false, emit } as never);
+    const ready = (on: boolean) => (monitor as unknown as { catalogStreamReady(on: boolean): void }).catalogStreamReady(on);
+    ready(true); ready(true);
+    const streams = emit.mock.calls.filter(([name]) => name === "cloud-catalog-stream").map(([, payload]) => payload);
+    expect(streams).toEqual([{ catalogEvents: true, stream: 1 }, { catalogEvents: true, stream: 2 }]);
+  });
 });

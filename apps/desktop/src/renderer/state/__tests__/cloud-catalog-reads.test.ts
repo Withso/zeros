@@ -28,6 +28,19 @@ describe("cloud catalog detail reads", () => {
     await refreshCloudWorkspace(target);
     expect(api.read).toHaveBeenCalledTimes(2);
   });
+  it("does not join a read that started before a change hint, so the change is not lost", async () => {
+    const early = deferred<CloudWorkspaceDocument>(); api.read.mockReturnValueOnce(early.promise).mockResolvedValue({ ...doc(), version: 5 });
+    acceptCloudWorkspaceDocument(doc());
+    const before = refreshCloudWorkspace(target);
+    const hintedAt = Date.now() + 1;
+    vi.useFakeTimers({ now: hintedAt });
+    try {
+      const after = refreshCloudWorkspace(target, { notBefore: hintedAt });
+      expect(api.read).toHaveBeenCalledTimes(2);
+      expect((await after).version).toBe(5);
+    } finally { vi.useRealTimers(); }
+    early.resolve(doc()); await before.catch(() => {});
+  });
   it("rejects a stale generation response instead of returning it to runtime admission", async () => {
     const read = deferred<CloudWorkspaceDocument>(); api.read.mockReturnValue(read.promise);
     acceptCloudWorkspaceDocument(doc());

@@ -18,6 +18,7 @@ import {
   cloudCatalogGeneration,
   cloudWorkspaceOwnerGeneration,
   cloudWorkspaceStopVersion,
+  refreshCloudWorkspace,
   refreshCloudWorkspaceCatalog,
   subscribeCloudWorkspaces,
   subscribeCloudWorkspaceRows,
@@ -30,7 +31,7 @@ import { warmCloudWorkspaceDestination } from "./cloud-workspace-warmup";
 import { attachSelectedCloudWorkspace } from "./selected-cloud-workspace-attach";
 import { clearWorkbenchConnectionFailure, recordWorkbenchConnectionFailure } from "./workbench-availability";
 import {
-  CATALOG_HINT_COALESCE_MS, catalogFocusRefreshDue, catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents,
+  CATALOG_HINT_COALESCE_MS, catalogFocusRefreshDue, catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents, type CatalogHintTarget,
 } from "./cloud-catalog-events";
 
 function recordCloudOpenFailure(key: string, error: unknown): void {
@@ -62,8 +63,20 @@ function ActiveCloudWorkspaceLifecycle() {
     let account = storedAccount();
     let authVersion = 0, lastRefresh: number | undefined, refreshing = false;
     let timer: number | undefined, refreshAgain = false, flight: Promise<void> | undefined;
+    // A full read asked for while the window was hidden (a stream repair, a hint): done when it is visible again.
+    let repairPending = false;
+    // A hint names the workspace that changed: read just its document. An unknown workspace, a failed read or a
+    // hidden window answers false, and the watcher falls back to a full read (which a hidden window keeps pending).
+    const detail = async (targets: CatalogHintTarget[]): Promise<boolean> => {
+      if (!canRefresh() || targets.some(target => !cloudWorkspaceDocument(target))) return false;
+      const version = authVersion, notBefore = Date.now();
+      try { await Promise.all(targets.map(target => refreshCloudWorkspace(target, { notBefore }))); }
+      catch { return false; }
+      if (alive && version === authVersion) { runtime()?.pruneCloudConnections(); pruneChats(); }
+      return true;
+    };
     // R1 catalog-events-v1: the account stream's events drive refreshes; the timer is then a 60 s fallback.
-    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: () => refresh(), modeChanged: () => schedule() },
+    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: () => refresh(), modeChanged: () => schedule(), detail },
       () => nativeInvoke<{ catalogEvents?: unknown }>("cloud_catalog_stream_state", {}));
     const pruneChats = (confirmedRemovals: readonly string[] = []) => {
       const state = useWorkspaceStore.getState();
@@ -97,7 +110,11 @@ function ActiveCloudWorkspaceLifecycle() {
     };
     const refresh = (): Promise<void> => {
       if (refreshing) { refreshAgain = true; return flight ?? Promise.resolve(); }
-      if (!canRefresh()) return Promise.resolve();
+      if (!canRefresh()) {
+        if (alive && document.visibilityState === "hidden") repairPending = true;
+        return Promise.resolve();
+      }
+      repairPending = false;
       lastRefresh = performance.now();
       refreshing = true;
       const version = authVersion;
@@ -152,7 +169,7 @@ function ActiveCloudWorkspaceLifecycle() {
     });
     // With pushed catalog events a focus or return reads only after a long gap; without them, as before.
     const returned = () => {
-      if (catalogFocusRefreshDue(catalogEvents.active(), lastRefresh, performance.now())) void refresh();
+      if (repairPending || catalogFocusRefreshDue(catalogEvents.active(), lastRefresh, performance.now())) void refresh();
       else schedule();
     };
     const visibility = () => {

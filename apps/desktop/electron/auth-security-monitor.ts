@@ -688,7 +688,7 @@ export class WorkOSDesktopSecurityMonitor {
       if (frame.event === "ready" || frame.event === "heartbeat") {
         this.lastContactAt = this.now();
         this.reconnectAttempt = 0;
-        if (frame.event === "ready") this.setCatalogEvents(readyAnnouncesCatalogEvents(frame.data));
+        if (frame.event === "ready") this.catalogStreamReady(readyAnnouncesCatalogEvents(frame.data));
         return;
       }
       const event = parseSecurityEvent(frame.data);
@@ -711,6 +711,14 @@ export class WorkOSDesktopSecurityMonitor {
   }
 
   private catalogEvents = false;
+  private catalogStreams = 0;
+  /** Every ready is a new stream that resumed from a fresh snapshot cursor, so the renderer may have missed changes:
+   * it is announced with its own ID (the renderer repairs its catalog), even when the feature flag is unchanged. */
+  private catalogStreamReady(on: boolean): void {
+    catalogEventsNow = on;
+    this.catalogEvents = on;
+    this.options.emit("cloud-catalog-stream", { catalogEvents: on, stream: ++this.catalogStreams });
+  }
   private setCatalogEvents(on: boolean): void {
     catalogEventsNow = on;
     if (on === this.catalogEvents) return;

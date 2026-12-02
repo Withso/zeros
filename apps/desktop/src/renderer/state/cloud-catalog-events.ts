@@ -6,39 +6,64 @@ export function catalogRefreshDelayMs(catalogEvents: boolean, lifecyclePending: 
 }
 
 type Listen = (name: string, handler: (payload: unknown) => void) => Promise<() => void>;
+export type CatalogHintTarget = { organizationId: string; workspaceId: string };
 
 /** At most one catalog read per burst of change hints: the first hint waits this long to gather the burst; hints that
  * arrive while a read is in flight give one trailing read this long after it ends. */
 export const CATALOG_HINT_COALESCE_MS = 1_000;
 
-export function watchCloudCatalogEvents(listen: Listen, on: { refresh(): Promise<void> | void; modeChanged(): void },
+/** `detail` reads just the named workspaces' documents and resolves false when it cannot answer (an unknown workspace,
+ * a failed or hidden read); a full read follows. Created and deleted workspaces, and a stream that is ready again
+ * (a replaced stream may have skipped events), always re-list. Without `detail`, every hint re-lists. */
+export function watchCloudCatalogEvents(listen: Listen, on: { refresh(): Promise<void> | void; modeChanged(): void;
+  detail?(targets: CatalogHintTarget[]): Promise<boolean> | boolean },
   /** The current state, asked once: main announces it only on change, so a renderer that subscribed later would never learn it. */
   query?: () => Promise<{ catalogEvents?: unknown }>): { active(): boolean; stop(): void } {
   let active = false, stopped = false;
   const offs: Array<() => void> = [];
   let timer: ReturnType<typeof setTimeout> | undefined, reading = false, again = false;
+  // Hints gathered for the next read, by workspace; a full read answers all of them.
+  const pending = new Map<string, CatalogHintTarget>();
+  let full = false;
+  const relist = (): Promise<void> | void => { try { return on.refresh(); } catch { return undefined; } };
   const read = () => {
     timer = undefined;
     if (stopped) return;
     reading = true;
+    const targets = [...pending.values()], whole = full || !on.detail;
+    pending.clear(); full = false;
     let result: Promise<void> | void;
-    try { result = on.refresh(); } catch { result = undefined; }
+    if (whole) result = relist();
+    else {
+      let answered: Promise<boolean> | boolean;
+      try { answered = on.detail!(targets); } catch { answered = false; }
+      result = Promise.resolve(answered).catch(() => false).then(ok => ok ? undefined : relist());
+    }
     void Promise.resolve(result).catch(() => {}).finally(() => {
       reading = false;
       if (again && !stopped) { again = false; arm(); }
     });
   };
   const arm = () => { if (timer === undefined && !stopped) timer = setTimeout(read, CATALOG_HINT_COALESCE_MS); };
-  const hint = () => { if (stopped) return; if (reading) again = true; else arm(); };
-  /** The stream's ready may follow a gap: read now unless one is already in flight (then once after it). */
-  const now = () => { if (stopped) return; if (reading) { again = true; return; } clearTimeout(timer); read(); };
+  const hint = (target?: CatalogHintTarget, relisting = false) => {
+    if (stopped) return;
+    if (relisting || !target) full = true;
+    else pending.set(`${target.organizationId}\0${target.workspaceId}`, target);
+    if (reading) again = true; else arm();
+  };
+  /** The stream's ready may follow a gap: read everything now unless one is already in flight (then once after it). */
+  const now = () => { if (stopped) return; full = true; if (reading) { again = true; return; } clearTimeout(timer); read(); };
   const subscribe = (name: string, handler: (payload: unknown) => void) => {
     void listen(name, handler).then(off => { if (stopped) off(); else offs.push(off); }, () => {});
   };
-  let announced = false;
+  let announced = false, stream: unknown;
   const apply = (payload: unknown) => {
     const next = (payload as { catalogEvents?: unknown } | null)?.catalogEvents === true;
-    if (next === active) return;
+    const id = (payload as { stream?: unknown } | null)?.stream;
+    // Each new stream starts from a fresh cursor, so whatever the previous one would have sent may be lost: repair.
+    const replaced = typeof id === "number" && stream !== undefined && id !== stream;
+    if (typeof id === "number") stream = id;
+    if (next === active) { if (active && replaced) now(); return; }
     active = next;
     on.modeChanged();
     if (active) now();
@@ -47,8 +72,9 @@ export function watchCloudCatalogEvents(listen: Listen, on: { refresh(): Promise
   // An announcement that arrives first is newer than the answer; a failed query changes nothing.
   void query?.().then(state => { if (!stopped && !announced) apply(state); }, () => {});
   subscribe("cloud-catalog-changed", payload => {
-    const change = payload as { organizationId?: unknown; workspaceId?: unknown } | null;
-    if (active && typeof change?.organizationId === "string" && typeof change.workspaceId === "string") hint();
+    const change = payload as { organizationId?: unknown; workspaceId?: unknown; change?: unknown } | null;
+    if (active && typeof change?.organizationId === "string" && typeof change.workspaceId === "string")
+      hint({ organizationId: change.organizationId, workspaceId: change.workspaceId }, change.change === "created" || change.change === "deleted");
   });
   return { active: () => active, stop: () => { stopped = true; clearTimeout(timer); timer = undefined; for (const off of offs.splice(0)) off(); } };
 }

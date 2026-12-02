@@ -52,6 +52,7 @@ let catalogReadGeneration = 0;
 // Read provenance follows the published object without retaining removed owners.
 const detailCatalogGenerations = new WeakMap<CloudWorkspaceDocument, number>();
 const detailReads = new Map<string, Promise<CloudWorkspaceDocument>>();
+const detailReadStarts = new WeakMap<Promise<CloudWorkspaceDocument>, number>();
 // Tokens live only with catalog owners or pending detail reads. Removing the
 // token is an exact-owner tombstone: an old read cannot match absence, nor a
 // newly allocated token if that owner later becomes readable again.
@@ -492,8 +493,11 @@ export async function refreshCloudWorkspaceStreamSnapshot(): Promise<CloudWorksp
   return result;
 }
 
+/** `notBefore`: join only a read that started at or after this time (a change hint's read must not reuse one that
+ * started before the change). */
 export async function refreshCloudWorkspace(
   target: CloudWorkspaceTarget,
+  options: { notBefore?: number } = {},
 ): Promise<CloudWorkspaceDocument> {
   const version = epoch;
   const original = cloudWorkspaceDocument(target);
@@ -503,7 +507,7 @@ export async function refreshCloudWorkspace(
   const ownerGeneration = detailOwnerGenerations.get(owner) ?? ++nextDetailOwnerGeneration;
   const key = JSON.stringify([version, target.organizationId, target.workspaceId, generation, ownerGeneration]);
   const pending = detailReads.get(key);
-  if (pending) return pending;
+  if (pending && (options.notBefore === undefined || (detailReadStarts.get(pending) ?? -Infinity) >= options.notBefore)) return pending;
   if (detailReads.size >= 128) throw new Error("Too many cloud catalog reads");
   detailOwnerGenerations.set(owner, ownerGeneration);
   const flight = getCloudWorkspaceDocument(target).then(doc => {
@@ -526,6 +530,7 @@ export async function refreshCloudWorkspace(
       detailOwnerGenerations.delete(owner);
   });
   detailReads.set(key, flight);
+  detailReadStarts.set(flight, Date.now());
   return flight;
 }
 
