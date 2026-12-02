@@ -42,13 +42,25 @@ describe("Create's open focus request", () => {
     expect(key("c").defaultPrevented).toBe(false);
   });
 
-  it("leaves keys aimed at a focused control alone", () => {
+  it("leaves keys typed into another field alone and stops asking for focus", () => {
     const focus = mount();
     const input = document.body.appendChild(document.createElement("input"));
-    key("a", {}, input);
+    expect(key("a", {}, input).defaultPrevented).toBe(false);
+    expect(focus.current!.requested).toBe(false);
+  });
+
+  it("keeps keys typed while the button that opened Create still has focus", () => {
+    const focus = mount();
+    const button = document.body.appendChild(document.createElement("button"));
+    expect(key(" ", {}, button).defaultPrevented).toBe(true);
+    key("a", {}, button);
+    const menu = document.body.appendChild(document.createElement("div"));
+    menu.setAttribute("role", "menu");
+    const item = menu.appendChild(document.createElement("button"));
+    expect(key("b", {}, item).defaultPrevented).toBe(false);
     let text = "";
     act(() => { text = focus.current!.take(); });
-    expect(text).toBe("");
+    expect(text).toBe(" a");
   });
 
   it("gives up the request when the user clicks or tabs elsewhere", () => {
