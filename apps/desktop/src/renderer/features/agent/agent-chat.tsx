@@ -484,6 +484,7 @@ function AgentChatBody({
   const submitRef = useRef<(recordActivity?: boolean) => void>(() => {});
   const updateLiveDraftRef = useRef<() => void>(() => {});
   const composerFocusRef = useRef<() => void>(() => {});
+  const modelPickerCloseFocusRef = useRef<() => void>(() => {});
   const composerCardRef = useRef<HTMLDivElement>(null);
   const composerDockRef = useRef<HTMLDivElement>(null);
   const askPillRef = useRef<HTMLButtonElement>(null);
@@ -1523,7 +1524,7 @@ function AgentChatBody({
     return (
       <>
         <ModelPill
-          onCloseFocus={() => composerFocusRef.current()}
+          onCloseFocus={() => modelPickerCloseFocusRef.current()}
           agents={agentsList}
           agentId={stagedPick?.agentId ?? chatThread.agentId}
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}
@@ -3377,6 +3378,13 @@ function AgentChatBody({
     permissionCardActive,
     blockingQuestionActive,
   });
+  // The same pills also sit in a past prompt's edit card, which owns its own
+  // editor; a permission card or blocking question keeps the keyboard too.
+  modelPickerCloseFocusRef.current = () => {
+    if (editingMessageId !== null) return;
+    if (!composerOwnsFocus({ chatId, activeChatId, composerConcealed, cardHoldsKeyboard })) return;
+    composerFocusRef.current();
+  };
   // A non-interactive chat's composer is display:none, not unmounted, so the
   // draft survives. Popovers anchored to it must close, or Radix re-parks them at
   // the viewport's corner. The refs mirror state for the focus guardian.
