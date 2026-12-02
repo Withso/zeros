@@ -62,15 +62,34 @@ export async function setWorkspacePushTarget(
     runGit(repoRoot, ["config", `branch.${branch}.${key}`, value]);
   await set("zerosPushBranch", target.branch);
   if (target.fork) {
-    // A fork's head branch is not the base repository's same-named branch:
-    // no upstream there, and a plain push fails instead of reaching it.
+    // A fork's head branch is not the base repository's same-named branch.
+    // The branch tracks the pull request's own ref, read-only: a plain push
+    // fails (pushRemote names no remote) instead of reaching the base.
     await set("zerosPushFork", target.fork);
-    if (target.pullRef) await set("zerosPullRef", assertSafeGitRef(target.pullRef, "pull request ref"));
     await set("pushRemote", FORK_PUSH_REFUSED_REMOTE);
+    if (!target.pullRef) return;
+    const pullRef = assertSafeGitRef(target.pullRef, "pull request ref");
+    await set("zerosPullRef", pullRef);
+    await trackPullRequestRef(repoRoot, target.remote, pullRef);
+    await set("remote", target.remote);
+    await set("merge", pullRef);
     return;
   }
   await set("remote", target.remote);
   await set("merge", `refs/heads/${target.branch}`);
+}
+
+/** Map `refs/pull/<n>/head` to a remote-tracking ref so Git reports a fork
+ *  pull request's new commits like any upstream, and fetch it once now. */
+async function trackPullRequestRef(repoRoot: string, remote: string, pullRef: string): Promise<void> {
+  const number = /^refs\/pull\/([1-9][0-9]*)\/head$/.exec(pullRef)?.[1];
+  if (!number) return;
+  const tracking = `refs/remotes/${remote}/zeros/pull/${number}`;
+  const refspec = `+${pullRef}:${tracking}`;
+  const existing = await runGit(repoRoot, ["config", "--get-all", `remote.${remote}.fetch`], { readOnly: true })
+    .then((result) => result.stdout.split("\n"), (): string[] => []);
+  if (!existing.includes(refspec)) await runGit(repoRoot, ["config", "--add", `remote.${remote}.fetch`, refspec]);
+  await runGit(repoRoot, ["fetch", "--no-tags", "--", remote, refspec], { timeoutMs: 15_000 }).catch(() => {});
 }
 
 /** Carry a workspace's publication settings to a replacement branch name. */

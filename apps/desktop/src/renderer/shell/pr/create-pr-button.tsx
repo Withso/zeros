@@ -443,12 +443,16 @@ function GithubCreatePrButton({
     // fall back to the stored origin URL when the catalog isn't reachable.
     let remoteUrl: string | null = originUrl;
     // A continued branch's PR head is its source branch on its source remote.
-    const published = await gitStatus(workspace.id).catch(() => null);
+    // Both reads start together; neither depends on the other.
+    const [statusRead, catalogRead] = await Promise.allSettled([
+      gitStatus(workspace.id),
+      gitRepoBranchCatalog({ repoRoot: workspace.repoRoot }),
+    ]);
+    const published = statusRead.status === "fulfilled" ? statusRead.value : null;
     const head = published?.pushBranch ?? workspace.branch;
     try {
-      const catalog = await gitRepoBranchCatalog({
-        repoRoot: workspace.repoRoot,
-      });
+      if (catalogRead.status === "rejected") throw catalogRead.reason;
+      const catalog = catalogRead.value;
       const configured = catalog?.remotes.find(
         (r) => r.name === (published?.pushBranch && published.pushRemote ? published.pushRemote : catalog.effectiveRemote),
       );

@@ -50,7 +50,7 @@ const LABEL_CLASS = "text-fg1 min-w-0 flex-1 truncate text-xs";
 
 /** Mounted only for managed Local Git workspaces, for both owner types. */
 const publishedUpstream = (facts: SummaryGitFacts | null | undefined) =>
-  facts?.publish ? `${facts.publish.remote}/${facts.publish.branch}` : null;
+  facts?.sourceUpstream ?? (facts?.publish ? `${facts.publish.remote}/${facts.publish.branch}` : null);
 
 export function SummaryGitStatus({
   workspace,

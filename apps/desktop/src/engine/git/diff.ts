@@ -86,6 +86,8 @@ export interface StatusResult {
   pushBranch?: string;
   /** The remote `pushBranch` lives on. */
   pushRemote?: string;
+  /** The upstream a continued branch tracks as its own source. */
+  sourceUpstream?: string;
   /** Cloud setup can fall back to bounded history; probe the current Git state. */
   shallow?: boolean;
   /** Opt-in Local Summary facts. Absent on older engines and cloud workers. */
@@ -419,6 +421,8 @@ export async function status(
         conflictState, ...tracking,
         ...(pushTarget && !pushTarget.fork
           ? { pushBranch: pushTarget.branch, ...(pushTarget.remote ? { pushRemote: pushTarget.remote } : {}) } : {}),
+        // The branch's own source: its push branch, or a fork PR's read-only ref.
+        ...(pushTarget && configured ? { sourceUpstream: configured } : {}),
         ...(summary === undefined ? {} : { summary }),
         ...(destination === undefined ? {} : {
           firstPush: destination?.branch ? { branch: destination.branch, committed } : null,

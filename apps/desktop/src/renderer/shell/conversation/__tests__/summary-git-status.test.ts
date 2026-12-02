@@ -137,7 +137,7 @@ it("pushes a continued branch directly to its source, and names it in Commit and
   expect(state.send).not.toHaveBeenCalled();
   state.actions.get("Commit and push")!();
   await vi.waitFor(() => expect(state.send).toHaveBeenCalledOnce());
-  expect(state.send.mock.calls[0][0].text).toContain("git push origin HEAD:topic");
+  expect(state.send.mock.calls[0][0].text).toContain("git push 'origin' 'HEAD:refs/heads/topic'");
 });
 
 it("offers Ready for review over a prompt claim while keeping Push locked", () => {

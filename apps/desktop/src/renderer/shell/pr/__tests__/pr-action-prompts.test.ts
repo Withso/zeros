@@ -142,8 +142,11 @@ describe("a workspace continuing a branch or pull request", () => {
     const publish = { remote: "origin", branch: "topic/pr" };
     for (const kind of ["commit-and-push", "resolve", "update-from-base"] as const) {
       const text = buildActionPrompt(kind, { baseBranch: "main", publish })!;
-      expect(text).toContain("This workspace publishes to origin/topic/pr: push with `git push origin HEAD:topic/pr`.");
+      expect(text).toContain("This workspace publishes to origin/topic/pr: push with `git push 'origin' 'HEAD:refs/heads/topic/pr'`.");
     }
     expect(buildActionPrompt("commit-and-push", { baseBranch: "main" })).toBe("Commit and push all changes");
+    // A branch name is single-quoted, never run as shell.
+    const hostile = buildActionPrompt("commit-and-push", { baseBranch: "main", publish: { remote: "origin", branch: "x';rm -rf ~;'" } })!;
+    expect(hostile).toContain(String.raw`'HEAD:refs/heads/x'\'';rm -rf ~;'\'''`);
   });
 });

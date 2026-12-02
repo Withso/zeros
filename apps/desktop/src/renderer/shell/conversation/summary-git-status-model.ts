@@ -16,6 +16,8 @@ export interface SummaryGitFacts {
   upstream: string | null;
   /** Where a workspace continuing a branch or PR publishes. */
   publish?: { remote: string; branch: string } | null;
+  /** The upstream such a workspace tracks as its own source. */
+  sourceUpstream?: string | null;
   /** Undefined is an older engine; null is a confirmed detached HEAD. */
   branch?: string | null;
   base?: { ref: string; behind: number } | null;

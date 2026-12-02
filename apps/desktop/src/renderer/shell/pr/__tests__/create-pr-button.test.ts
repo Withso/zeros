@@ -225,7 +225,7 @@ it("briefs the agent to publish a continued branch on its source remote", async 
   fixture.menu.get("Create draft PR")!();
   await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledOnce());
   const text = fixture.send.mock.calls[0][0].text as string;
-  expect(text).toContain("git push -u 'fork' HEAD:'topic'");
+  expect(text).toContain("git push -u 'fork' 'HEAD:refs/heads/topic'");
   expect(text).toContain("--repo 'person/fork'");
   expect(text).toContain("--head 'topic'");
 });

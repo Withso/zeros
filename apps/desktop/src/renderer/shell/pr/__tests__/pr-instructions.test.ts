@@ -36,7 +36,7 @@ describe("buildPrInstructions", () => {
       branch: "zeros/w-15", pushBranch: "topic/source", baseBranch: "main",
       uncommittedCount: 0, hasUpstream: true, draft: false,
     });
-    expect(out).toContain("git push -u 'origin' HEAD:'topic/source'");
+    expect(out).toContain("git push -u 'origin' 'HEAD:refs/heads/topic/source'");
     expect(out).toContain("--head 'topic/source'");
   });
 

@@ -1356,6 +1356,9 @@ export interface StatusResult {
   pushBranch?: string;
   /** The remote `pushBranch` lives on. Absent on older engines. */
   pushRemote?: string;
+  /** The upstream a continued branch tracks as its own source (its push
+   *  branch, or a fork pull request's read-only ref). */
+  sourceUpstream?: string;
   /** Only cloud workers with bounded-history support report this flag. */
   shallow?: boolean;
   /** Local-only, opt-in branch/base facts; older engines omit this field. */

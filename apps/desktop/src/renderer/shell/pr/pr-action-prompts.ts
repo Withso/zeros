@@ -26,8 +26,10 @@ export interface PrActionContext {
 /** A continued workspace's own branch name differs from the branch it
  *  publishes to, so `git push origin HEAD` would publish the wrong one. */
 export function publishInstruction(publish: PrActionContext["publish"]): string {
+  // Quoted, and fully qualified so a same-named tag can't capture the push.
+  const quote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
   return publish
-    ? ` This workspace publishes to ${publish.remote}/${publish.branch}: push with \`git push ${publish.remote} HEAD:${publish.branch}\`.`
+    ? ` This workspace publishes to ${publish.remote}/${publish.branch}: push with \`git push ${quote(publish.remote)} ${quote(`HEAD:refs/heads/${publish.branch}`)}\`.`
     : "";
 }
 

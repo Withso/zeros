@@ -148,7 +148,10 @@ describe("continuing a selected branch or pull request", () => {
       },
     });
     expect(await readFile(path.join(created.path, "fork.txt"), "utf8")).toBe("fork.txt\n");
-    expect(await status(created.workspaceId)).toMatchObject({ upstream: null });
+    // It tracks the pull request's own ref, read-only.
+    expect(await status(created.workspaceId)).toMatchObject({
+      upstream: "origin/zeros/pull/58", sourceUpstream: "origin/zeros/pull/58", behind: 0,
+    });
     expect((await status(created.workspaceId)).pushBranch).toBeUndefined();
     await commitFile(created.path, "mine.txt");
     await expect(push({ workspaceId: created.workspaceId })).rejects.toThrow(
@@ -166,6 +169,9 @@ describe("continuing a selected branch or pull request", () => {
     const forkNext = await commitFile(repoRoot, "fork-next.txt");
     await git(["push", "-q", "origin", "+HEAD:refs/pull/58/head"]);
     await git(["switch", "-q", "main"]);
+    // An ordinary fetch sees the fork's new commit, so Pull is offered.
+    await git(["fetch", "-q", "origin"]);
+    expect(await status(created.workspaceId)).toMatchObject({ behind: 1 });
     await pull({ workspaceId: created.workspaceId, strategy: "rebase" });
     expect(await git(["merge-base", "--is-ancestor", forkNext, "HEAD"], created.path)).toBe("");
     await expect(git(["merge-base", "--is-ancestor", baseTip, "HEAD"], created.path)).rejects.toThrow();
