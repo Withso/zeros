@@ -39,13 +39,15 @@ export type DatabaseTimingSpan = Readonly<{
 export type RequestDatabaseTiming = Readonly<{
   version: 1; scope: "transaction-helpers-and-provider-locks";
   method: string; route: string; status: number | "error";
+  /** A multiplexed route's fixed operation (allowlisted by its route), when it named one. */
+  operation?: string;
   spans: readonly DatabaseTimingSpan[]; droppedSpans: number;
 }>;
 
 // Disjoint histogram buckets. The final null means >60s, never a finite p99.
 export const DATABASE_TIMING_BUCKETS_MS = [0, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10_000, 30_000, 60_000, null] as const;
 type Series = {
-  method: string; route: string; kind: DatabaseTimingSpan["kind"]; purpose: AdvisoryLockPurpose | null;
+  method: string; route: string; operation?: string; kind: DatabaseTimingSpan["kind"]; purpose: AdvisoryLockPurpose | null;
   count: number; failed: number; unknownOutcome: number; sumMs: number; maxMs: number; buckets: number[];
 };
 
@@ -74,11 +76,12 @@ export function createDatabaseTimingReporter(options: {
     if (!timer) { started = performance.now(); timer = setTimeout(flush, intervalMs); timer.unref(); }
     droppedSpans += request.droppedSpans;
     for (const span of request.spans) {
-      const key = JSON.stringify([request.method, request.route, span.kind, span.purpose]);
+      const key = JSON.stringify([request.method, request.route, request.operation ?? null, span.kind, span.purpose]);
       let value = series.get(key);
       if (!value) {
         if (series.size >= maxSeries) { droppedSpans++; continue; }
-        value = { method: request.method, route: request.route, kind: span.kind, purpose: span.purpose,
+        value = { method: request.method, route: request.route, ...(request.operation ? { operation: request.operation } : {}),
+          kind: span.kind, purpose: span.purpose,
           count: 0, failed: 0, unknownOutcome: 0, sumMs: 0, maxMs: 0, buckets: DATABASE_TIMING_BUCKETS_MS.map(() => 0) };
         series.set(key, value);
       }

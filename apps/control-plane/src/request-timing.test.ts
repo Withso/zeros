@@ -34,12 +34,12 @@ describe("request timing", () => {
   it("names a route's fixed operation label, and ignores a label that is not a plain operation name", async () => {
     const { app, lines } = timedApp();
     app.post("/v1/items/:item", (c) => {
-      labelRequestOperation(c.req.query("op") ?? "");
+      labelRequestOperation(c.req.query("op"), new Set(["gh.prSync"]));
       recordTransactionTiming(1, 5);
       return c.json({}, 200);
     });
     await app.request("/v1/items/a?op=gh.prSync", { method: "POST" });
-    await app.request("/v1/items/b?op=" + encodeURIComponent("a b/../x"), { method: "POST" });
+    await app.request("/v1/items/b?op=syntheticSecret", { method: "POST" });
     expect(lines()[0]).toMatch(/^\[http\] slow POST \/v1\/items\/:item#gh\.prSync 200 /);
     expect(lines()[1]).toMatch(/^\[http\] slow POST \/v1\/items\/:item 200 /);
   });
@@ -233,4 +233,20 @@ describe("scoped background transaction timing", () => {
     } finally { clock.mockRestore(); }
   });
 
+});
+
+it("keeps the route template on timing and cost events and carries the operation as its own field", async () => {
+  const timings: unknown[] = [], costs: unknown[] = [];
+  const app = new Hono();
+  app.use("*", requestTiming({ slowMs: 60_000, log: () => {}, timingObserver: event => { timings.push(event); },
+    costObserver: event => { costs.push(event); } } as never));
+  app.post("/v1/items/:item", (c) => {
+    labelRequestOperation("gh.prSync", new Set(["gh.prSync"]));
+    recordTransactionTiming(1, 5);
+    return c.json({}, 200);
+  });
+  await app.request("/v1/items/a", { method: "POST" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(timings.length + costs.length).toBeGreaterThan(0);
+  for (const event of [...timings, ...costs]) expect(event).toMatchObject({ route: "/v1/items/:item", operation: "gh.prSync" });
 });

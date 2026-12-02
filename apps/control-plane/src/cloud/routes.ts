@@ -247,7 +247,7 @@ export function createCloudV2Routes(deps: CloudV2RouteDeps, devGithubChooser?: D
     c.header("Cache-Control", "no-store");
     const body = await c.req.json().catch(() => null);
     // Attribute this request's database cost to its fixed operation (`gh.prSync`, `gh.prChecks`, …).
-    if (typeof body?.op === "string" && CLOUD_GITHUB_PR_OPERATIONS.has(body.op)) labelRequestOperation(body.op);
+    labelRequestOperation(body?.op, CLOUD_GITHUB_PR_OPERATIONS);
     const userId = c.get("user").id;
     const result = await deps.devFixturePr?.(id.data, userId, body) ?? await deps.github.service.execute(id.data, userId, body);
     // A person's pull request write is activity, and may happen while the workspace sleeps; reads and syncs are not.
