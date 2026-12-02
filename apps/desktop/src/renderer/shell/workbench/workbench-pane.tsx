@@ -527,7 +527,6 @@ export function WorkbenchPane({
         ) : (
             // Primary File / Design / Changes / Review / Browser / Terminal tabs.
             <div
-              data-tauri-drag-region
               data-testid="workbench-header"
               className={WORKBENCH_HEADER_CLS}
             >

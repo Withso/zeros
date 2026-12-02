@@ -183,18 +183,6 @@ export function useStickyTabStrip(args: {
     hoveredTabRef.current = nextTab;
   }, []);
 
-  const tabFromEventTarget = useCallback(
-    (target: EventTarget | null): HTMLElement | null => {
-      const nav = navRef.current;
-      if (!nav || !(target instanceof Element)) return null;
-      const candidate = target.closest(`[${tabAttr}="true"]`);
-      return candidate instanceof HTMLElement && nav.contains(candidate)
-        ? candidate
-        : null;
-    },
-    [tabAttr],
-  );
-
   /** Re-hit-test the stored viewport coordinate on every scroll event so
    *  hover follows the visible tab synchronously, without a React render. */
   const retargetHover = useCallback(() => {
@@ -278,9 +266,9 @@ export function useStickyTabStrip(args: {
         return;
       }
       pointerRef.current = { clientX: event.clientX, clientY: event.clientY };
-      setHoveredTab(tabFromEventTarget(event.target));
+      retargetHover();
     },
-    [setHoveredTab, tabFromEventTarget],
+    [retargetHover, setHoveredTab],
   );
 
   /** Wheel/trackpad events carry viewport coordinates and can be the first
@@ -288,9 +276,9 @@ export function useStickyTabStrip(args: {
   const handleWheel = useCallback(
     (event: React.WheelEvent<HTMLDivElement>) => {
       pointerRef.current = { clientX: event.clientX, clientY: event.clientY };
-      setHoveredTab(tabFromEventTarget(event.target));
+      retargetHover();
     },
-    [setHoveredTab, tabFromEventTarget],
+    [retargetHover],
   );
 
   const clearPointer = useCallback(() => {
