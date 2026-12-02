@@ -20,7 +20,7 @@ const preview = {
   AUTH_JWKS_URL: "https://api.workos.com/sso/jwks/client_devweb", AUTH_WEB_CLIENT_ID: "client_devweb",
   AUTH_DESKTOP_CLIENT_ID: "client_devdesktop", AUTH_AUDIENCE: "https://dev-api.zeros.build",
   APP_ORIGIN: "https://dev-app.zeros.build", INVITE_LINK_BASE: "https://dev-app.zeros.build/invite",
-  WORKOS_API_KEY: `sk_test_${"x".repeat(32)}`, WORKOS_COOKIE_PASSWORD: "c".repeat(48), WORKOS_WEBHOOK_SECRET: "w".repeat(32),
+  ZEROS_PREVIEW_WORKOS_PROOF: "c".repeat(64),
 };
 const identity = { kind: "preview", id: "ab12cd34", slot: "zd-2", lease: "0123456789ab", commit: "a".repeat(40) };
 const quiet = { error: () => {}, warn: () => {} };
@@ -31,7 +31,16 @@ describe("Zeros Dev preview identity", () => {
     const config = loadConfig({ ...preview }, quiet);
     expect(config.development).toEqual(identity);
     expect(config.deploymentChannel).toBe("development");
+    expect(config.workos).toBeNull();
+    expect(config.previewWorkOS).toEqual({ id: identity.id, proof: "c".repeat(64), appOrigin: preview.APP_ORIGIN });
     expect(localDevelopmentOwner(config.development)).toBeUndefined();
+  });
+
+  it("requires an API lease proof and accepts keyless migration configuration", () => {
+    const migration = { ...preview, ZEROS_PREVIEW_WORKOS_PROOF: undefined };
+    expect(() => loadConfig(migration, quiet)).toThrow(/ZEROS_PREVIEW_WORKOS_PROOF/);
+    expect(loadConfig(migration, quiet, { migrationOnly: true }).workos).toBeNull();
+    expect(() => loadConfig({ ...preview, WORKOS_API_KEY: "synthetic-legacy" }, quiet)).toThrow(/must not have a WorkOS API key/);
   });
 
   it("accepts a per-preview environment named for its own preview", () => {
@@ -162,13 +171,27 @@ describe("Zeros Dev preview desktop discovery", () => {
     expect((await discover(loadConfig({ ...preview }, quiet), {})).status).toBe(410);
   });
 
+  it("starts public-client PKCE without constructing a confidential WorkOS provider", async () => {
+    const app = createApp(loadConfig({ ...preview }, quiet), pool, emailConfig as never);
+    const state = `zeros-dev.${"s".repeat(43)}`, challenge = "c".repeat(43);
+    const response = await app.request(`/auth/desktop/start?state=${state}&code_challenge=${challenge}&fresh=1`, { headers: lease });
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get("location")!);
+    expect(location.origin + location.pathname).toBe("https://api.workos.com/user_management/authorize");
+    expect(Object.fromEntries(location.searchParams)).toEqual({
+      provider: "authkit", client_id: "client_devdesktop", response_type: "code", state,
+      redirect_uri: "https://dev-app.zeros.build/auth/desktop/callback",
+      code_challenge: challenge, code_challenge_method: "S256", prompt: "login",
+    });
+  });
+
   it.each([
     ["a mismatched JWKS application", (c: Config) => { c.auth.jwksUrl = "https://api.workos.com/sso/jwks/client_other"; }],
     ["an issuer outside WorkOS", (c: Config) => { c.auth.issuer = "https://identity.example.test/user_management/client_devweb"; }],
     ["a malformed desktop client", (c: Config) => { c.auth.desktopClientId = "desktop"; }],
     ["the Alpha audience", (c: Config) => { c.auth.audience = "https://api-alpha.zeros.build"; }],
-    ["the Alpha app origin", (c: Config) => { c.workos!.appOrigin = "https://app-alpha.zeros.build"; }],
-    ["no WorkOS backend", (c: Config) => { c.workos = null; }],
+    ["the Alpha app origin", (c: Config) => { c.previewWorkOS!.appOrigin = "https://app-alpha.zeros.build"; }],
+    ["no preview WorkOS configuration", (c: Config) => { delete c.previewWorkOS; }],
   ])("fails closed with %s", async (_name, change) => {
     const config = loadConfig({ ...preview }, quiet);
     change(config);

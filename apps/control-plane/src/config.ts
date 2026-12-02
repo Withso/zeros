@@ -213,6 +213,7 @@ export type Config = {
   /** WorkOS secrets live only on Railway. Null only for embedders and tests
    * that run without WorkOS management credentials. */
   workos: WorkOSBackendConfig | null;
+  previewWorkOS?: { id: string; proof: string; appOrigin: string };
   /** Fixed Alpha test identity; omitted/disabled everywhere else. No password. */
   zerosDevAuth?: ZerosDevAuthConfig | null;
   /** Exact, environment-bound invitation landing page (without a query). */
@@ -643,7 +644,7 @@ function loadWorkOSBackendConfig(
 
 function validateWorkOSOriginSeparation(
   auth: AuthBackendConfig,
-  backend: WorkOSBackendConfig,
+  backend: Pick<WorkOSBackendConfig, "appOrigin" | "opsOrigin">,
 ): void {
   let audienceOrigin: string | null = null;
   try {
@@ -1040,7 +1041,11 @@ function traceExportUrl(raw: string | undefined): string | undefined {
 
 const RETIRED_RAILWAY_ENVIRONMENTS = new Set(["beta"]);
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: ConfigDiagnostics = console): Config {
+export function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  diagnostics: ConfigDiagnostics = console,
+  options: { migrationOnly?: boolean } = {},
+): Config {
   const development = developmentIdentity(env);
   const routerProof = previewRouterProof(env);
   const parsed = EnvSchema.safeParse(env);
@@ -1063,19 +1068,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
   const appOrigin = e.APP_ORIGIN
     ? validatedAppOrigin(e.APP_ORIGIN, e.NODE_ENV)
     : null;
-  const workos = loadWorkOSBackendConfig(e, appOrigin);
+  const preview = development && "kind" in development && development.kind === "preview" ? development : null;
+  const workos = preview ? null : loadWorkOSBackendConfig(e, appOrigin);
+  const proof = env.ZEROS_PREVIEW_WORKOS_PROOF;
+  if (preview && (env.WORKOS_API_KEY !== undefined || env.WORKOS_DEV_API_KEY !== undefined)) {
+    throw new Error("Invalid environment: Dev preview must not have a WorkOS API key");
+  }
+  if (preview && !options.migrationOnly && !/^[0-9a-f]{64}$/.test(proof ?? "")) {
+    throw new Error("Invalid environment: ZEROS_PREVIEW_WORKOS_PROOF is required");
+  }
+  const origins = workos ?? { appOrigin: appOrigin!, opsOrigin: null };
   const inviteLinkBase = loadInviteLinkBase(
     e.INVITE_LINK_BASE,
-    workos.appOrigin,
+    origins.appOrigin,
     e.NODE_ENV,
   );
-  validateWorkOSOriginSeparation(auth, workos);
+  validateWorkOSOriginSeparation(auth, origins);
   validateRailwayEnvironment(
     env,
     e.AUTH_AUDIENCE,
-    workos.appOrigin,
+    origins.appOrigin,
     inviteLinkBase,
-    workos.opsOrigin,
+    origins.opsOrigin,
     e.ZEROS_SELF_HOSTED === "true",
   );
 
@@ -1127,6 +1141,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, diagnostics: Co
     databaseMaintenanceMode: e.DATABASE_MAINTENANCE_MODE === "true",
     auth,
     workos,
+    ...(preview && proof && { previewWorkOS: { id: preview.id, proof, appOrigin: origins.appOrigin } }),
     zerosDevAuth: loadZerosDevAuthConfig(env, deploymentChannel, auth),
     inviteLinkBase,
     port: e.PORT,
