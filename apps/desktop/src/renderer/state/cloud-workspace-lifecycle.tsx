@@ -32,6 +32,7 @@ import { attachSelectedCloudWorkspace } from "./selected-cloud-workspace-attach"
 import { clearWorkbenchConnectionFailure, recordWorkbenchConnectionFailure } from "./workbench-availability";
 import {
   CATALOG_HINT_COALESCE_MS, catalogFocusRefreshDue, catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents, type CatalogHintTarget,
+  CatalogRepair, catalogFoldersToPrune,
 } from "./cloud-catalog-events";
 
 function recordCloudOpenFailure(key: string, error: unknown): void {
@@ -63,22 +64,30 @@ function ActiveCloudWorkspaceLifecycle() {
     let account = storedAccount();
     let authVersion = 0, lastRefresh: number | undefined, refreshing = false;
     let timer: number | undefined, refreshAgain = false, flight: Promise<void> | undefined;
-    // A full read asked for while the window was hidden (a stream repair, a hint): done when it is visible again.
-    let repairPending = false;
-    // A hint names the workspace that changed: read just its document. An unknown workspace, a failed read or a
-    // hidden window answers false, and the watcher falls back to a full read (which a hidden window keeps pending).
-    const detail = async (targets: CatalogHintTarget[]): Promise<boolean> => {
+    // A repair (a stream restart, a hint a targeted read could not answer) needs a full list that started at or
+    // after it was asked for. It stays pending across hidden windows, focus changes and failed reads until one
+    // such list succeeds.
+    const repairs = new CatalogRepair();
+    const repair = (): Promise<void> => { repairs.request(); return refresh(); };
+    // A hint names the workspace that changed: read just its document. An unknown workspace, a failed or unordered
+    // read, or a hidden window answers false, and the watcher asks for a repair instead.
+    const detail = async (targets: Array<CatalogHintTarget & { hintedAt: number }>): Promise<boolean> => {
       if (!canRefresh() || targets.some(target => !cloudWorkspaceDocument(target))) return false;
-      const version = authVersion, notBefore = Date.now();
-      try { await Promise.all(targets.map(target => refreshCloudWorkspace(target, { notBefore }))); }
+      const version = authVersion;
+      try { await Promise.all(targets.map(target => refreshCloudWorkspace(target, { notBefore: target.hintedAt }))); }
       catch { return false; }
-      if (alive && version === authVersion) { runtime()?.pruneCloudConnections(); pruneChats(); }
+      if (alive && version === authVersion) {
+        runtime()?.pruneCloudConnections();
+        // Only what these reads established: a workspace now unreadable. Omission from a list is not evidence here.
+        pruneChats([], new Set(targets.map(target => cloudWorkspaceKey(target))));
+      }
       return true;
     };
     // R1 catalog-events-v1: the account stream's events drive refreshes; the timer is then a 60 s fallback.
-    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: () => refresh(), modeChanged: () => schedule(), detail },
+    const catalogEvents = watchCloudCatalogEvents(nativeListen, { refresh: repair, modeChanged: () => schedule(), detail },
       () => nativeInvoke<{ catalogEvents?: unknown }>("cloud_catalog_stream_state", {}));
-    const pruneChats = (confirmedRemovals: readonly string[] = []) => {
+    /** `only`: consider just these owners, and prune one only when its document says it is unreadable. */
+    const pruneChats = (confirmedRemovals: readonly string[] = [], only?: ReadonlySet<string>) => {
       const state = useWorkspaceStore.getState();
       const removed = new Set(confirmedRemovals);
       const candidates = new Set([
@@ -88,12 +97,12 @@ function ActiveCloudWorkspaceLifecycle() {
       ]);
       const active = selectActiveFolder(state);
       if (active) candidates.add(active);
-      const folders = [...candidates].filter(value => {
+      const folders = catalogFoldersToPrune(candidates, value => {
         const target = parseCloudWorkspaceKey(value);
-        if (!target) return false;
+        if (!target) return "other";
         const doc = cloudWorkspaceDocument(target);
-        return removed.has(value) || (doc ? !canReadCloudWorkspace(doc) : cloudWorkspaceCatalogConfirmed());
-      });
+        return !doc ? "missing" : canReadCloudWorkspace(doc) ? "readable" : "unreadable";
+      }, { removed, only, listComplete: cloudWorkspaceCatalogConfirmed() });
       if (!folders.length) return;
       for (const chat of state.chats) if (folders.includes(chat.folder)) useSessionsStore.getState().removeSession(chat.id);
       state.dispatch({ type: "PRUNE_CLOUD_WORKSPACES", folders });
@@ -104,25 +113,23 @@ function ActiveCloudWorkspaceLifecycle() {
       if (timer !== undefined) window.clearTimeout(timer);
       timer = undefined;
       if (!canRefresh() || refreshing) return;
-      const delay = lastRefresh === undefined ? 0
-        : Math.max(0, lastRefresh + catalogRefreshDelayMs(catalogEvents.active(), cloudCatalogNeedsFastRefresh()) - performance.now());
+      // A pending repair whose last attempt did not fail (it started too early) follows shortly; otherwise as usual.
+      const delay = lastRefresh === undefined ? 0 : repairs.delay(
+        Math.max(0, lastRefresh + catalogRefreshDelayMs(catalogEvents.active(), cloudCatalogNeedsFastRefresh()) - performance.now()));
       timer = window.setTimeout(refresh, Math.ceil(delay));
     };
     const refresh = (): Promise<void> => {
       if (refreshing) { refreshAgain = true; return flight ?? Promise.resolve(); }
-      if (!canRefresh()) {
-        if (alive && document.visibilityState === "hidden") repairPending = true;
-        return Promise.resolve();
-      }
-      repairPending = false;
+      if (!canRefresh()) return Promise.resolve();
       lastRefresh = performance.now();
       refreshing = true;
-      const version = authVersion;
-      flight = refreshCloudWorkspaceCatalog().then(() => {
+      const version = authVersion, startedAt = Date.now(), notBefore = repairs.notBefore;
+      flight = refreshCloudWorkspaceCatalog(undefined, notBefore === undefined ? {} : { notBefore }).then(() => {
+        repairs.settled(startedAt, true);
         if (!alive || version !== authVersion) return;
         runtime()?.pruneCloudConnections();
         pruneChats();
-      }).catch(() => {}).finally(() => {
+      }).catch(() => { repairs.settled(startedAt, false); }).finally(() => {
         refreshing = false; flight = undefined;
         // Asked again during this read: one more read, a short delay after it (never back to back).
         if (refreshAgain) {
@@ -169,7 +176,7 @@ function ActiveCloudWorkspaceLifecycle() {
     });
     // With pushed catalog events a focus or return reads only after a long gap; without them, as before.
     const returned = () => {
-      if (repairPending || catalogFocusRefreshDue(catalogEvents.active(), lastRefresh, performance.now())) void refresh();
+      if (repairs.pending || catalogFocusRefreshDue(catalogEvents.active(), lastRefresh, performance.now())) void refresh();
       else schedule();
     };
     const visibility = () => {

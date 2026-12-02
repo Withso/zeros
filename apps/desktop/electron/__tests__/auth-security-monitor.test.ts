@@ -281,12 +281,17 @@ describe("R1 catalog-events-v1 current state", () => {
     expect(cloudCatalogStreamState()).toEqual({ catalogEvents: false });
   });
 
-  it("announces every ready stream with its own ID, even when the catalog feature is unchanged", () => {
+  it("announces every ready stream with its own ID, even when the catalog feature is unchanged", async () => {
+    const { cloudCatalogStreamState } = await import("../auth-security-monitor");
     const emit = vi.fn();
     const monitor = new WorkOSDesktopSecurityMonitor({ baseUrl: "https://api.example.test", connectStreams: false, emit } as never);
     const ready = (on: boolean) => (monitor as unknown as { catalogStreamReady(on: boolean): void }).catalogStreamReady(on);
     ready(true); ready(true);
     const streams = emit.mock.calls.filter(([name]) => name === "cloud-catalog-stream").map(([, payload]) => payload);
-    expect(streams).toEqual([{ catalogEvents: true, stream: 1 }, { catalogEvents: true, stream: 2 }]);
+    expect(streams).toHaveLength(2);
+    const [first, second] = streams as Array<{ catalogEvents: boolean; stream: number }>;
+    expect(first!.catalogEvents).toBe(true); expect(second!.stream).toBe(first!.stream + 1);
+    // A renderer that subscribes late learns the current stream's ID too.
+    expect(cloudCatalogStreamState()).toEqual({ catalogEvents: true, stream: second!.stream });
   });
 });

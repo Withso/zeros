@@ -91,3 +91,32 @@ it("a post-removal authorized detail read does not share the obsolete pending ge
   expect(await fresh).toBe("Current detail");
   expect(cloudWorkspaceDocument(target)?.name).toBe("Current detail");
 });
+
+it("a repair's list does not join one that started before the repair was asked for", async () => {
+  clearCloudWorkspaceCatalog(); acceptCloudWorkspaceDocument(doc);
+  let finish!: (value: CloudWorkspaceDocument[]) => void;
+  api.list.mockReturnValueOnce(new Promise<CloudWorkspaceDocument[]>(resolve => { finish = resolve; })).mockResolvedValue([]);
+  const early = refreshCloudWorkspaceCatalog();
+  const repairAt = Date.now() + 1;
+  vi.useFakeTimers({ now: repairAt });
+  try {
+    const repair = refreshCloudWorkspaceCatalog(undefined, { notBefore: repairAt });
+    finish([doc]); await early;
+    await repair;
+    expect(api.list).toHaveBeenCalledTimes(2);
+    expect(getCloudWorkspaceRows()).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it("a hint's read that cannot order itself against an equal-version row asks for a re-list instead of keeping it", async () => {
+  const { CloudCatalogOrderUnknownError } = await import("../cloud-workspace-catalog");
+  clearCloudWorkspaceCatalog(); acceptCloudWorkspaceDocument(doc);
+  let finish!: (value: CloudWorkspaceDocument) => void;
+  api.detail.mockReturnValue(new Promise<CloudWorkspaceDocument>(resolve => { finish = resolve; }));
+  const read = refreshCloudWorkspace(target, { notBefore: Date.now() });
+  // A list that started earlier publishes the same version with other content (a follower change, say).
+  api.list.mockResolvedValue([{ ...doc, name: "From the list" }]);
+  await refreshCloudWorkspaceCatalog();
+  finish({ ...doc, name: "From the hint" });
+  await expect(read).rejects.toBeInstanceOf(CloudCatalogOrderUnknownError);
+});

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CATALOG_FOCUS_REFRESH_MS, CATALOG_HINT_COALESCE_MS, catalogFocusRefreshDue, catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents } from "../cloud-catalog-events";
+import { CATALOG_DETAIL_MAX, CATALOG_FOCUS_REFRESH_MS, CATALOG_HINT_COALESCE_MS, CatalogRepair, catalogFocusRefreshDue, catalogFoldersToPrune,
+  catalogMembershipKey, catalogRefreshDelayMs, watchCloudCatalogEvents } from "../cloud-catalog-events";
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -135,13 +136,13 @@ describe("launch: catalog refresh triggers", () => {
 });
 
 describe("targeted catalog hints", () => {
-  type Target = { organizationId: string; workspaceId: string };
-  async function watching(detail: (targets: Target[]) => Promise<boolean>) {
+  type Target = { organizationId: string; workspaceId: string; hintedAt: number };
+  async function watching(detail: (targets: Target[]) => Promise<boolean>, query?: () => Promise<{ catalogEvents?: unknown }>) {
     vi.useFakeTimers();
     const f = fakeListen(), refresh = vi.fn(async () => {});
-    const watch = watchCloudCatalogEvents(f.listen, { refresh, modeChanged: () => {}, detail });
+    const watch = watchCloudCatalogEvents(f.listen, { refresh, modeChanged: () => {}, detail }, query);
     await vi.advanceTimersByTimeAsync(0);
-    f.emit("cloud-catalog-stream", { catalogEvents: true, stream: 1 });
+    if (!query) f.emit("cloud-catalog-stream", { catalogEvents: true, stream: 1 });
     await vi.advanceTimersByTimeAsync(0);
     refresh.mockClear();
     return { f, watch, refresh };
@@ -150,17 +151,17 @@ describe("targeted catalog hints", () => {
     f.emit("cloud-catalog-changed", { organizationId: "org", workspaceId, change });
 
   it("reads only the workspaces a burst of hints named, each once, instead of re-listing", async () => {
-    const detail = vi.fn(async () => true);
+    const detail = vi.fn(async (_targets: Target[]) => true);
     const { f, refresh } = await watching(detail);
     hint(f, "a"); hint(f, "b", "pull_request"); hint(f, "a", "lifecycle");
     await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
     expect(detail).toHaveBeenCalledOnce();
-    expect(detail.mock.calls[0]![0]).toEqual([{ organizationId: "org", workspaceId: "a" }, { organizationId: "org", workspaceId: "b" }]);
+    expect(detail.mock.calls[0]![0].map(({ workspaceId }) => workspaceId).sort()).toEqual(["a", "b"]);
     expect(refresh).not.toHaveBeenCalled();
   });
 
   it("re-lists for a created or deleted workspace, or when a targeted read cannot answer", async () => {
-    const detail = vi.fn(async () => false);
+    const detail = vi.fn(async (_targets: Target[]) => false);
     const { f, refresh } = await watching(detail);
     hint(f, "a");
     await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
@@ -172,23 +173,75 @@ describe("targeted catalog hints", () => {
 
   it("keeps every hint that arrives during a read for one trailing read", async () => {
     let release!: (value: boolean) => void;
-    const detail = vi.fn(() => new Promise<boolean>(resolve => { release = resolve; }));
+    const detail = vi.fn((_targets: Target[]) => new Promise<boolean>(resolve => { release = resolve; }));
     const { f } = await watching(detail);
     hint(f, "a");
     await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
     hint(f, "a"); hint(f, "c");
     release(true); await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
     expect(detail).toHaveBeenCalledTimes(2);
-    expect(detail.mock.calls[1]![0]).toEqual([{ organizationId: "org", workspaceId: "a" }, { organizationId: "org", workspaceId: "c" }]);
+    expect(detail.mock.calls[1]![0].map(({ workspaceId }) => workspaceId).sort()).toEqual(["a", "c"]);
   });
 
   it("repairs with a full read whenever a new stream is ready, even with the same feature flag", async () => {
-    const { f, refresh } = await watching(vi.fn(async () => true));
+    const { f, refresh } = await watching(vi.fn(async (_targets: Target[]) => true));
     f.emit("cloud-catalog-stream", { catalogEvents: true, stream: 1 });
     await vi.advanceTimersByTimeAsync(0);
     expect(refresh).not.toHaveBeenCalled();
     f.emit("cloud-catalog-stream", { catalogEvents: true, stream: 2 });
     await vi.advanceTimersByTimeAsync(0);
     expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it("re-lists once for a burst naming more workspaces than a few reads should cover", async () => {
+    const detail = vi.fn(async (_targets: Target[]) => true);
+    const { f, refresh } = await watching(detail);
+    for (let index = 0; index <= CATALOG_DETAIL_MAX; index++) hint(f, `w${index}`);
+    await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    expect(detail).not.toHaveBeenCalled(); expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it("gives each workspace's read the time its latest hint arrived", async () => {
+    const detail = vi.fn(async (_targets: Target[]) => true);
+    const { f } = await watching(detail);
+    const first = Date.now(); hint(f, "a");
+    await vi.advanceTimersByTimeAsync(400);
+    const second = Date.now(); hint(f, "b");
+    await vi.advanceTimersByTimeAsync(CATALOG_HINT_COALESCE_MS);
+    const times = Object.fromEntries(detail.mock.calls[0]![0].map(target => [target.workspaceId, target.hintedAt]));
+    expect(times).toEqual({ a: first, b: second });
+  });
+
+  it("repairs on the first stream restart a late-subscribing renderer sees", async () => {
+    const { f, refresh } = await watching(vi.fn(async (_targets: Target[]) => true), async () => ({ catalogEvents: true, stream: 4 }));
+    await vi.advanceTimersByTimeAsync(0);
+    refresh.mockClear();
+    f.emit("cloud-catalog-stream", { catalogEvents: true, stream: 5 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+});
+
+describe("catalog repair", () => {
+  it("stays pending until a list that started after it succeeds, and follows quickly unless the last read failed", () => {
+    const repair = new CatalogRepair();
+    expect(repair.delay(60_000)).toBe(60_000);
+    repair.request(1_000);
+    expect(repair.notBefore).toBe(1_000);
+    repair.settled(900, true);                     // a list that started before the request
+    expect(repair.pending).toBe(true); expect(repair.delay(60_000)).toBe(CATALOG_HINT_COALESCE_MS);
+    repair.settled(1_200, false);                  // a failed read: back to the usual schedule, still pending
+    expect(repair.pending).toBe(true); expect(repair.delay(60_000)).toBe(60_000);
+    repair.settled(1_300, true);
+    expect(repair.pending).toBe(false); expect(repair.delay(60_000)).toBe(60_000);
+  });
+
+  it("prunes after a targeted read only what that read found unreadable, never by omission", () => {
+    const states: Record<string, "other" | "missing" | "readable" | "unreadable"> = { a: "readable", b: "missing", c: "unreadable", local: "other" };
+    const state = (folder: string) => states[folder]!;
+    expect(catalogFoldersToPrune(["a", "b", "c", "local"], state, { only: new Set(["a"]), listComplete: true })).toEqual([]);
+    expect(catalogFoldersToPrune(["a", "b", "c", "local"], state, { only: new Set(["a", "c"]), listComplete: true })).toEqual(["c"]);
+    expect(catalogFoldersToPrune(["a", "b", "c", "local"], state, { listComplete: true })).toEqual(["b", "c"]);
+    expect(catalogFoldersToPrune(["a", "b", "c", "local"], state, { listComplete: false })).toEqual(["c"]);
   });
 });

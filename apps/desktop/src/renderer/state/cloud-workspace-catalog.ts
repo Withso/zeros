@@ -372,17 +372,20 @@ export function acceptCloudEngineWorkspace(
   rebuild();
 }
 
+let inflightStartedAt = -Infinity;
+/** `notBefore`: join only a list read that started at or after this time (a repair needs an observation made after
+ * the change or stream restart that asked for it). */
 async function readCatalog(fetchSnapshot: () => Promise<CloudWorkspaceCatalogSnapshot>,
-  organizations?: ReadonlySet<string>): Promise<CloudWorkspaceCatalogSnapshot | null> {
+  organizations?: ReadonlySet<string>, notBefore?: number): Promise<CloudWorkspaceCatalogSnapshot | null> {
   const scope = organizations ? JSON.stringify([...organizations].sort()) : "global";
   if (inflight) {
-    if (inflightScope === scope) return inflight;
+    if (inflightScope === scope && (notBefore === undefined || inflightStartedAt >= notBefore)) return inflight;
     const account = epoch;
     // A caller requesting a different observation must actually read it.
     // Preserve one flight while a global catch-up waits behind a scoped poll.
     await inflight.catch(() => null);
     if (account !== epoch) return null;
-    return readCatalog(fetchSnapshot, organizations);
+    return readCatalog(fetchSnapshot, organizations, notBefore);
   }
   const version = epoch;
   const readGeneration = ++catalogReadGeneration;
@@ -452,12 +455,13 @@ async function readCatalog(fetchSnapshot: () => Promise<CloudWorkspaceCatalogSna
     });
   inflight = flight;
   inflightScope = scope;
+  inflightStartedAt = Date.now();
   return flight;
 }
 
-export async function refreshCloudWorkspaceCatalog(organizationIds?: readonly string[]): Promise<void> {
+export async function refreshCloudWorkspaceCatalog(organizationIds?: readonly string[], options: { notBefore?: number } = {}): Promise<void> {
   if (organizationIds === undefined) {
-    await readCatalog(listCloudWorkspaceCatalogSnapshot);
+    await readCatalog(listCloudWorkspaceCatalogSnapshot, undefined, options.notBefore);
     return;
   }
   const organizations = new Set(organizationIds), account = epoch;
@@ -473,12 +477,12 @@ export async function refreshCloudWorkspaceCatalog(organizationIds?: readonly st
         if (snapshot.complete === false) complete = false;
       }
       return { workspaces, catalogVersion: null, complete };
-    }, organizations);
+    }, organizations, options.notBefore);
   } catch (error) {
     // Membership can end before the cached account snapshot changes. The
     // global route still authorizes guest access and removes revoked rows.
     if (account === epoch && error instanceof ControlPlaneError && [403, 404].includes(error.status))
-      await refreshCloudWorkspaceCatalog();
+      await refreshCloudWorkspaceCatalog(undefined, options);
     else throw error;
   }
 }
@@ -491,6 +495,10 @@ export async function refreshCloudWorkspaceStreamSnapshot(): Promise<CloudWorksp
   const result = await readCatalog(listCloudWorkspaceCatalogSnapshot);
   if (!result || account !== epoch) throw new Error("Cloud catalog observation changed");
   return result;
+}
+
+export class CloudCatalogOrderUnknownError extends Error {
+  constructor() { super("A newer cloud workspace row could not be ordered against this read"); }
 }
 
 /** `notBefore`: join only a read that started at or after this time (a change hint's read must not reuse one that
@@ -520,7 +528,13 @@ export async function refreshCloudWorkspace(
     if (current && current.generation.number !== doc.generation.number &&
         (current.version >= doc.version || current.generation.number > doc.generation.number && !isCloudWorkspaceLifecyclePending(doc)))
       throw new Error("Cloud workspace generation changed");
-    if (current && current !== original && current.version >= doc.version) return current;
+    if (current && current !== original && current.version >= doc.version) {
+      // A hint's read cannot tell whether an equal-version row that arrived meanwhile (a list, say) is older: pin
+      // and follow changes live in other tables and keep the version. The caller re-lists from a fresh read.
+      if (options.notBefore !== undefined && current.version === doc.version && JSON.stringify(current) !== JSON.stringify(doc))
+        throw new CloudCatalogOrderUnknownError();
+      return current;
+    }
     // A newer stopped/deleted document must win over a late ready read, too.
     acceptCloudWorkspaceDocument(doc, readGeneration);
     return cloudWorkspaceDocument(target)!;

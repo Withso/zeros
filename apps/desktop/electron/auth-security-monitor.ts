@@ -411,7 +411,11 @@ function exactEventStream(response: Response): boolean {
 
 /** The account stream's current catalog-events-v1 state, for a renderer that subscribes after it was announced. */
 let catalogEventsNow = false;
-export function cloudCatalogStreamState(): { catalogEvents: boolean } { return { catalogEvents: catalogEventsNow }; }
+let catalogStreamNow: number | undefined;
+/** A renderer that subscribes late learns the current stream's ID too, so it can tell the next restart apart. */
+export function cloudCatalogStreamState(): { catalogEvents: boolean; stream?: number } {
+  return catalogStreamNow === undefined ? { catalogEvents: catalogEventsNow } : { catalogEvents: catalogEventsNow, stream: catalogStreamNow };
+}
 
 export class WorkOSDesktopSecurityMonitor {
   private readonly fetchImpl: typeof fetch;
@@ -711,13 +715,14 @@ export class WorkOSDesktopSecurityMonitor {
   }
 
   private catalogEvents = false;
-  private catalogStreams = 0;
   /** Every ready is a new stream that resumed from a fresh snapshot cursor, so the renderer may have missed changes:
    * it is announced with its own ID (the renderer repairs its catalog), even when the feature flag is unchanged. */
   private catalogStreamReady(on: boolean): void {
     catalogEventsNow = on;
     this.catalogEvents = on;
-    this.options.emit("cloud-catalog-stream", { catalogEvents: on, stream: ++this.catalogStreams });
+    // Process-wide, so a restarted monitor never reuses an ID the renderer already saw.
+    catalogStreamNow = (catalogStreamNow ?? 0) + 1;
+    this.options.emit("cloud-catalog-stream", { catalogEvents: on, stream: catalogStreamNow });
   }
   private setCatalogEvents(on: boolean): void {
     catalogEventsNow = on;
