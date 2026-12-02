@@ -4,7 +4,7 @@ import {
   parseCloudScopedId,
 } from "../../platform/bridge/cloud-workspace-key";
 import { isLocalMainWorkspace } from "../../state/local-main-workspace";
-import { publishInstruction } from "../pr/pr-action-prompts";
+import { forkNotice, publishInstruction } from "../pr/pr-action-prompts";
 
 export interface SummaryGitFacts {
   uncommitted: number;
@@ -18,6 +18,8 @@ export interface SummaryGitFacts {
   publish?: { remote: string; branch: string } | null;
   /** The upstream such a workspace tracks as its own source. */
   sourceUpstream?: string | null;
+  /** A fork pull request this workspace continues; it can't be pushed. */
+  fork?: { repository: string; branch: string } | null;
   /** Undefined is an older engine; null is a confirmed detached HEAD. */
   branch?: string | null;
   base?: { ref: string; behind: number } | null;
@@ -212,9 +214,12 @@ export function summaryGitPrompt(
 ): string {
   switch (row.action) {
     case "commit-and-push":
-      return `Commit and push all changes${facts.publish ? "." + publishInstruction(facts.publish) : ""}`;
+      return facts.fork ? `Commit all changes.${forkNotice(facts.fork)}`
+        : `Commit and push all changes${facts.publish ? "." + publishInstruction(facts.publish) : ""}`;
     case "pull-base":
-      return `Fetch ${remote} and merge the selected base ${row.baseRef ?? baseBranch} into this branch. Preserve uncommitted changes, resolve any conflicts, then push. Do not force-push.${publishInstruction(facts.publish)}`;
+      return facts.fork
+        ? `Fetch ${remote} and merge the selected base ${row.baseRef ?? baseBranch} into this branch. Preserve uncommitted changes, resolve any conflicts, then commit.${forkNotice(facts.fork)}`
+        : `Fetch ${remote} and merge the selected base ${row.baseRef ?? baseBranch} into this branch. Preserve uncommitted changes, resolve any conflicts, then push. Do not force-push.${publishInstruction(facts.publish)}`;
     case "resolve-divergence":
       return "Inspect this branch and its upstream: their histories have diverged. Reconcile the remote changes while preserving local commits and uncommitted work, resolve conflicts, then push normally. Do not reset, discard work, or force-push.";
     case "attach-branch":

@@ -1361,6 +1361,8 @@ export interface StatusResult {
   /** The upstream a continued branch tracks as its own source (its push
    *  branch, or a fork pull request's read-only ref). */
   sourceUpstream?: string;
+  /** A fork pull request this workspace continues; Zeros can't push to it. */
+  forkSource?: { repository: string; branch: string };
   /** Only cloud workers with bounded-history support report this flag. */
   shallow?: boolean;
   /** Local-only, opt-in branch/base facts; older engines omit this field. */
