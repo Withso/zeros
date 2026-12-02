@@ -25,19 +25,17 @@
 //   • Hidden retained layers (the `invisible` deck pattern) — their staleness
 //     is invisible by definition. The marker rides the same conditional as
 //     `inert`, so an ACTIVE layer is never pinned and tracks the seam live.
-//   • Browser iframes, even the visible one — resizing an iframe re-lays-out
-//     the embedded document (style, layout, media queries) on every frame,
-//     the single most expensive thing a drag can trigger. A frozen iframe
-//     clips (shrink) or shows surface background (grow) until release, the
-//     same treatment VS Code gives webviews during sash drags.
+//   • Inactive Local Browser iframes and Cloud previews — resizing an iframe
+//     re-lays out the embedded document (style, layout, media queries) on every
+//     frame. The live Local Browser page stays unfrozen so its viewport tracks
+//     the seam; Cloud preview iframes retain their existing freeze behavior.
 //
 // History (why not the previous width-floor lock): resize-layout-lock.ts used
 // to floor `min-width` on the two column BODIES, active content included. On
 // the shrinking side the live column clipped its own frozen content at the
 // moving seam — the composer's send button cut in half, transcript text
 // sliding under workbench — which read as breakage, while the growing side
-// still reflowed at full cost every frame. Freezing only invisible surfaces
-// keeps the win without ever clipping something the user can see.
+// still reflowed at full cost every frame.
 //
 // Why not gesture-scoped `content-visibility: hidden` on the hidden layers:
 // skipped contents lose live layout, so any programmatic scroll into a hidden
