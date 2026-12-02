@@ -321,6 +321,8 @@ export async function snapshotWorkingTree(
       return commit;
     } finally {
       await fs.rm(scratch, { force: true }).catch(() => {});
+      // An aborted capture's Git was killed before it could drop its lock.
+      await fs.rm(`${scratch}.lock`, { force: true }).catch(() => {});
     }
   } catch {
     return null;
