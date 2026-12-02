@@ -89,6 +89,7 @@ export interface ResourceTrend {
   path: string;
   scaleMax: number;
   sampleCount: number;
+  overflowSampleCount: number;
 }
 
 export function appendResourceTrendSample(
@@ -142,6 +143,8 @@ export function buildResourceTrend(
   width = 72,
   height = 20,
 ): ResourceTrend {
+  const scaleMax = 100;
+  let overflowSampleCount = 0;
   const values = samples.map((sample) => {
     const scope = includeTerminals ? sample.all : sample.excludingTerminals;
     if (!scope || (metric === "cpu" && !scope.cpuReady)) return null;
@@ -157,12 +160,18 @@ export function buildResourceTrend(
     ) {
       return null;
     }
-    return Math.min(100, Math.max(0, (value / denominator) * 100));
+    const percent = (value / denominator) * 100;
+    if (percent > scaleMax) overflowSampleCount += 1;
+    return Math.min(scaleMax, Math.max(0, percent));
   });
   const validValues = values.filter((value): value is number => value !== null);
-  const scaleMax = 100;
   if (validValues.length < 2 || width <= 0 || height <= 0) {
-    return { path: "", scaleMax, sampleCount: validValues.length };
+    return {
+      path: "",
+      scaleMax,
+      sampleCount: validValues.length,
+      overflowSampleCount,
+    };
   }
 
   const firstTime = samples[0].sampledAt;
@@ -198,6 +207,7 @@ export function buildResourceTrend(
     path: hasLine ? path.trim() : "",
     scaleMax,
     sampleCount: validValues.length,
+    overflowSampleCount,
   };
 }
 

@@ -153,12 +153,16 @@ function trendSnapshot(
   processMetrics: ProcessResourceMetric[] = processes,
   samplingIntervalMs = 1_000,
   memorySource: "resident" | "footprint" = "resident",
+  logicalCpuCount = 8,
+  systemMemoryBytes = 16 * 1_024 ** 3,
 ) {
   const base = snapshot(sampledAt, excludingTerminals);
   return {
     ...base,
     samplingIntervalMs,
     cpuReady,
+    logicalCpuCount,
+    systemMemoryBytes,
     memorySource,
     processes: processMetrics,
     totals: {
@@ -230,6 +234,68 @@ describe("resource monitor trend history", () => {
 
     expect(cpu.path).toBe("M0.00 10.00 L72.00 0.00");
     expect(memory.path).toBe("M0.00 15.00 L72.00 10.00");
+  });
+
+  it("reports memory samples clipped above physical memory", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 400, 4 * 1_024 ** 3, null, true, processes, 1_000, "resident", 4, 8 * 1_024 ** 3),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_000, 400, 12 * 1_024 ** 3, null, true, processes, 1_000, "resident", 4, 8 * 1_024 ** 3),
+    );
+
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(memory).toMatchObject({
+      path: "M0.00 10.00 L72.00 0.00",
+      scaleMax: 100,
+      sampleCount: 2,
+      overflowSampleCount: 1,
+    });
+  });
+
+  it("omits values with zero or invalid host capacity denominators", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    for (const [index, logicalCpuCount, systemMemoryBytes] of [
+      [0, 0, 0],
+      [1, Number.NaN, Number.NaN],
+      [2, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
+    ]) {
+      history = appendResourceTrendSample(
+        history,
+        trendSnapshot(
+          (index + 1) * 1_000,
+          100,
+          10,
+          null,
+          true,
+          processes,
+          1_000,
+          "resident",
+          logicalCpuCount,
+          systemMemoryBytes,
+        ),
+      );
+    }
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu).toMatchObject({
+      path: "",
+      scaleMax: 100,
+      sampleCount: 0,
+      overflowSampleCount: 0,
+    });
+    expect(memory).toMatchObject({
+      path: "",
+      scaleMax: 100,
+      sampleCount: 0,
+      overflowSampleCount: 0,
+    });
   });
 
   it("starts a new memory trend segment after a 34-second sampling interruption", () => {
