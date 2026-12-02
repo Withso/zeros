@@ -24,6 +24,37 @@ import {
 import { triggerGitRefresh } from "../../shell/use-git-refresh-key";
 import { reportDesignDirectoryFailure } from "./design-directory-failure";
 
+/** Make a registered directory this workspace's active one, as the directory
+ * menu does. Returns whether the pointer changed. */
+export async function activateDesignDirectory(
+  workspace: Pick<Workspace, "id" | "path">,
+  directory: string,
+  directoryId?: string,
+): Promise<boolean> {
+  const bridge = getActiveBridge();
+  if (!bridge) return false;
+  try {
+    await waitForPendingDesignEdits(workspace.id);
+    await workspaceOp(bridge, "settings.write", {
+      layer: "workspace-local",
+      repoRoot: workspace.path,
+      patch: {
+        design: directoryId
+          ? { directory_id: directoryId, directory: null }
+          : { directory, directory_id: null },
+      },
+      confirmDesignDirectoryChange: true,
+    });
+    invalidateDesignWorkspaceSnapshot(workspace.id);
+    invalidateDesignDirectoryTargetReadCache();
+    triggerGitRefresh(workspace.path);
+    return true;
+  } catch (error) {
+    reportDesignDirectoryFailure(workspace.id, "open", error);
+    return false;
+  }
+}
+
 /** Selecting a directory changes only this workspace's personal pointer.
  * The trigger lives in Design's secondary workbench toolbar. */
 export function DesignDirectoryMenu({
@@ -52,26 +83,10 @@ export function DesignDirectoryMenu({
   );
   const choose = async (directory: string, directoryId?: string) => {
     if (!active || !connected || busy || directory === name || !listing.data || listing.readError) return;
-    const bridge = getActiveBridge();
-    if (!bridge) return;
+    if (!getActiveBridge()) return;
     setBusy(true);
     try {
-      await waitForPendingDesignEdits(workspace.id);
-      await workspaceOp(bridge, "settings.write", {
-        layer: "workspace-local",
-        repoRoot: workspace.path,
-        patch: {
-          design: directoryId
-            ? { directory_id: directoryId, directory: null }
-            : { directory, directory_id: null },
-        },
-        confirmDesignDirectoryChange: true,
-      });
-      invalidateDesignWorkspaceSnapshot(workspace.id);
-      invalidateDesignDirectoryTargetReadCache();
-      triggerGitRefresh(workspace.path);
-    } catch (error) {
-      reportDesignDirectoryFailure(workspace.id, "open", error);
+      await activateDesignDirectory(workspace, directory, directoryId);
     } finally {
       if (mounted.current) setBusy(false);
     }

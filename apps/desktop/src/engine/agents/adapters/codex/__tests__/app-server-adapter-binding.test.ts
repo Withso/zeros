@@ -220,6 +220,16 @@ describe("Codex opaque provider bindings", () => {
     await adapter.dispose();
   });
 
+  it("registers the bundled skill root for a Design thread", async () => {
+    const { adapter } = makeAdapter();
+    try {
+      await adapter.newSession({ executionId: "design-skill", cwd: "/tmp/proj", designSkill: true, systemInstruction: "Orbit brief" });
+      expect(rt.requests).toContainEqual({ runtime: 0, method: "skills/extraRoots/set", params: {
+        extraRoots: [expect.stringMatching(/zeros-design-skill\/skills$/)],
+      } });
+    } finally { await adapter.dispose(); }
+  });
+
   it("retires the runtime and session directory when thread startup fails", async () => {
     rt.startError = new Error("thread start failed");
     const { adapter } = makeAdapter();

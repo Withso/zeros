@@ -4,7 +4,6 @@ import type { CallToolResult, Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { DesignHeadlessRenderer } from "@zeros/design-web";
 import {
   composerModeInstruction,
-  composerModeSchema,
   type DesignAuthoringMethod,
 } from "@zeros/protocol/composer-mode";
 import { wrapSystemInstruction } from "@zeros/protocol/system-instructions";
@@ -16,10 +15,7 @@ import {
 } from "./code-tools";
 import type { DesignMcpToolHandler } from "./design-agent-mcp";
 import type { ConversationModePort } from "./conversation-mode";
-import { withDesignWorkspaceMutation } from "./document-write-lock";
-import { assertLegacyDesignDraftWritable, readDirectoryDesignManifest } from "./metadata";
-import { initializeDesignDocumentUnlocked } from "./document-transactions";
-import { withDesignDirectoryNameLease } from "./directory-registry";
+import { readDirectoryDesignManifest } from "./metadata";
 import { designSkillFile } from "./design-skill";
 import { openDesignVerification } from "./verification-service";
 import { readDesignPageContext } from "./page-selection";
@@ -28,7 +24,7 @@ import type { AgentWorkspaceTools } from "../agents/session-tools";
 
 /** Registration migration is an explicit Design authoring action. Merely
  * inspecting a legacy branch never rewrites its checked-out metadata. */
-export async function nativeDesignContext(target: DesignCodeToolTarget | null, mode: "code" | "design", assertCurrent: () => void = () => {}): Promise<string> {
+export async function nativeDesignContext(target: DesignCodeToolTarget | null, assertCurrent: () => void = () => {}): Promise<string> {
   assertCurrent();
   if (!target)
     return "No unique active Design directory is selected. Use Create design directory or select one in the Design tab before authoring; do not guess or create registration files yourself.";
@@ -37,21 +33,6 @@ export async function nativeDesignContext(target: DesignCodeToolTarget | null, m
       ? target.assertInspectionCurrent()
       : target.assertCurrent();
   assertTarget();
-  if (mode === "design")
-    await withDesignWorkspaceMutation(target.workspacePath, async () => {
-      assertCurrent();
-      target.assertCurrent();
-      assertLegacyDesignDraftWritable(target.workspacePath);
-      await withDesignDirectoryNameLease(
-        target.workspacePath,
-        target.directory,
-        () =>
-          initializeDesignDocumentUnlocked(target.workspacePath, {
-            force: true,
-          }),
-      );
-      target.assertCurrent();
-    });
   const context = await readDesignPageContext(target);
   assertCurrent();
   assertTarget();
@@ -76,7 +57,6 @@ export async function nativeDesignContext(target: DesignCodeToolTarget | null, m
  * Ownership and cancellation must still be checked after a failed lookup. */
 export async function designPromptContext(
   resolveTarget: () => Promise<DesignCodeToolTarget | null>,
-  mode: "code" | "design",
   assertCurrent: () => void,
   authoringMethod: DesignAuthoringMethod = "native",
   nativeVerification = authoringMethod === "native",
@@ -86,7 +66,7 @@ export async function designPromptContext(
   try {
     target = await resolveTarget();
     const skill = target ? designSkillFile() : null;
-    const context = `${await nativeDesignContext(target, mode, assertCurrent)}${skill
+    const context = `${await nativeDesignContext(target, assertCurrent)}${skill
       ? `\nRead the Zeros Design skill before Design work: '${skill}'. Its table names the page under reference/ beside it to read first for each task: format, styling, editor, states, craft, verify and implement.`
       : ""}`;
     if (!nativeVerification || !target || !readDirectoryDesignManifest(target.workspacePath, target.directory)) return context;
@@ -107,22 +87,49 @@ export async function designPromptContext(
   }
 }
 
-const switchSchema = z
-  .object({
-    mode: composerModeSchema,
-    expectedRevision: z
-      .number()
-      .int()
-      .nonnegative()
-      .max(Number.MAX_SAFE_INTEGER),
-  })
-  .strict();
-const switchTool: Tool = {
-  name: "design_mode_set",
-  description:
-    "Change the conversation's default editing intent when requested. Local Code and Design use the same normal tools; switching is not required for an explicit source edit or Git operation. API-only workers retain their Design authoring policy. Use expectedRevision from the prompt or design_capabilities.",
-  inputSchema: z.toJSONSchema(switchSchema) as Tool["inputSchema"],
-};
+/** Local turns carry only what changes between turns. How the Design tab works
+ * lives in the zeros-design skill, and repository guidance takes precedence. */
+export async function localDesignContext(
+  resolveTarget: () => Promise<DesignCodeToolTarget | null>,
+  assertCurrent: () => void,
+  nativeVerification = true,
+): Promise<string> {
+  assertCurrent();
+  let target: DesignCodeToolTarget | null = null;
+  try {
+    target = await resolveTarget();
+    assertCurrent();
+    if (!target) return "";
+    const assertTarget = target.assertInspectionCurrent ?? target.assertCurrent;
+    assertTarget();
+    const context = await readDesignPageContext(target);
+    assertCurrent();
+    assertTarget();
+    const folder = `Zeros Design folder ${JSON.stringify(target.directory)}`;
+    if (!context.pages)
+      return `${folder}: pages unavailable (${context.pagesError}). Repair its existing metadata before authoring; keep directory and frame IDs.`;
+    const page = context.pages.find((candidate) => candidate.id === context.activePageId)!;
+    const location = page.folder ? `${page.folder}/` : "the Design root";
+    const open = context.hinted || context.pages.length === 1 ? "" : " (no page is open in the Design tab)";
+    const skill = designSkillFile();
+    const lines = [
+      `${folder}, page ${JSON.stringify(page.title)} in ${location}${open}.`,
+      `Use the zeros-design skill${skill ? ` (${skill})` : ""} for how the Design tab works; this repository's own rules, skills and design system come first.`,
+    ];
+    if (nativeVerification && readDirectoryDesignManifest(target.workspacePath, target.directory)) {
+      const verification = await openDesignVerification(target);
+      assertCurrent();
+      lines.push(`Verify: ${verification.command} validate --url '${verification.url}' --frame '<page.folder>/<name>.html'${verification.captureAvailable ? "; capture adds --output '<png>' [--theme <id>]" : ""}.`);
+    }
+    return lines.join("\n");
+  } catch (error) {
+    assertCurrent();
+    (target?.assertInspectionCurrent ?? target?.assertCurrent)?.();
+    if (error instanceof DesignTargetError) throw error;
+    return `Zeros Design pages unavailable: ${error instanceof Error ? error.message : String(error)}. Inspect and repair existing source before authoring; keep directory and frame IDs.`;
+  }
+}
+
 const deferred = new Set([
   "design_proposal_create",
   "design_proposal_resolve",
@@ -143,9 +150,6 @@ function resumeWaiter(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
-/** Stable MCP schemas allow native providers to switch within a running turn.
- * Schema discovery is not mutation authority: every write checks the current
- * mode and generation again at journal admission. No executor/catalog reload. */
 export class ConversationDesignTools implements DesignMcpToolHandler {
   readonly token = randomBytes(32).toString("hex");
   private readonly abort = new AbortController();
@@ -183,6 +187,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       throw new Error("Invalid Design authority.");
     this.abort.signal.throwIfAborted();
     this.options.assertOwner();
+    this.options.mode.get(); // Also validates the persistent conversation owner.
     this.options.workspaceTools?.assertCurrent();
   }
 
@@ -260,28 +265,30 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
     turn: AbortSignal,
     document: AbortSignal,
   ): Promise<string> {
-    const snapshot = this.options.mode.get();
     const generation = AbortSignal.any([turn, document]);
     const assertCurrent = () => {
       this.assertActive(this.token);
       generation.throwIfAborted();
-      if (this.paused || this.options.mode.get().revision !== snapshot.revision)
-        throw new Error("Composer mode or Design directory changed before dispatch; retry the prompt.");
+      if (this.paused) throw new Error(DIRECTORY_CHANGING);
     };
-    const context = await designPromptContext(() => this.options.resolveTarget(), snapshot.mode, assertCurrent, this.options.authoringMethod, this.options.nativeVerification);
+    if (this.options.authoringMethod !== "api" && !this.options.executionNotice) {
+      const context = await localDesignContext(() => this.options.resolveTarget(), assertCurrent, this.options.nativeVerification ?? true);
+      assertCurrent();
+      return wrapSystemInstruction(context);
+    }
+    const context = await designPromptContext(() => this.options.resolveTarget(), assertCurrent, this.options.authoringMethod, this.options.nativeVerification);
     assertCurrent();
-    return wrapSystemInstruction(`${this.instruction(snapshot.mode, snapshot.revision)} ${context}`);
+    return wrapSystemInstruction(`${this.instruction()} ${context}`);
   }
 
-  private instruction(mode: "code" | "design", revision: number): string {
-    const instruction = composerModeInstruction(mode, revision, this.options.authoringMethod);
+  private instruction(): string {
+    const instruction = composerModeInstruction("code", undefined, this.options.authoringMethod);
     return this.options.executionNotice ? `${instruction} ${this.options.executionNotice}` : instruction;
   }
 
   listTools(): Tool[] {
     return [
       ...(this.options.workspaceTools?.listTools() ?? []),
-      switchTool,
       ...designCodeToolDefinitions(!!this.options.renderer).filter(
         (tool) => !deferred.has(tool.name),
       ),
@@ -301,8 +308,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
           this.assertActive(this.token);
           if (!target) return null;
           this.handler = new DesignCodeTools(target, {
-            mode: () => this.options.mode.get(),
-            requireDesignMode: this.options.authoringMethod === "api",
+            requireDesignMode: false,
             renderer: this.options.renderer,
             onChanged: this.options.onChanged,
           });
@@ -334,29 +340,7 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       throw new Error("This Design tool is unavailable.");
     if (this.options.workspaceTools?.listTools().some((tool) => tool.name === name))
       return this.options.workspaceTools.callTool(name, raw, joined);
-    const before = this.options.mode.get();
-    if (name === "design_mode_set") {
-      const input = switchSchema.parse(raw);
-      if (input.expectedRevision !== before.revision) throw new Error("Composer mode changed.");
-      const context = await designPromptContext(() => this.options.resolveTarget(), input.mode, () => {
-        this.assertActive(this.token);
-        joined.throwIfAborted();
-        if (this.options.mode.get().revision !== before.revision) throw new Error("Composer mode changed.");
-      }, this.options.authoringMethod, this.options.nativeVerification);
-      joined.throwIfAborted();
-      const composerMode = this.options.mode.set(
-        input.mode,
-        input.expectedRevision,
-      );
-      return textResult({
-        composerMode,
-        systemInstruction: `${this.instruction(composerMode.mode, composerMode.revision)} ${context}`,
-      });
-    }
     const writes = isDesignWriteTool(name, raw);
-    const modeRequired = this.options.authoringMethod === "api";
-    if (writes && modeRequired && before.mode !== "design")
-      throw new Error("Switch to Design mode before editing designs.");
     let handler: DesignCodeTools | null;
     let pagesError: string | undefined;
     try {
@@ -370,10 +354,6 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       pagesError = error instanceof Error ? error.message : String(error);
     }
     joined.throwIfAborted();
-    if (writes && modeRequired && this.options.mode.get().revision !== before.revision)
-      throw new Error(
-        "Composer mode changed before this Design edit was admitted.",
-      );
     if (name === "design_capabilities") {
       z.object({}).strict().parse(raw);
       const result = handler ? await handler.callTool(name, raw, joined) : null;
@@ -392,11 +372,8 @@ export class ConversationDesignTools implements DesignMcpToolHandler {
       this.directoryAcknowledged = !!handler && !capabilities.pagesError;
       return textResult({
         ...capabilities,
-        composerMode: this.options.mode.get(),
         tools: this.listTools().map((tool) => tool.name),
-        designWritesEnabled:
-          (!modeRequired || this.options.mode.get().mode === "design") &&
-          this.directoryAcknowledged,
+        designWritesEnabled: this.directoryAcknowledged,
         ...(!handler
           ? {
               instruction: pagesError

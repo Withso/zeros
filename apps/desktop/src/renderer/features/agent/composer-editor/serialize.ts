@@ -42,6 +42,7 @@ export function toMessageSegments(
   bubbleAttachmentById?: ReadonlyMap<
     string,
     {
+      designFrame?: ComposerAttachment["designFrame"];
       diskPath?: string;
       thumbnailUri?: string;
       attachmentId?: string;
@@ -67,6 +68,7 @@ export function toMessageSegments(
       name: s.name,
       mimeType: s.mimeType,
       kind: s.kind,
+      ...(bubbleAttachment?.designFrame ? { designFrame: bubbleAttachment.designFrame } : {}),
       ...(s.group ? { group: s.group } : {}),
       ...(bubbleAttachment?.delivery ? { delivery: bubbleAttachment.delivery, size: bubbleAttachment.size } : {}),
       ...(bubbleAttachment?.diskPath

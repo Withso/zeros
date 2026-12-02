@@ -80,7 +80,8 @@ function harness(local = false, title = "Untitled", kind = "chat") {
     isCloudWorkspace, canSwitchPristineChat, isHarnessChange, getLiveChatDraft: () => null, publishReplacementChat,
     handoffAppliesTo, switchedSendRef: { current: null }, readOnly: false, sendInFlightRef: { current: false },
     stagedPick: { agentId: "claude", agentName: "Claude", model: "model" },
-    serializeComposerState: () => editor, designFrameContext: { hasContext: false }, composerStreaming: false,
+    serializeComposerState: () => editor, designFrameContext: { hint: "Welcome · Start here" }, composerStreaming: false,
+    handleSend: () => false,
     cloudChat: !local, setStagedPickState, heldSwitchSendRef, setSendPreparing: vi.fn(),
     stagePick: setStagedPickState, capabilitiesBridge: {}, switchCloudChatAgent, commitHarnessSwitch,
     clearComposer, getFollowUpBehavior: () => "steer", queuedMessages: [],
@@ -90,7 +91,7 @@ function harness(local = false, title = "Untitled", kind = "chat") {
     console: { error: vi.fn() }, toast,
   });
   vm.runInContext(code, context);
-  return { state, chat, slot, confirm, closeSession, dispatch, update, hydrateChat, getCloseActivity,
+  return { state, chat, slot, editor, confirm, closeSession, dispatch, update, hydrateChat, getCloseActivity,
     cancel, clearComposer, loadTranscriptSnapshot, recordSwitchRow, snapshot, switchCloudChatAgent, heldSwitchSendRef, setStagedPickState, toast,
     switchedSendRef: context.switchedSendRef as { current: { handoff: string } | null },
     submit: () => (context.submitComposer as () => Promise<boolean>)(),
@@ -100,6 +101,14 @@ function harness(local = false, title = "Untitled", kind = "chat") {
 }
 
 describe("cloud session close callers", () => {
+  it("does not switch harness or hold a draft when only a canvas selection exists", async () => {
+    const h = harness(true);
+    h.editor.displayText = " ";
+    expect(await h.submit()).toBe(false);
+    expect(h.closeSession).not.toHaveBeenCalled();
+    expect(h.heldSwitchSendRef.current).toBeNull();
+    expect(h.toast.info).not.toHaveBeenCalled();
+  });
   it.each([true, false])("applies a pick to the same held first send (Local: %s)", local => {
     const h = harness(local);
     Object.assign(h.state.pendingAutoSend, { [h.chat.id]: 123 });

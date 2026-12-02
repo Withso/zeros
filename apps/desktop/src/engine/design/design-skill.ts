@@ -41,3 +41,8 @@ export function designSkillFile(): string | null {
   }
   return resolved;
 }
+
+export function designSkillPackage(): string | null {
+  const file = designSkillFile();
+  return file ? path.resolve(path.dirname(file), "../..") : null;
+}

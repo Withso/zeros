@@ -229,7 +229,7 @@ export interface SessionsActions {
    *  promotes its bubble into the transcript; while idle (queue parked),
    *  flushes it out of FIFO order as a normal send. Resolves false when the
    *  steer was refused/failed — the message then STAYS queued. */
-  steerQueued(chatId: string, messageId: string, explicit?: boolean): Promise<boolean>;
+  steerQueued(chatId: string, messageId: string, explicit?: boolean, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>): Promise<boolean>;
   /** Park the send queue (the user is editing a queued message): a turn
    *  completing while held leaves the queue in place instead of draining it,
    *  so the edit target can't be yanked mid-edit. */

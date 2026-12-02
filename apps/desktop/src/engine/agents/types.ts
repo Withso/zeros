@@ -351,6 +351,7 @@ export interface AgentConversationCapabilityPort {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -585,6 +586,7 @@ export interface AgentAdapter {
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
     browserUse?: AgentBrowserUse;
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     /** Zeros-owned outer process boundary. Adapters must route every process
@@ -609,6 +611,7 @@ export interface AgentAdapter {
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
     browserUse?: AgentBrowserUse;
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -624,6 +627,7 @@ export interface AgentAdapter {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;

@@ -27,10 +27,16 @@ These instructions apply to the entire repository. Read and follow
 - A Zeros `meta/design.toml` registers a Design directory; legacy root
   `design.toml` remains readable. Local Code and Design use the same normal
   provider Read/Write/Edit/patch/shell tools and permissions.
-  The Design tag means edit Design source by default; a frame attached in Code
-  context means implement application code from that reference. Explicit user
-  instructions take precedence; mixed work needs no mode switch. Read `rules.md`,
+  Follow the user's request. Design work belongs in the active Design directory
+  and page. Send attaches the current canvas selection only while that workspace's
+  Design tab is active and visible. Attached frames default to Design source edits
+  unless the user asks for application code. Read `rules.md`,
   preserve stable frame IDs, and re-read changed files before editing.
+- Compatibility contracts retain `chats.composer_mode`,
+  `chats.composer_mode_revision`, and `chats.setComposerMode` for older clients.
+  Stored mode values are inert for prompt intent and tool access. Legacy draft
+  frame pins remain readable. Every new send derives its context from the visible
+  Local Design selection.
 - Frames contain HTML, CSS, supported local assets and CSS keyframes/transitions.
   Authored JavaScript, event handlers, framework runtimes and TSX do not execute.
   Components may declare options and a declarative template layer that Zeros

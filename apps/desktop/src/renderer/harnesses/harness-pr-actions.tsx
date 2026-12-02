@@ -7,6 +7,8 @@ import "/styles/semantic-tokens.css";
 import "/styles/globals.css";
 import { AgentSessionsProvider } from "../features/agent/sessions-provider";
 import { AgentChat } from "../features/agent/agent-chat";
+import { useDesignWorkspaceUiStore } from "../features/design-workspace/state/design-workspace-ui";
+import { presentDesignCanvas } from "../features/design-workspace/state/visible-design-canvas";
 import { useAgentSessions, useChatSession } from "../features/agent/sessions-hooks";
 import { BLANK, useSessionsStore } from "../features/agent/sessions-store";
 import { BLANK_USAGE, type AgentTextMessage, type SessionStatus } from "../features/agent/use-agent-session";
@@ -61,15 +63,24 @@ const chat: ChatThread = {
 const otherChat = { ...chat, id: "chat-b", folder: "/other-workspace" };
 const draftRace = params.get("draftRace");
 const raceDraftText = "Draft held during send preparation";
-const frameReference = { version: 1, workspaceId: workspace.id, directoryId: "fixture-design", frame: "frame.html", revision: "a".repeat(24) };
+const frameReference = { version: 1, workspaceId: workspace.id, directoryId: "fixture-design", frame: "frame.html", frameId: "fixture-frame", revision: "a".repeat(24) };
 const fixturePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jD3kAAAAASUVORK5CYII=";
 const image: ComposerAttachment = {
   id: "fixture-image", name: "image.png", mimeType: "image/png", kind: "image", size: atob(fixturePng).length,
   delivery: "reference", data: "", diskPath: ".context/attachments/fixture-image/image.png", validation: { ok: true },
 };
+let hideDesignCanvas: (() => void) | undefined;
 if (draftRace === "frame") {
   upsertProject({ repoRoot: workspace.repoRoot, repoSlug: workspace.repoSlug, isGitRepository: true });
   setWorkspaceRowsForTesting(workspace.repoSlug, [workspace]);
+  if (params.has("composer")) {
+    const { directoryId, frame, frameId, revision } = frameReference;
+    const design = useDesignWorkspaceUiStore.getState();
+    design.bindDirectory(workspace.id, directoryId);
+    design.setSelection(workspace.id, frame, null, [], { frameSelected: true });
+    hideDesignCanvas = presentDesignCanvas({ workspace, directoryId, pageTitle: "Start here",
+      frames: [{ file: frame, frameId, sourceVersion: revision, title: "Frame" }] });
+  }
 }
 const history: AgentTextMessage[] = params.get("history")
   ? [
@@ -86,7 +97,7 @@ useWorkspaceStore.setState({
   chats: [chat, otherChat],
   activeChatId: chat.id,
   newAgentFolder: workspace.path,
-  ...(draftRace ? {
+  ...(draftRace && !params.has("emptyEditor") ? {
     chatComposerDrafts: {
       [chat.id]: {
         text: raceDraftText,
@@ -166,6 +177,7 @@ let releaseDraftPreparation: (() => void) | undefined;
 const draftPreparation = new Promise<void>(resolve => { releaseDraftPreparation = resolve; });
 Object.assign(window, {
   prActionsFixture: {
+    hideDesignCanvas: () => hideDesignCanvas?.(),
     requests,
     historyReads,
     promptTranscripts,
@@ -339,13 +351,13 @@ RuntimeClient.prototype.request = async function <
         result = { reference: frameReference };
         break;
       case "design.context.inspect":
+        if (draftRace === "frame") await draftPreparation;
         result = {
           status: "ready", reference: frameReference, title: "Frame",
           directory: "design", source: "<main/>", width: 1, height: 1,
         };
         break;
       case "design.context.capture":
-        await draftPreparation;
         result = { reference: frameReference, mimeType: "image/png", data: fixturePng };
         break;
       case "attachment.write": {

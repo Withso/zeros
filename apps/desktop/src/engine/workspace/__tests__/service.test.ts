@@ -4437,7 +4437,7 @@ describe("WorkspaceService", () => {
     expect(show("hello.txt")).toBe("hi there");
     expect(show(`${directory}/${frame.file}`)).toContain("Shared changes");
     expect(show(`${directory}/meta/design.toml`)).toContain("canvas.json");
-    expect(show(`${directory}/rules.md`)).toContain("# Zeros Design");
+    expect(show(`${directory}/rules.md`)).toContain("# Design rules");
     expect(fs.readFileSync(path.join(dir, "hello.txt"), "utf8")).toBe("newer unstaged code\n");
     expect(execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: dir, encoding: "utf8" })).toBe("");
   });

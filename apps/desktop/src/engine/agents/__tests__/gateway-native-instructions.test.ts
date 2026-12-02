@@ -166,6 +166,17 @@ describe("gateway native system-instruction routing", () => {
     }
   });
 
+  it.each(["claude", "codex", "cursor"])("offers the packaged Design skill to %s without adding Design prose", async agentId => {
+    const gw = makeGateway();
+    const c = calls();
+    (gw as unknown as GwInternals).adapters.set(agentId, fakeAdapter({ agentId, native: agentId !== "cursor", sessionId: `skill-${agentId}`, calls: c }));
+    try {
+      await gw.newSession(agentId, { cwd: CWD });
+      expect(c.newSessionOpts[0]!.designSkill).toBe(true);
+      expect(String(c.newSessionOpts[0]!.systemInstruction ?? "")).not.toContain("Authoring contract");
+    } finally { await gw.dispose(); }
+  });
+
   it("newSession passes the UNWRAPPED body to a native adapter and skips the in-band prepend", async () => {
     const gw = makeGateway();
     const c = calls();
