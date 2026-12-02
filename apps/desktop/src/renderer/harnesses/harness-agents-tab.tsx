@@ -1,7 +1,9 @@
 // The Workbench Agents tab with every row state, and a side chat's branch
 // banner, for ui-smoke and screenshots. Side chats must never appear in the
 // tab; a question, a plan, a running and an unread child do, with a cloud
-// child workspace and a child in another folder.
+// child workspace and a child in another folder. A parent with only a native
+// subagent is listed, a parent with neither is not, and enough parents
+// overflow the strip to show its edge fades.
 import "../../../../../styles/zeros-tokens.css";
 import "../../../../../styles/semantic-tokens.css";
 import "../../../../../styles/globals.css";
@@ -28,6 +30,10 @@ const chats: ChatThread[] = [
   chat("p1", "Research multi-agent chat UX", { createdAt: 1 }),
   chat("p2", "Test PRs in zeros-design-demo", { createdAt: 2 }),
   chat("p3", "Design tab and local dev setup", { createdAt: 3 }),
+  ...["Onboarding checklist polish", "Release notes for 1.71", "Composer focus audit"].flatMap((title, index) => [
+    chat(`p${index + 4}`, title, { createdAt: index + 4 }),
+    chat(`p${index + 4}-child`, `${title} follow-up`, { parentChatId: `p${index + 4}`, rootChatId: `p${index + 4}` }),
+  ]),
   child("c-input", "Add side chats and message hover popup"),
   child("c-plan", "Two-row workspace rows", { agentId: "codex" }),
   child("c-done", "Persist attachments on native rows", { agentId: "cursor", folder: "cloud://org-1/ws-64" }),
@@ -57,6 +63,10 @@ for (const [id, pending] of [
 ] as const) {
   useSessionsStore.getState().setSession(id, { ...BLANK, cwd: "/repo", ...pending } as never);
 }
+useSessionsStore.getState().setSession("p2", {
+  ...BLANK, cwd: "/repo",
+  messages: [{ id: "agent", kind: "tool", toolCallId: "agent", title: "Explore the repo", toolKind: "subagent", status: "completed", createdAt: now, updatedAt: now }],
+} as never);
 noteChatsFinished(["c-done"]);
 
 const tab = { id: "agents", type: "agents", title: "Agents" } as WorkbenchTab;

@@ -91,3 +91,14 @@ export function agentsChildCloudError(
 ): boolean {
   return place.separate && place.cloud && errorFolders.has(folder);
 }
+
+/** The parents the tab lists: those with a child session or a native subagent
+ *  of their own. A parent with neither has nothing to show here. The input
+ *  list is returned as is when every parent qualifies. */
+export function agentsParentRoots<T extends { chat: { id: string }; children: readonly unknown[] }>(
+  roots: readonly T[],
+  withNatives: ReadonlySet<string>,
+): readonly T[] {
+  const listed = roots.filter((root) => root.children.length > 0 || withNatives.has(root.chat.id));
+  return listed.length === roots.length ? roots : listed;
+}
