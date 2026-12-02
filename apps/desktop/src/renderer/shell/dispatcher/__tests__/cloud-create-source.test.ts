@@ -21,6 +21,8 @@ describe("cloud creation source", () => {
     const result = cloudSourceBaseBranch(base);
     expect(result).toMatchObject({ baseBranch: null, targetBranch: null });
     expect(result.reason).toContain("base branch");
+    // A project starts a new branch from the head and never sends the base, so that base doesn't matter there.
+    expect(cloudSourceBaseBranch(base, { target: false })).toEqual({ baseBranch: "fix/login", targetBranch: null, reason: null });
   });
   it("leaves the default to the server when nothing is picked", () => {
     expect(cloudSourceBaseBranch(null)).toEqual({ baseBranch: null, targetBranch: null, reason: null });

@@ -368,7 +368,8 @@ describe("cloud v2 creation", () => {
     expect(fresh).not.toHaveProperty("sourceExisting");
     expect(f.remoteHead).toHaveBeenLastCalledWith(org, member, { repository: "example/project", repositoryId: "42" }, "main");
     expect((await f.create({ sourceBranch: "feature/topic" })).status).toBe(201);
-    expect(f.createWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ branch: "feature/topic", baseBranch: "develop", sourceExisting: true }));
+    // It targets GitHub's default, not the Computer's build branch.
+    expect(f.createWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ branch: "feature/topic", baseBranch: "main", sourceExisting: true }));
     // Unverifiable: never a continuation.
     f.githubDefaultBranch.mockRejectedValueOnce(new HttpError(503, "github_unavailable", "GitHub is temporarily unavailable."));
     expect((await f.create({ sourceBranch: "feature/topic" })).status).toBe(503);
@@ -452,7 +453,8 @@ describe("cloud v2 creation", () => {
       expect(fresh).not.toHaveProperty("sourceExisting");
       expect(fresh).not.toHaveProperty("pendingSource");
       expect((await f.create({ sourceBranch: "feature/topic" })).status).toBe(201);
-      expect(f.createWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ branch: "feature/topic", baseBranch: "develop", sourceExisting: true }));
+      // It targets GitHub's default, not the Computer's build branch.
+    expect(f.createWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ branch: "feature/topic", baseBranch: "main", sourceExisting: true }));
       expect(f.createWorkspace.mock.calls[1]![0]).not.toHaveProperty("pendingSource");
       // The build's own branch needs no check and stays pending, as a fresh branch from it.
       expect((await f.create({ sourceBranch: "develop" })).status).toBe(201);

@@ -601,8 +601,9 @@ export class GitService {
         if (destination.empty)
           throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
         const branch = await this.requireBranch();
-        // Fully qualified, so a tag of the same name never makes the refspec ambiguous.
-        await this.continuedPush(branch, () => this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, `refs/heads/${branch}:refs/heads/${branch}`], { timeout: 120_000 }));
+        // A qualified source, so a tag of the same name never makes it ambiguous; no destination, so Git still applies
+        // a configured remote.<name>.push mapping.
+        await this.continuedPush(branch, () => this.git(["push", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, `refs/heads/${branch}`], { timeout: 120_000 }));
         if (!destination.multiple) await this.rememberPush(remote, branch, destination.url);
         const [behind = 0, ahead = 0] = (await this.probe(["rev-list", "--left-right", "--count", `${remote}/${branch}...HEAD`]) ?? "0 0").split(/\s+/).map(Number);
         return { remoteRef: `${remote}/${branch}`, ahead, behind };

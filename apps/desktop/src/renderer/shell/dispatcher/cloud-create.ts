@@ -52,12 +52,14 @@ export function useCloudCreateAvailability(active: boolean) {
 /** The worker checks out origin/<branch>, so a source becomes its plain branch
  * name (`baseBranch`, as projects still start from it). A pull request's base is
  * the workspace's target; otherwise, as with no source, the server's default. */
-export function cloudSourceBaseBranch(base: DispatcherBase | null): { baseBranch: string | null; targetBranch: string | null; reason: string | null } {
+export function cloudSourceBaseBranch(base: DispatcherBase | null,
+  /** target: false for a project, which starts a new branch from the source and never sends its pull request's base. */
+  options: { target?: boolean } = {}): { baseBranch: string | null; targetBranch: string | null; reason: string | null } {
   if (!base) return { baseBranch: null, targetBranch: null, reason: null };
   if (base.source === "local")
     return { baseBranch: null, targetBranch: null, reason: "Choose a branch from Remote to create it in Cloud. Push local-only work to GitHub first." };
   const name = base.branch.replace(/^refs\/heads\//, "").replace(/^refs\/remotes\/[^/]+\//, "");
-  const target = base.kind === "pr" && base.targetBranch ? base.targetBranch : null;
+  const target = options.target !== false && base.kind === "pr" && base.targetBranch ? base.targetBranch : null;
   // Targeting the default instead would quietly change where the pull request's work goes.
   if (target !== null && !isCloudV2BaseBranch(target))
     return { baseBranch: null, targetBranch: null, reason: "This pull request's base branch can't be used in Cloud. Choose another source." };
@@ -110,7 +112,8 @@ export function useCloudCreate(
     recovery.current!.resume(recoverySurface.current);
   }, [active, sourceOwner]);
   const computerBase = computerSource?.owner === sourceOwner ? computerSource?.base ?? null : null;
-  const source = cloudSourceBaseBranch(computerBase);
+  // cloudCreateRequest sends a pull request's base only without a project.
+  const source = cloudSourceBaseBranch(computerBase, { target: !project });
   const reason = availability.reason ?? computer.reason ??
     (!computerRepository ? projectsMode ? NO_PROJECT_REASON : ADD_CLOUD_REPOSITORY_REASON : source.reason);
   // Intent to create: the server checks GitHub access to this repository now,

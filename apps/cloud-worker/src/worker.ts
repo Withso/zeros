@@ -32,7 +32,7 @@ import { SyncService } from "./workspace/sync-service";
 import { SyncTransferActivity } from "./workspace/sync-activity";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
-import { WorkspaceService, workspaceStateExists, type WorkspaceServiceOptions } from "./workspace/service";
+import { WorkspaceService, hasWorkspaceState, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
 import { GithubBroker, GithubTokens, githubEnvironment, type GithubToken } from "./credentials/github";
 import { githubAuthenticationError } from "./credentials/github-failure";
@@ -813,7 +813,7 @@ export class CloudWorker {
           if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, this.gitEnvironment);
           return this.withSubmodules(0, config.workspace.submodules, config.workspace.checkoutPath,
             await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, this.gitEnvironment, timing,
-              config.workspace.sourceExisting ? { owned: await workspaceStateExists(this.options.directory, config.workspace.id) } : {}));
+              config.workspace.sourceExisting ? { owned: await hasWorkspaceState(this.options.directory) } : {}));
         }), timing)
         .catch(async error => {
           await this.options.transport.reportCheckoutFailure?.().catch(() => {});

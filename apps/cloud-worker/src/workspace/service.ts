@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
 import { commandRunner, type CommandRunner } from "./commands";
@@ -39,11 +39,11 @@ export interface WorkspaceServiceOptions {
   resources?: Pick<ResourceSampler, "sample">;
 }
 
-/** Whether this workspace's worker has run on this disk before: its saved state names it. A Cloud Computer snapshot
- * or a rebuild from GitHub holds none, so a branch found there is not yet the workspace's own work. */
-export async function workspaceStateExists(directory: string, workspaceId: string): Promise<boolean> {
-  try { return (JSON.parse(await readFile(join(directory, "workspace.json"), "utf8")) as Partial<State>).workspaceId === workspaceId; }
-  catch { return false; }
+/** Whether this disk may hold a workspace's saved state. Only a definitely missing file is a first boot (a Cloud Computer
+ * snapshot or a rebuild from GitHub holds none); state that can't be read is never taken for one, as opening refuses it. */
+export async function hasWorkspaceState(directory: string): Promise<boolean> {
+  try { await stat(join(directory, "workspace.json")); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
 }
 
 /** Native wire contract from engine/workspace/service.ts and git/types.ts,

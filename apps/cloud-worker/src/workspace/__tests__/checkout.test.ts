@@ -172,6 +172,23 @@ it("ignores a pinned commit that is not the continued branch's, as an older cont
   expect(await git(checkout, "rev-parse", "HEAD")).toBe(pushed);
 });
 
+it("starts from the recorded head when the source was rewound behind the snapshot's cached tip", async () => {
+  const { source, checkout, git, continued, commit } = await continuedFixture();
+  // The snapshot's origin/feature/topic is a child of the recorded head, which someone force-pushed GitHub back to.
+  await git(checkout, "fetch", "origin");
+  await git(checkout, "switch", "main"); await git(checkout, "branch", "-D", "feature/topic");
+  const cached = await git(checkout, "rev-parse", "origin/feature/topic");
+  const rewound = await git(checkout, "rev-parse", "origin/feature/topic~1");
+  await git(source, "update-ref", "refs/heads/feature/topic", rewound);
+  const result = await prepareCheckout({ ...continued, baseCommit: rewound });
+  cleanups.push(() => result.refresh?.dispose() ?? Promise.resolve());
+  expect(cached).not.toBe(rewound);
+  expect(await git(checkout, "rev-parse", "HEAD")).toBe(rewound);
+  expect(await git(checkout, "rev-parse", "origin/feature/topic")).toBe(rewound);
+  await commit(checkout, "on the rewound branch");
+  expect(await git(checkout, "merge-base", "--is-ancestor", cached, "HEAD").then(() => true, () => false)).toBe(false);
+});
+
 it("opens an empty remote on the workspace branch without creating any commit", async () => {
   const root = await mkdtemp(join(tmpdir(), "worker-unborn-")); directories.push(root);
   const source = join(root, "source"), checkout = join(root, "checkout");

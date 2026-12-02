@@ -281,7 +281,7 @@ export type CloudV2WorkspaceRow = {
   state: CloudV2WorkspaceState; boat_sandbox_id: string | null; computer_build_id: string | null;
   error_code: string | null; active_at: Date | null; archived_at: Date | null; created_at: Date; updated_at: Date;
   source_pending: boolean;
-  /** 0280. */
+  /** 0281. */
   source_existing?: boolean;
   created_by_session_id: string | null;
   setup_status: CloudV2SetupStatus | null;

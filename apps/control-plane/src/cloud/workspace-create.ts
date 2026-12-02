@@ -260,6 +260,8 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     plainPick(baseBranch) ? deps.githubDefaultBranch?.(input.organizationId, userId, target) ?? null : undefined]);
     // GitHub's default, or no way to read it: a new branch from the pick, as before continuation.
     if (githubDefault !== undefined && (githubDefault === null || githubDefault === source)) { baseBranch = startBranch; source = undefined; }
+    // A continued plain pick targets the repository's GitHub default, like a Local one, not the Computer's build branch.
+    else if (githubDefault) baseBranch = githubDefault;
     if (head === null)
       throw new HttpError(404, "repository_branch_not_found", `Branch ${startBranch} does not exist in ${target.repository}.`);
     const id = randomUUID();

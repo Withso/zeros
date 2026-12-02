@@ -212,7 +212,7 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
 
 /** An existing GitHub branch (a picked branch or pull request head), continued under its own name and following
  * origin/<branch>, never the base. A missing branch starts from the recorded head (baseCommit) only when that is at
- * or ahead of origin/<branch>: a pin an older control plane took from the target is ignored. A branch the disk
+ * or ahead of a freshly read origin/<branch>: a pin an older control plane took from the target is ignored. A branch the disk
  * already holds is moved only on this workspace's first boot there (a Cloud Computer build or a rebuild left it),
  * and only when it is clean and fully published; otherwise only a missing upstream is put back. */
 async function continueSource(run: Git, input: { branch: string; branchRef: string; baseCommit: string | undefined; exists: boolean; current: string; owned: boolean },
@@ -230,13 +230,14 @@ async function continueSource(run: Git, input: { branch: string; branchRef: stri
   };
   let start: string | undefined;
   if (!exists) {
-    const local = async () => {
-      const remote = await read(remoteRef), pin = baseCommit !== undefined ? await read(baseCommit) : undefined;
-      if (pin && remote && await ancestor(remote, pin)) return pin;
-      return remote && (baseCommit === undefined || pin) ? remote : undefined;
-    };
-    start = await local();
-    if (!start) { await fetch(); start = await local() ?? await read(remoteRef); }
+    let remote = await read(remoteRef), pin = baseCommit !== undefined ? await read(baseCommit) : undefined;
+    // The cached ref settles the start only with no recorded head or one at or ahead of it. Otherwise GitHub may have
+    // moved either way (a push, or a rewind behind the cached tip), or the pin is the target's: read the branch again.
+    if (!remote || (baseCommit !== undefined && !(pin && await ancestor(remote, pin)))) {
+      await fetch().catch((error: unknown) => { if (!remote) throw error; });
+      remote = await read(remoteRef); pin = baseCommit !== undefined ? await read(baseCommit) : undefined;
+    }
+    start = pin && remote && await ancestor(remote, pin) ? pin : remote;
     if (!start) throw new Error("Missing workspace source.");
     await measureStartup("worker_checkout_switch", () => run(["switch", "--no-track", "-c", branch, start!]), timing);
     await track(true);
