@@ -190,7 +190,7 @@ describe("resource monitor trend history", () => {
     ).toBe(77);
   });
 
-  it("plots real sample times with truthful CPU and memory scales", () => {
+  it("plots real sample times on a shared 0–100% scale", () => {
     let history: readonly ResourceTrendSample[] = [];
     for (const [sampledAt, cpuPercent, memoryBytes] of [
       [1_000, 50, 512 * 1_024 ** 2],
@@ -206,12 +206,30 @@ describe("resource monitor trend history", () => {
     const cpu = buildResourceTrend(history, "cpu", true);
     const memory = buildResourceTrend(history, "memory", true);
 
-    expect(cpu.scaleMax).toBe(200);
+    expect(cpu.scaleMax).toBe(100);
     expect(cpu.sampleCount).toBe(3);
     expect(cpu.path).toContain("L14.40");
-    expect(memory.scaleMax).toBe(2 * 1_024 ** 3);
+    expect(memory.scaleMax).toBe(100);
     expect(memory.sampleCount).toBe(3);
     expect(memory.path).toContain("L14.40");
+  });
+
+  it("normalizes CPU by Mac capacity and memory by physical memory", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 400, 4 * 1_024 ** 3),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_000, 800, 8 * 1_024 ** 3),
+    );
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.path).toBe("M0.00 10.00 L72.00 0.00");
+    expect(memory.path).toBe("M0.00 15.00 L72.00 10.00");
   });
 
   it("starts a new memory trend segment after a 34-second sampling interruption", () => {

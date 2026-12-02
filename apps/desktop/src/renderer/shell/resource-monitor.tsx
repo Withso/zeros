@@ -275,29 +275,21 @@ const ResourceMetricCell = memo(function ResourceMetricCell({
   label,
   metric,
   value,
-  trend,
   memorySource,
 }: {
   label: string;
   metric: ResourceTrendMetric;
   value: string | null;
-  trend: ResourceTrend;
   memorySource: ProcessMetricsSnapshot["memorySource"] | null;
 }) {
-  const scaleLabel =
-    metric === "cpu"
-      ? `0–${formatCpuPercent(trend.scaleMax)}`
-      : `0–${formatResourceMemory(trend.scaleMax)}`;
-  const memoryDescription =
-    memorySource == null
-      ? "memory source is unavailable"
-      : memorySource === "footprint"
-        ? "memory uses physical footprint"
-        : "memory uses resident working set";
   const details =
     metric === "cpu"
-      ? `${trend.sampleCount} recent samples · scale ${scaleLabel}; 100% equals one logical core.`
-      : `${trend.sampleCount} recent samples · scale ${scaleLabel}; ${memoryDescription}.`;
+      ? "CPU readout uses one logical core as 100%; trend is a share of total Mac CPU capacity."
+      : memorySource === "footprint"
+        ? "Memory readout uses physical footprint; trend is a share of total physical memory."
+        : memorySource === "resident"
+          ? "Memory readout uses resident working set; trend is a share of total physical memory."
+          : "Memory source is unavailable; trend is a share of total physical memory.";
 
   return (
     <Tooltip label={details} side="bottom">
@@ -305,11 +297,19 @@ const ResourceMetricCell = memo(function ResourceMetricCell({
         role="group"
         tabIndex={0}
         aria-label={`${label} usage`}
-        aria-busy={!value || !trend.path}
-        className="h-12 min-w-0 focus-visible:outline-1 focus-visible:outline-accent"
+        aria-busy={!value}
+        className="h-5 min-w-0 focus-visible:outline-1 focus-visible:outline-accent"
       >
         <div className="flex h-5 items-center justify-between gap-2">
-          <span className="text-fg3 text-xs">{label}</span>
+          <span
+            className={
+              metric === "cpu"
+                ? "text-accent-text text-xs"
+                : "text-violet-text text-xs"
+            }
+          >
+            {label}
+          </span>
           {value ? (
             <span className="text-fg1 text-sm font-medium tabular-nums">
               {value}
@@ -318,42 +318,96 @@ const ResourceMetricCell = memo(function ResourceMetricCell({
             <SkeletonLine className="w-10" />
           )}
         </div>
-        <div className="mt-1 flex h-6 min-w-0 items-center justify-between gap-2">
-          {trend.path ? (
-            <svg
-              viewBox="0 0 72 20"
-              width="72"
-              height="20"
-              role="img"
-              aria-label={`${label} trend, ${trend.sampleCount} samples, scale ${scaleLabel}`}
-              className={
-                metric === "cpu"
-                  ? "text-accent-text shrink-0 overflow-visible"
-                  : "text-violet-text shrink-0 overflow-visible"
-              }
-            >
+      </div>
+    </Tooltip>
+  );
+});
+
+const ResourceTrendChart = memo(function ResourceTrendChart({
+  cpuTrend,
+  memoryTrend,
+  firstSampleAt,
+  lastSampleAt,
+}: {
+  cpuTrend: ResourceTrend;
+  memoryTrend: ResourceTrend;
+  firstSampleAt: number | null;
+  lastSampleAt: number | null;
+}) {
+  const description =
+    "Zeros CPU as a share of total Mac CPU capacity and memory as a share of total physical memory, over recent samples on a 0–100% scale.";
+
+  return (
+    <div
+      role="group"
+      aria-label="CPU and memory share trend"
+      aria-busy={!cpuTrend.path && !memoryTrend.path}
+      className="mt-2 px-4"
+    >
+      <div className="text-fg3 mb-1 text-3xxs">
+        CPU / total Mac CPU capacity · Memory / total physical memory
+      </div>
+      <div className="flex gap-2">
+        <div
+          aria-hidden="true"
+          className="text-fg3 flex h-12 w-8 shrink-0 flex-col justify-between text-3xxs tabular-nums"
+        >
+          <span>100%</span>
+          <span>50%</span>
+          <span>0%</span>
+        </div>
+        <div className="relative h-12 min-w-0 flex-1">
+          <svg
+            viewBox="0 0 100 48"
+            preserveAspectRatio="none"
+            role="img"
+            aria-label={description}
+            className="h-12 w-full overflow-visible"
+          >
+            <path
+              d="M0 0H100 M0 24H100 M0 48H100"
+              fill="none"
+              stroke="var(--border1)"
+              strokeWidth="1"
+              aria-hidden="true"
+            />
+            {cpuTrend.path && (
               <path
-                d={trend.path}
+                d={cpuTrend.path}
                 fill="none"
                 stroke="currentColor"
                 strokeLinecap="round"
                 strokeLinejoin="round"
+                strokeOpacity="0.75"
                 strokeWidth="1.5"
+                className="text-accent-text"
               />
-            </svg>
-          ) : (
-            <SkeletonLine className="w-20" />
-          )}
-          {trend.path ? (
-            <span className="text-fg3 shrink-0 text-3xxs tabular-nums">
-              {scaleLabel}
-            </span>
-          ) : (
-            <SkeletonLine className="w-14" />
+            )}
+            {memoryTrend.path && (
+              <path
+                d={memoryTrend.path}
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeOpacity="0.75"
+                strokeWidth="1.5"
+                className="text-violet-text"
+              />
+            )}
+          </svg>
+          {!cpuTrend.path && !memoryTrend.path && (
+            <SkeletonLine className="pointer-events-none absolute left-2 top-1/2 w-1/3 -translate-y-1/2" />
           )}
         </div>
       </div>
-    </Tooltip>
+      <div className="text-fg3 mt-1 flex justify-between pl-10 text-3xxs tabular-nums">
+        <span>
+          {firstSampleAt == null ? "—" : formatSampleAge(firstSampleAt)}
+        </span>
+        <span>{lastSampleAt == null ? "—" : formatSampleAge(lastSampleAt)}</span>
+      </div>
+    </div>
   );
 });
 
@@ -687,12 +741,19 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
     [displaySnapshot, trendSamples],
   );
   const cpuTrend = useMemo(
-    () => buildResourceTrend(trendSamplesForDisplay, "cpu", includesTerminal),
+    () =>
+      buildResourceTrend(trendSamplesForDisplay, "cpu", includesTerminal, 100, 48),
     [includesTerminal, trendSamplesForDisplay],
   );
   const memoryTrend = useMemo(
     () =>
-      buildResourceTrend(trendSamplesForDisplay, "memory", includesTerminal),
+      buildResourceTrend(
+        trendSamplesForDisplay,
+        "memory",
+        includesTerminal,
+        100,
+        48,
+      ),
     [includesTerminal, trendSamplesForDisplay],
   );
   const cpuValue =
@@ -942,17 +1003,21 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
               label="CPU"
               metric="cpu"
               value={cpuValue}
-              trend={cpuTrend}
               memorySource={displaySnapshot?.memorySource ?? null}
             />
             <ResourceMetricCell
               label="Memory"
               metric="memory"
               value={memoryValue}
-              trend={memoryTrend}
               memorySource={displaySnapshot?.memorySource ?? null}
             />
           </div>
+          <ResourceTrendChart
+            cpuTrend={cpuTrend}
+            memoryTrend={memoryTrend}
+            firstSampleAt={trendSamplesForDisplay[0]?.sampledAt ?? null}
+            lastSampleAt={trendSamplesForDisplay.at(-1)?.sampledAt ?? null}
+          />
 
           <div
             className="text-fg3 mt-2 flex h-5 items-center justify-between gap-3 px-4 text-3xxs"

@@ -76,6 +76,8 @@ export interface ResourceTrendScope {
 export interface ResourceTrendSample {
   sampledAt: number;
   breakBefore: boolean;
+  logicalCpuCount: number;
+  systemMemoryBytes: number;
   memorySource: ProcessMetricsSnapshot["memorySource"];
   all: ResourceTrendScope;
   excludingTerminals: ResourceTrendScope | null;
@@ -110,6 +112,8 @@ export function appendResourceTrendSample(
     breakBefore:
       last != null &&
       snapshot.sampledAt - last.sampledAt > MAX_RESOURCE_TREND_INTERVAL_MS,
+    logicalCpuCount: snapshot.logicalCpuCount,
+    systemMemoryBytes: snapshot.systemMemoryBytes,
     memorySource: snapshot.memorySource,
     all: {
       cpuPercent: snapshot.totals.all.cpuPercent,
@@ -142,14 +146,21 @@ export function buildResourceTrend(
     const scope = includeTerminals ? sample.all : sample.excludingTerminals;
     if (!scope || (metric === "cpu" && !scope.cpuReady)) return null;
     const value = metric === "cpu" ? scope.cpuPercent : scope.memoryBytes;
-    return Number.isFinite(value) ? Math.max(0, value) : null;
+    const denominator =
+      metric === "cpu"
+        ? sample.logicalCpuCount * 100
+        : sample.systemMemoryBytes;
+    if (
+      !Number.isFinite(value) ||
+      !Number.isFinite(denominator) ||
+      denominator <= 0
+    ) {
+      return null;
+    }
+    return Math.min(100, Math.max(0, (value / denominator) * 100));
   });
   const validValues = values.filter((value): value is number => value !== null);
-  const scaleUnit = metric === "cpu" ? 100 : 1024 ** 3;
-  const scaleMax = Math.max(
-    scaleUnit,
-    Math.ceil(Math.max(0, ...validValues) / scaleUnit) * scaleUnit,
-  );
+  const scaleMax = 100;
   if (validValues.length < 2 || width <= 0 || height <= 0) {
     return { path: "", scaleMax, sampleCount: validValues.length };
   }
