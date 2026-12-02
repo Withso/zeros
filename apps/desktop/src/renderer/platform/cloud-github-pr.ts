@@ -142,9 +142,9 @@ const stampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) => JSON.
 /** The cloud connection generation this renderer last confirmed, per organization (any Settings or status read). */
 const connectionGenerations = new Map<string, string>();
 export function noteCloudGithubConnectionGeneration(organizationId: string, generation: string): void {
-  connectionGenerations.delete(organizationId);
+  // Kept for every organization this account confirmed (bounded by its memberships, cleared with the account):
+  // losing one would let main reuse a selection this window saw change.
   connectionGenerations.set(organizationId, generation);
-  while (connectionGenerations.size > 64) connectionGenerations.delete(connectionGenerations.keys().next().value!);
 }
 /** The two change markers main keys its evidence by: the account and confirmed connection generation (per
  * organization), and the checkout's lifetime (per workspace repository: its catalog version, which a new branch or
@@ -228,6 +228,7 @@ export function clearCloudGithubPr(organizationId?: string): void {
   else {
     epoch++;
     scopeEpochs.clear();
+    connectionGenerations.clear();
   }
   for (const key of new Set([...snapshots.keys(), ...cloudGithubPrCatalogKeys()])) {
     if (!organizationId || key.startsWith(`cloud://${organizationId}/`)) {

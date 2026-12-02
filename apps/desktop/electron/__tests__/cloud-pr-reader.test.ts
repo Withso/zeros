@@ -606,3 +606,46 @@ describe("review round 8", () => {
     expect(controlPlane.mock.calls.filter(([path]) => path.startsWith("/v1/cloud-v2/workspaces/"))).toHaveLength(1);
   });
 });
+
+describe("review round 9", () => {
+  const g1 = "a".repeat(64), g2 = "b".repeat(64);
+  const many = (n: number) => Array.from({ length: n }, (_, i) => `${String(i).padStart(8, "0")}-4444-4444-8444-444444444444`);
+
+  it("keeps the confirmed generation with the account evidence, whatever other organizations do", async () => {
+    const { reader, state, controlPlane } = harness();
+    const base = controlPlane.getMockImplementation()!;
+    controlPlane.mockImplementation(async path => path.startsWith("/v1/cloud-v2/workspaces/") && !path.endsWith(workspaceId)
+      ? { workspace: { ...workspaceDoc().workspace, id: path.split("/").pop(), organizationId: "55555555-5555-4555-8555-555555555555" } }
+      : base(path));
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", generation: g1 } }))).toBe("ok");
+    for (const other of many(70))
+      await reader.read({ organizationId: "55555555-5555-4555-8555-555555555555", workspaceId: other, prNumber: 56,
+        hint: { connection: `o-${other}`, checkout: "1" } }).catch(() => {});
+    state.status = { ...connection("pat"), generation: g2 };
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", generation: g2 } }))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("does not confuse a repository named `workspace` with the workspace-wide marker", async () => {
+    const { reader, state, controlPlane } = harness();
+    state.doc = workspaceDoc({ root: "/home/user/project", repositories: [
+      { repository: "withso/zeros-dev-fixture", checkoutPath: "/home/user/project/workspace", branch: "feature", baseBranch: "main", github: pinned },
+      { repository: "withso/zeros-dev-fixture", checkoutPath: "/home/user/project/api", branch: "feature", baseBranch: "main", github: pinned },
+    ] });
+    for (let i = 0; i < 6; i++) await reader.read({ ...request, folder: "workspace", hint: { connection: "c1", checkout: "7", workspace: "3" } });
+    expect(controlPlane.mock.calls.filter(([path]) => path.startsWith("/v1/cloud-v2/workspaces/"))).toHaveLength(1);
+  });
+
+  it("applies a workspace ref notice after many other workspaces were visited: the document keeps what it reflects", async () => {
+    const { reader, state, controlPlane } = harness();
+    const base = controlPlane.getMockImplementation()!;
+    controlPlane.mockImplementation(async path => path.startsWith("/v1/cloud-v2/workspaces/") && !path.endsWith(workspaceId)
+      ? { workspace: { ...workspaceDoc().workspace, id: path.split("/").pop() } } : base(path));
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", workspace: "1" } }))).toBe("ok");
+    for (const other of many(40)) await reader.read({ ...request, workspaceId: other, hint: { connection: "c1", checkout: "1", workspace: "1" } });
+    // The branch changed; the worker's ref notice arrives before the catalog.
+    state.doc = workspaceDoc({ github: { ...pinned, branch: "next" } });
+    controlPlane.mockClear();
+    expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", workspace: "2" } }))).toBe("MAC_READ_UNAVAILABLE");
+    expect(controlPlane.mock.calls.filter(([path]) => path.endsWith(workspaceId))).toHaveLength(1);
+  });
+});

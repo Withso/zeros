@@ -277,29 +277,24 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     blocked.set(githubUserId, Math.max(blocked.get(githubUserId) ?? 0, until));
     while (blocked.size > 16) blocked.delete(blocked.keys().next().value!);
   };
-  type Cached<T> = { value: T | null; at: number; ok: boolean; pending?: Promise<T | null> };
+  /** `covered`: the renderer change markers this evidence already reflects, kept with the evidence itself so no
+   * other activity can evict them. */
+  type Cached<T> = { value: T | null; at: number; ok: boolean; pending?: Promise<T | null>; covered: Map<string, string> };
   type Account = { githubUserId: string | null; generation: string | null };
   const accounts = new Map<string, Cached<Account>>(), documents = new Map<string, Cached<unknown>>();
-  /** The renderer's last change markers, per organization (connection) and per workspace repository (checkout). A
-   * new one re-reads that evidence with a request started after the change. It can only prompt a read. */
-  const hints = new Map<string, string>(), connectionHints = new Map<string, string>();
-  /** True when the marker changed from one seen before; a first sighting finds current evidence (or loads it).
-   * Organizations keep their own map, so checkout activity never evicts a connection marker. */
-  const marker = (map: Map<string, string>, key: string, value: string | undefined) => {
-    if (value === undefined) return false;
-    const previous = map.get(key);
-    if (previous === value) return false;
-    map.delete(key); map.set(key, value);
-    while (map.size > 128) map.delete(map.keys().next().value!);
-    return previous !== undefined;
+  /** Whether this evidence reflects an older value of a marker: a marker it has not seen is adopted (a first
+   * observation finds current evidence), one it saw with another value means the renderer saw a change. */
+  const stale = (entry: Cached<unknown> | undefined, key: string, value: string | undefined): boolean => {
+    if (value === undefined || !entry) return false;
+    const seen = entry.covered.get(key);
+    if (seen === undefined) { entry.covered.set(key, value); return false; }
+    return seen !== value;
   };
-  /** Per organization, the renderer-confirmed generation main last re-read the connection for. */
-  const generationsAsked = new Map<string, string>();
   /** Evidence the control plane reports for this session, shared by concurrent reads, fresh for AUTHORITY_TTL_MS. A
    * refusal or failure is re-asked after AUTHORITY_RETRY_MS; meanwhile, and once evidence expires, nothing is admitted.
    * `refresh`: "soon" re-reads evidence older than AUTHORITY_RETRY_MS, "now" re-reads it unconditionally. */
   const evidence = <T>(cache: Map<string, Cached<T>>, key: string, load: () => Promise<T | null>,
-    refresh: "none" | "soon" | "now" = "none"): Promise<Cached<T>> => {
+    refresh: "none" | "soon" | "now" = "none", covers: ReadonlyArray<readonly [string, string | undefined]> = []): Promise<Cached<T>> => {
     const held = cache.get(key), age = held ? now() - held.at : Infinity;
     // After a change, only a request that starts now counts: an earlier one in flight answers for the old state.
     if (held?.pending && refresh !== "now") return held.pending.then(() => held);
@@ -307,7 +302,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       : age < AUTHORITY_RETRY_MS && refresh !== "now");
     if (held && fresh) return Promise.resolve(held);
     const startEpoch = epoch;
-    const entry: Cached<T> = { value: null, at: now(), ok: false };
+    // A load started now reflects every marker the replaced evidence reflected, and every marker this caller has seen.
+    const entry: Cached<T> = { value: null, at: now(), ok: false, covered: new Map([...(held?.covered ?? []),
+      ...covers.filter((cover): cover is readonly [string, string] => cover[1] !== undefined)]) };
     entry.pending = load().then(value => { entry.value = value; entry.ok = true; return value; }, () => null)
       .finally(() => { delete entry.pending; if (epoch !== startEpoch) cache.delete(key); });
     cache.set(key, entry);
@@ -323,18 +320,20 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     if (!session) return null;
     const who = owner(session), org = JSON.stringify([who, request.organizationId]);
     const docKey = JSON.stringify([who, request.organizationId, request.workspaceId]);
-    // As in Conductor, a read that starts after the person's selection is confirmed uses that selection: a confirmed
-    // generation other than the one main's App evidence was read under re-reads the connection first, however long
-    // ago main last saw this organization's marker.
+    // As in Conductor, a read that starts after the person's selection is confirmed uses that selection. The account
+    // evidence keeps the connection marker (this window, account, scope) and the confirmed generation it reflects: a
+    // new window, a change or a newly confirmed generation re-reads the connection first.
     const confirmed = request.hint?.generation;
     const heldAccount = accounts.get(org);
+    // Once per newly confirmed generation: a renderer whose confirmation is older than the server's is not re-asked.
     const generationChanged = confirmed !== undefined && heldAccount?.ok === true &&
-      heldAccount.value?.generation !== confirmed && generationsAsked.get(org) !== confirmed;
-    if (generationChanged) { generationsAsked.set(org, confirmed); while (generationsAsked.size > 64) generationsAsked.delete(generationsAsked.keys().next().value!); }
-    const connectionChanged = marker(connectionHints, org, request.hint?.connection) || generationChanged;
-    const checkoutChanged = marker(hints, JSON.stringify([docKey, request.folder ?? null]), request.hint?.checkout);
-    // A workspace-wide ref notice re-reads the shared document once, for all of its repositories.
-    const workspaceChanged = marker(hints, JSON.stringify([docKey, "workspace"]), request.hint?.workspace);
+      heldAccount.value?.generation !== confirmed && heldAccount.covered.get("confirmed") !== confirmed;
+    const connectionChanged = stale(heldAccount, "connection", request.hint?.connection) || generationChanged;
+    // The workspace document keeps the workspace-wide ref notice and each repository's checkout marker it reflects.
+    // The workspace key cannot be a folder name (a NUL never is).
+    const heldDoc = documents.get(docKey);
+    const checkoutChanged = stale(heldDoc, `folder:${request.folder ?? ""}`, request.hint?.checkout);
+    const workspaceChanged = stale(heldDoc, "\u0000workspace", request.hint?.workspace);
     const heldPin = (() => { const doc = documents.get(docKey); return doc?.ok ? pinOf(doc.value, request) : null; })();
     // The renderer seeing another pin prompts a sooner re-read; the control plane's answer decides.
     const differs = !!request.expected && (!heldPin || heldPin.repositoryId !== request.expected.repositoryId || heldPin.branch !== request.expected.branch);
@@ -346,9 +345,10 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
         return { generation: status.success ? status.data.generation ?? null : null,
           githubUserId: status.success && status.data.selectedMethod === "github-app" && app?.health === "connected" && app.githubUserId
             ? app.githubUserId : null };
-      }, connectionChanged ? "now" : "none"),
+      }, connectionChanged ? "now" : "none", [["connection", request.hint?.connection], ["confirmed", confirmed]]),
       evidence(documents, docKey, () => deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`),
-        checkoutChanged || workspaceChanged || connectionChanged ? "now" : differs ? "soon" : "none"),
+        checkoutChanged || workspaceChanged || connectionChanged ? "now" : differs ? "soon" : "none",
+        [[`folder:${request.folder ?? ""}`, request.hint?.checkout], ["\u0000workspace", request.hint?.workspace]]),
     ]);
     const githubUserId = account.ok ? account.value?.githubUserId : null, pin = doc.ok ? pinOf(doc.value, request) : null;
     if (!githubUserId || !pin) return null;
@@ -491,7 +491,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     },
     /** Account change or sign-out: replies to earlier reads are not delivered. */
     clear(): void {
-      epoch++; flights.clear(); accounts.clear(); documents.clear(); hints.clear(); connectionHints.clear(); generationsAsked.clear(); blocked.clear();
+      epoch++; flights.clear(); accounts.clear(); documents.clear(); blocked.clear();
     },
     /** The GitHub App credential changed: reads in flight start once more with the current one. */
     credentialChanged(): void { credentialEpoch++; },

@@ -463,6 +463,14 @@ describe("change markers main keys Mac reads by", () => {
     expect(confirmed.connection).not.toBe(first.connection);
     expect(confirmed.checkout).toBe(first.checkout);
     invalidateWorkspacePrRefs([id]);
-    expect(cloudPrChangeMarkers(id, 7)!.checkout).not.toBe(first.checkout);
+    expect(cloudPrChangeMarkers(id, 7)!.workspace).not.toBe(first.workspace);
+  });
+
+  it("keeps an organization's confirmed generation however many other organizations Settings reads", async () => {
+    const { cloudPrChangeMarkers, noteCloudGithubConnectionGeneration } = await import("../cloud-github-pr");
+    const id = cloudWorkspaceKey(target);
+    noteCloudGithubConnectionGeneration(target.organizationId, "c".repeat(64));
+    for (let i = 0; i < 70; i++) noteCloudGithubConnectionGeneration(`${String(i).padStart(8, "0")}-1111-4111-8111-111111111111`, "d".repeat(64));
+    expect(cloudPrChangeMarkers(id, 7)!.generation).toBe("c".repeat(64));
   });
 });
