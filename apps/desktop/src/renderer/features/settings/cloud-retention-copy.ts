@@ -11,18 +11,17 @@ export const CLOUD_RETENTION_BACKUP_DAYS = 60;
 
 /** The rule, for General (organization and Personal), shown only where the server runs retention. Every
  * clause is about an archived workspace or about Keep: an open or stopped one loses nothing. */
-export const CLOUD_RETENTION_RULE_LABELS: readonly string[] = [`After ${CLOUD_RETENTION_INACTIVE_DAYS} days without use`, "Once archived", "Keep"];
+export const CLOUD_RETENTION_RULE_LABELS: readonly string[] = [`After ${CLOUD_RETENTION_INACTIVE_DAYS} days idle`, "After archiving", "Keep"];
 export const CLOUD_RETENTION_RULE: readonly string[] = [
-  `A cloud workspace nobody uses for ${CLOUD_RETENTION_INACTIVE_DAYS} days is archived. Unarchiving it brings it back.`,
-  `After a workspace is archived, its machine is removed within about ${CLOUD_RETENTION_MACHINE_DAYS} days and its backup after ${CLOUD_RETENTION_BACKUP_DAYS} days. `
-    + "Until the backup is removed, unarchiving the workspace restores everything. After that, it is rebuilt from GitHub, and work that was never pushed is gone.",
-  "Keep a workspace from its menu so it is never archived for inactivity.",
+  "Unused cloud workspaces are archived.",
+  `Machine removed within about ${CLOUD_RETENTION_MACHINE_DAYS} days; backup removed after ${CLOUD_RETENTION_BACKUP_DAYS} days. `
+    + "Until then, unarchiving restores everything. Afterward, rebuild from GitHub; unpushed work is lost.",
+  "Keep a workspace from its menu to stop inactivity archiving.",
 ];
 
-const REASON: Record<NonNullable<CloudWorkspaceRetention["archiveReason"]>, string> = {
-  inactive: `Archived after ${CLOUD_RETENTION_INACTIVE_DAYS} days without activity.`,
-  member_left: "Archived when its creator left the organization.",
-  manual: "Archived.",
+const REASON: Partial<Record<NonNullable<CloudWorkspaceRetention["archiveReason"]>, string>> = {
+  inactive: `Inactive for ${CLOUD_RETENTION_INACTIVE_DAYS} days`,
+  member_left: "Creator left the organization",
 };
 
 const day = (at: string, locale?: string) => new Date(at).toLocaleDateString(locale, { month: "short", day: "numeric", year: "numeric" });
@@ -35,14 +34,19 @@ const day = (at: string, locale?: string) => new Date(at).toLocaleDateString(loc
 export function cloudArchiveLine(retention: CloudWorkspaceRetention | undefined, archived: boolean, now: number, locale?: string): string | null {
   if (!retention || !archived) return null;
   const parts: string[] = [];
-  if (retention.archiveReason) parts.push(REASON[retention.archiveReason]);
-  if (retention.restores === "all") parts.push("Unarchiving it restores everything.");
-  else if (retention.restores === "pushed") parts.push("Unarchiving it rebuilds it from GitHub. Work that was never pushed is gone.");
+  const reason = retention.archiveReason ? REASON[retention.archiveReason] : undefined;
+  if (reason) parts.push(reason);
+  if (retention.restores === "all") parts.push("Unarchive restores everything");
+  else if (retention.restores === "pushed") parts.push("Rebuild from GitHub; unpushed work is lost");
   const machine = retention.machineExpectedGoneAt;
-  if (machine) parts.push(Date.parse(machine.at) <= now ? `Its machine was removed on ${day(machine.at, locale)}.`
-    : `Its machine is removed ${machine.estimate ? "around" : "on"} ${day(machine.at, locale)}.`);
+  if (machine) {
+    const date = day(machine.at, locale);
+    parts.push(Date.parse(machine.at) <= now
+      ? `Machine removed on ${date}`
+      : `Machine removal ${machine.estimate ? "around" : "on"} ${date}`);
+  }
   // Only while it still has one: a removal date says what that date means.
   if (retention.backupRemovalAt && retention.restores !== "pushed")
-    parts.push(`Backup kept until ${day(retention.backupRemovalAt, locale)}. After that, only what was pushed to GitHub can be restored.`);
-  return parts.length ? parts.join(" ") : null;
+    parts.push(`Backup until ${day(retention.backupRemovalAt, locale)}; afterward, rebuild from GitHub; unpushed work is lost`);
+  return parts.length ? parts.join(" · ") : null;
 }

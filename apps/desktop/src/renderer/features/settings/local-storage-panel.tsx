@@ -21,7 +21,15 @@ import { Button } from "../../shared/ui/primitives/button";
 import { toast } from "../../shared/ui/primitives/elements";
 import { SkeletonLine } from "../../shared/ui/primitives/skeleton";
 import { Tooltip } from "../../shared/ui/primitives/tooltip";
-import { formatBytes, sizeDisplay, summarize, totalDisplay, updatedLabel, type SummaryGroup } from "./local-storage-format";
+import {
+  formatBytes,
+  LOCAL_STORAGE_WORKSPACE_HINT,
+  sizeDisplay,
+  summarize,
+  totalDisplay,
+  updatedLabel,
+  type SummaryGroup,
+} from "./local-storage-format";
 import {
   clearLocalStorageCache,
   ensureLocalStorageMeasured,
@@ -92,7 +100,7 @@ export function LocalStoragePanel({ surfaceActive = false }: { surfaceActive?: b
       <Summary view={view} now={now} active={active} />
       <div className="flex flex-col gap-2">
         <SettingsGroup title="Your work">{rows(YOUR_WORK)}</SettingsGroup>
-        <p className={HINT_CLS}>Local copies of your repositories. Remove a workspace by archiving it, not from here.</p>
+        <p className={HINT_CLS}>{LOCAL_STORAGE_WORKSPACE_HINT}</p>
       </div>
       <SettingsGroup title="App data">{rows(APP_DATA)}</SettingsGroup>
       <SettingsGroup title="Temporary">{rows(TEMPORARY)}</SettingsGroup>

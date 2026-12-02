@@ -103,7 +103,7 @@ export function CloudWorkspaceDetailsCard({ workspace, title, statusLabel, resou
           {runsAsViewer(workspace) && running && <Tooltip label="Restart workspace"><IconButton size="compact" label="Restart workspace"
             disabled={changing} onClick={() => onChange("restart")}><RotateCw /></IconButton></Tooltip>}
         </span>
-        <span className="text-fg3">Sleeps after 15 minutes without agent activity. Dev servers and terminals stop.</span>
+        <span className="text-fg3">Sleeps after 15 minutes without agent activity. Servers and terminals stop.</span>
       </span>
     ) },
     ...(workspace.setup ? [{ Icon: Wrench, label: "Setup", value: setupLabel(workspace.setup) }] : []),
