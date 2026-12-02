@@ -107,6 +107,8 @@ describe("Simulators settings panel", () => {
   it("shows placement guidance for a cloud workspace without reading Local settings or devices", () => {
     const html = render();
     expect(html).toContain("Unavailable in cloud workspaces");
+    expect(html).toContain("Use a Local workspace to access this Mac&#x27;s simulators.");
+    expect(html).not.toMatch(/>Simulators</);
     expect(html).not.toContain('role="switch"');
     expect(state.read).not.toHaveBeenCalled();
     expect(state.layer).not.toHaveBeenCalled();
@@ -129,6 +131,7 @@ describe("Simulators settings panel", () => {
       const html = render();
       expect(html).toContain('id="simulators-enabled"');
       expect(html).not.toContain("Unavailable in cloud workspaces");
+      expect(html).not.toMatch(/>Simulators</);
       expect(state.read).toHaveBeenCalledOnce();
       expect(state.layer).toHaveBeenCalledOnce();
       expect(state.hubRead).toHaveBeenCalledOnce();

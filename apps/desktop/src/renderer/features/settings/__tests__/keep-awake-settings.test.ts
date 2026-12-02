@@ -1,3 +1,5 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const native = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -5,6 +7,17 @@ vi.mock("../../../platform/runtime", () => ({ nativeInvoke: native.invoke, useNa
 beforeEach(() => { vi.resetModules(); vi.clearAllMocks(); });
 
 describe("device keep awake preference", () => {
+  it("uses plain Mac sleep language and keeps the low-battery caveat", async () => {
+    const settings = await import("../keep-awake-settings");
+    native.invoke.mockResolvedValue({ enabled: false, supported: true });
+    await settings.loadKeepAwakePreferences();
+    const { KeepAwakeSetting } = await import("../keep-awake-setting");
+    const html = renderToStaticMarkup(createElement(KeepAwakeSetting));
+    expect(html).toContain("Keep this Mac awake while agents run");
+    expect(html).toContain("Pauses below 10% battery.");
+    expect(html).not.toContain("Caffeinate");
+  });
+
   it("shares one native read and retains its snapshot across owner/Settings switches", async () => {
     const settings = await import("../keep-awake-settings");
     native.invoke.mockResolvedValue({ enabled: true, supported: true });

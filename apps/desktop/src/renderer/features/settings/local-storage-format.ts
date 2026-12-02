@@ -6,6 +6,9 @@ import type {
 
 const UNITS = ["KB", "MB", "GB", "TB"] as const;
 
+export const LOCAL_STORAGE_WORKSPACE_HINT =
+  "Archive workspaces on the dashboard to remove them from the active list.";
+
 /** Decimal units, as Finder reports sizes. */
 export function formatBytes(bytes: number): string {
   let value = bytes / 1000;
