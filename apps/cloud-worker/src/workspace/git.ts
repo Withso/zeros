@@ -480,11 +480,16 @@ export class GitService {
   }
   /** A continued GitHub branch can be pushed from several workspaces (each VM is its own clone), so a refusal
    * because it moved says so, as Local does. */
-  private async continuedPush(branch: string, push: () => Promise<string>): Promise<string> {
+  private async continuedPush(branch: string, push: () => Promise<string>, remote = "origin"): Promise<string> {
     try { return await push(); }
     catch (error) {
-      if (error instanceof GitCommandError && error.remoteMoved && this.scope.workspace.sourceExisting && branch === this.scope.workspace.branch)
-        throw new GitCommandError(error.detail, `Someone else pushed to ${branch}. Pull their changes, then push again.`, true);
+      if (error instanceof GitCommandError && error.remoteMoved) {
+        // The branch moved: refresh its tracking ref so status reports the new commits and Pull is offered at once.
+        await this.git(["fetch", "--no-auto-maintenance", "--no-tags", "--", remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`],
+          { timeout: 60_000 }).catch(() => {});
+        if (this.scope.workspace.sourceExisting && branch === this.scope.workspace.branch)
+          throw new GitCommandError(error.detail, `Someone else pushed to ${branch}. Pull their changes, then push again.`, true);
+      }
       throw error;
     }
   }
@@ -619,7 +624,7 @@ export class GitService {
         const branch = await this.requireBranch();
         // A qualified source, so a tag of the same name never makes it ambiguous; no destination, so Git still applies
         // a configured remote.<name>.push mapping.
-        const output = await this.continuedPush(branch, () => this.git(["push", "--porcelain", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, `refs/heads/${branch}`], { timeout: 120_000 }));
+        const output = await this.continuedPush(branch, () => this.git(["push", "--porcelain", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, `refs/heads/${branch}`], { timeout: 120_000 }), remote);
         if (!destination.multiple) {
           await this.rememberPush(remote, branch, destination.url);
           if (remote === "origin" && (await this.probe(["remote", "get-url", "--push", "--all", remote])) === destination.url)

@@ -184,7 +184,7 @@ export function CloudComputerSourcePicker({
       <Tooltip
         label={
           selected
-            ? `Create from ${selected.kind === "pr" ? "pull request" : "GitHub branch"}: ${selected.label}`
+            ? `Create from ${selected.kind === "pr" ? "pull request" : selected.source === "local" ? "local branch" : "GitHub branch"}: ${selected.label}`
             : "Create from source"
         }
        
@@ -198,7 +198,7 @@ export function CloudComputerSourcePicker({
             disabled={!repository || disabled}
             aria-label={
               selected
-                ? `Create from ${selected.kind === "pr" ? "pull request" : "GitHub branch"}: ${selected.label}`
+                ? `Create from ${selected.kind === "pr" ? "pull request" : selected.source === "local" ? "local branch" : "GitHub branch"}: ${selected.label}`
                 : "Create from source"
             }
             onPointerEnter={warm}

@@ -90,6 +90,7 @@ import {
   warmCreateSourceProject,
 } from "./create-from-source";
 import {
+  localSourceForCloud,
   sourceForProject,
   type DispatcherSourceSelection,
 } from "./dispatcher-source";
@@ -286,6 +287,16 @@ function ActiveDispatcherPage({
   // never falls back to creating an organization workspace on this device.
   const placement = cloud.computerMode ? "cloud" : "local";
   const placementReason = placement === "cloud" ? cloud.reason : null;
+  // Switching a draft with a local-only branch to Cloud keeps that pick, so
+  // Cloud explains why it can't be used instead of clearing it silently.
+  const carriedLocalSource = useRef<string | null>(null);
+  useEffect(() => {
+    if (placement !== "cloud" || !cloud.sourceOwner) return;
+    const carry = localSourceForCloud(base, carriedLocalSource.current);
+    if (!carry) return;
+    carriedLocalSource.current = carry.key;
+    setComputerSource({ owner: cloud.sourceOwner, base: carry.base });
+  }, [placement, cloud.sourceOwner, base]);
   const computerIdentity = cloud.computerOwner ? JSON.parse(cloud.computerOwner) as [string, string] : null;
   // The Cloud side offers what the organization's cloud runs (its connected cloud logins), never this Mac's logins.
   const cloudAgents = useCloudCreateAgents(computerIdentity?.[0] ?? null, computerIdentity?.[1] ?? null, active && placement === "cloud", agents);

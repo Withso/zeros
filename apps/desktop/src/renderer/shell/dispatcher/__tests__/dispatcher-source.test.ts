@@ -3,8 +3,10 @@ import type { Branch, RepoBranchCatalog } from "../../../platform/git";
 import {
   branchBase,
   defaultDispatcherBase,
+  localSourceForCloud,
   sourceForProject,
 } from "../dispatcher-source";
+import { cloudSourceBaseBranch } from "../cloud-create";
 
 const catalog: RepoBranchCatalog = {
   remotes: [
@@ -115,5 +117,21 @@ describe("Create source identity", () => {
       sourceForProject(selected, { ...project, originUrl: null }),
     ).toBeNull();
     expect(sourceForProject(selected, null)).toBeNull();
+  });
+});
+
+describe("a Local pick when the draft switches to Cloud", () => {
+  it("keeps a local-only branch once, so Cloud explains it, and leaves other picks alone", () => {
+    const local = branchBase("feature/local-only");
+    const carried = localSourceForCloud(local, null);
+    expect(carried).toMatchObject({ base: local });
+    // Carried once: a later Cloud choice is never replaced by it again.
+    expect(localSourceForCloud(local, carried!.key)).toBeNull();
+    expect(localSourceForCloud(branchBase("main", { name: "origin", url: "", isGitHub: true } as never), null)).toBeNull();
+    expect(localSourceForCloud(null, null)).toBeNull();
+    // Cloud then refuses it with a reason rather than using the default.
+    expect(cloudSourceBaseBranch(carried!.base).reason).toBe(
+      "Choose a branch from Remote to create it in Cloud. Push local-only work to GitHub first.",
+    );
   });
 });
