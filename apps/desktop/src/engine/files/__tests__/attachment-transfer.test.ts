@@ -12,6 +12,7 @@ import {
   resetAttachmentTransfersForTests,
 } from "../attachment-transfer";
 import { excludeLocalGitPath } from "../../git/local-path-exclude";
+import { assertContextDirectory } from "../context-paths";
 
 let root: string;
 beforeEach(async () => {
@@ -474,6 +475,33 @@ describe("attachment chunk transfer", () => {
     expect(status).not.toContain(`${path.posix.dirname(handoff.relativePath)}/.gitignore`);
     expect(status).toContain(intentionalFile);
     expect(() => git("add", "--", handoff.relativePath)).toThrow();
+  });
+
+  it("does not write fallback exclusions through a replaced attachment directory", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    git("init", "--quiet");
+    const repositoryRoot = git("rev-parse", "--show-toplevel").trim();
+    const relativeDirectory = ".context/attachments/managed-race";
+    const attachmentDirectory = path.join(repositoryRoot, relativeDirectory);
+    await fs.mkdir(attachmentDirectory, { recursive: true });
+    await assertContextDirectory(attachmentDirectory, repositoryRoot);
+
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), "zeros-exclude-race-"));
+    const movedDirectory = path.join(outside, "attachments");
+    try {
+      await fs.rename(attachmentDirectory, movedDirectory);
+      await fs.symlink(movedDirectory, attachmentDirectory);
+      const excludeFile = path.join(repositoryRoot, ".git", "info", "exclude");
+      await fs.unlink(excludeFile);
+      await fs.symlink(path.join(outside, "exclude-target"), excludeFile);
+      expect(() => excludeLocalGitPath(
+        repositoryRoot,
+        `${relativeDirectory}/untitled-chat.handoff.txt`,
+      )).toThrow();
+      await expect(fs.access(path.join(movedDirectory, ".gitignore"))).rejects.toThrow();
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
   });
 
   it("uses Git's local excludes in a linked worktree", async () => {

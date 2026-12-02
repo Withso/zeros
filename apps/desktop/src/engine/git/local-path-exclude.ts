@@ -8,7 +8,10 @@ import {
 } from "node:fs";
 import path from "node:path";
 
-import { readBoundedUtf8DescriptorSync } from "../files/bounded-read-sync";
+import {
+  openBoundedDirectorySync,
+  readBoundedUtf8DescriptorSync,
+} from "../files/bounded-read-sync";
 import { runGitProbeSync } from "./git-exec";
 
 const MAX_EXCLUDE_BYTES = 4 * 1024 * 1024;
@@ -44,50 +47,56 @@ function excludeInAttachmentDirectory(repositoryRoot: string, relative: string):
   if (!isInside(repositoryRoot, directory))
     throw new Error("Managed handoff exclusions must stay inside the repository.");
 
-  const ignorePath = path.join(directory, ".gitignore");
-  const ignoreRelative = path.relative(repositoryRoot, ignorePath).split(path.sep).join("/");
+  const ignoreRelative = path.relative(repositoryRoot, path.join(directory, ".gitignore"))
+    .split(path.sep).join("/");
   if (runGitProbeSync(repositoryRoot, "ls_files", [
     "--literal-pathspecs", "ls-files", "--", ignoreRelative,
   ], { timeoutMs: 5_000, maxBufferBytes: 1024 * 1024 }))
     throw new Error("A tracked attachment-directory .gitignore prevents a safe handoff exclusion.");
 
-  const flags = constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
-  let descriptor: number;
-  let created = false;
+  const safeDirectory = openBoundedDirectorySync(directory);
   try {
-    descriptor = openSync(ignorePath, flags | constants.O_CREAT | constants.O_EXCL, 0o600);
-    created = true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    descriptor = openSync(ignorePath, flags);
-  }
-
-  try {
-    const info = fstatSync(descriptor);
-    if (!info.isFile() || info.nlink !== 1)
-      throw new Error("Attachment-directory exclusions must use a regular file with one link.");
-    const content = readBoundedUtf8DescriptorSync(descriptor, MAX_EXCLUDE_BYTES);
-    const lines = content.split(/\r?\n/);
-    const targetRule = `/${escapeIgnorePattern(path.basename(relative))}`;
-    const rules = [targetRule, "/.gitignore"];
-    if (!created && !lines.includes(LOCAL_HANDOFF_IGNORE_MARKER))
-      throw new Error("An existing attachment-directory .gitignore cannot be changed safely.");
-    const missing = rules.filter((rule) => !lines.includes(rule));
-    if (created) {
-      appendFileSync(
-        descriptor,
-        `${LOCAL_HANDOFF_IGNORE_MARKER}\n${rules.join("\n")}\n`,
-      );
-    } else if (missing.length) {
-      appendFileSync(descriptor, `${missing.join("\n")}\n`);
+    const ignorePath = path.join(safeDirectory.path, ".gitignore");
+    const flags = constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    let descriptor: number;
+    let created = false;
+    try {
+      descriptor = openSync(ignorePath, flags | constants.O_CREAT | constants.O_EXCL, 0o600);
+      created = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      descriptor = openSync(ignorePath, flags);
     }
-  } finally {
-    closeSync(descriptor);
-  }
 
-  if (isUntrackedAndVisible(repositoryRoot, relative) ||
-      isUntrackedAndVisible(repositoryRoot, ignoreRelative))
-    throw new Error("Managed handoff exclusions could not hide their workspace-local rules.");
+    try {
+      const info = fstatSync(descriptor);
+      if (!info.isFile() || info.nlink !== 1)
+        throw new Error("Attachment-directory exclusions must use a regular file with one link.");
+      const content = readBoundedUtf8DescriptorSync(descriptor, MAX_EXCLUDE_BYTES);
+      const lines = content.split(/\r?\n/);
+      const targetRule = `/${escapeIgnorePattern(path.basename(relative))}`;
+      const rules = [targetRule, "/.gitignore"];
+      if (!created && !lines.includes(LOCAL_HANDOFF_IGNORE_MARKER))
+        throw new Error("An existing attachment-directory .gitignore cannot be changed safely.");
+      const missing = rules.filter((rule) => !lines.includes(rule));
+      if (created) {
+        appendFileSync(
+          descriptor,
+          `${LOCAL_HANDOFF_IGNORE_MARKER}\n${rules.join("\n")}\n`,
+        );
+      } else if (missing.length) {
+        appendFileSync(descriptor, `${missing.join("\n")}\n`);
+      }
+    } finally {
+      closeSync(descriptor);
+    }
+
+    if (isUntrackedAndVisible(repositoryRoot, relative) ||
+        isUntrackedAndVisible(repositoryRoot, ignoreRelative))
+      throw new Error("Managed handoff exclusions could not hide their workspace-local rules.");
+  } finally {
+    safeDirectory.close();
+  }
 }
 
 export function excludeLocalGitPath(workspaceRoot: string, workspacePath: string): void {
