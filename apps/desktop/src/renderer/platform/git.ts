@@ -10,6 +10,7 @@ import { refreshDetectedOpenApps } from "./open-apps";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
 import { requestCloudGithubPrFor } from "./cloud-github-pr";
+import { readCloudPr } from "./cloud-pr-direct";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
 import { rememberPrMergeAccess } from "./pr-merge-access";
 import {
@@ -370,6 +371,8 @@ export interface PR {
   headBranch: string;
   /** Absent when connected to an older engine build. */
   headSha?: string;
+  /** The base revision, when the reader reports it (cloud reads made on this Mac). */
+  baseSha?: string;
   /** Forks use their head repository; null means unavailable, omission means an older engine. */
   headRepository?: string | null;
   mergeableState: string;
@@ -2000,15 +2003,21 @@ export function preservePrMergeCapabilities(pr: PR, previous: PR | null | undefi
   };
 }
 
+/** The head and base the clicked view shows. A cloud write to a PR shown from this Mac's own GitHub read applies only
+ * to that revision; Local writes ignore it. */
+export type PrViewRevision = { headSha?: string; baseSha?: string };
+const withoutRevision = <T extends { revision?: PrViewRevision }>({ revision: _revision, ...rest }: T) => rest;
+
 export async function ghPrMarkReady(args: {
   workspaceId: string;
   prNumber: number;
+  revision?: PrViewRevision;
 }): Promise<PR> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prMarkReady", args);
   if (cloud) return cloud as Promise<PR>;
   return bridgeGhPrMarkReady(
     requireBridge("mark the pull request ready"),
-    args,
+    withoutRevision(args),
   );
 }
 
@@ -2016,11 +2025,13 @@ export async function ghPrUpdate(args: {
   workspaceId: string;
   prNumber: number;
   body: string;
+  revision?: PrViewRevision;
 }): Promise<PR> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prUpdate", args);
   if (cloud) return cloud as Promise<PR>;
-  return bridgeGhPrUpdate(requireBridge("update the pull request"), args);
+  return bridgeGhPrUpdate(requireBridge("update the pull request"), withoutRevision(args));
 }
+
 
 // Coalesce concurrent PR reads per key, never reuse a settled result.
 const inflightPrGets = new Map<string, Promise<PR>>();
@@ -2031,7 +2042,9 @@ export async function ghPrGet(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PR> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prGet", args);
+  // Conductor's model: this Mac reads the PR from GitHub itself; the control plane only when it cannot.
+  const cloud = readCloudPr(args.workspaceId, "pr", args.prNumber,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prGet", args) as Promise<PR> | null);
   if (cloud) {
     const scope = cloudGithubPrScope(args.workspaceId);
     const pr = await cloud as PR;
@@ -2095,15 +2108,16 @@ export async function ghPrMerge(args: {
   method: "squash" | "merge" | "rebase";
   commitTitle?: string;
   commitMessage?: string;
+  revision?: PrViewRevision;
 }): Promise<{ sha: string }> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prMerge", args);
   if (cloud) return cloud as Promise<{ sha: string }>;
-  return bridgeGhPrMerge(requireBridge("merge the pull request"), args);
+  return bridgeGhPrMerge(requireBridge("merge the pull request"), withoutRevision(args));
 }
 
 export async function ghPrMergeDefault(
   args: { workspaceId: string; prNumber: number },
-  displayedPr?: Pick<PR, "canMerge" | "allowedMergeMethods">,
+  displayedPr?: Pick<PR, "canMerge" | "allowedMergeMethods" | "headSha" | "baseSha">,
 ): Promise<{ sha: string }> {
   const scope = cloudGithubPrScope(args.workspaceId);
   // The workbench already holds the PR the user reviewed. A new cloud read
@@ -2120,7 +2134,7 @@ export async function ghPrMergeDefault(
   );
   if (!method)
     throw new Error("This repository has no merge method enabled.");
-  return ghPrMerge({ ...args, method });
+  return ghPrMerge({ ...args, method, revision: { headSha: pr.headSha, baseSha: pr.baseSha } });
 }
 
 export interface PrCheck {
@@ -2193,7 +2207,9 @@ export async function ghPrChecks(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PrChecksResult> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prChecks", args);
+  // Conductor's model: this Mac reads the checks from GitHub itself; the control plane only when it cannot.
+  const cloud = readCloudPr(args.workspaceId, "checks", args.prNumber,
+    () => requestCloudGithubPrFor(args.workspaceId, "gh.prChecks", args) as Promise<PrChecksResult> | null);
   if (cloud) return cloud as Promise<PrChecksResult>;
   const bridge = requireBridge("read pull-request checks");
   const key = `${args.workspaceId}#${args.prNumber}`;
@@ -2211,10 +2227,11 @@ export async function ghPrRerunFailed(args: {
   workspaceId: string;
   prNumber: number;
   headSha: string;
+  revision?: PrViewRevision;
 }): Promise<{ rerun: number }> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prRerunFailed", args);
   if (cloud) return cloud as Promise<{ rerun: number }>;
-  return bridgeGhPrRerunFailed(requireBridge("re-run the failed checks"), args);
+  return bridgeGhPrRerunFailed(requireBridge("re-run the failed checks"), withoutRevision(args));
 }
 
 export async function ghPrCommits(args: {
@@ -2239,12 +2256,13 @@ export async function ghPrComment(args: {
   workspaceId: string;
   prNumber: number;
   body: string;
+  revision?: PrViewRevision;
 }): Promise<{ id: number; url: string }> {
   const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prComment", args);
   if (cloud) return cloud as Promise<{ id: number; url: string }>;
   return bridgeGhPrComment(
     requireBridge("post the pull-request comment"),
-    args,
+    withoutRevision(args),
   );
 }
 

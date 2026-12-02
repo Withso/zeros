@@ -200,6 +200,9 @@ Object.assign(window, {
       if (cloudEnabled && op === "gh_cloud" && params?.action === "source") return {installationId:"33333333-3333-4333-8333-333333333333",repository:{id:"123",owner:"example",name:"project",defaultBranch:"main",private:true}};
       if (cloudEnabled && op === "auth_get_access_token") return { access_token: "fixture-only-access-token" };
       if (cloudEnabled && op === "auth_get_session_user") return { sub: "fixture-user", email: "fixture@example.test", name: "Fixture", provider: "workos" };
+      // Cloud PR status reads through the fixture's control plane: main declines, as without a Mac GitHub App.
+      if (op === "cloud_pr_status")
+        throw new Error("NativeCommandError(MAC_READ_UNAVAILABLE): This pull request is read through Zeros.");
       if (op === "pick_project_folder") return folder;
       if (op === "workspace_init_repo") {
         inspection = { ...inspection, isRepo: true, hasCommits: true };

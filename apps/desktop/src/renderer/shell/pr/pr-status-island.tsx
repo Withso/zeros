@@ -99,9 +99,9 @@ import { optimisticPushGeneration } from "./pr-status-optimistic";
 import { registerPrWorkspaceCacheForget } from "./pr-cache-forget";
 import { useDocumentActive } from "../../state/use-document-active";
 import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
+import { cloudPrRefVersion } from "../../platform/cloud-github-pr";
 import { documentIsForeground } from "../../shared/lib/element-activity";
 import { CloudPrStatusReads } from "./cloud-pr-status-reads";
-import { workspacePrRefVersion } from "./pr-ref-version";
 import {
   claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim,
   type WorkspaceGitActionClaim,
@@ -293,7 +293,7 @@ export function PrStatusIsland({
   // remote the engine's own git ops use.
   const remote = useGitRemote(workspace.repoRoot);
   const refreshKey = useGitRefreshKey(workspace.path, workspace.id, observing);
-  const refsVersion = workspacePrRefVersion(workspace.id);
+  const refsVersion = cloudPrRefVersion(workspace.id);
   // Focus workbench's pinned Review tab — shared by the View-PR chip and the
   // Show-checks action (which lands directly on its Checks sub-tab).
   const showPr = useShowReviewTab();
@@ -422,7 +422,7 @@ export function PrStatusIsland({
       ghPrChecks({ workspaceId: workspace.id, prNumber }),
     ]);
     const publish = (update: Partial<IslandData>) => {
-      if (cancelled || cloudGithubPrScope(workspace.id) !== scope || workspacePrRefVersion(workspace.id) !== refsVersion) return;
+      if (cancelled || cloudGithubPrScope(workspace.id) !== scope || cloudPrRefVersion(workspace.id) !== refsVersion) return;
       const prev = lastKnownData.get(dataKey);
       const next: IslandData = {
         status: null, counts: null, pr: null, checks: null, githubLoaded: false, refreshing: false, at: 0,
@@ -446,7 +446,7 @@ export function PrStatusIsland({
       ...(counts.status === "fulfilled" ? { counts: counts.value } : {}),
     }));
     void (local ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion)).then(([p, c]) => {
-      if (cancelled || cloudGithubPrScope(workspace.id) !== scope || workspacePrRefVersion(workspace.id) !== refsVersion) return;
+      if (cancelled || cloudGithubPrScope(workspace.id) !== scope || cloudPrRefVersion(workspace.id) !== refsVersion) return;
       settle({
         ...(p.status === "fulfilled" ? { pr: p.value } : {}),
         ...(c.status === "fulfilled" ? { checks: c.value } : {}),
@@ -601,6 +601,7 @@ export function PrStatusIsland({
             const pr = await ghPrMarkReady({
               workspaceId: workspace.id,
               prNumber,
+              revision: { headSha: data?.pr?.headSha, baseSha: data?.pr?.baseSha },
             });
             // GitHub recomputes mergeable_state asynchronously — right after
             // the mutation it can still echo "draft", which would re-derive
