@@ -63,6 +63,7 @@ import { reviewRepositoryLabel } from "./review-repository-label";
 import { ErrorCallout } from "./review-shared-components";
 import {
   PrStatusCard,
+  ReviewHeaderLoading,
   ReviewOverviewLoading,
   ReviewHeader,
   ReviewKnownHeader,
@@ -883,18 +884,12 @@ function ReviewPendingShell({
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col" aria-busy="true">
-      <header className="flex shrink-0 flex-col px-5 pt-4 pb-3.5">
-        <div className="flex min-h-7 items-center">
-          <span className="bg-bg2 h-6 w-16 rounded-full" />
-        </div>
-        <p className="text-fg3 m-0 mt-3 text-xs tabular-nums">
-          {repoSlug ? `${repoSlug} · ` : ""}#{prNumber}
-        </p>
-        <span className="bg-bg2 mt-1.5 h-5 w-2/3 rounded-md" />
-        <p className="text-fg3 m-0 mt-4 truncate text-3xxs leading-4">
-          {baseBranch} ← {branch}
-        </p>
-      </header>
+      <ReviewHeaderLoading
+        prNumber={prNumber}
+        repoSlug={repoSlug}
+        baseBranch={baseBranch}
+        branch={branch}
+      />
       <ReviewSubnav
         sub={sub}
         onSubChange={onSubChange}

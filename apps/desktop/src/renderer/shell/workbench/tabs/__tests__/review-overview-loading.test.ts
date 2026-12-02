@@ -7,7 +7,7 @@ import type { PR } from "../../../../platform/git";
 import type { ReviewProvider } from "../../../pr/review-provider";
 import { GitStatusCard } from "../../../pr/git-status-card";
 import { ReviewCommentsSkeleton } from "../review-comments";
-import { PrStatusCard, ReviewOverviewLoading } from "../review-overview";
+import { PrStatusCard, ReviewHeader, ReviewHeaderLoading, ReviewKnownHeader, ReviewOverviewLoading } from "../review-overview";
 import type { PrStatusView } from "../review-model";
 
 it("reserves the Review Overview status, comments, and details footprint on cold load", () => {
@@ -19,6 +19,51 @@ it("reserves the Review Overview status, comments, and details footprint on cold
   expect(html).toContain('data-review-comments-skeleton=""');
   expect(html).not.toContain("Reading the branch…");
   expect(html).not.toContain("Counting…");
+});
+
+it("reserves the same header footprint before and after the PR read without truncating its title", () => {
+  const title = "Read only the cloud workspace a change hint names; repair the catalog after every stream restart";
+  const pr = {
+    state: "ready",
+    number: 1507,
+    title,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+    headBranch: "iamarunkr/targeted-catalog-hints",
+    baseBranch: "main",
+    authorLogin: "iamarunkr",
+    authorAvatarUrl: null,
+    url: null,
+  } as unknown as PR;
+  const full = renderToString(createElement(ReviewHeader, {
+    pr,
+    repoSlug: "withso-zeros",
+    hostLabel: "GitHub",
+    prUrl: null,
+    changes: null,
+    onRefresh: () => {},
+  }));
+  const known = renderToString(createElement(ReviewKnownHeader, {
+    prNumber: pr.number,
+    repoSlug: "withso-zeros",
+    hostLabel: "GitHub",
+    prUrl: null,
+    baseBranch: pr.baseBranch,
+    branch: pr.headBranch,
+  }));
+  const pending = renderToString(createElement(ReviewHeaderLoading, {
+    prNumber: pr.number,
+    repoSlug: "withso-zeros",
+    baseBranch: pr.baseBranch,
+    branch: pr.headBranch,
+  }));
+  const headerClass = (html: string) => html.match(/data-review-header=""[^>]*class="([^"]+)"/)?.[1];
+  expect(headerClass(full)).toContain("min-h-52");
+  expect(headerClass(known)).toContain("min-h-52");
+  expect(headerClass(pending)).toContain("min-h-52");
+  expect(pending).toContain('data-review-header-title-skeleton=""');
+  expect(pending).toContain('data-review-header-age-skeleton=""');
+  expect(full).toContain(title);
 });
 
 it("reserves the PR verdict card while checks and reviews are pending", () => {

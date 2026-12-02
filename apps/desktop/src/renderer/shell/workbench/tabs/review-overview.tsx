@@ -145,7 +145,7 @@ export function ReviewHeader({
         ? `Closed ${relTime(pr.updatedAt)}`
         : `Opened ${relTime(pr.createdAt)}`;
   return (
-    <header data-review-header="" className="flex shrink-0 flex-col px-5 pt-4 pb-3.5">
+    <header data-review-header="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
       <div className="flex min-h-7 min-w-0 items-center gap-0.5">
         <span
           data-review-state={pr.state}
@@ -214,6 +214,51 @@ export function ReviewHeader({
   );
 }
 
+export function ReviewHeaderLoading({
+  prNumber,
+  repoSlug,
+  baseBranch,
+  branch,
+}: {
+  prNumber: number;
+  repoSlug: string | null;
+  baseBranch: string;
+  branch: string;
+}) {
+  return (
+    <header data-review-header="" data-review-header-loading="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
+      <div className="flex min-h-7 min-w-0 items-center gap-0.5">
+        <span aria-hidden className="bg-bg2 h-6 w-16 rounded-full" />
+        <span className="flex-1" />
+        <span aria-hidden className="bg-bg2 size-7 rounded-md" />
+        <span aria-hidden className="bg-bg2 size-7 rounded-md" />
+      </div>
+      <p className="text-fg3 m-0 mt-3 text-xs tabular-nums">
+        {repoSlug ? `${repoSlug} · ` : ""}#{prNumber}
+      </p>
+      <div aria-hidden data-review-header-title-skeleton="" className="mt-0.5 flex h-14 flex-col justify-between">
+        <span className="bg-bg2 h-3.5 w-full max-w-2xl rounded-sm" />
+        <span className="bg-bg2 h-3.5 w-2/3 max-w-2xl rounded-sm" />
+      </div>
+      <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
+        <span className="inline-flex min-w-0 items-center gap-2 text-xs">
+          <span aria-hidden className="bg-bg2 size-5 shrink-0 rounded-full" />
+          <span aria-hidden className="bg-bg2 h-3.5 w-20 rounded-sm" />
+        </span>
+        <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+          <BranchChip title="Base branch">{baseBranch}</BranchChip>
+          <ArrowLeft aria-label="from" className="text-fg3 size-3.5 shrink-0" />
+          <BranchChip title={branch} shrink>{branch}</BranchChip>
+          <span aria-hidden className="bg-bg2 size-6 shrink-0 rounded-md" />
+        </span>
+      </div>
+      <p data-review-header-age-skeleton="" className="text-fg3 m-0 mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
+        <span aria-hidden className="bg-bg2 h-3.5 w-24 rounded-sm" />
+      </p>
+    </header>
+  );
+}
+
 /** The header rows the workspace already knows before GitHub answers: the
  *  repository and number, the branches and Open on GitHub. Shown when the
  *  pull request read fails, above the tab's banner with Retry. */
@@ -233,7 +278,7 @@ export function ReviewKnownHeader({
   branch: string;
 }) {
   return (
-    <header data-review-header="" data-review-header-known="" className="flex shrink-0 flex-col px-5 pt-4 pb-3.5">
+    <header data-review-header="" data-review-header-known="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
       <div className="flex min-h-7 min-w-0 items-center gap-0.5">
         <span className="flex-1" />
         {prUrl ? (
