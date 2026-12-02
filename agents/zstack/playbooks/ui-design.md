@@ -3,11 +3,16 @@
 For renderer UI, styling, tokens and mockups. The `zeros-ui` skill holds the
 design-system rules; this is the procedure around them.
 
-1. **Frame the change.** Read the zeros-ui skill and the page's current source, tests, and Design frame if present. Name the
-   surface and its owning component, and list the states it must show:
-   default, hover, selected, focus-visible, disabled, loading, empty, error,
-   and long or missing content. Cover Dark and Light, and how Local and cloud
-   workspaces differ, including each cloud VM state (RULES.md §8).
+1. **Frame the change.** Read the zeros-ui skill and the page's current source,
+   tests, and Design frame if present. Name the surface and owning component,
+   then list its default, hover, selected, focus-visible, disabled,
+   cold-loading, revalidation, empty, error/auth, and long or missing-content
+   states. Cold content reads may use a quiet skeleton sized to final geometry;
+   revalidation keeps confirmed same-key data. Keep routine copy concise and
+   preserve actionable errors and sign-in steps. Show shared loading or empty
+   status once at its owning surface instead of repeating it in adjacent panes.
+   Cover Dark and Light, and how Local and cloud workspaces differ, including
+   each cloud VM state (RULES.md §8).
 2. **Design first when the look changes.** Mock it in `Zeros - Design/` (the
    Design tab) and follow its `rules.md`. Frames import the app's own
    stylesheets live as style sources and link `../tokens.css` for Design-only
@@ -52,8 +57,11 @@ design-system rules; this is the procedure around them.
    a page step's surfaces before committing it; compare geometry with a
    tolerance.
 7. **Look at the result** in the running app or a ui-smoke harness, in both
-   themes; a green check is not visual review. Put screenshot paths in the
-   receipt.
+   themes; a green check is not visual review. Compare cold content arrival and
+   same-key revalidation geometry using representative synthetic data. Fix a
+   data waterfall at its source rather than masking it with a loader or fade.
+   Never capture private transcripts in screenshots or recordings; put paths
+   to safe evidence in the receipt.
    Selection changes need real pointer drags and Select All: programmatic
    Range selections bypass CSS. Cover portalled chrome, composed link buttons,
    chat/question/queue content, read-only editors, shadow-DOM diffs and explicit

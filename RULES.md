@@ -129,10 +129,20 @@ the current primitives, token sources, and contrast policy.
   with an arbitrary high `z-index`.
 - Controls are 28px (standard), 24px (compact) or 20px inside a 24px inline
   floating group; same-row controls match heights. Panel headers are 40px.
-  Transitions use the named durations (fast 120, base 150, slow 200). Every
-  in-app wait shows Stream-run; only app startup shows the Island Z weave.
-  Preserve accessible names, an opaque focus indicator, keyboard behavior,
-  reduced-motion behavior, and inertness of hidden content.
+  Transitions use the named durations (fast 120, base 150, slow 200). Motion is
+  brief, purposeful, and tied to state; feedback never gates or delays an
+  action. Prefer transform/opacity over layout animation, avoid unnecessary
+  motion on frequent or keyboard-driven actions, and honor reduced motion.
+  Active run/stream work uses shared activity feedback. A genuine cold content
+  read without a usable same-key snapshot may use a quiet, static skeleton
+  sized to final geometry; expose the busy region accessibly and hide decorative
+  shapes from assistive technology. Revalidation retains confirmed data. Keep
+  actionable errors and sign-in steps explicit; don't skeletonize empty, error,
+  or auth states, or use a loader to hide a waterfall. Only app startup shows
+  the Island Z weave. Avoid repeating shared loading or empty-state messages
+  across adjacent panes; show them once at the owning surface. Preserve
+  accessible names, an opaque focus indicator,
+  keyboard behavior, and inertness of hidden content.
 
 ### Enforcement
 

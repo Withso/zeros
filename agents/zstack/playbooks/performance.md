@@ -75,6 +75,18 @@ records for the app renderer within workload markers; rAF counts and synthetic
 non-damaging inputs are not frames. The last recorded results and open budgets
 are in `agents/zstack/records/design-performance-measurements.md`.
 
+### Local chat and transcript workloads
+
+For Local startup or transcript work, generate a schema-valid synthetic fixture
+at a representative large size. Measure cold app launch, first usable view of
+the long transcript, reopening it after a full app restart, and an in-session
+warm open separately. Record comparable timings and peak/settled memory across
+runs, and verify existing cache/retention bounds and hydration tests; a
+warm-cache screenshot or skeleton is not evidence of faster loading. Never copy
+private user transcripts into fixtures, logs, screenshots, recordings, or
+commits. If the repo has no runner for a requested measure, report that gap as
+unverified rather than inventing a threshold or adding noisy timing assertions.
+
 ## Mac computer use
 
 - Time each hop (driver call, controller `invoke`, engine `/call`, the CLI's
