@@ -80,6 +80,12 @@ describe("snapshot index reuse", () => {
     expect(await contents(snapshot, "kept.txt")).toBe("committed\n");
   });
 
+  it("does not warm where the cache is disabled", async () => {
+    await git("config", "core.sparseCheckout", "true");
+    expect(await warmSnapshotIndex(root)).toBe(false);
+    expect(await capture("sparse")).toBeTruthy();
+  });
+
   it("still captures edits made between warming and the turn", async () => {
     await warmSnapshotIndex(root);
     await writeFile(path.join(root, "kept.txt"), "edited after warming\n");

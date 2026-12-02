@@ -11,6 +11,7 @@ import * as turnsGit from "../git/turns-git";
 interface Internals {
   registerAgentExecutionRoute(input: { executionId: string; agentId: string; ownerId: string; chatId?: string }): void;
   snapshotWarmQueue: Promise<void>;
+  snapshotWarmStopped: boolean;
 }
 
 let root: string;
@@ -51,6 +52,25 @@ describe("warming the turn snapshot cache", () => {
     await engine.snapshotWarmQueue;
     expect(warm).toHaveBeenCalledTimes(1);
     expect(warm).toHaveBeenCalledWith(repo);
+  });
+
+  it("warms a repository once even when chats sit in different folders of it", async () => {
+    const warm = vi.spyOn(turnsGit, "warmSnapshotIndex").mockResolvedValue(true);
+    upsertChat(chat("top", repo));
+    upsertChat(chat("sub", path.join(repo, "src")));
+    engine.registerAgentExecutionRoute({ executionId: "x5", agentId: "codex", ownerId: "desktop", chatId: "top" });
+    engine.registerAgentExecutionRoute({ executionId: "x6", agentId: "codex", ownerId: "desktop", chatId: "sub" });
+    await engine.snapshotWarmQueue;
+    expect(warm).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts no warm after the engine stops", async () => {
+    const warm = vi.spyOn(turnsGit, "warmSnapshotIndex").mockResolvedValue(true);
+    upsertChat(chat("late", repo));
+    engine.snapshotWarmStopped = true;
+    engine.registerAgentExecutionRoute({ executionId: "x7", agentId: "codex", ownerId: "desktop", chatId: "late" });
+    await engine.snapshotWarmQueue;
+    expect(warm).not.toHaveBeenCalled();
   });
 
   it("skips folders that are not Git checkouts and never throws", async () => {

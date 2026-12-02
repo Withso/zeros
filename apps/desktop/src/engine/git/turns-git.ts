@@ -191,6 +191,8 @@ export async function snapshotWorkingTree(
     try {
       const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts);
       timings.reusedIndex = indexCache.reused;
+      // A warm is only worth its hashing when a later capture may reuse it.
+      if (opts.warmOnly && !indexCache.cacheable) return null;
       // Seed the scratch index from HEAD before staging.
       //
       // `add -A` can only stage what is ON DISK, and an EMPTY seed made that
