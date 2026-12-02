@@ -27,9 +27,6 @@ import {
   type SimulatorSetupAction,
 } from "./simulator-setup-model";
 
-// What the tab's buttons and picker do. Outcomes are toasts, as for every
-// other action in the app.
-
 type Device = Pick<SimulatorDevice, "id" | "name" | "platform">;
 
 /** Boots a device the user chose, first warning when the Mac is short on
