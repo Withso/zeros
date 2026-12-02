@@ -32,6 +32,7 @@ const originalOrder = [
   "create-composer",
   "create-source-immediate-escape",
   "cloud-create-failure",
+  "create-shortcut-typing",
   "create-source-tooltip-escape",
   "workbench-status",
   "simulator-tab",
