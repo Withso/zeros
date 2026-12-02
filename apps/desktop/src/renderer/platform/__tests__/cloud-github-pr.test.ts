@@ -399,6 +399,20 @@ describe("writes apply to the revision the clicked view shows", () => {
     expect(ops()).toEqual(["gh.prGet"]);
   });
 
+  it("keeps a line comment's base: compares it with the fresh read and sends it, never the server's newer base", async () => {
+    const movedBase = { ...pr, baseSha: "e".repeat(40) };
+    f.request.mockReset();
+    f.request.mockResolvedValue({ authority, result: movedBase });
+    await expect(requestCloudGithubPr(target, "gh.prComment", { prNumber: 7, body: "x", path: "a.ts", line: 3, side: "LEFT",
+      commitSha: pr.headSha, baseSha: pr.baseSha })).rejects.toMatchObject({ code: "PR_CHANGED" });
+    await expect(requestCloudGithubPr(target, "gh.prComment", { prNumber: 7, body: "x",
+      revision: { headSha: pr.headSha, baseSha: movedBase.baseSha }, baseSha: pr.baseSha })).rejects.toMatchObject({ code: "PR_CHANGED" });
+    f.request.mockReset();
+    f.request.mockResolvedValueOnce({ authority, result: pr }).mockResolvedValueOnce({ authority, result: { id: 1, url: "https://example.test" } });
+    await requestCloudGithubPr(target, "gh.prComment", { prNumber: 7, body: "x", commitSha: pr.headSha, baseSha: pr.baseSha });
+    expect(params(1)).toMatchObject({ headSha: pr.headSha, baseSha: pr.baseSha });
+  });
+
   it("keeps refusing until the clicked view shows the new revision", async () => {
     f.request.mockReset();
     f.request.mockResolvedValue({ authority, result: b });

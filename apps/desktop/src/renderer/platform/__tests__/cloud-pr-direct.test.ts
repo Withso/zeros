@@ -28,7 +28,7 @@ describe("cloud PR status read on this Mac", () => {
     expect(got).toEqual(pr); expect(checked).toEqual(checks);
     expect(f.invoke).toHaveBeenCalledOnce();
     expect(f.invoke).toHaveBeenCalledWith("cloud_pr_status", { ...target, prNumber: 7,
-      expected: { repositoryId: "4242", branch: "feature" } });
+      expected: { repositoryId: "4242", branch: "feature" }, hint: "s1" });
   });
 
   it("names the repository folder of a workspace of several", async () => {

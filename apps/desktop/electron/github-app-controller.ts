@@ -453,11 +453,18 @@ export class GithubAppController {
   async refresh(
     input: {
       force?: boolean;
+      /** The access token GitHub refused. Renewal happens only while it is still the current token, so a late
+       * report never marks its healthy replacement rejected; otherwise the current credential is returned. */
+      rejectedAccessToken?: string;
     } = {},
   ): Promise<GithubAppCredential | null> {
     if(this.deps.devReference)return null;
     const initial = await this.deps.credentialStore.get("github-app");
     if (!initial) return null;
+    if (input.rejectedAccessToken !== undefined) {
+      if (initial.accessToken !== input.rejectedAccessToken) return initial;
+      input = { ...input, force: true };
+    }
     const session = await this.deps.getSession();
     if (!session) {
       throw new GithubAppFlowError(
@@ -499,7 +506,8 @@ export class GithubAppController {
       }
       const latest = await this.deps.credentialStore.get("github-app");
       if (!latest) return null;
-      return this.refreshUnderLock(latest, force);
+      if (input.rejectedAccessToken !== undefined && latest.accessToken !== input.rejectedAccessToken) return latest;
+      return this.refreshUnderLock(latest, force, input.rejectedAccessToken);
     })();
     this.refreshInFlight = run;
     this.refreshInFlightForced = force;
@@ -518,6 +526,7 @@ export class GithubAppController {
   private async refreshUnderLock(
     initial: GithubAppCredential,
     force: boolean,
+    rejectedAccessToken?: string,
   ): Promise<GithubAppCredential | null> {
     return this.deps.withCredentialLock(async () => {
       const current = await this.deps.credentialStore.get("github-app");
@@ -537,6 +546,8 @@ export class GithubAppController {
       }
       // A sibling dev worktree rotated while we waited for the shared lock.
       if (!sameRotatingPair(current, initial)) return current;
+      // Compared under the lock: only the refused token itself is reported and renewed.
+      if (rejectedAccessToken !== undefined && current.accessToken !== rejectedAccessToken) return current;
       const due =
         current.expiresAtMs === undefined ||
         current.expiresAtMs - this.now() < 60_000;

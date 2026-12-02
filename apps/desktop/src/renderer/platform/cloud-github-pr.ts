@@ -146,13 +146,15 @@ export function cloudPrDisplayStamp(workspaceId: string, prNumber: number): stri
   return scope ? stampFor(scope.target, scope.repository?.key) : null;
 }
 const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
-/** The revision the clicked view shows: its PR's head and base, or the head an action names (Re-run, a commit). */
+/** The revision the clicked view shows: its PR's head and base, or the head and base an action names (Re-run, a
+ * line comment on a diff). Every supplied head must agree, as must every supplied base. */
 function clickedRevision(revision: unknown, params: Record<string, unknown>): Partial<Revision> | "conflict" | null {
   const view = revision && typeof revision === "object" ? revision as { headSha?: unknown; baseSha?: unknown } : {};
   const heads = [view.headSha, params.headSha, params.commitSha].filter(value => value !== undefined);
-  if (!heads.length || !heads.every(sha)) return null;
-  if (new Set(heads).size > 1) return "conflict";
-  return { headSha: heads[0] as string, ...(sha(view.baseSha) ? { baseSha: view.baseSha } : {}) };
+  const bases = [view.baseSha, params.baseSha].filter(value => value !== undefined);
+  if (!heads.length || !heads.every(sha) || !bases.every(sha)) return null;
+  if (new Set(heads).size > 1 || new Set(bases).size > 1) return "conflict";
+  return { headSha: heads[0] as string, ...(bases.length ? { baseSha: bases[0] as string } : {}) };
 }
 
 /** The last confirmed authority for a workspace id, resolved the same way as its requests. */

@@ -16,8 +16,8 @@ let prReader: ReturnType<typeof createCloudPrReader> | undefined;
 function cloudPrReader() {
   if (prReader) return prReader;
   const reader = createCloudPrReader({
-    credential: async force => {
-      const credential = await refreshGithubAppCredential(force ? { force: true } : {});
+    credential: async rejected => {
+      const credential = await refreshGithubAppCredential(rejected !== undefined ? { rejectedAccessToken: rejected } : {});
       return credential ? { accessToken: credential.accessToken, githubUserId: credential.githubUserId } : null;
     },
     session: getValidSessionForMain,
@@ -26,10 +26,12 @@ function cloudPrReader() {
       if (!session) return null;
       const response = await controlPlaneFetch(`${controlPlaneBaseUrl().replace(/\/+$/, "")}${path}`, {
         method: "GET", redirect: "error", signal: AbortSignal.timeout(20_000),
-        // Shared workspaces decode with team ownership, as the renderer's own reads do.
-        headers: { authorization: `Bearer ${session.accessToken}`, "X-Zeros-Team-Sharing": "1", "X-Zeros-Team-Ownership": "1" },
+        // The person's own view, with the full repository layout. A teammate's workspace is not served here, so its
+        // PR status reads through the control plane, whose PR route decides for that viewer.
+        headers: { authorization: `Bearer ${session.accessToken}` },
       });
-      if (response.status === 403 || response.status === 404) { await response.body?.cancel(); return null; }
+      // A refusal (a teammate's workspace, an older control plane) is an answer: this read goes through Zeros.
+      if (response.status >= 400 && response.status < 500 && response.status !== 429) { await response.body?.cancel(); return null; }
       if (!response.ok) { await response.body?.cancel(); throw new Error("Control plane unavailable"); }
       return response.json();
     },

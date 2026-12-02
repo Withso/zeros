@@ -324,6 +324,7 @@ export async function completeGithubAppConnection(input: {
 export async function refreshGithubAppCredential(
   input: {
     force?: boolean;
+    rejectedAccessToken?: string;
   } = {},
 ): Promise<GithubAppCredential | null> {
   return githubAppController().refresh(input);

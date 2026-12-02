@@ -19,7 +19,7 @@ type Waiter = { part: Part; resolve(value: unknown): void; reject(error: unknown
 type Batch = { waiters: Waiter[]; settled: boolean };
 
 /** After main declines a PR, read it through the control plane for this long before asking main again. */
-const DECLINED_MS = 5 * 60_000;
+const DECLINED_MS = 60_000;
 const batches = new Map<string, Batch>();
 const declined = new Map<string, number>();
 const changed = () => new Error("Your GitHub connection or workspace changed. Refresh before continuing.");
@@ -56,13 +56,15 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
   if (!body || !stamp) return null;
   const key = JSON.stringify([stamp, workspaceId, body]);
   if ((declined.get(key) ?? 0) > Date.now()) return null;
+  // The stamp doubles as main's change marker: a new account, connection generation or pin re-reads its evidence.
+  const invoke = { ...body, hint: stamp };
   return new Promise((resolve, reject) => {
     const joined = batches.get(key);
     if (joined && !joined.settled) { joined.waiters.push({ part, resolve, reject }); return; }
     const batch: Batch = { waiters: [{ part, resolve, reject }], settled: false };
     batches.set(key, batch);
     const settle = () => { batch.settled = true; if (batches.get(key) === batch) batches.delete(key); };
-    nativeInvoke<Direct>("cloud_pr_status", body).then(result => {
+    nativeInvoke<Direct>("cloud_pr_status", invoke).then(result => {
       settle();
       if (cloudPrDisplayStamp(workspaceId, prNumber) !== stamp) { for (const waiter of batch.waiters) waiter.reject(changed()); return; }
       for (const waiter of batch.waiters) waiter.resolve(waiter.part === "pr" ? result.pr : result.checks);

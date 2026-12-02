@@ -14,11 +14,12 @@ import { z } from "zod";
 
 export type CloudPrReaderCredential = { accessToken: string; githubUserId?: string | undefined };
 export type CloudPrReaderDeps = {
-  /** This Mac's GitHub App credential for the signed-in account, renewed when due; `force` after GitHub refused it. */
-  credential(force: boolean): Promise<CloudPrReaderCredential | null>;
+  /** This Mac's GitHub App credential for the signed-in account, renewed when due. With `rejected` (the token
+   * GitHub refused), renewed only while that is still the current token; otherwise the current credential. */
+  credential(rejected?: string): Promise<CloudPrReaderCredential | null>;
   /** The signed-in session's identity; main's cached authority belongs to it. */
   session(): Promise<{ sub: string; accountId?: string | undefined; sessionId?: string | undefined } | null>;
-  /** A control-plane GET as the signed-in session: the JSON body, null when refused (403/404); throws otherwise. */
+  /** A control-plane GET as the signed-in session: the JSON body, null when refused (a 4xx); throws otherwise. */
   controlPlane(path: string): Promise<unknown>;
   /** GitHub fetch (GraphQL). */
   githubFetch: typeof fetch;
@@ -38,6 +39,8 @@ export const CloudPrStatusRequestSchema = z.object({
   folder: z.string().regex(/^[A-Za-z0-9_.-]{1,100}$/).refine(value => value !== "." && value !== "..").optional(),
   prNumber: z.number().int().positive().max(2_147_483_647),
   expected: z.object({ repositoryId: githubId, branch: z.string().min(1).max(255) }).strict().optional(),
+  /** The renderer's change marker (account, connection generation, catalog lifetime): a new one re-reads evidence. */
+  hint: z.string().min(1).max(256).optional(),
 }).strict();
 export type CloudPrStatusRequest = z.infer<typeof CloudPrStatusRequestSchema>;
 /** What main reads: the control plane's pin for that repository and the cloud connection's GitHub account. */
@@ -49,12 +52,13 @@ export const AUTHORITY_TTL_MS = 5 * 60_000;
 /** A refusal or failure is re-asked no sooner than this; so is a pin the renderer reports as different. */
 const AUTHORITY_RETRY_MS = 30_000;
 const ConnectionReply = z.object({
+  generation: z.string().max(128).optional(),
   selectedMethod: z.string().nullable(),
   methods: z.object({ "github-app": z.object({ health: z.string(), githubUserId: githubId.optional() }).passthrough() }).passthrough(),
 }).passthrough();
 const GithubState = z.object({ repositoryId: githubId, branch: z.string().min(1).max(255).nullable() }).passthrough();
 const WorkspaceReply = z.object({ workspace: z.object({
-  id: uuid, organizationId: uuid, repository: slug,
+  id: uuid, organizationId: uuid, repository: slug, readOnly: z.boolean().optional(), teamSharing: z.unknown().optional(),
   capabilities: z.object({ githubPullRequests: z.literal(1).optional() }).passthrough(),
   github: GithubState.optional(),
   root: z.string().optional().catch(undefined),
@@ -67,8 +71,9 @@ function pinOf(reply: unknown, request: CloudPrStatusRequest): Pin | null {
   const parsed = WorkspaceReply.safeParse(reply);
   if (!parsed.success) return null;
   const workspace = parsed.data.workspace;
+  // A read-only view (a teammate's workspace) is the PR route's to refuse or allow: it reads through the control plane.
   if (workspace.id !== request.workspaceId || workspace.organizationId !== request.organizationId ||
-      workspace.capabilities.githubPullRequests !== 1) return null;
+      workspace.capabilities.githubPullRequests !== 1 || workspace.readOnly === true || workspace.teamSharing !== undefined) return null;
   const several = workspace.root && workspace.repositories && workspace.repositories.length > 1 ? workspace.repositories : null;
   let repository: string, github: z.infer<typeof GithubState> | undefined;
   if (request.folder === undefined) {
@@ -260,46 +265,61 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
   let blockedUntil = 0;
   const flights = new Map<string, Promise<CloudPrStatus>>();
   type Cached<T> = { value: T | null; at: number; ok: boolean; pending?: Promise<T | null> };
-  const accounts = new Map<string, Cached<string>>(), pins = new Map<string, Cached<Pin>>();
+  type Account = { githubUserId: string | null; generation: string | null };
+  const accounts = new Map<string, Cached<Account>>(), documents = new Map<string, Cached<unknown>>();
+  /** The renderer's last change marker per organization: a new one (its account, connection or catalog changed)
+   * re-reads main's evidence at once. It can only prompt a read, never authorize one. */
+  const hints = new Map<string, string>();
   /** Evidence the control plane reports for this session, shared by concurrent reads, fresh for AUTHORITY_TTL_MS. A
-   * refusal or failure is re-asked after AUTHORITY_RETRY_MS; meanwhile, and once evidence expires, nothing is admitted. */
-  const evidence = <T>(cache: Map<string, Cached<T>>, key: string, load: () => Promise<T | null>, recheck = false): Promise<T | null> => {
+   * refusal or failure is re-asked after AUTHORITY_RETRY_MS; meanwhile, and once evidence expires, nothing is admitted.
+   * `refresh`: "soon" re-reads evidence older than AUTHORITY_RETRY_MS, "now" re-reads it unconditionally. */
+  const evidence = <T>(cache: Map<string, Cached<T>>, key: string, load: () => Promise<T | null>,
+    refresh: "none" | "soon" | "now" = "none"): Promise<Cached<T>> => {
     const held = cache.get(key), age = held ? now() - held.at : Infinity;
-    if (held?.pending) return held.pending;
-    if (held && (held.ok ? age < AUTHORITY_TTL_MS && !(recheck && age >= AUTHORITY_RETRY_MS) : age < AUTHORITY_RETRY_MS))
-      return Promise.resolve(held.ok ? held.value : null);
-    const started = now(), startEpoch = epoch;
-    const entry: Cached<T> = { value: null, at: started, ok: false };
+    if (held?.pending) return held.pending.then(() => held);
+    const fresh = held && (held.ok ? age < AUTHORITY_TTL_MS && refresh !== "now" && !(refresh === "soon" && age >= AUTHORITY_RETRY_MS)
+      : age < AUTHORITY_RETRY_MS && refresh !== "now");
+    if (held && fresh) return Promise.resolve(held);
+    const startEpoch = epoch;
+    const entry: Cached<T> = { value: null, at: now(), ok: false };
     entry.pending = load().then(value => { entry.value = value; entry.ok = true; return value; }, () => null)
       .finally(() => { delete entry.pending; if (epoch !== startEpoch) cache.delete(key); });
     cache.set(key, entry);
     while (cache.size > 64) cache.delete(cache.keys().next().value!);
-    return entry.pending;
+    return entry.pending.then(() => entry);
   };
   const owner = (session: NonNullable<Awaited<ReturnType<CloudPrReaderDeps["session"]>>>) =>
     JSON.stringify([session.sub, session.accountId ?? null, session.sessionId ?? null]);
-  /** The pin and GitHub account this read may use, from main's own evidence; null hands it to the control plane. */
-  const target = async (request: CloudPrStatusRequest): Promise<ReadTarget | null> => {
+  /** The pin and GitHub account this read may use, from main's own evidence, and a check that the account evidence it
+   * came from is still the current one; null hands the read to the control plane. */
+  const target = async (request: CloudPrStatusRequest): Promise<{ read: ReadTarget; current(): boolean } | null> => {
     const session = await deps.session();
     if (!session) return null;
-    const who = owner(session);
-    const [githubUserId, pin] = await Promise.all([
-      evidence(accounts, JSON.stringify([who, request.organizationId]), async () => {
+    const who = owner(session), org = JSON.stringify([who, request.organizationId]);
+    const changed = request.hint !== undefined && hints.get(org) !== request.hint;
+    if (request.hint !== undefined) { hints.set(org, request.hint); while (hints.size > 64) hints.delete(hints.keys().next().value!); }
+    const docKey = JSON.stringify([who, request.organizationId, request.workspaceId]);
+    const heldPin = (() => { const doc = documents.get(docKey); return doc?.ok ? pinOf(doc.value, request) : null; })();
+    // The renderer seeing another pin prompts a sooner re-read; the control plane's answer decides.
+    const differs = !!request.expected && (!heldPin || heldPin.repositoryId !== request.expected.repositoryId || heldPin.branch !== request.expected.branch);
+    const [account, doc] = await Promise.all([
+      evidence(accounts, org, async (): Promise<Account> => {
         const status = ConnectionReply.safeParse(await deps.controlPlane(
           `/v1/cloud-v2/github/connection?organizationId=${request.organizationId}`));
         const app = status.success ? status.data.methods["github-app"] : undefined;
-        return status.success && status.data.selectedMethod === "github-app" && app?.health === "connected" && app.githubUserId
-          ? app.githubUserId : null;
-      }),
-      (() => {
-        const key = JSON.stringify([who, request.organizationId, request.workspaceId, request.folder ?? null]);
-        const held = pins.get(key)?.value;
-        // The renderer seeing another pin prompts a sooner re-read; the control plane's answer decides.
-        const differs = !!request.expected && (!held || held.repositoryId !== request.expected.repositoryId || held.branch !== request.expected.branch);
-        return evidence(pins, key, async () => pinOf(await deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`), request), differs);
-      })(),
+        return { generation: status.success ? status.data.generation ?? null : null,
+          githubUserId: status.success && status.data.selectedMethod === "github-app" && app?.health === "connected" && app.githubUserId
+            ? app.githubUserId : null };
+      }, changed ? "now" : "none"),
+      evidence(documents, docKey, () => deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`),
+        changed ? "now" : differs ? "soon" : "none"),
     ]);
-    return githubUserId && pin ? { ...pin, prNumber: request.prNumber, githubUserId } : null;
+    const githubUserId = account.ok ? account.value?.githubUserId : null, pin = doc.ok ? pinOf(doc.value, request) : null;
+    if (!githubUserId || !pin) return null;
+    // A view for another checkout never receives this one's PR: the caller's pin must be the control plane's.
+    if (request.expected && (pin.repositoryId !== request.expected.repositoryId || pin.branch !== request.expected.branch)) return null;
+    return { read: { ...pin, prNumber: request.prNumber, githubUserId },
+      current: () => accounts.get(org) === account && account.ok && !account.pending && documents.get(docKey) === doc };
   };
   const query = async (credential: CloudPrReaderCredential, request: ReadTarget) => {
     const [owner, name] = request.repository.split("/") as [string, string];
@@ -320,9 +340,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     }
     return response.status === 429 ? now() + 60_000 : null;
   };
-  const credential = async (force: boolean) => {
+  const credential = async (rejected?: string) => {
     let value: CloudPrReaderCredential | null;
-    try { value = await deps.credential(force); } catch { throw failure.fallback(); }
+    try { value = await deps.credential(rejected); } catch { throw failure.fallback(); }
     if (!value) throw failure.fallback();
     return value;
   };
@@ -340,7 +360,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     }
   };
   const attempt = async (request: ReadTarget, current: () => void): Promise<CloudPrStatus> => {
-    let held = await credential(false);
+    let held = await credential();
     current();
     let response = await query(held, request);
     current();
@@ -348,11 +368,9 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       await response.body?.cancel();
       // Recheck after the wait: a rotation or sign-out meanwhile restarts or drops this read rather than act on it.
       current();
-      // Renew only the refused token: the controller reports and replaces whichever token is current, so a
-      // replacement installed meanwhile is used as is (Conductor's report-failure).
-      const latest = await credential(false);
-      current();
-      held = latest.accessToken !== held.accessToken ? latest : await credential(true);
+      // Renew only the refused token: the controller compares it under its lock, so a replacement installed
+      // meanwhile is used as is and never reported (Conductor's report-failure).
+      held = await credential(held.accessToken);
       current();
       response = await query(held, request);
       current();
@@ -392,25 +410,28 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     return projectCloudPrStatus(body.data, failedRequired);
   };
   return {
-    read(value: unknown): Promise<CloudPrStatus> {
+    async read(value: unknown): Promise<CloudPrStatus> {
       const parsed = CloudPrStatusRequestSchema.safeParse(value);
-      if (!parsed.success) return Promise.reject(failure.fallback());
-      if (now() < blockedUntil) return Promise.reject(failure.limited());
-      // Views asking for the same PR while a read is outstanding share it until it settles.
-      const { expected: _expected, ...request } = parsed.data;
-      const key = JSON.stringify([epoch, request]);
-      const existing = flights.get(key);
-      if (existing) return existing;
+      if (!parsed.success) throw failure.fallback();
       const started = epoch;
-      const pending = target(parsed.data).then(resolved => {
-        if (epoch !== started || !resolved) throw failure.fallback();
-        return run(resolved, started);
-      }).finally(() => { if (flights.get(key) === pending) flights.delete(key); });
-      flights.set(key, pending);
-      return pending;
+      // Eligibility first: an organization this Mac does not read for goes to the control plane, backoff or not.
+      const resolved = await target(parsed.data);
+      if (epoch !== started || !resolved) throw failure.fallback();
+      if (now() < blockedUntil) throw failure.limited();
+      // Views asking for the same resolved checkout and account share one read until it settles.
+      const key = JSON.stringify([started, resolved.read]);
+      let pending = flights.get(key);
+      if (!pending) {
+        const flight = run(resolved.read, started).finally(() => { if (flights.get(key) === flight) flights.delete(key); });
+        flights.set(key, pending = flight);
+      }
+      const status = await pending;
+      // Delivered only while the evidence this caller resolved is still main's current evidence.
+      if (epoch !== started || !resolved.current()) throw failure.fallback();
+      return status;
     },
     /** Account change or sign-out: replies to earlier reads are not delivered. */
-    clear(): void { epoch++; flights.clear(); accounts.clear(); pins.clear(); blockedUntil = 0; },
+    clear(): void { epoch++; flights.clear(); accounts.clear(); documents.clear(); hints.clear(); blockedUntil = 0; },
     /** The GitHub App credential changed: reads in flight start once more with the current one. */
     credentialChanged(): void { credentialEpoch++; },
   };
