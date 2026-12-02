@@ -87,6 +87,7 @@ export function ModelPill({
   onRefreshModels,
   onSelectAgentModel,
   redirectCrossAgent,
+  onCloseFocus,
   active = true,
 }: {
   agents?: BridgeRegistryAgent[] | null;
@@ -113,6 +114,8 @@ export function ModelPill({
    *  chat) — those rows then show a ↗ in the dropdown. */
   redirectCrossAgent?: boolean;
   active?: boolean;
+  /** Gives the keyboard back to the host composer after a pick or Escape. */
+  onCloseFocus?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   // Close while the host composer is concealed (see ComposerConcealedContext).
@@ -160,6 +163,7 @@ export function ModelPill({
       open={open && !concealed && active}
       onOpenChange={(nextOpen) => { if (nextOpen && active && !concealed) onRefreshModels?.(); setOpen(nextOpen); }}
       redirectCrossAgent={redirectCrossAgent}
+      onCloseFocus={onCloseFocus}
       onConfigure={onConfigure}
       onSelect={(sel) => {
         if (agentFamily(sel.agentId) === agentFamily(agentId)) {

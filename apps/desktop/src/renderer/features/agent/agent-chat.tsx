@@ -1523,6 +1523,7 @@ function AgentChatBody({
     return (
       <>
         <ModelPill
+          onCloseFocus={() => composerFocusRef.current()}
           agents={agentsList}
           agentId={stagedPick?.agentId ?? chatThread.agentId}
           initialize={stagedPick && isHarnessChange(chatThread.agentId, stagedPick.agentId) ? null : session.initialize}

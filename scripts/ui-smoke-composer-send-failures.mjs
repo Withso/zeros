@@ -9,6 +9,7 @@ import { checkAgentPreparationFailures } from "./ui-smoke-agent-preparation.mjs"
 import { checkCloudTurnFeedback, checkRestoredCloudPlan } from "./ui-smoke-cloud-turn-feedback.mjs";
 import { checkComposerDockFade } from "./ui-smoke-composer-dock-fade.mjs";
 import { checkPromptFold } from "./ui-smoke-composer-prompt-fold.mjs";
+import { checkModelPickerFocus } from "./ui-smoke-model-picker-focus.mjs";
 
 export async function runComposerSendFailuresSmoke({ page, check, harnessBase }) {
   await page.clock.install();
@@ -19,6 +20,8 @@ export async function runComposerSendFailuresSmoke({ page, check, harnessBase })
   if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
   const open = () => page.goto(`${harnessBase}/harness-composer-send-failures.html`);
   await checkClaudeModelSwitch({ page, check, harnessBase });
+  await open();
+  await checkModelPickerFocus({ page, check });
   await open();
   await checkAgentPreparationFailures({ page, check });
   await checkTranscriptResumePresentation({ page, check, screenshotDir });
