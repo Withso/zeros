@@ -468,6 +468,22 @@ describe("Claude fallback model persistence", () => {
     } finally { await adapter.dispose(); }
   });
 
+  it("runs a repository Claude review and returns to the prior model for the next turn", async () => {
+    const mock = makePushableQuery();
+    const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });
+    try {
+      const { session } = await adapter.newSession({ cwd: "/tmp", env: {
+        ANTHROPIC_MODEL: "claude-sonnet-5", ZEROS_REVIEW_MODEL: "claude-opus-5",
+      } });
+      for (const [index, text] of ["/review", "Continue"].entries()) {
+        const turn = adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock(text)] });
+        await vi.waitFor(() => expect(mock.inputsSeen).toHaveLength(index + 1));
+        mock.push({ type: "result", subtype: "success", result: "Done", uuid: "result-" + index });
+        await turn;
+      }
+      expect(mock.control.models).toEqual(["claude-opus-5", "claude-sonnet-5"]);
+    } finally { await adapter.dispose(); }
+  });
   it("ignores retired app fallback and budget settings, including legacy config updates", async () => {
     const mock = makePushableQuery();
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: mock.queryFn });

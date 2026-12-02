@@ -82,6 +82,7 @@ not prove its contents, and bypassing the wrapper remains a review concern.
 | [R5](../../RULES.md#1-preserve-behavior-and-compatibility) Target selection writes metadata; history mutations require a separate explicit action. <!-- rule:RULES.md:8925a107258591dd --> | judgment only | No general gate proves a selector cannot initiate a history mutation. |
 | [R6](../../RULES.md#1-preserve-behavior-and-compatibility) Derive each Git view/count from its comparison; All owns the badge and AD is 0/0/1/1. <!-- rule:RULES.md:8de56d451d22b90c --> | `git/diff.test.ts` | Git comparison cases; UI badge plumbing also needs adjacent UI tests. |
 | [R7](../../RULES.md#1-preserve-behavior-and-compatibility) Keep changes scoped and preserve unrelated dirty-tree work. <!-- rule:RULES.md:60aea82be91c14f0 --> | judgment only | Review; no general automated gate. |
+| [R105](../../RULES.md#2-repository-boundaries) Use the Dev acceptance runner with a Dev-scoped connection and report unavailable evidence. <!-- rule:RULES.md:49c55489a2ad156a --> | `dev-acceptance.test.ts` | Covers connection scope, report redaction and unavailable evidence. Live authorization remains an operator responsibility. |
 | [R8](../../RULES.md#2-repository-boundaries) Keep the intentional top-level repository layout. <!-- rule:RULES.md:31421a910ea7b6f4 --> | `repository-layout.test.ts` | Audited directories and known boundaries only. |
 | [R9](../../RULES.md#2-repository-boundaries) Desktop owns Electron, Local engine and renderer. <!-- rule:RULES.md:7365215863b2da59 --> | `repository-layout.test.ts` | Known layout/deployment contracts; choosing the correct owner is judgment. |
 | [R10](../../RULES.md#2-repository-boundaries) Control plane owns the API, feedback and migrations. <!-- rule:RULES.md:220727fe056c00b7 --> | `repository-layout.test.ts` | Known layout/deployment contracts; choosing the correct owner is judgment. |
@@ -172,6 +173,7 @@ a workflow job. CI lanes run only under the repository's existing scope policy.
 | `CI secret scan` | CI lane | `.github/workflows/ci.yml#secret-scan` |
 | `agent:check` | script | `package.json#agent:check` |
 | `dev-environment-setup.test.ts` | test | `scripts/__tests__/dev-environment-setup.test.ts` |
+| `dev-acceptance.test.ts` | test | `scripts/__tests__/dev-acceptance.test.ts` |
 | `agent-env-check.test.ts` | test | `scripts/__tests__/agent-env-check.test.ts` |
 | `agent:merge` | script | `package.json#agent:merge` |
 | `build:ui` | script | `package.json#build:ui` |

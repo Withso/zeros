@@ -505,7 +505,7 @@ export function pruneCloudRepositories(repositories: readonly string[]): string 
 
 /** New clean images contain no checkout. Retries never reset an existing
  * worktree. Credentials are a one-command header, never a remote URL. */
-export function hydrateCloudRepository(workspace: CloudV2Workspace, canonicalRepository = workspace.repository): string {
+export function hydrateCloudRepository(workspace: CloudV2Workspace, canonicalRepository = workspace.repository, fixtureUrl?: string): string {
   if (!repositorySchema.safeParse(workspace.repository).success || !repositorySchema.safeParse(canonicalRepository).success) throw new Error("Invalid repository");
   const q = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
   const directory = workspaceCheckoutPath(workspace), url = `https://github.com/${canonicalRepository}.git`;
@@ -517,7 +517,9 @@ export function hydrateCloudRepository(workspace: CloudV2Workspace, canonicalRep
     `  mkdir -p -- ${q(directory.slice(0, directory.lastIndexOf("/")))}`,
     `  clone_tmp=$(mktemp -d ${q(`${directory.slice(0, directory.lastIndexOf("/"))}/.zeros-clone.XXXXXXXX`)})`,
     `  trap 'rm -rf -- "$clone_tmp"' EXIT`,
-    `  git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER clone -- ${q(url)} "$clone_tmp"`,
+    fixtureUrl
+      ? `  git -c http.followRedirects=false --config-env=${q(`http.${fixtureUrl}/.extraHeader=ZEROS_GITHUB_AUTH_HEADER`)} clone -- ${q(fixtureUrl)} "$clone_tmp" && git -C "$clone_tmp" remote set-url origin ${q(url)}`
+      : `  git --config-env=http.extraHeader=ZEROS_GITHUB_AUTH_HEADER clone -- ${q(url)} "$clone_tmp"`,
     // A clean restore can recreate the branch before boot, so the clone itself requests setup.
     '  touch -- "$clone_tmp/.git/zeros-setup-required"',
     // Same filesystem, atomic publication. A retry or another creator must

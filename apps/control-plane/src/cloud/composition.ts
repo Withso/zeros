@@ -1,5 +1,5 @@
+import { repositoryBehaviorRoutes } from "./repository-behavior.js";
 import { z } from "zod";
-import { localDevelopmentOwner } from "../development-environment.js";
 import { githubRepositoryAccess } from "./github-repository-access.js";
 import { otherRepositories, lifecycleCheckouts, workerRepositories, workspaceTokenSource, type WorkerRepositoryConfig } from "./workspace-repositories.js";
 import { repositorySetupReports } from "./workspace-repository-setup.js";
@@ -40,6 +40,9 @@ import { readOnlyToken, resolveWorkspaceSubmodules, lifecycleSubmoduleToken, wit
 import { createCloudGithubServices } from "./github-composition.js";
 import { CLOUD_V2_READY_CHANNEL, CLOUD_V2_BOOT_CHANNEL, WorkerReadySignals, notifyCloudV2WorkerBoot } from "./worker-ready.js";
 import { hydrateCloudRepository, type CloudSourceProof, type CloudSourceTarget } from "./source-authority.js";
+import { createDevGithubChooser } from "./dev-github-chooser.js";
+import { executeDevFixturePr } from "./dev-github-pr.js";
+import { assertCloudGithubPrContext } from "./github-pr-service.js";
 import { HISTORY_OPS, readCloudV2History, type HistoryStore } from "./history.js";
 import { CLOUD_V2_HOME, CLOUD_V2_LIFECYCLE_CHANNEL, CloudV2Lifecycle, type CloudV2TimingRecord } from "./lifecycle.js";
 import { cloudV2CheckpointStorage, openCheckpointKey, sealCheckpointKey } from "./checkpoint.js";
@@ -56,12 +59,13 @@ import { LiveRecoverySignals } from "./live-recovery-signals.js";
 import { LiveRecoveryStore } from "./live-recovery-store.js";
 import { cloudV2Runtime } from "./runtime.js";
 import type { CloudV2RouteDeps } from "./routes.js";
+import { DevChatWriteProbe } from "./dev-chat-write-probe.js";
 import { CloudV2Store, cloudV2WorkspaceFromRow, setCloudV2RetentionDocuments, type CloudV2LifecycleWorkspace, type CloudV2WorkerSession, type CloudV2Workspace } from "./store.js";
 import { CloudV2WorkerSigner } from "./worker-auth.js";
 import { openPortToken, sealPortToken } from "./worker-port-token.js";
 import { workerReroute } from "./worker-reroute.js";
 import type { CloudV2WorkerRouteDeps } from "./worker-routes.js";
-import { cloudV2SandboxName } from "./resource-names.js";
+import { cloudV2PreviewResourceScope, cloudV2ResourceOwner, cloudV2SandboxName } from "./resource-names.js";
 import { CloudV2PromptSignals } from "./prompt-signals.js";
 import { createMcpServices } from "../mcp/composition.js";
 import { CLOUD_ENVIRONMENT_RELOAD_CHANNEL, CloudEnvironments } from "./environment-store.js";
@@ -143,13 +147,16 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   if (!v2) return null;
   // Retention's document fields and Keep routes exist only where retention runs (CLOUD_V2_RETENTION_ENABLED).
   setCloudV2RetentionDocuments(v2.retention === true);
-  const localOwner = localDevelopmentOwner(config.development);
+  const owner = cloudV2ResourceOwner(config.development);
+  const preview = typeof owner === "object" ? owner : undefined;
+  const previewScope = preview ? cloudV2PreviewResourceScope(preview) : undefined;
   const keys = cloudAgentCredentialKeys(config.cloudAgentCredentials ?? null);
   if (!keys) throw new Error("Cloud v2 requires the credential encryption keyring");
-  const store = new CloudV2Store(pool, keys);
+  const devChatWrites = preview && { lease: preview.lease, probe: new DevChatWriteProbe(pool, preview) };
+  const store = new CloudV2Store(pool, keys, devChatWrites?.probe);
   const recoveryStore = new CloudRecoveryStore(pool);
-  const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store);
-  const activeCreateRuntime = activeRuntimeQualification(config.deploymentChannel, v2.runtime);
+  const runtime = cloudV2Runtime(v2.runtime.sha256, v2.runtime.store, previewScope);
+  const activeCreateRuntime = activeRuntimeQualification(config.deploymentChannel, v2.runtime, preview);
   const runtimeCanary = config.deploymentChannel === "alpha" && v2.runtimeCanary ? new RuntimeCanaryAuthority(v2.runtimeCanary) : undefined;
   const defaultRuntimeForWorkspace = workspaceRuntimeResolver(pool, runtime, runtimeCanary?.policy);
   const runtimeForWorkspace = async (workspace: CloudV2Workspace & { executionTransitionId?: string; recoveryAttemptId?: string; executionMode?: CloudV2WorkerSession["executionMode"] }) => {
@@ -165,8 +172,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     return await executionCreationRuntime(pool, workspace.id, selected, activeCreateRuntime) ?? selected;
   };
   const compute = new BoatCloudV2Compute(new BoatApiClient({
-    apiKey: v2.boat.apiKey, timeoutMs: 120_000, ...(v2.boat.billingOrg ? { billingOrg: v2.boat.billingOrg } : {}),
-  }));
+    ...v2.boat, timeoutMs: 120_000,
+  }), undefined, undefined, previewScope);
   const apiCredentials = new CloudApiCredentials(pool), apiTokens = new CloudWorkspaceApiTokens(pool, keys);
   const localDevices = new CloudLocalDevices(pool), localCommandSignals = new CloudLocalCommandSignals(listenerPool);
   const localCommands = new CloudLocalCommands(pool,keys,localDevices);
@@ -177,9 +184,35 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   };
   const signer = new CloudV2WorkerSigner(v2.workerSigningKey, v2.workerSigningKeyPrevious);
   const logins = createCloudV2AgentLogins(pool, keys);
-  const github = createCloudGithubServices(pool, config.github, keys, store);
+  const github = createCloudGithubServices(pool, config.github, keys, store, fetch, config);
+  const devGithub = createDevGithubChooser(config, github.connections.store);
+  const isDevFixture = (workspace: CloudV2Workspace) => !!devGithub?.isFixtureRepository(workspace.repository) && devGithub.ownsBranch(workspace.branch);
+  const fixtureRun = async (workspace: CloudV2Workspace) => {
+    requireWorkspaceCreator(workspace);
+    const target = await github.identities.primary(workspace);
+    return devGithub!.run({ organizationId: workspace.organizationId, userId: workspace.creatorUserId },
+      { ...target, branch: workspace.branch, baseBranch: workspace.baseBranch });
+  };
+  const devFixturePr = async (id: string, userId: string, body: unknown) => {
+    if (!devGithub) return;
+    const row = await withSystemTx(pool, async tx => (await tx.query<{ repository: string; branch: string }>(
+      "SELECT repository,branch FROM cloud_v2_workspaces WHERE id=$1", [id])).rows[0]);
+    if (!row || !devGithub.isFixtureRepository(row.repository) || !devGithub.ownsBranch(row.branch)) return;
+    const workspace = await store.get(id, userId);
+    const run = await fixtureRun(workspace);
+    const context = await github.metadata.context(id, userId);
+    const current = async () => {
+      const live = await store.get(id, userId);
+      const receipt = await fixtureRun(live);
+      if (receipt.capability !== run.capability) throw new HttpError(409, "github_authorization_changed", "The Dev fixture connection changed.");
+      assertCloudGithubPrContext(context, await github.metadata.context(id, userId));
+    };
+    return executeDevFixturePr(devGithub, run, context, body, current,
+      (result, generation) => github.metadata.recordPr(context, result, generation));
+  };
   const environments = new CloudEnvironments(pool, keys, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
   const githubToken = async (workspace: CloudV2Workspace, purpose: "git" | "gh" = "git", failedTokenSha256?: string, repository?: string) => {
+    if (isDevFixture(workspace)) throw new HttpError(403, "github_access_denied", "This Dev fixture uses the assigned broker.");
     if (!repository || repository.toLowerCase() === workspace.repository.toLowerCase()) return github.workspaceToken(workspace, "user", purpose, failedTokenSha256);
     // Another repository of a workspace of several, checked as its creator, or a submodule it fetches (read-only).
     return workspaceRepositoryToken(pool, github.token, workspace, repository, purpose, () => authorizeSource(workspace), failedTokenSha256);
@@ -187,7 +220,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const proxyBase = `${v2.apiUrl}${CLOUD_V2_PROXY_PREFIX}`;
   // Zeros's shared base for the pinned runtime (shared-base.ts): the builder makes it whatever the ready-copies switch
   // says; CLOUD_V2_SHARED_BASE_SNAPSHOT may pin a name or turn it off. Read through one resolver (cached a minute).
-  const sharedBaseScope = { channel: config.deploymentChannel, ...(localOwner ? { localOwner } : {}) };
+  const sharedBaseScope = { channel: config.deploymentChannel, owner };
   const sharedBases = new CloudV2SharedBases(pool);
   const sharedBase = new CloudV2SharedBaseResolver(sharedBases, { ...sharedBaseScope, runtimeSha256: runtime.sha256, override: v2.sharedBaseOverride ?? null });
   // Whether Boat has a shared base, asked at most once a minute per name (a base made from it costs no machine).
@@ -313,11 +346,20 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     await authorizeSourceTargets(org, user, [target], options?.renew ? { renew: true } : undefined);
     return target;
   };
-  const authorizeSource = github.authorizeSource;
+  const authorizeSource: typeof github.authorizeSource = async (workspace, options) => {
+    if (isDevFixture(workspace)) { await fixtureRun(workspace); return; }
+    return github.authorizeSource(workspace, options);
+  };
   const runtimeHandoffs = new RuntimeHandoffStore(pool);
   const runtimeUpdates = new RuntimeAdoption({ handoffs: runtimeHandoffs, store, compute, runtimeForWorkspace,
     drainActive: () => buildDrainActive(pool), logger: console });
-  const continueSource = github.continueSource;
+  const continueSource: typeof github.continueSource = async (workspace, proof) => {
+    if (isDevFixture(workspace)) {
+      const run = await fixtureRun(workspace);
+      return { recheckAt: Math.min(run.expiresAt, Date.now() + 60_000) };
+    }
+    return github.continueSource(workspace, proof);
+  };
   const workspaceSync = new CloudWorkspaceSync(pool, localDevices, store, keys, signer, continueSource);
   const workspaceGithubReadTokens = new CloudWorkspaceGithubReadTokens(pool, localDevices, github.token);
   const mcp = createMcpServices(pool, config, github.connections.authorizeRepositoryConfiguration.bind(github.connections));
@@ -384,6 +426,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }) } : {};
   const workerConfig = async (workspace: CloudV2Workspace & Partial<Pick<CloudV2WorkerSession, "loginRevision" | "executionMode">>, mode: "admission" | "continuation" = "admission",
     proof?: CloudSourceProof): Promise<ConfigFrame> => {
+    const fixture = isDevFixture(workspace) ? await fixtureRun(workspace) : undefined;
+    const devFixture = fixture ? { url: devGithub!.gitUrl, capability: fixture.capability } : undefined;
     if (workspace.executionMode === "active" || workspace.executionMode === undefined && await execution.active(workspace.id)) {
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
@@ -393,7 +437,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
             // bounded retry around the complete database-only configuration.
             const availability = await execution.deps.logins.refreshPresentation(workspace.id, tx);
             // A relay room can retain its workspace snapshot across Reassign.
-            const { setup, target, baseCommit, creatorUserId, localCommandsEnabled: commandsAllowed } = await workerSourceConfiguration(tx, workspace);
+            const { setup, target, baseCommit, creatorUserId, localCommandsEnabled: commandsAllowed, behavior } = await workerSourceConfiguration(tx, workspace);
             const gitIdentity = creatorUserId ? await storedGitIdentity(tx, { organizationId: workspace.organizationId, userId: creatorUserId })
               .catch(error => {
                 // An N-1 membership writer can leave the old Creator until maintenance.
@@ -409,6 +453,8 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
               ...(localCommandsEnabled ? { localCommands: 1 } : {}),
               workspace: { id: workspace.id, organizationId: workspace.organizationId, repository: workspace.repository,
                 checkoutPath: workspaceCheckoutPath(workspace), branch: workspace.branch, baseBranch: workspace.baseBranch,
+                ...(devFixture && { devFixture }),
+                ...(behavior ? { behavior } : {}),
                 github: { ...target, previousRepositories: [workspace.repository] }, ...(setup ?? layout.firstSetup ?? {}), ...(baseCommit ? { baseCommit } : {}),
                 ...repositoriesConfig(layout, { ...target, previousRepositories: [workspace.repository] }), ...workerSubmodules(layout) } } satisfies ConfigFrame;
           }, { serializable: true }));
@@ -426,7 +472,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     // The stored Git identity is read last so its final membership and
     // configuration fence also covers login, environment and tool reads.
     const [access, setup] = await Promise.all([github.workerConfiguration(workspace), github.workspaceSetup(workspace, computers)]);
-    const { repositoryBinding } = access;
+    const { repositoryBinding, behavior } = access;
     const forked = await readyCopies?.isForkSandbox(workspace) ?? false;
     const { selectedLogins, baseCommit, environment, mcpServers, layout, repositoryEnvironments } = await withSystemTx(pool, async tx => ({
       layout: await workerRepositories(tx, workspace, { forked }),
@@ -453,7 +499,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       workspace: {
         id: workspace.id, organizationId: workspace.organizationId, repository: workspace.repository,
         checkoutPath: workspaceCheckoutPath(workspace), branch: workspace.branch, baseBranch: workspace.baseBranch,
+        ...(devFixture && { devFixture }),
         github: repositoryBinding,
+        ...(behavior ? { behavior } : {}),
         ...(setup ?? layout.firstSetup ?? {}),
         ...(baseCommit ? { baseCommit } : {}),
         ...repositoriesConfig(layout, repositoryBinding, repositoryEnvironments),
@@ -470,6 +518,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   const asyncCreateFrom = Date.now() + (v2.asyncCreateDelayMs ?? (config.deploymentChannel === "development" ? 0 : CLOUD_V2_ASYNC_CREATE_DELAY_MS));
   const teamSharing = new CloudTeamSharing(pool,store,github,listenerPool,undefined,{ ownership: v2.teamOwnership === true });
   const routes: CloudV2RouteDeps = {
+    ...(devChatWrites ? { devChatWrites } : {}),
     retention: v2.retention === true,
     actingUserDefault: v2.actingUserDefault === true,
     activeCreateRuntime,
@@ -492,7 +541,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     remoteHead: (org, user, target, branch) => github.remoteHead(org, user, target.repository, branch, target.repositoryId, true),
     github: { service: github.service, documents: github.documents },
     githubConnections: github.connections,
+    ...(devGithub && { devGithub, devFixturePr }),
     environments,
+    repositoryBehavior: repositoryBehaviorRoutes(pool, github.connections.authorizeRepositoryConfiguration.bind(github.connections)),
     ...(runtimeCanary ? { runtimeCanary, runtimeCanaryStatus: (userId: string, grantId: string) => readRuntimeCanary(pool, runtimeCanary.policy, userId, grantId) } : {}),
     bridgeBaseUrl: v2.realtimeUrl,
     promptOutbox: v2.promptOutbox === true,
@@ -575,7 +626,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     runtimeUpdates, runtimeHandoffs,
     runtimeSha256ForWorkspace: async workspace => {
       const selected = await runtimeForWorkspace(workspace);
-      return { sha256: selected.sha256, channel: selected === runtime };
+      return { sha256: selected.sha256, channel: selected === runtime && !isDevFixture(workspace) };
     },
     environmentReport: (token, bootId, value) => environments.report(token, bootId, value),
     environmentReload: {
@@ -725,8 +776,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       throw error;
     }
   };
+  const checkpointStore = v2.previewCheckpoints ?? v2.runtime.store;
   const checkpoints = {
-    storage: cloudV2CheckpointStorage(runtimeStorageClient(v2.runtime.store), v2.runtime.store),
+    storage: cloudV2CheckpointStorage(runtimeStorageClient(checkpointStore), checkpointStore, previewScope),
     seal: (key: Buffer, id: string, object: string) => sealCheckpointKey(key, id, object, keys),
     open: (sealed: unknown, id: string, object: string) => openCheckpointKey(sealed, id, object, keys),
   };
@@ -757,7 +809,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     }),
     recordUnrestoredSubmodules: (id, change) => store.recordUnrestoredSubmodules(id, change),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl, CLOUD_V2_RUNTIME_SHA256: selected.sha256, ZEROS_WORKSPACE_ID: workspace.id }),
-    sandboxName: (workspace, attempt) => `${cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, localOwner)}-r${attempt.slice(0, 8)}`,
+    sandboxName: (workspace, attempt) => `${cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, owner)}-r${attempt.slice(0, 8)}`,
     sealToken: (token, id) => sealPortToken(token, id, keys), openToken: (envelope, id) => openPortToken(envelope, id, keys),
     ready: async (workspace, attempt) => {
       const route = await workerRoute(workspace.id);
@@ -768,7 +820,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     logger: console,
   }) : null;
   const builder = roles.lifecycle ? new CloudV2ComputerBuilder({
-    computers, compute, channel: config.deploymentChannel, localOwner, runtime, publicKeys: signer.publicKeys,
+    computers, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys,
     cloneToken: async (organizationId, userId, target) => {
       return (await github.token({ organizationId, userId }, target, "read", "computer",
         () => authorizeSourceTargets(organizationId, userId, [target]))).token;
@@ -791,7 +843,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       () => authorizeSourceTargets(organizationId, userId, [target]))).token;
   // Every role queues generations through it (Build now, Retry now, saves); only the lifecycle role runs its loop.
   const readyCopyBuilder = readyCopies ? new CloudV2ReadyCopyBuilder({
-    copies: readyCopies, compute, channel: config.deploymentChannel, localOwner, runtime, publicKeys: signer.publicKeys,
+    copies: readyCopies, compute, channel: config.deploymentChannel, owner, runtime, publicKeys: signer.publicKeys,
     cloneToken: copyCloneToken, ...(v2.readyCopyVerifyFork ? { verifyArchiveByFork: true } : {}),
     ...(repositoryLevels ? { sharedCloneToken: organizationCloneToken({ levels: repositoryLevels, config: config.github ?? null }) } : {}),
     ...(readyCopySecrets ? { secrets: (organizationId: string, projectId: string) => readyCopySecrets.open(organizationId, projectId) } : {}),
@@ -851,7 +903,15 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     },
     assertExecution: async workspace => { await lifecycleExecution(execution, workspace); },
     claimExecutionRestore: (workspace,sandboxId) => claimExecutionRestore(pool,workspace,sandboxId),
+    fixtureImage: workspace => isDevFixture(workspace) ? { from: null, prune: [], checkout: false } : undefined,
     prepareRepository: async (workspace, sandboxId) => {
+      if (isDevFixture(workspace)) {
+        const run = await fixtureRun(workspace);
+        const result = await compute.execLong(sandboxId, hydrateCloudRepository(workspace, run.repository, devGithub!.gitUrl),
+          900, `Authorization: Bearer ${run.capability}\n`);
+        if (result.exitCode !== 0) throw new HttpError(409, "cloud_source_checkout_failed", "The Dev fixture checkout could not be prepared.");
+        return;
+      }
       const actor = await lifecycleSource(workspace);
       const credential = actor?.credential ?? await github.workspaceToken(workspace);
       const repository = actor?.repository ?? (await github.binding(workspace)).repository;
@@ -887,10 +947,10 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     stopWorker: workspace => connections!.stopWorkspace(workspace),
     bootEnv: async (workspace, selected) => ({ CLOUD_V2_API_URL: v2.apiUrl,
       CLOUD_V2_RUNTIME_SHA256: (selected ?? await runtimeForWorkspace(workspace)).sha256, ZEROS_WORKSPACE_ID: workspace.id }),
-    sandboxName: workspace => cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, localOwner),
-    // Checkpoints share the runtime's bucket, under cloud-v2/checkpoints/.
+    sandboxName: workspace => cloudV2SandboxName(config.deploymentChannel, "ws", workspace.id, owner),
     checkpoints,
     remoteHead: async workspace => {
+      if (isDevFixture(workspace)) return null;
       const actor = await lifecycleExecution(execution, workspace);
       const target = await github.identities.primary(workspace); await actor?.check();
       const userId = actor?.userId ?? workspace.creatorUserId;

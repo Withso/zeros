@@ -30,9 +30,6 @@ export const SYNC_LIMITS = {
   /** Keep encoded replies below the older worker's send-buffer limit on slow links. */
   macRequestBytes: 1024 * 1024,
   macInFlightBytes: 2 * 1024 * 1024,
-  /** A transfer keeps the VM awake this long after its last read, for at most this long in one continuous run. */
-  transferActivityMs: 60_000,
-  transferActivityCapMs: 30 * 60_000,
 } as const;
 
 /** The Mac's direct socket through Boat's protected route (not the control-plane relay). */
@@ -40,7 +37,7 @@ export const SYNC_BRIDGE_PATH = "/v2/worker/sync";
 export const SYNC_BRIDGE_PROTOCOL = "zeros.worker.sync.v1";
 /** The worker answers a passive sync client only these. */
 export const SYNC_PASSIVE_OPS = ["sync.snapshot", "sync.read", "sync.readBatch", "sync.bootstrap", "sync.bundleRead"] as const;
-/** Only byte transfers extend VM activity; snapshots and hints do not. */
+/** Byte transfers are admitted during a shared sync read. */
 export const SYNC_TRANSFER_OPS: ReadonlySet<string> = new Set(["sync.read", "sync.readBatch", "sync.bundleRead"]);
 
 /** The sync grant route returns port auth and a single-use Ed25519 grant valid for at most 60 seconds. */

@@ -1,6 +1,7 @@
 import { GetObjectCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { z } from "zod";
 import { cloudV2RuntimeKey, type CloudV2RuntimeStore } from "./runtime.js";
+import { cloudStorageClient, type CloudStorage } from "./storage-credentials.js";
 
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 export const RuntimeSourceRecord = z.object({ version: z.literal(1), sourceSha256: sha, sha256: sha,
@@ -8,9 +9,8 @@ export const RuntimeSourceRecord = z.object({ version: z.literal(1), sourceSha25
 export const cloudV2RuntimeSourceKey = (sourceSha256: string) => `cloud-v2/runtime/sources/${sha.parse(sourceSha256)}.json`;
 export const runtimeObjectMissing = (error: unknown) => (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode === 404;
 
-export function runtimeStorageClient(store: CloudV2RuntimeStore): S3Client {
-  return new S3Client({ region: "auto", endpoint: store.endpoint, forcePathStyle: true, maxAttempts: 2,
-    credentials: { accessKeyId: store.accessKeyId, secretAccessKey: store.secretAccessKey } });
+export function runtimeStorageClient(store: CloudStorage): S3Client {
+  return cloudStorageClient(store, 2);
 }
 
 /** Only a confirmed absence permits a build. Corrupt metadata and storage

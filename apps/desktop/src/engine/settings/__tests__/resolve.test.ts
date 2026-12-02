@@ -146,40 +146,17 @@ describe("resolveSettings — precedence", () => {
 });
 
 describe("resolveSettings — layer hygiene", () => {
-  it("ignores retired settings in saved files and still resolves their supported siblings", () => {
-    const legacy = {
+  it("resolves each repository behavior from the original saved keys", () => {
+    const saved = {
       workspaces: { path: "/Volumes/Fixtures/Worktrees" },
       git: { archive_on_merge: true, delete_branch_on_archive: true },
       scripts: { auto_run_after_setup: true, run_mode: "nonconcurrent" },
-      models: { review: "old-review-model" },
+      models: { review: "gpt-5.4" },
     };
-    const resolved = resolveSettings({
-      user: { ...legacy, models: { ...legacy.models, default: "fable-5" } },
-      team: { scripts: legacy.scripts, git: legacy.git },
-      repoLocal: {
-        ...legacy,
-        git: { ...legacy.git, base_branch: "develop" },
-        scripts: { ...legacy.scripts, setup: "pnpm install" },
-      },
-      workspaceLocal: { scripts: { ...legacy.scripts, archive: "pnpm clean" } },
-      managed: legacy,
-    });
-
-    expect(resolved.effective.workspaces).toBeUndefined();
-    expect(resolved.effective.git).toEqual({ remote: "origin", base_branch: "develop" });
-    expect(resolved.effective.scripts).toEqual({ setup: "pnpm install", archive: "pnpm clean" });
-    expect(resolved.effective.models).toEqual({ default: "fable-5" });
-    expect(resolved.sources["workspaces.path"]).toBeUndefined();
-    expect(resolved.sources["scripts.run_mode"]).toBeUndefined();
-    expect(resolved.sources["models.review"]).toBeUndefined();
-    expect(resolved.warnings).toEqual(expect.arrayContaining([
-      expect.stringContaining("user: models.review:"),
-      expect.stringContaining("team: git.archive_on_merge:"),
-      expect.stringContaining("repo-local: git.delete_branch_on_archive:"),
-      expect.stringContaining("repo-local: workspaces:"),
-      expect.stringContaining("workspace-local: scripts.run_mode:"),
-      expect.stringContaining("managed: scripts.auto_run_after_setup:"),
-    ]));
+    const resolved = resolveSettings({ repoLocal: saved });
+    expect(resolved.effective).toMatchObject(saved);
+    expect(resolved.warnings).toEqual([]);
+    expect(resolveSettings({ user: saved }).effective).toMatchObject(saved);
   });
 
   it("keeps provider/model policy user-only while accepting personal repository preferences", () => {

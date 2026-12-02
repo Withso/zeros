@@ -93,7 +93,7 @@ describe("project page", () => {
   it("gives the page one level of sections and names a side only where both appear", () => {
     render(both);
     expect(headings("h2")).toEqual(["Where it runs", "Scripts", "Git", "Environment", "Run actions", "Actions", "Files to copy", "Folder"]);
-    expect(headings("h3")).toEqual(["This Mac", "Cloud", "This Mac", "Cloud", "This Mac"]);
+    expect(headings("h3")).toEqual(["This Mac", "Cloud", "This Mac", "Cloud", "This Mac", "This Mac", "Cloud"]);
     expect(container.textContent).toContain("Setup runs when a workspace is created; Archive runs before one is archived.");
     const [local] = settingsProjects([folder("app", "https://github.com/acme/app.git")], []);
     render(local);
@@ -137,7 +137,7 @@ describe("project page", () => {
     const text = render(cloudOnly);
     expect(text).toContain("Not on this Mac");
     expect(text).not.toMatch(/local-/);
-    expect(headings("h2")).toEqual(["Where it runs", "Scripts", "Git", "Environment"]);
+    expect(headings("h2")).toEqual(["Where it runs", "Scripts", "Git", "Environment", "Actions"]);
     expect(headings("h3")).toEqual([]);
     act(() => button("Clone to this Mac")!.click());
     expect(s.openGithubProject).toHaveBeenCalledWith({ placement: "local", url: "https://github.com/withso/billing-api.git" });

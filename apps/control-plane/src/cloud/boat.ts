@@ -1,7 +1,7 @@
 // The only compute provider cloud v2 uses. Every call is a direct Boat API
 // request; there is no provider registry or adapter layer between them.
 import { z } from "zod";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { BoatApiClient } from "../cloud/boat-client.js";
 import { CloudProviderError } from "./provider-error.js";
 
@@ -103,13 +103,19 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     private readonly client: Pick<BoatApiClient, "request">,
     private readonly machineType = "default",
     private readonly sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)),
+    private readonly previewScope?: string,
   ) {}
+
+  // Boat retries must reuse the same VM without sharing a receipt across preview leases.
+  private idempotencyKey(key: string): string {
+    return this.previewScope ? createHash("sha256").update(`${this.previewScope}:${key}`).digest("hex") : key;
+  }
 
   async create(input: { key: string; from?: string; name: string; env: Record<string, string> }) {
     if (input.from !== undefined && !SNAPSHOT_NAME.test(input.from)) throw new Error("Invalid Boat snapshot name");
     const reply = await this.client.request("/sandboxes", {
       method: "POST",
-      idempotencyKey: input.key,
+      idempotencyKey: this.idempotencyKey(input.key),
       body: {
         type: this.machineType,
         ...(input.from ? { from: input.from } : {}),
@@ -128,7 +134,7 @@ export class BoatCloudV2Compute implements CloudV2Compute {
     if (!Number.isSafeInteger(input.ttlSeconds) || input.ttlSeconds <= 0 || input.ttlSeconds > CLOUD_V2_LEASE_SECONDS) throw new Error("Invalid Boat lease");
     const reply = await this.client.request(`/sandboxes/${source}/fork`, {
       method: "POST",
-      idempotencyKey: input.key,
+      idempotencyKey: this.idempotencyKey(input.key),
       // The fork inherits nothing it does not need; the tracer stays off, as on every VM.
       body: { type: this.machineType, ...(input.name ? { name: input.name } : {}), ttlSeconds: input.ttlSeconds, env: {}, monitoring: false },
     });

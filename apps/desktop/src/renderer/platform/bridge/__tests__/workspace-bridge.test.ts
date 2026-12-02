@@ -860,6 +860,14 @@ describe("workspace archive / restore bridge", () => {
     expect(out).toEqual(result);
   });
 
+  it.each([{ archiveInUse: true }, { unpushedHead: "a".repeat(40) }])(
+    "preserves archive retry and confirmation fields (%j)", async (context) => {
+      await expect(bridgeWorkspaceArchive(fakeBridge({
+        type: "WORKSPACE_ERROR", op: "workspace.archive", code: "VALIDATION_FAILED", message: "Archive deferred", context,
+      }), { workspaceId: "ws1" })).rejects.toMatchObject({ code: "VALIDATION_FAILED", context });
+    },
+  );
+
   it("propagates a WORKSPACE_ERROR from archive", async () => {
     await expect(
       bridgeWorkspaceArchive(

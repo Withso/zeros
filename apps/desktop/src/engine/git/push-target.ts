@@ -136,7 +136,8 @@ export function forkPushError(target: WorkspacePushTarget): GitError {
 /** Git's refusal when the remote branch moved since this workspace last saw
  *  it, e.g. another workspace pushed to the same pull request branch. */
 export function isPushRejected(stderr: string): boolean {
-  return /\[rejected\]|non-fast-forward|fetch first|stale info/i.test(stderr);
+  // With --porcelain the "[rejected]" line goes to stdout; Git's hint stays on stderr.
+  return /\[rejected\]|non-fast-forward|fetch first|stale info|Updates were rejected/i.test(stderr);
 }
 
 export function pushRejectedError(branch: string, cause: unknown): GitError {

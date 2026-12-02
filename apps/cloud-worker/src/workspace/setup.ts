@@ -53,6 +53,7 @@ interface SetupOptions {
   report?(status: CloudV2SetupStatus): Promise<void>;
   recordNoop?: boolean;
   unborn?: boolean;
+  startRun?(): Promise<void>;
   beforeRun?(): Promise<void>;
   /** `setup`: a selected setup (or LFS pull) was durably admitted. `noop`: nothing is selected and the recovery
    * no-op proof is durable; that is not a restored boot's completion (see `selected`). */
@@ -393,6 +394,8 @@ export class WorkspaceSetup {
       if (timedOut) status.reason = "timed_out";
       await this.persist(statusFile, status);
       void this.enqueueReport(() => ({ ...status }));
+      if (status.state === "succeeded" && workspace.behavior?.auto_run_after_setup && !this.controller.signal.aborted)
+        await this.options.startRun?.();
     } catch { this.options.onStorageError?.(); }
     finally { await writes; await source?.close().catch(() => {}); await snapshot?.close().catch(() => {}); await log?.close().catch(() => {}); await statusFile?.close().catch(() => {}); }
   }

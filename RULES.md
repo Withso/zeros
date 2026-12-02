@@ -25,6 +25,11 @@ runtime compatibility, product quality, user data, and the public repository.
 
 ## 2. Repository boundaries
 
+For Zeros Dev preview acceptance, use
+[`pnpm dev:acceptance`](.agents/skills/zeros-dev-acceptance/SKILL.md). Live runs
+require user authorization and a Dev-scoped gateway connection. Keep the report
+redacted and mark unavailable provider, chat or sweep evidence unverified.
+
 The top-level layout is intentional:
 
 | Path                    | Responsibility                                                                                            |

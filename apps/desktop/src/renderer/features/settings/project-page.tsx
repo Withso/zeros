@@ -6,6 +6,7 @@ import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { parseRemote } from "../../shell/pr/github-url";
 import { useOptionalAddProject } from "../../shell/add-project-provider";
 import { ProjectLocalPart } from "../repositories/repositories-panel";
+import { CloudBehaviorSettings } from "./cloud-behavior-settings";
 import { CloudRepositoryPanel } from "./cloud-repository-panel";
 import { ReadyCopySection } from "./ready-copy-section";
 import { PlaceLabel, SettingsGroup, SettingsPageSection, SettingsRow, SettingsSection } from "./settings-ui";
@@ -86,8 +87,8 @@ export function ProjectPage({
           hint={part === "git" ? "The repository's default branch" : "Cloned as you, without a setup command"} />
       </SettingsGroup>
     ) : canManageCloud ? (
-      side("cloud", <CloudRepositoryPanel repository={cloud!} tab="git" onTabChange={() => {}}
-        onOpenComputer={onOpenCloudComputer} surfaceActive={surfaceActive} part={part} />)
+      <CloudRepositoryPanel repository={cloud!} tab="git" onTabChange={() => {}}
+        onOpenComputer={onOpenCloudComputer} surfaceActive={surfaceActive} part={part} />
     ) : (
       <SettingsGroup>
         <SettingsRow label={both ? <PlaceLabel place="cloud" /> : part === "git" ? "Cloud branch" : "Cloud setup"} hint="Managed by admins" />
@@ -151,13 +152,16 @@ export function ProjectPage({
         <SettingsPageSection title="Scripts"
           description={main ? "Setup runs when a workspace is created; Archive runs before one is archived." : "Runs when a workspace is created."}>
           {main && main.isGitRepository !== false && side("mac", <ProjectLocalPart key={main.id} project={main} part="scripts" surfaceActive={surfaceActive} />)}
-          {cloud && cloudPart("setup")}
+          {cloud && (canManageCloud && sharing?.level !== "private" ? side("cloud", cloudPart("setup")) : cloudPart("setup"))}
         </SettingsPageSection>
       )}
 
       <SettingsPageSection title="Git">
         {main && side("mac", <ProjectLocalPart key={main.id} project={main} part="git" surfaceActive={surfaceActive} />)}
-        {cloud && cloudPart("git")}
+        {cloud && side("cloud", <>
+          {cloudPart("git")}
+          <CloudBehaviorSettings repository={cloud} part="git" active={surfaceActive} />
+        </>)}
       </SettingsPageSection>
 
       <SettingsPageSection title="Environment" description="Private to you.">
@@ -171,14 +175,15 @@ export function ProjectPage({
         )}
       </SettingsPageSection>
 
+      {main && <SettingsPageSection title="Run actions">
+        <ProjectLocalPart key={main.id} project={main} part="run-actions" surfaceActive={surfaceActive} />
+      </SettingsPageSection>}
+      <SettingsPageSection title="Actions">
+        {main && side("mac", <ProjectLocalPart key={main.id} project={main} part="actions" surfaceActive={surfaceActive} />)}
+        {cloud && side("cloud", <CloudBehaviorSettings repository={cloud} part="actions" active={surfaceActive} />)}
+      </SettingsPageSection>
       {main && (
         <>
-          <SettingsPageSection title="Run actions">
-            <ProjectLocalPart key={main.id} project={main} part="run-actions" surfaceActive={surfaceActive} />
-          </SettingsPageSection>
-          <SettingsPageSection title="Actions">
-            <ProjectLocalPart key={main.id} project={main} part="actions" surfaceActive={surfaceActive} />
-          </SettingsPageSection>
           <SettingsPageSection title="Files to copy">
             <ProjectLocalPart key={main.id} project={main} part="files" surfaceActive={surfaceActive} />
           </SettingsPageSection>

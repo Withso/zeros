@@ -1440,9 +1440,14 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     snapshot = listed;
     const feed = chatFeed(rawFeed);
     if (feed) {
-      // Numbered: the reply is newer exactly when its number is past this copy's, whatever order reads started in.
       const current = entry.chatFeed;
-      if (entry.hasChatSnapshot && current?.epoch === feed.epoch && feed.sequence <= current.sequence) { this.acceptChats(entry, true); return entry.snapshot; }
+      if (entry.hasChatSnapshot && current?.epoch === feed.epoch && feed.sequence <= current.sequence) {
+        // An equal revision confirms the retained rows. An older reply cannot refresh their timestamp.
+        if (feed.sequence === current.sequence)
+          entry.snapshotReadAt = Math.max(entry.snapshotReadAt ?? readAt, readAt);
+        this.acceptChats(entry, true);
+        return entry.snapshot;
+      }
       if (!this.chatReplyTrusted(entry, feed)) {
         // It may predate a change no longer kept to re-apply over it: the shared, bounded catch-up reads again.
         void this.catchUpChats(entry);
@@ -1721,6 +1726,25 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     ) {
       if (!this.routing.manage)
         throw new Error("Cloud workspace management is unavailable");
+      if (wire.op === "workspace.archive") {
+        const params = record(wire.params);
+        const merged = params.mergedPullRequest;
+        const generation = this.identity(target);
+        if (this.routing.canReuseForWork?.(target)) {
+          const response = await this.cloudRequest(target, { ...message, op: "workspace.get", params: { ...params, archiveCheck: true } } as Message, options);
+          if (response.type !== "WORKSPACE_RESPONSE" || generation !== this.identity(target)) throw new Error("Cloud archive check failed.");
+          const checked = record(record(record(response).result).archiveCheck);
+          if (merged && checked.eligible !== true) {
+            if (checked.reason === "busy") throw Object.assign(new Error("Workspace processes are still active."), {
+              code: "VALIDATION_FAILED", context: { archiveInUse: true },
+            });
+            throw new Error("The workspace is not eligible for automatic archive.");
+          }
+          if (typeof checked.confirmation === "string") throw Object.assign(new Error("The workspace has unpublished commits."), {
+            code: "VALIDATION_FAILED", context: { unpushedHead: checked.confirmation },
+          });
+        } else if (merged) throw new Error("Automatic archive requires a running workspace.");
+      }
       return {
         type: "WORKSPACE_RESPONSE",
         op: wire.op,

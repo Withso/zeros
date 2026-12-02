@@ -47,7 +47,7 @@ import { withStashLock } from "./stash-lock";
 import { isConflictEntry, parsePorcelainZ } from "./porcelain";
 import { getInProgressState } from "./repo";
 import { GitError, isGitError } from "./errors";
-import { getWorkspaceById, updateWorkspace } from "./state";
+import { getWorkspaceById, getWorkspaceMeta, setWorkspaceMeta, updateWorkspace } from "./state";
 import { resolveRepoGit } from "../settings/repo-git";
 import {
   activeDesignDirectoryNameFor,
@@ -875,12 +875,18 @@ export async function push(opts: PushOptions): Promise<PushResult> {
   const pushRemote = target?.remote ?? remote;
   assertSafeGitRef(pushRemote, "push.remote");
   const remoteBranch = target?.branch ?? branch;
-  const args = ["push"];
+  // Only a branch this workspace created can become its published branch; a
+  // continued source belongs to whoever made it.
+  const owned = !target && getWorkspaceById(ws.id) && getWorkspaceMeta(ws.id, "owned_branch") === branch;
+  const pushUrl = async () => (await runGit(ws.path, ["remote", "get-url", "--push", "--all", pushRemote])).stdout.trim();
+  const beforeUrl = owned ? await pushUrl() : null;
+  const args = ["push", "--porcelain"];
   if (opts.setUpstream !== false) args.push("-u");
   if (opts.force) args.push("--force-with-lease");
   args.push(pushRemote, target ? `${branch}:refs/heads/${remoteBranch}` : branch);
+  let pushed: Awaited<ReturnType<typeof runGit>>;
   try {
-    await runGit(ws.path, args, {
+    pushed = await runGit(ws.path, args, {
       // Bound the renderer request even if a remote transport wedges.
       timeoutMs: 60_000,
       mapErrorCode: (stderr) =>
@@ -890,6 +896,13 @@ export async function push(opts: PushOptions): Promise<PushResult> {
     const stderr = isGitError(error) ? String(error.context?.stderr ?? "") : "";
     if (target && isPushRejected(stderr)) throw pushRejectedError(remoteBranch, error);
     throw error;
+  }
+  const ref = `refs/heads/${branch}`;
+  const createdRemote = pushed.stdout.split("\n").some(line => line.split("\t")[0] === "*" && line.split("\t")[1] === `${ref}:${ref}`);
+  if (createdRemote && beforeUrl && !beforeUrl.includes("\n") && beforeUrl === await pushUrl()) {
+    const { createHash } = await import("node:crypto");
+    setWorkspaceMeta(ws.id, "published_branch", JSON.stringify({ branch, remote: pushRemote,
+      target: createHash("sha256").update(beforeUrl).digest("hex") }));
   }
   const remoteRef = `${pushRemote}/${remoteBranch}`;
   const ahead = await aheadBehind(ws.path, remoteRef, branch);
