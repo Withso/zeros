@@ -51,9 +51,10 @@ import {
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
-import { STATUS_CARD } from "../../pr/git-status-card";
+import { GitStatusCard, STATUS_CARD } from "../../pr/git-status-card";
 import { prMergeDisabledReason } from "../../pr/pr-status";
 import type { WorkspaceGitActionClaim } from "../../pr/workspace-git-action-claims";
 import type { ReviewMergeMethod, ReviewProvider } from "../../pr/review-provider";
@@ -145,7 +146,7 @@ export function ReviewHeader({
         ? `Closed ${relTime(pr.updatedAt)}`
         : `Opened ${relTime(pr.createdAt)}`;
   return (
-    <header data-review-header="" className="flex shrink-0 flex-col px-5 pt-4 pb-3.5">
+    <header data-review-header="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
       <div className="flex min-h-7 min-w-0 items-center gap-0.5">
         <span
           data-review-state={pr.state}
@@ -214,6 +215,51 @@ export function ReviewHeader({
   );
 }
 
+export function ReviewHeaderLoading({
+  prNumber,
+  repoSlug,
+  baseBranch,
+  branch,
+}: {
+  prNumber: number;
+  repoSlug: string | null;
+  baseBranch: string;
+  branch: string;
+}) {
+  return (
+    <header data-review-header="" data-review-header-loading="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
+      <div className="flex min-h-7 min-w-0 items-center gap-0.5">
+        <SkeletonLine className="h-6 w-16 rounded-full" />
+        <span className="flex-1" />
+        <SkeletonLine className="size-7 rounded-md" />
+        <SkeletonLine className="size-7 rounded-md" />
+      </div>
+      <p className="text-fg3 m-0 mt-3 text-xs tabular-nums">
+        {repoSlug ? `${repoSlug} · ` : ""}#{prNumber}
+      </p>
+      <div aria-hidden data-review-header-title-skeleton="" className="mt-0.5 flex h-14 flex-col justify-between">
+        <SkeletonLine className="h-3.5 w-full max-w-2xl" />
+        <SkeletonLine className="h-3.5 w-2/3 max-w-2xl" />
+      </div>
+      <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
+        <span className="inline-flex min-w-0 items-center gap-2 text-xs">
+          <SkeletonLine className="size-5 rounded-full" />
+          <SkeletonLine className="h-3.5 w-20" />
+        </span>
+        <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+          <BranchChip title="Base branch">{baseBranch}</BranchChip>
+          <ArrowLeft aria-label="from" className="text-fg3 size-3.5 shrink-0" />
+          <BranchChip title={branch} shrink>{branch}</BranchChip>
+          <SkeletonLine className="size-6 rounded-md" />
+        </span>
+      </div>
+      <p data-review-header-age-skeleton="" className="text-fg3 m-0 mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
+        <SkeletonLine className="h-4.5 w-24" />
+      </p>
+    </header>
+  );
+}
+
 /** The header rows the workspace already knows before GitHub answers: the
  *  repository and number, the branches and Open on GitHub. Shown when the
  *  pull request read fails, above the tab's banner with Retry. */
@@ -233,7 +279,7 @@ export function ReviewKnownHeader({
   branch: string;
 }) {
   return (
-    <header data-review-header="" data-review-header-known="" className="flex shrink-0 flex-col px-5 pt-4 pb-3.5">
+    <header data-review-header="" data-review-header-known="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
       <div className="flex min-h-7 min-w-0 items-center gap-0.5">
         <span className="flex-1" />
         {prUrl ? (
@@ -325,7 +371,7 @@ export function ReviewSubnav({
 /** Overview's card (git-status-card.tsx owns it); rows divide with border1. */
 export const REVIEW_CARD = STATUS_CARD;
 const ROW = "border-border1 flex min-h-11 min-w-0 items-center gap-2.5 py-1.5 pr-2.5 pl-3.5 [&+&]:border-t";
-const ROW_HEAD = "min-h-13 py-2.5";
+const ROW_HEAD = "min-h-13 py-2";
 
 /** Description, Activity, Checks and Commits sit in Overview's inset. */
 export const SUBTAB_FRAME = "flex min-w-0 flex-col gap-5 px-5 pt-5 pb-7";
@@ -377,6 +423,8 @@ const BLOCKER_ICON: Record<string, { icon: typeof CircleX; className: string }> 
  * quiet outline when it can't; the island's state decides which. */
 export function PrStatusCard({
   view,
+  loading = false,
+  unavailable = false,
   provider,
   pr,
   islandKind,
@@ -390,6 +438,8 @@ export function PrStatusCard({
   onAddToChat,
 }: {
   view: PrStatusView;
+  loading?: boolean;
+  unavailable?: boolean;
   provider: ReviewProvider;
   pr: PR;
   islandKind: string | null;
@@ -403,14 +453,24 @@ export function PrStatusCard({
   onMarkReady: () => void;
   onAddToChat: (text: string) => void;
 }) {
+  const readyAction = view.action === "ready";
+  if (loading && !readyAction) return <PrStatusLoadingCard action={view.action !== null} />;
+  if (unavailable && !readyAction) return <PrStatusUnavailableCard />;
+  const statusUnknown = loading || unavailable;
+  const summary = unavailable
+    ? "Merge readiness unavailable"
+    : loading
+      ? view.detail
+      : [view.detail, view.done].filter(Boolean).join(" · ");
+  const blockers = statusUnknown ? [] : view.blockers;
   const Verdict = VERDICT_ICON[view.tone];
   return (
-    <div data-review-pr-status="" className={REVIEW_CARD}>
-      <div className={cn(ROW, ROW_HEAD)}>
+    <div data-review-pr-status={loading ? "loading" : unavailable ? "unavailable" : ""} aria-busy={loading || undefined} className={REVIEW_CARD}>
+      <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
         <Verdict.icon aria-hidden className={cn("size-4 shrink-0", Verdict.className)} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-fg1 truncate text-xs font-medium">{view.title}</span>
-          {view.detail ? <span className="text-fg3 text-3xxs leading-4">{view.detail}</span> : null}
+          {summary ? <span data-review-pr-status-summary="" title={summary} className="text-fg3 min-w-0 truncate text-3xxs leading-4">{summary}</span> : null}
         </div>
         {view.action === "merge" ? (
           <MergeAction
@@ -433,7 +493,7 @@ export function PrStatusCard({
           />
         ) : null}
       </div>
-      {view.blockers.map((blocker) => {
+      {blockers.map((blocker) => {
         const Icon = BLOCKER_ICON[blocker.kind] ?? BLOCKER_ICON.requirements;
         return (
           <div key={blocker.id} data-review-blocker={blocker.kind} className={ROW}>
@@ -452,12 +512,64 @@ export function PrStatusCard({
           </div>
         );
       })}
-      {view.done ? (
-        <div className={cn(ROW, "min-h-9 py-2")}>
-          <CircleCheck aria-hidden className="text-fg3 mx-px size-3.5 shrink-0" />
-          <span className="text-fg3 text-3xxs min-w-0 flex-1 leading-4">{view.done}</span>
+    </div>
+  );
+}
+
+function PrStatusUnavailableCard() {
+  return (
+    <div data-review-pr-status="unavailable" className={REVIEW_CARD}>
+      <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
+        <CircleX aria-hidden className="text-fg3 size-4 shrink-0" />
+        <span className="text-fg3 min-w-0 flex-1 truncate text-xs">Status unavailable</span>
+      </div>
+    </div>
+  );
+}
+
+function PrStatusLoadingCard({ action }: { action: boolean }) {
+  return (
+    <div data-review-pr-status="loading" aria-busy="true" className={cn(REVIEW_CARD, "border-transparent")}>
+      <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
+        <SkeletonLine className="size-4 rounded-full" />
+        <div aria-hidden className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <SkeletonLine className="h-3.5 w-32 max-w-full" />
+          <SkeletonLine className="h-3.5 w-24 max-w-full" />
         </div>
-      ) : null}
+        {action ? (
+          <span aria-hidden data-review-pr-action-skeleton="" className="block h-7 w-24 shrink-0">
+            <SkeletonLine className="h-full w-full rounded-md" />
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export function ReviewOverviewLoading({ comments, baseBranch }: { comments: React.ReactNode; baseBranch: string }) {
+  return (
+    <div data-review-overview-loading="" aria-busy="true">
+      <ReviewOverviewLayout
+        gitStatus={
+          <GitStatusCard
+            state={null}
+            checklist={{ uncommitted: null, ahead: null, behind: null, conflicts: null, behindBase: null, baseBranch }}
+            actionState={() => ({ running: false, disabled: false, reason: null })}
+            onAction={() => {}}
+          />
+        }
+        prStatus={<PrStatusLoadingCard action={false} />}
+        comments={<ReviewSection title="Comments">{comments}</ReviewSection>}
+        detailsLoading
+        rail={
+          <ReviewSection title="Changes">
+            <span aria-hidden data-review-details-skeleton="" className="block h-3.5 w-24">
+              <SkeletonLine className="h-full w-full" />
+            </span>
+            <SkeletonLine className="h-7 w-24 rounded-md" />
+          </ReviewSection>
+        }
+      />
     </div>
   );
 }
@@ -700,7 +812,9 @@ export function ReviewRail({
             <DiffStat additions={changes.additions} deletions={changes.deletions} />
           </span>
         ) : (
-          <span className="text-fg3 text-xs">Counting…</span>
+          <span aria-hidden data-review-details-skeleton="" className="block h-3.5 w-24">
+            <SkeletonLine className="h-full w-full" />
+          </span>
         )}
         <Button variant="ghost" size="compact" className="text-fg2 -ml-1.5 w-fit" onClick={onOpenChanges}>
           Open changes
@@ -718,11 +832,13 @@ export function ReviewOverviewLayout({
   prStatus,
   comments,
   rail,
+  detailsLoading = false,
 }: {
   gitStatus: React.ReactNode;
   prStatus: React.ReactNode;
   comments: React.ReactNode;
   rail: React.ReactNode;
+  detailsLoading?: boolean;
 }) {
   return (
     <div className="@container/review">
@@ -736,7 +852,7 @@ export function ReviewOverviewLayout({
           {comments}
           <div className="@3xl/review:hidden">
             <ReviewSection title="Details">
-              <div className={cn(REVIEW_CARD, "p-3.5")}>{rail}</div>
+              <div className={cn(REVIEW_CARD, "p-3.5", detailsLoading && "border-transparent")}>{rail}</div>
             </ReviewSection>
           </div>
         </div>

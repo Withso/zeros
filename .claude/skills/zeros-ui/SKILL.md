@@ -89,8 +89,10 @@ Use the current shared primitives, token sources, and the checked-in frames in
    and loading (`loading` on Button and SplitButton). Filled buttons hover at
    90% opacity. Use shared run/activity feedback for active work. A genuine
    cold content read with no usable same-key snapshot may use a quiet, static
-   skeleton made from semantic surface tokens and sized to final geometry;
-   reserve media and async-content space, match fallback-font metrics, and use
+   `SkeletonLine` with a shared, borderless `bg-fg1/5` fill and no shimmer,
+   sized to final geometry. Loading shells replacing bordered cards preserve
+   border width with a transparent border.
+   Reserve media and async-content space, match fallback-font metrics, and use
    tabular numerals for changing values. For layout shifts, follow the linked
    Fix Layout Shift reference: inspect slow, cache-disabled loads at desktop and
    mobile widths, exercise primary flows, and record moved elements. Fix causes
