@@ -746,6 +746,7 @@ export function PrStatusIsland({
             remote,
             publish: pushed?.pushBranch && pushed.pushRemote
               ? { remote: pushed.pushRemote, branch: pushed.pushBranch } : null,
+            fork: pushed?.forkSource ?? null,
           });
           if (!text) {
             finishAction(owner);

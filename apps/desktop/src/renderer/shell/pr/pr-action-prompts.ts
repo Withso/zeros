@@ -21,6 +21,16 @@ export interface PrActionContext {
   remote?: string;
   /** Where a workspace continuing a branch or PR publishes, from Git status. */
   publish?: { remote: string; branch: string } | null;
+  /** A fork pull request this workspace continues, from Git status. */
+  fork?: { repository: string; branch: string } | null;
+}
+
+/** A fork's pull request branch is in another repository, and a push would
+ *  instead create a new branch in this one: the agent commits and stops. */
+export function forkNotice(fork: PrActionContext["fork"]): string {
+  return fork
+    ? ` Don't push: this pull request's branch ${fork.branch} is in ${fork.repository}, which Zeros can't push to, and pushing here would create a new branch in this repository instead.`
+    : "";
 }
 
 /** A continued workspace's own branch name differs from the branch it
@@ -44,13 +54,18 @@ export function buildActionPrompt(
   const { baseBranch } = ctx;
   const remote = ctx.remote?.trim() || "origin";
   const publish = publishInstruction(ctx.publish);
+  const fork = forkNotice(ctx.fork);
   switch (kind) {
     case "resolve":
-      return `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit and push your changes${publish ? "." + publish : ""}`;
+      return fork
+        ? `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit your changes.${fork}`
+        : `Merge the remote branch (${baseBranch}) into your branch and resolve conflicts. Then, commit and push your changes${publish ? "." + publish : ""}`;
     case "commit-and-push":
-      return `Commit and push all changes${publish ? "." + publish : ""}`;
+      return fork ? `Commit all changes.${fork}` : `Commit and push all changes${publish ? "." + publish : ""}`;
     case "update-from-base":
-      return `Merge ${remote}/${baseBranch} into this branch and resolve conflicts if any. Then push.${publish}`;
+      return fork
+        ? `Merge ${remote}/${baseBranch} into this branch and resolve conflicts if any. Then commit.${fork}`
+        : `Merge ${remote}/${baseBranch} into this branch and resolve conflicts if any. Then push.${publish}`;
     // Direct actions / navigation — no prompt.
     case "push":
     case "pull":
