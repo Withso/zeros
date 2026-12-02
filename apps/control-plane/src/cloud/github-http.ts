@@ -73,7 +73,14 @@ export class CloudGithubHttp {
     return pending;
   }
 
-  private async send(
+  /** Any failure after a request went out (an error status, a body that fails or is discarded) ends every earlier
+   * check's cover: the next request and the service's own check observe authority again. */
+  private async send(path: string, input: Parameters<CloudGithubHttp["exchange"]>[1]): Promise<unknown> {
+    try { return await this.exchange(path, input); }
+    catch (error) { this.options.exchanged?.(); throw error; }
+  }
+
+  private async exchange(
     path: string,
     input: {
       method?: "GET" | "POST" | "PATCH" | "PUT" | "DELETE";

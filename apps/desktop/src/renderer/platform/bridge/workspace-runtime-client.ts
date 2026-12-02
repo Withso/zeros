@@ -1302,6 +1302,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     void history?.catch(() => {});
     let opening: Promise<CloudPeer>;
     let admitted: PeerEntry | undefined;
+    // The row this attempt saw: a refusal is held only if no newer row arrived while it was in flight.
+    const startRevision = this.routing.revision?.(target);
     try {
       opening = this.routing.open(target, { signal: controller.signal, ...(wake ? { wake: true, wakeIntent, ...(reason ? { reason } : {}) } : {}) });
     }
@@ -1315,9 +1317,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
       .catch(error => {
         if (this.opening.get(key)?.promise === flight) {
           rememberRefusal(error);
-          if (!wake && notRunningRefusal(error) && epoch === this.accountEpoch && !this.closed) {
+          if (!wake && notRunningRefusal(error) && epoch === this.accountEpoch && !this.closed &&
+              this.routing.revision?.(target) === startRevision) {
             this.notRunningHolds.delete(key);
-            this.notRunningHolds.set(key, { identity, revision: this.routing.revision?.(target), until: Date.now() + NOT_RUNNING_HOLD_MS, error });
+            this.notRunningHolds.set(key, { identity, revision: startRevision, until: Date.now() + NOT_RUNNING_HOLD_MS, error });
             while (this.notRunningHolds.size > 128) this.notRunningHolds.delete(this.notRunningHolds.keys().next().value!);
             try { this.routing.notRunning?.(target); } catch { /* the catalog re-read is best effort */ }
           }

@@ -44,3 +44,20 @@ it("stops holding the refusal once the workspace row changes, such as another Ma
   await expect(client.warmWorkspace(target)).rejects.toBeDefined();
   expect(open).toHaveBeenCalledTimes(2);
 });
+
+it("does not hold a refusal that arrives after a newer row, such as another Mac's wake", async () => {
+  let revision = "7:ready";
+  const open = vi.fn(async (_target: CloudWorkspaceTarget, _options?: { wake?: boolean }): Promise<CloudPeer> => {
+    // The other Mac's wake publishes a newer row while this refusal is on its way.
+    revision = "9:ready";
+    throw new ControlPlaneError(409, "cloud_workspace_not_running", "This cloud workspace is not ready for a connection");
+  });
+  const notRunning = vi.fn();
+  const client = new WorkspaceRuntimeClient({ open, workspaces: () => [], canAccess: () => true, revision: () => revision, notRunning });
+  clients.push(client);
+  await expect(client.warmWorkspace(target)).rejects.toBeDefined();
+  expect(notRunning).not.toHaveBeenCalled();
+  // The next background read connects instead of reusing the stale refusal.
+  await expect(client.warmWorkspace(target)).rejects.toBeDefined();
+  expect(open).toHaveBeenCalledTimes(2);
+});

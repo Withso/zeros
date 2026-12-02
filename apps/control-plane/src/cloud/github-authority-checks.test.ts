@@ -76,3 +76,20 @@ it("ends a check's cover at the admission deadline it observed", async () => {
     vi.advanceTimersByTime(150); await authority.assertCurrent(); expect(check).toHaveBeenCalledTimes(2);
   } finally { vi.useRealTimers(); }
 });
+
+it("checks again after a GitHub read fails late, and after a check inside a transaction", async () => {
+  const check = vi.fn(async (_tx?: unknown) => {});
+  const authority = coalescedAuthorityCheck(check);
+  const fetcher = vi.fn<typeof fetch>(async () => new Response("denied", { status: 403 }));
+  const http = new CloudGithubHttp({ apiBaseUrl: "https://api.github.com", token: "synthetic-late-error", fetch: fetcher,
+    assertCurrent: () => authority.assertCurrent(), exchanged: () => authority.exchanged() });
+  await authority.assertCurrent();
+  await expect(http.json("/repositories/42/rules/branches/main", z.object({}))).rejects.toBeDefined();
+  const before = check.mock.calls.length;
+  await authority.assertCurrent();
+  expect(check.mock.calls.length).toBe(before + 1);
+  // A transaction's check never lets the next standalone check be skipped.
+  await authority.assertCurrent(); expect(check.mock.calls.length).toBe(before + 1);
+  await authority.assertCurrent({} as never);
+  await authority.assertCurrent(); expect(check.mock.calls.length).toBe(before + 3);
+});

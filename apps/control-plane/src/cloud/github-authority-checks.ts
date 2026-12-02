@@ -9,14 +9,15 @@ const COVER_MS = 1_000;
  * response (including a 304 or a redirect hop) each end any earlier check's cover, so data from a response that
  * arrived after a check is never released on that check. Cover also ends at the deadline the check returns (the
  * admission it observed). A check inside a caller's transaction always runs (it holds that transaction's locks) and
- * never covers a later one. */
+ * ends any cover, so the first check after it commits observes current authority. A failed GitHub read ends it too. */
 export function coalescedAuthorityCheck(check: (tx?: Tx) => Promise<number | void>) {
   let exchanges = 0, covered = -1, coverUntil = -Infinity;
   return {
     /** Called as each GitHub request is sent and as its response (or failure) arrives. */
     exchanged(): void { exchanges++; },
     async assertCurrent(tx?: Tx): Promise<void> {
-      if (tx) { await check(tx); return; }
+      // A transaction may observe a shorter admission and commits later: no cover spans it either way.
+      if (tx) { covered = -1; try { await check(tx); } finally { covered = -1; } return; }
       if (covered === exchanges && Date.now() < coverUntil) return;
       const started = exchanges;
       covered = -1;
