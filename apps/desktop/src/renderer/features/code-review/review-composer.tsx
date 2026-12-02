@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -67,6 +68,17 @@ export function ReviewComposer({
     // composer requests focus, and hidden retained surfaces never consume it.
     if (active && store.takeFocus(draftKey)) textarea.current?.focus();
   }, [active, draftKey, store]);
+  // The box grows with its text. Typing near the end of a file would push
+  // its buttons below the view, so after the user's own input reveal the
+  // footer, scrolling only as far as needed. Restored or remote changes and
+  // the user's own scrolling are left alone.
+  const footer = useRef<HTMLDivElement>(null);
+  const revealAfterInput = useRef(false);
+  useLayoutEffect(() => {
+    if (!revealAfterInput.current) return;
+    revealAfterInput.current = false;
+    footer.current?.scrollIntoView({ block: "nearest" });
+  }, [draft.body]);
   const submit = useCallback(() => {
     if (!active || readOnly) return;
     void store.submit(draftKey, onSubmit).then((result) => {
@@ -129,7 +141,10 @@ export function ReviewComposer({
         )}
         disabled={!active}
         readOnly={readOnly}
-        onChange={(event) => store.setBody(draftKey, event.target.value)}
+        onChange={(event) => {
+          revealAfterInput.current = true;
+          store.setBody(draftKey, event.target.value);
+        }}
       />
       {draft.error && (
         <p
@@ -142,6 +157,8 @@ export function ReviewComposer({
       )}
       {notice ? <div className="px-3 pt-1">{notice}</div> : null}
       <div
+        ref={footer}
+        data-review-composer-footer
         className={cn(
           "flex items-center justify-end gap-1",
           reply ? "pt-1 pr-1.5 pb-1.5 pl-2.5" : "p-2",
