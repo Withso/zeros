@@ -44,6 +44,24 @@ describe("plain-language Git failures", () => {
       .toBe("not connected to the Zeros engine yet — try again in a moment");
   });
 
+  it("never shows raw command, path or program text as the sentence", () => {
+    for (const raw of [
+      "git worktree add -b zeros/foo /Users/a/ws origin/main failed",
+      "git worktree add failed with exit 128",
+      "Command failed: git status",
+      "Cannot read properties of undefined (reading 'path')",
+      "Bridge not connected",
+      "could not find a free path near /Users/a/zeros/worktrees/topic",
+    ]) expect(plainGitFailure(new Error(raw), "fallback").summary).toBe("fallback");
+  });
+
+  it("explains engine error codes and the managed Git policy probe", () => {
+    expect(plainGitFailure({ name: "GitError", code: "NOT_A_REPO", message: "x" }, "f").summary).toMatch(/no longer a Git repository/);
+    expect(plainGitFailure({ name: "GitError", code: "WORKTREE_MISSING", message: "x" }, "f").summary).toMatch(/can't be found/);
+    expect(plainGitFailure({ name: "GitError", code: "WORKTREE_MISSING", message: "missing at /home/user/a/b" }, "f", { cloud: true }).summary).toBe("f");
+    expect(plainGitFailure(new Error("Managed Git policy_config failed (dubious_ownership)."), "f").summary).toMatch(/safe\.directory/);
+  });
+
   it("does not give a cloud workspace advice about this Mac", () => {
     const cloud = plainGitFailure(gitError("fatal: detected dubious ownership in repository at '/home/user/r'"), "Refresh to try again.", { cloud: true });
     expect(cloud.summary).toBe("Refresh to try again.");
