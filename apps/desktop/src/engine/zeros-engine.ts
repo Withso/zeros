@@ -333,6 +333,7 @@ import {
   repoToplevel,
   snapshotRef,
   snapshotWorkingTree,
+  warmSnapshotIndex,
   treesIdentical,
   resolveTurnCommits,
   turnFileDiffs,
@@ -737,6 +738,10 @@ function isDesignTerritoryTransitionMessage(message: string): boolean {
     message.endsWith(WORKSPACE_DESIGN_TERRITORY_TRANSITION_MESSAGE)
   );
 }
+
+/** How often one folder's snapshot cache may be warmed, and how many folders are remembered. */
+const SNAPSHOT_WARM_INTERVAL_MS = 10 * 60_000;
+const SNAPSHOT_WARM_FOLDERS = 64;
 
 export class ZerosEngine {
   private readonly slowWorkspaceOperations = new SlowOperationReporter({
@@ -3818,10 +3823,40 @@ export class ZerosEngine {
     if (input.chatId) {
       this.sessionChat.set(input.executionId, input.chatId);
       this.conversationExecution.set(input.chatId, input.executionId);
+      this.warmTurnSnapshot(input.chatId);
     }
     if (input.workspaceId) {
       this.sessionWorkspace.set(input.executionId, input.workspaceId);
     }
+  }
+
+  /** Folders whose snapshot cache was warmed, and when. */
+  private readonly snapshotWarmedAt = new Map<string, number>();
+  /** Warms run one at a time, so restoring many sessions never fans out Git. */
+  private snapshotWarmQueue: Promise<void> = Promise.resolve();
+
+  /** Every turn waits for a pre-turn snapshot of its worktree. Once a chat's
+   * agent session exists, fill the engine's snapshot cache for that checkout
+   * in the background so the first turn reuses stat data the engine's own Git
+   * recorded instead of hashing every file. Best effort: never awaited, at
+   * most once per folder every ten minutes, and the cache's own validation
+   * still decides whether a turn may reuse it. */
+  private warmTurnSnapshot(chatId: string): void {
+    const folder = getChatLocation(chatId)?.folder;
+    if (!folder) return;
+    const now = Date.now();
+    const last = this.snapshotWarmedAt.get(folder);
+    if (last !== undefined && now - last < SNAPSHOT_WARM_INTERVAL_MS) return;
+    this.snapshotWarmedAt.delete(folder);
+    this.snapshotWarmedAt.set(folder, now);
+    while (this.snapshotWarmedAt.size > SNAPSHOT_WARM_FOLDERS) {
+      this.snapshotWarmedAt.delete(this.snapshotWarmedAt.keys().next().value!);
+    }
+    this.snapshotWarmQueue = this.snapshotWarmQueue.then(async () => {
+      if (!(await isGitWorkTree(folder))) return;
+      const root = (await repoToplevel(folder)) ?? folder;
+      await warmSnapshotIndex(root);
+    }).catch(() => {});
   }
 
   /** Remove all engine-owned routing for an execution. A provider process exit

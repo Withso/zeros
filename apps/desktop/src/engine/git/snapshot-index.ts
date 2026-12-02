@@ -5,11 +5,9 @@ import { constants } from "node:fs";
 import {
   lstat,
   open,
-  readdir,
   realpath,
   readFile,
   rm,
-  stat,
   utimes,
 } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -265,68 +263,8 @@ async function context(
   };
 }
 
-/** Config files whose settings change how Git normalizes file contents. */
-function configFiles(gitDir: string, common: string): string[] {
-  const xdg = process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config");
-  return [
-    path.join(common, "config"),
-    path.join(gitDir, "config.worktree"),
-    path.join(homedir(), ".gitconfig"),
-    path.join(xdg, "git/config"),
-  ];
-}
-
-/** A cold capture (nothing cached since the engine started) would otherwise
- * hash every file in the checkout. The worktree's own index already holds
- * Git's stat cache for them, so start the scratch index from a copy of it.
- * `read-tree --reset` keeps an entry's stat data only when it matches the
- * tree, and `add -A` still verifies every path on disk. Skipped when the
- * index could mislead: a split index, an index older than the attribute or
- * config files that normalize content, or one that changed while it was read.
- * The copy keeps the index's own timestamp, so Git's racy-clean check still
- * rereads files modified in the same instant the index was written. */
-async function seedFromWorktreeIndex(
-  gitDir: string,
-  scratch: string,
-  attributePaths: readonly string[],
-): Promise<boolean> {
-  const common = await readFile(path.join(gitDir, "commondir"), "utf8")
-    .then((value) => path.resolve(gitDir, value.trim()), () => gitDir);
-  for (const directory of new Set([gitDir, common])) {
-    const names = await readdir(directory).catch(() => [] as string[]);
-    if (names.some((name) => name.startsWith("sharedindex."))) return false;
-  }
-  const handle = await open(path.join(gitDir, "index"), constants.O_RDONLY | constants.O_NOFOLLOW).catch(() => null);
-  if (!handle) return false;
-  let bytes: Buffer;
-  let mtimeMs: number;
-  try {
-    const before = await handle.stat();
-    if (!before.isFile() || before.size === 0 || before.size > MAX_INDEX_BYTES) return false;
-    bytes = await handle.readFile();
-    const after = await handle.stat();
-    if (bytes.length !== before.size || after.size !== before.size ||
-      after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs) return false;
-    mtimeMs = before.mtimeMs;
-  } finally {
-    await handle.close();
-  }
-  // Entries cached before a rule change were hashed under the old rules.
-  for (const file of [...attributePaths, ...configFiles(gitDir, common)]) {
-    const info = await stat(file).catch(() => null);
-    if (info && Math.max(info.mtimeMs, info.ctimeMs) >= mtimeMs) return false;
-  }
-  await writeGitTemporaryFile(scratch, bytes);
-  const timestamp = (Math.floor(mtimeMs) - 1) / 1000;
-  await utimes(scratch, timestamp, timestamp);
-  return true;
-}
-
 export interface SnapshotIndexCache {
   reused: boolean;
-  /** No cached snapshot index: the scratch starts from the worktree's own
-   *  index, keeping Git's stat cache for unchanged files. */
-  seeded?: boolean;
   tree?: string;
   validate(): Promise<void>;
   publish(tree: string): Promise<void>;
@@ -368,15 +306,10 @@ export async function prepareSnapshotIndex(
       // the index. Git then smudges/rechecks entries newer than that timestamp.
       await utimes(scratch, previous.timestamp, previous.timestamp);
     }
-    const seeded = !reused && await seedFromWorktreeIndex(metadata, scratch, before.attributePaths).catch(async () => {
-      await rm(scratch, { force: true });
-      return false;
-    });
     let validated = false;
     let verified = before;
     return {
       reused,
-      seeded,
       ...(reused &&
       previous.keepsHeadPaths &&
       previous.treeSignature === before.treeSignature &&
