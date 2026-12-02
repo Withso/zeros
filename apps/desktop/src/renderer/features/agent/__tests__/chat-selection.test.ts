@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { chatSelectionMarkdown } from "../chat-selection-markdown";
 import {
   chatAttachmentName,
+  deferredTurnSelectionText,
   formatReply,
   INLINE_QUOTE_CHARACTER_LIMIT,
   normalizeSelectionText,
@@ -16,6 +17,7 @@ import {
   replyMessage,
   replySendBlocker,
 } from "../chat-selection";
+import type { Turn } from "../turn-grouping";
 
 const bounds = { top: 100, bottom: 700, left: 200, right: 1000 };
 const rect = (top: number, bottom: number, left = 300, right = 700) => ({ top, bottom, left, right });
@@ -92,6 +94,34 @@ describe("selection text", () => {
       expect(readChatSelection(root)).toMatchObject({
         markdown: "[help](https://example.test/help)\n\n- First\n- Second\n\n| Name | Status |\n| --- | --- |\n| Ada | Ready |\n\n```\none();\n  two();\n```",
       });
+    } finally {
+      selection.removeAllRanges();
+      root.remove();
+    }
+  });
+  it("includes deferred turn text when a transcript selection reaches the end", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<p>Anchor</p><div data-transcript-deferred="" data-transcript-turn-key="turn-hidden"></div><p>Tail</p>';
+    document.body.append(root);
+    const selection = document.getSelection()!;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(root);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      const turn: Turn = {
+        userPrompt: { id: "hidden-prompt", kind: "text", role: "user", text: "Deferred prompt", createdAt: 1 },
+        recordedTurnId: "hidden-prompt",
+        recordedStartedAt: 1,
+        isSteer: false,
+        events: [{ id: "hidden-answer", kind: "text", role: "agent", text: "Deferred answer", createdAt: 2 }],
+        providerEvents: [{ id: "hidden-answer", kind: "text", role: "agent", text: "Deferred answer", createdAt: 2 }],
+      };
+      const selected = readChatSelection(root, turnKey => turnKey === "turn-hidden"
+        ? deferredTurnSelectionText(turn)
+        : null);
+      expect(selected?.text).toContain("Deferred answer");
+      expect(selected?.markdown).toContain("Deferred answer");
     } finally {
       selection.removeAllRanges();
       root.remove();

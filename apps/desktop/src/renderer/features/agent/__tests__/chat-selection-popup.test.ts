@@ -15,7 +15,7 @@ declare global {
     calls: Call[];
     sendResult: boolean;
     pendingSend: ((sent: boolean) => void) | null;
-    mount(active: boolean, ownsKeyboard?: boolean): void;
+    mount(active: boolean, ownsKeyboard?: boolean, deferredSelection?: boolean): void;
     deferSend?: boolean;
     addResult?: boolean;
     focusComposerOnActivate?: boolean;
@@ -37,7 +37,7 @@ beforeAll(async () => {
         window.sendResult = true;
         window.pendingSend = null;
         const filler = Array.from({ length: 30 }, (_, i) => "Filler paragraph " + i + " keeps the transcript long enough to scroll.");
-        function Host({ active, ownsKeyboard }) {
+        function Host({ active, ownsKeyboard, deferredSelection }) {
           const [root, setRoot] = useState(null);
           // AgentChat focuses its composer from its own effect as the chat
           // becomes active, after its children's effects in the same commit.
@@ -57,6 +57,7 @@ beforeAll(async () => {
                 <pre id="code"><code>{"const a = 1;\\n  return a;"}</code></pre>
               </div>
               <div className="select-text" id="thinking">Thinking about the options first</div>
+              {deferredSelection && <div id="deferred" data-transcript-deferred="" data-transcript-turn-key="turn-hidden" />}
               <textarea id="edit" defaultValue="editing a sent message" />
               {filler.map((text, i) => <p className="select-text" key={i} id={"filler-" + i}>{text}</p>)}
             </div>
@@ -68,14 +69,15 @@ beforeAll(async () => {
                 window.calls.push(["send", quote, reply]);
                 if (!window.deferSend) return window.sendResult;
                 return new Promise((resolve) => { window.pendingSend = resolve; });
-              }} />
+              }}
+              resolveDeferredTurnText={(key) => key === "turn-hidden" && deferredSelection ? "Deferred answer from an offscreen turn" : null} />
           </div>
             {/* Another chat retained in the same pane. */}
             <div id="other-chat" data-zeros-root=""><textarea id="other-composer" aria-label="Other composer" /></div>
           </div>;
         }
         const app = createRoot(document.getElementById("root"));
-        window.mount = (active, ownsKeyboard) => app.render(<Host active={active} ownsKeyboard={ownsKeyboard} />);
+        window.mount = (active, ownsKeyboard, deferredSelection) => app.render(<Host active={active} ownsKeyboard={ownsKeyboard} deferredSelection={deferredSelection} />);
       `,
     },
     bundle: true,
@@ -100,7 +102,7 @@ beforeAll(async () => {
 }, 90_000);
 afterAll(async () => { await browser?.close(); });
 
-async function open(active = true): Promise<Page> {
+async function open(active = true, deferredSelection = false): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 900, height: 700 } });
   page.setDefaultTimeout(4_000);
   await page.setContent(`<style>${STYLES} body { margin: 0; background: var(--bg1); color: var(--fg1); }
@@ -109,7 +111,7 @@ async function open(active = true): Promise<Page> {
     #transcript { height: 420px; margin-top: 60px; overflow-y: auto; position: relative; padding: 0 40px; }
     ::highlight(zeros-chat-reply) { background-color: Highlight; }</style><div id="root"></div>`);
   await page.addScriptTag({ content: source });
-  await page.evaluate((active) => window.mount(active), active);
+  await page.evaluate(([active, deferredSelection]) => window.mount(active, undefined, deferredSelection), [active, deferredSelection]);
   await page.waitForSelector("#p1");
   return page;
 }
@@ -259,6 +261,26 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
       expect(text).not.toContain("composer draft");
       await page.keyboard.press("ControlOrMeta+l");
       expect((await calls(page))[0]).toEqual(["add", "Filler paragraph 28 keeps the transcript long enough to scroll.\n\nFiller paragraph 29 keeps the transcript long enough to scroll."]);
+    } finally { await page.close(); }
+  });
+
+  it("adds selected text from deferred transcript turns", async () => {
+    const page = await open(true, true);
+    try {
+      await page.evaluate(() => {
+        const root = document.querySelector("#transcript")!;
+        const selection = document.getSelection()!;
+        const range = document.createRange();
+        const start = document.querySelector("#user")!.firstChild!;
+        const end = document.querySelector("#filler-29")!.firstChild!;
+        range.setStart(start, 0);
+        range.setEnd(end, end.textContent!.length);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      await expect.poll(() => actions(page).isVisible()).toBe(true);
+      await page.keyboard.press("ControlOrMeta+l");
+      expect((await calls(page))[0]?.[1]).toContain("Deferred answer from an offscreen turn");
     } finally { await page.close(); }
   });
 

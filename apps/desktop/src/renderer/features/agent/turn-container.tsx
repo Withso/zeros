@@ -53,7 +53,7 @@ import { editSeedSource } from "./edit-seed";
 import { withoutAutomaticDesignFrames } from "./design-frame-attachment";
 import { isPristineEditDraft } from "./edit-draft-content";
 import { registerLiveEditDraft } from "./edit-live-drafts";
-import type { Turn } from "./turn-grouping";
+import { turnKey, type Turn } from "./turn-grouping";
 import { LocalLinkPill } from "./local-links/pill";
 import { PromptFold } from "./prompt-fold";
 import { PILL_GROUND } from "./composer-editor/pill-views";
@@ -124,6 +124,7 @@ export const TurnContainer = memo(function TurnContainer({
       // Keep the existing intrinsic-size geometry while rich content is deferred.
       style={showContent ? undefined : { contentVisibility: "hidden" }}
       data-transcript-deferred={showContent ? undefined : ""}
+      data-transcript-turn-key={turnKey(turn)}
       data-checkpoint-id={turn.userPrompt?.id}
       // Pane-host reparenting snapshots this content-visibility boundary's
       // live block size before detach. Chromium otherwise forgets the `auto`

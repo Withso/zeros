@@ -2,6 +2,7 @@
 // transcript, for the selection popup's Add to chat and Reply actions.
 
 import { chatSelectionMarkdown } from "./chat-selection-markdown";
+import type { Turn } from "./turn-grouping";
 
 /** Source-key prefixes of the text attachments these actions stage. The pill
  * picks its icon from them, and each staged selection has its own key so a
@@ -27,6 +28,8 @@ export interface ChatSelection {
   range: Range;
 }
 
+export type DeferredTurnTextResolver = (turnKey: string) => string | null | undefined;
+
 const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
 
 function elementOf(node: Node): Element | null {
@@ -51,6 +54,36 @@ export function normalizeSelectionText(raw: string): string {
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .replace(/^\n+|\n+$/g, "");
+}
+
+export function deferredTurnSelectionText(turn: Turn): string | null {
+  const parts = [turn.userPrompt, ...turn.events].flatMap((message) => {
+    if (!message) return [];
+    switch (message.kind) {
+      case "text":
+        return message.retracted || message.display === "quiet"
+          ? []
+          : [message.text, ...(message.attachments ?? []).map((attachment) => attachment.name)];
+      case "thinking":
+        return message.redacted ? [] : [message.text];
+      case "tool":
+        return message.title ? [message.title] : [];
+      case "question":
+        return message.questions.flatMap((question) => [
+          question.prompt,
+          ...(question.options ?? []).map((option) => option.label),
+          ...(question.answer?.freeText ? [question.answer.freeText] : []),
+        ]);
+      case "error_notice":
+        return message.message ? [message.message] : [];
+      case "subagent":
+        return [message.summary ?? message.description ?? ""];
+      default:
+        return [];
+    }
+  });
+  const text = normalizeSelectionText(parts.filter(Boolean).join("\n\n"));
+  return text || null;
 }
 
 type ShadowSelectionRoot = ShadowRoot & { getSelection?: () => Selection | null };
@@ -79,7 +112,38 @@ function shadowSelection(root: HTMLElement): ChatSelection | null {
  * added. A selection that starts elsewhere, such as Select All, is left alone
  * and ignored. Text typed in an editable (an inline message edit) is never a
  * transcript selection. */
-export function readChatSelection(root: HTMLElement): ChatSelection | null {
+function deferredSelectionSnapshot(
+  root: HTMLElement,
+  range: Range,
+  resolveDeferredTurnText: DeferredTurnTextResolver,
+): { text: string; range: Range } | null {
+  const selector = "[data-transcript-deferred][data-transcript-turn-key]";
+  const deferredText = new Map<string, string>();
+  for (const turn of root.querySelectorAll<HTMLElement>(selector)) {
+    if (!range.intersectsNode(turn)) continue;
+    const key = turn.dataset.transcriptTurnKey;
+    if (!key || deferredText.has(key)) continue;
+    const text = resolveDeferredTurnText(key);
+    if (text) deferredText.set(key, text);
+  }
+  if (deferredText.size === 0) return null;
+
+  const fragment = range.cloneContents();
+  for (const turn of fragment.querySelectorAll<HTMLElement>(selector)) {
+    const text = deferredText.get(turn.dataset.transcriptTurnKey ?? "");
+    if (text) turn.textContent = text;
+  }
+  const snapshotRoot = root.ownerDocument.createElement("div");
+  snapshotRoot.append(fragment);
+  const snapshotRange = root.ownerDocument.createRange();
+  snapshotRange.selectNodeContents(snapshotRoot);
+  return { text: normalizeSelectionText(snapshotRange.toString()), range: snapshotRange };
+}
+
+export function readChatSelection(
+  root: HTMLElement,
+  resolveDeferredTurnText?: DeferredTurnTextResolver,
+): ChatSelection | null {
   const selection = root.ownerDocument.getSelection();
   if (!selection || selection.rangeCount === 0) return null;
   if (selection.isCollapsed) {
@@ -96,12 +160,20 @@ export function readChatSelection(root: HTMLElement): ChatSelection | null {
   }
   const range = selection.getRangeAt(0);
   if (insideEditable(range.startContainer) || insideEditable(range.endContainer)) return null;
-  const text = normalizeSelectionText(selection.toString());
-  if (!text) return null;
   const captured = range.cloneRange();
+  const deferred = resolveDeferredTurnText
+    ? deferredSelectionSnapshot(root, captured, resolveDeferredTurnText)
+    : null;
+  const text = deferred?.text ?? normalizeSelectionText(selection.toString());
+  if (!text) return null;
   return {
     text,
-    get markdown() { return chatSelectionMarkdown(captured) || text; },
+    get markdown() {
+      const deferred = resolveDeferredTurnText
+        ? deferredSelectionSnapshot(root, captured, resolveDeferredTurnText)
+        : null;
+      return chatSelectionMarkdown(deferred?.range ?? captured) || text;
+    },
     range: captured,
   };
 }

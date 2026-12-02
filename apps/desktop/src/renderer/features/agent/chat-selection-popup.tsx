@@ -22,6 +22,7 @@ import {
   previewText,
   rangeStillSelects,
   readChatSelection,
+  type DeferredTurnTextResolver,
   type ChatSelection,
   type Placement,
 } from "./chat-selection";
@@ -117,12 +118,13 @@ export interface ChatSelectionPopupProps {
   /** Send now. The reply stays open, busy, until this settles, and stays
    *  open with its text when it resolves false (the send was refused). */
   onSendReply: (quote: string, reply: string) => boolean | Promise<boolean>;
+  resolveDeferredTurnText?: DeferredTurnTextResolver;
 }
 
 /** "Add to chat ⌘L · Reply" over text selected anywhere in the transcript:
  *  user and agent messages, thinking, tool output and between them. Reply
  *  turns the same popup into a field under a two-line quote of the text. */
-export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddSelection, onAddReply, onSendReply }: ChatSelectionPopupProps) {
+export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddSelection, onAddReply, onSendReply, resolveDeferredTurnText }: ChatSelectionPopupProps) {
   const [selection, setSelection] = useState<ChatSelection | null>(null);
   // Hidden by Esc, an outside click or an action until the selection changes.
   const [dismissed, setDismissed] = useState<ChatSelection | null>(null);
@@ -135,8 +137,8 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
   const content = useRef<HTMLDivElement | null>(null);
   const field = useRef<HTMLTextAreaElement | null>(null);
   const placement = useRef<Placement["side"] | null>(null);
-  const latest = useRef({ shown, reply, root, draft, sending, onAddSelection, onAddReply, onSendReply });
-  latest.current = { shown, reply, root, draft, sending, onAddSelection, onAddReply, onSendReply };
+  const latest = useRef({ shown, reply, root, draft, sending, onAddSelection, onAddReply, onSendReply, resolveDeferredTurnText });
+  latest.current = { shown, reply, root, draft, sending, onAddSelection, onAddReply, onSendReply, resolveDeferredTurnText };
 
   useReplyHighlight(active ? reply?.range ?? null : null);
 
@@ -165,7 +167,7 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     const read = () => {
       frame = 0;
       if (pointerDown || latest.current.reply) return;
-      const next = readChatSelection(root);
+      const next = readChatSelection(root, latest.current.resolveDeferredTurnText);
       if (!next) setDismissed(null);
       setSelection((current) => (sameSelection(current, next) ? current : next));
     };

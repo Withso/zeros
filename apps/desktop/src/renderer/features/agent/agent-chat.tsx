@@ -82,7 +82,7 @@ import {
 import { QueuedMessagesCard } from "./queued-messages-card";
 import { cloudQueuedPrompt } from "./cloud-queued-prompt";
 import { textFileAttachment } from "./composer-editor/attachment-io";
-import { chatAttachmentName, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
+import { chatAttachmentName, deferredTurnSelectionText, deliverReply, formatReply, replyMessage, replySendBlocker } from "./chat-selection";
 import { ChatSelectionPopup, stageChatText } from "./chat-selection-popup";
 import { agentActivity, chatAgentActivity } from "./agent-activity";
 import { backgroundBlocksPrompt } from "./background-task-state";
@@ -2925,6 +2925,11 @@ function AgentChatBody({
       ),
     [visibleMessages, leadingPrompt],
   );
+  const selectionTurnByKey = useMemo(() => new Map(turns.map((turn) => [turnKey(turn), turn] as const)), [turns]);
+  const resolveDeferredTurnText = useLatestCallback((key: string) => {
+    const turn = selectionTurnByKey.get(key);
+    return turn ? deferredTurnSelectionText(turn) : null;
+  });
   const authenticationRecoveredAt = useMemo(() => latestAuthenticationRecoveryTurn(turns), [turns]);
   // Only a committed render becomes the baseline. Mutating this ref inside
   // useMemo lets an abandoned concurrent render influence the next pass.
@@ -5013,6 +5018,7 @@ function AgentChatBody({
           onAddSelection={(markdown, label) => stageChatText(stageTextAttachment, "selection", markdown, label)}
           onAddReply={(quote, reply) => stageChatText(stageTextAttachment, "reply", formatReply(quote, reply), reply)}
           onSendReply={sendChatReply}
+          resolveDeferredTurnText={resolveDeferredTurnText}
         />
         {/* A sibling of the scroller so the rail stays pinned; z-2 paints above
             the top mask. */}
