@@ -17,3 +17,14 @@ export function formatChatHistoryTime(timestamp: number, now: number): string {
   if (days < 30) return `${days}d ago`;
   return date.toISOString().slice(0, 10);
 }
+
+/** When a closed chat was last used. Closing stamps updatedAt with the close
+ *  time, so prefer the transcript's last message time when it is known. */
+export function chatHistoryActivityAt(
+  chat: { id: string; updatedAt: number },
+  summaries: readonly { chatId: string; lastMessageAt: number }[],
+): number {
+  // 0 means the summary has no visible message time.
+  const at = summaries.find((row) => row.chatId === chat.id)?.lastMessageAt;
+  return at !== undefined && Number.isFinite(at) && at > 0 ? at : chat.updatedAt;
+}

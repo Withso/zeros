@@ -129,3 +129,45 @@ describe("sidebar update clocks", () => {
     },
   );
 });
+
+describe("closing a chat is not workspace activity", () => {
+  // Closing (archiving) a chat bumps its updatedAt so the close wins sync. That
+  // bump must not move the workspace to the top of a "latest update" sidebar.
+  it("ignores closed chats' update time", () => {
+    const values = sidebarWorkspaceActivity(
+      [workspace("a", "/repo/a"), workspace("b", "/repo/b")],
+      [
+        { folder: "/repo/a", updatedAt: 9_000, archived: true },
+        { folder: "/repo/a", updatedAt: 100, archived: false },
+        { folder: "/repo/b", updatedAt: 500, archived: false },
+      ],
+      {},
+    );
+    expect(values.get("a")).toBe(100);
+    expect(values.get("b")).toBe(500);
+  });
+
+  it("ignores the untouched Untitled chat spawned when the last tab closes", () => {
+    const values = sidebarWorkspaceActivity(
+      [workspace("a", "/repo/a")],
+      [
+        { folder: "/repo/a", updatedAt: 9_000, archived: true },
+        { folder: "/repo/a", title: "Untitled", updatedAt: 9_001, archived: false },
+        { folder: "/repo/a", title: "Fix login", updatedAt: 100, archived: true },
+      ],
+      { "/repo/a": 200 },
+    );
+    expect(values.get("a")).toBe(200);
+  });
+
+  it("ignores the Untitled placeholder after its provider binding is saved", () => {
+    // Codex and Cursor bind on session start; the saved binding bumps
+    // updatedAt seconds after the placeholder was created.
+    const values = sidebarWorkspaceActivity(
+      [workspace("a", "/repo/a")],
+      [{ folder: "/repo/a", title: "Untitled", updatedAt: 14_000, archived: false }],
+      { "/repo/a": 200 },
+    );
+    expect(values.get("a")).toBe(200);
+  });
+});

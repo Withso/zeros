@@ -45,6 +45,8 @@ import {
   type AgentsRowSignal,
   type AgentsSessionStatus,
 } from "./agents-tab-model";
+import { useChatTranscriptSummaries } from "../../../features/agent/use-chat-transcript-summaries";
+import { chatHistoryActivityAt } from "../../conversation/chat-history";
 
 /** One status per id, behind a primitive selector so unrelated session
  *  updates do not re-render the tab. */
@@ -168,6 +170,8 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
       cloudError: agentsChildCloudError(place, chat.folder, cloudErrors),
     };
   }, [places, statusOf, unread, acknowledged, cloudErrors]);
+  // Hidden retained tabs read nothing; closed rows use the last message time.
+  const { summaries } = useChatTranscriptSummaries(active && folder ? folder : null, null, active);
   // Stored chats stay browsable while a cloud runtime sleeps.
   useWorkbenchStatusSource({ pending: false, primary: true, hasContent: chats.length > 0 });
 
@@ -187,7 +191,8 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
         place,
         placeFolder: place.separate && place.cloud ? chat.folder : null,
         pulls: own ? workspacePullRequests(own) : [],
-        updatedAt: chat.updatedAt,
+        // A closed session's updatedAt is its close time; show when it was last used.
+        updatedAt: chat.archived ? chatHistoryActivityAt(chat, summaries) : chat.updatedAt,
         viewing: chat.id === viewingId,
       });
     }
@@ -201,7 +206,7 @@ export function AgentsTab({ active, scope }: { tab: WorkbenchTab; active: boolea
       });
     }
     return out;
-  }, [children, natives, terminals, places, signalOf, viewingId]);
+  }, [children, natives, terminals, places, signalOf, viewingId, summaries]);
 
   const needsYouByRoot = useMemo(() => new Set(rootIds.filter((root) => root.ids.some((id) => {
     const chat = tree.byId.get(id)?.chat;
