@@ -12,7 +12,8 @@ import { createApp } from "./app.js";
 import { resolveAuthenticatedUser } from "./auth.js";
 import { CLOUD_V2_BRIDGE_PROTOCOL, CloudV2Relay } from "./cloud/relay.js";
 import { CloudV2Store } from "./cloud/store.js";
-import { loadConfig } from "./config.js";
+import type { Config } from "./config.js";
+import { PREVIEW_APP_ORIGIN } from "./development-environment.js";
 import { grantTestPro } from "./test-pro.js";
 
 const internalDir = process.env.JOINED_INTERNAL_DIR;
@@ -188,20 +189,19 @@ it.skipIf(!internalDir || !databaseUrl || !adminUrl)(
         return response;
       };
       vi.stubGlobal("fetch", ingress);
-      const config = loadConfig({
-        NODE_ENV: "production", HOST: "0.0.0.0", PORT: "8080",
-        DATABASE_URL: "postgresql://pscale_api_runtime.zdjoin9876:synthetic@aws-eu-central-1-1.pg.psdb.cloud:5432/postgres?sslmode=verify-full",
-        DATABASE_MIGRATIONS_ON_BOOT: "false",
-        RAILWAY_PROJECT_ID: "eb9b82dc-f117-48f1-8806-e63e9d2984c6", RAILWAY_ENVIRONMENT_NAME: slot,
-        ZEROS_DEV_ENVIRONMENT: "preview", ZEROS_PREVIEW_ID: preview, ZEROS_PREVIEW_LEASE: lease,
-        ZEROS_PREVIEW_COMMIT: "a".repeat(40), ZEROS_PREVIEW_ROUTER_PROOF: "b".repeat(64),
-        ZEROS_PREVIEW_WORKOS_PROOF: proof, AUTH_PROVIDER: "workos", AUTH_ISSUER: vars.AUTH_ISSUER,
-        AUTH_JWKS_URL: vars.AUTH_JWKS_URL, AUTH_AUDIENCE: audience,
-        AUTH_WEB_CLIENT_ID: vars.AUTH_WEB_CLIENT_ID, AUTH_DESKTOP_CLIENT_ID: vars.AUTH_DESKTOP_CLIENT_ID,
-        APP_ORIGIN: "https://dev-app.zeros.build", INVITE_LINK_BASE: "https://dev-app.zeros.build/invite",
-      }, { error() {}, warn() {} });
-      config.auth.jwksUrl = "http://127.0.0.1:" + jwksPort + "/jwks";
-      config.databaseUrl = databaseUrl!;
+      // Compose the preview routes with the same validated loopback target as the pool.
+      const config: Config = {
+        databaseUrl: productPoolConfig.connectionString,
+        auth: {
+          provider: "workos", issuer: vars.AUTH_ISSUER, jwksUrl: "http://127.0.0.1:" + jwksPort + "/jwks", audience,
+          webClientId: vars.AUTH_WEB_CLIENT_ID, desktopClientId: vars.AUTH_DESKTOP_CLIENT_ID,
+        },
+        development: { kind: "preview", id: preview, slot, lease, commit: "a".repeat(40) },
+        previewWorkOS: { id: preview, proof, appOrigin: PREVIEW_APP_ORIGIN },
+        workos: null, github: null, feedback: null,
+        inviteLinkBase: PREVIEW_APP_ORIGIN + "/invite",
+        port: 8080, isProduction: true, deploymentChannel: "development",
+      };
       const startProduct = (db: pg.Pool) =>
         createApp(config, db, { from: null, token: null, apiUrl: "", inviteLinkBase: config.inviteLinkBase },
           { previewWorkOSRevocation: ingress });
