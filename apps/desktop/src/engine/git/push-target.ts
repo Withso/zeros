@@ -112,24 +112,22 @@ export async function copyWorkspacePushTarget(
 export function forkPullUnavailableError(target: WorkspacePushTarget): GitError {
   return new GitError({
     code: "VALIDATION_FAILED",
-    message: `This pull request's branch ${target.branch} is in ${target.fork}, and its pull request ref isn't recorded.`,
-    remediation: "Fetch the pull request from GitHub in a terminal.",
+    // No remediation: toasts show it in place of the message.
+    message: `This pull request's branch ${target.branch} is in ${target.fork}, and its pull request ref isn't recorded. Fetch the pull request from GitHub in a terminal.`,
   });
 }
 
 export function pushRemoteMismatchError(target: WorkspacePushTarget, remote: string): GitError {
   return new GitError({
     code: "VALIDATION_FAILED",
-    message: `This workspace publishes to ${target.remote}/${target.branch}, not ${remote}.`,
-    remediation: `Set the repository's remote back to ${target.remote}, or create a workspace from the branch on ${remote}.`,
+    message: `This workspace publishes to ${target.remote}/${target.branch}, not ${remote}. Set the repository's remote back to ${target.remote}, or create a workspace from the branch on ${remote}.`,
   });
 }
 
 export function forkPushError(target: WorkspacePushTarget): GitError {
   return new GitError({
     code: "VALIDATION_FAILED",
-    message: `This pull request's branch ${target.branch} is in ${target.fork}. Zeros can't push to another repository's fork.`,
-    remediation: "Push from a clone of that fork, or ask its owner to allow maintainer edits.",
+    message: `This pull request's branch ${target.branch} is in ${target.fork}. Zeros can't push to another repository's fork; push from a clone of that fork, or ask its owner to allow maintainer edits.`,
   });
 }
 
@@ -144,7 +142,6 @@ export function pushRejectedError(branch: string, cause: unknown): GitError {
   return new GitError({
     code: "GIT_COMMAND_FAILED",
     message: `Someone else pushed to ${branch}. Pull their changes, then push again.`,
-    remediation: "Use Pull, then Push.",
     cause,
   });
 }
