@@ -151,10 +151,12 @@ function trendSnapshot(
   excludingTerminals: ProcessResourceTotals | null = null,
   cpuReady = true,
   processMetrics: ProcessResourceMetric[] = processes,
+  samplingIntervalMs = 1_000,
 ) {
   const base = snapshot(sampledAt, excludingTerminals);
   return {
     ...base,
+    samplingIntervalMs,
     cpuReady,
     processes: processMetrics,
     totals: {
@@ -208,6 +210,29 @@ describe("resource monitor trend history", () => {
     expect(memory.scaleMax).toBe(2 * 1_024 ** 3);
     expect(memory.sampleCount).toBe(3);
     expect(memory.path).toContain("L14.40");
+  });
+
+  it("starts a new memory trend segment after a 34-second sampling interruption", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(1_000, 50, 100),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(2_000, 100, 200),
+    );
+    history = appendResourceTrendSample(
+      history,
+      trendSnapshot(36_000, 0, 300, null, false, processes, 34_000),
+    );
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.sampleCount).toBe(2);
+    expect(memory.sampleCount).toBe(3);
+    expect(memory.path.match(/M/g)).toHaveLength(2);
   });
 
   it("leaves gaps where terminal-excluded samples are unavailable", () => {
