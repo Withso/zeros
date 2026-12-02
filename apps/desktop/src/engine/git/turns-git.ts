@@ -147,6 +147,8 @@ export interface SnapshotTimings {
   forceAddMs: number;
   writeMs: number;
   reusedIndex: boolean;
+  /** A cold snapshot started from the worktree's own index (its stat cache). */
+  seededIndex?: boolean;
 }
 
 /** Capture the whole working tree of `cwd` as a commit pinned at `ref`. Uses a
@@ -188,6 +190,7 @@ export async function snapshotWorkingTree(
     const env = { ...SNAPSHOT_ENV, GIT_INDEX_FILE: scratch };
     try {
       const indexCache = await prepareSnapshotIndex(cwd, dir, scratch, opts);
+      timings.seededIndex = !!indexCache.seeded;
       timings.reusedIndex = indexCache.reused;
       // Seed the scratch index from HEAD before staging.
       //
@@ -229,6 +232,19 @@ export async function snapshotWorkingTree(
         await runGit(cwd, ["read-tree", "HEAD"], { env }).catch(
           () => undefined,
         );
+      }
+      // The worktree's index can carry the user's assume-unchanged or
+      // skip-worktree bits, which would make `add -A` skip real edits. Fall
+      // back to the established fresh index whenever any entry has one.
+      if (indexCache.seeded) {
+        const { stdout: flags } = await runGit(cwd, ["ls-files", "-v", "-z"], { env });
+        if (flags.split("\0").some((line) => line !== "" && !line.startsWith("H "))) {
+          await fs.rm(scratch, { force: true });
+          timings.seededIndex = false;
+          await runGit(cwd, ["read-tree", indexCache.tree ?? "HEAD"], { env }).catch(() =>
+            runGit(cwd, ["read-tree", "HEAD"], { env }).catch(() => undefined),
+          );
+        }
       }
       timings.seedMs = Date.now() - seedStartedAt;
       // Stage everything (tracked + untracked-not-ignored) into the scratch
