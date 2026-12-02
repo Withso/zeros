@@ -7,12 +7,13 @@ import {
 } from "../state/store";
 import { folderIsWithinRoot } from "../state/workspace-resolution";
 import { isCloudWorkspaceCatalogOnlyRow } from "../state/cloud-workspace-catalog";
+import { hasUntitledChatName } from "../features/agent/pristine-chat";
 
 /** Read aggregate clocks only. Opening a row, warming a session or receiving an
  * identical catalog snapshot is not activity, and this never reads a VM. */
 export function sidebarWorkspaceActivity(
   workspaces: readonly Workspace[],
-  chats: readonly (Pick<ChatThread, "folder" | "updatedAt"> & Partial<Pick<ChatThread, "archived" | "title" | "createdAt">>)[],
+  chats: readonly (Pick<ChatThread, "folder" | "updatedAt"> & Partial<Pick<ChatThread, "archived" | "title">>)[],
   activityByFolder: Readonly<Record<string, number>>,
 ): ReadonlyMap<string, number> {
   const result = new Map<string, number>();
@@ -34,15 +35,16 @@ export function sidebarWorkspaceActivity(
   for (const [folder, at] of Object.entries(activityByFolder))
     include(folder, at);
   // Closing a chat stamps updatedAt so the close wins sync, and closing the
-  // last tab spawns an untouched Untitled chat; neither is work in the
-  // workspace. A person's own sends record activity separately.
-  for (const chat of chats) if (!chat.archived && !untouchedPlaceholder(chat)) include(chat.folder, chat.updatedAt);
+  // last tab spawns an Untitled chat whose row keeps changing without anyone
+  // working (Codex and Cursor save their provider binding seconds later).
+  // Neither is work in the workspace. Sends record activity separately for
+  // every placement, and a chat is titled after its first answer.
+  for (const chat of chats) if (!chat.archived && !untitledChat(chat)) include(chat.folder, chat.updatedAt);
   return result;
 }
 
-function untouchedPlaceholder(chat: { title?: string; createdAt?: number; updatedAt: number }): boolean {
-  return (!chat.title || chat.title === "Untitled") && chat.createdAt !== undefined &&
-    chat.updatedAt - chat.createdAt < 1_000;
+function untitledChat(chat: { folder: string; title?: string }): boolean {
+  return chat.title !== undefined && hasUntitledChatName({ folder: chat.folder, title: chat.title });
 }
 
 /** Metadata has no universal updatedAt wire field. Record a change only after

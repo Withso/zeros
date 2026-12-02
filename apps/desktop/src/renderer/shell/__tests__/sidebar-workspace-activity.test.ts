@@ -152,9 +152,20 @@ describe("closing a chat is not workspace activity", () => {
       [workspace("a", "/repo/a")],
       [
         { folder: "/repo/a", updatedAt: 9_000, archived: true },
-        { folder: "/repo/a", title: "Untitled", createdAt: 9_001, updatedAt: 9_001, archived: false },
-        { folder: "/repo/a", title: "Fix login", createdAt: 50, updatedAt: 100, archived: true },
+        { folder: "/repo/a", title: "Untitled", updatedAt: 9_001, archived: false },
+        { folder: "/repo/a", title: "Fix login", updatedAt: 100, archived: true },
       ],
+      { "/repo/a": 200 },
+    );
+    expect(values.get("a")).toBe(200);
+  });
+
+  it("ignores the Untitled placeholder after its provider binding is saved", () => {
+    // Codex and Cursor bind on session start; the saved binding bumps
+    // updatedAt seconds after the placeholder was created.
+    const values = sidebarWorkspaceActivity(
+      [workspace("a", "/repo/a")],
+      [{ folder: "/repo/a", title: "Untitled", updatedAt: 14_000, archived: false }],
       { "/repo/a": 200 },
     );
     expect(values.get("a")).toBe(200);
