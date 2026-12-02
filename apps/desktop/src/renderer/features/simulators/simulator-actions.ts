@@ -13,7 +13,13 @@ import {
   shutDownSimulator,
   simulatorBootWarnings,
 } from "./simulator-api";
-import { loadSimulatorHub, simulatorDevice, simulatorHubState } from "./simulator-hub-store";
+import {
+  clearSimulatorBootError,
+  loadSimulatorHub,
+  setSimulatorBootError,
+  simulatorDevice,
+  simulatorHubState,
+} from "./simulator-hub-store";
 import { simulatorBootWarningNotice, simulatorErrorMessage } from "./simulator-notices";
 import {
   ANDROID_STUDIO_URL,
@@ -24,11 +30,12 @@ import {
 // What the tab's buttons and picker do. Outcomes are toasts, as for every
 // other action in the app.
 
-type Device = Pick<SimulatorDevice, "id" | "name">;
+type Device = Pick<SimulatorDevice, "id" | "name" | "platform">;
 
 /** Boots a device the user chose, first warning when the Mac is short on
  * memory or already running several. */
 export async function bootSimulatorFromTab(device: Device): Promise<void> {
+  if (device.platform === "android") clearSimulatorBootError(device.id);
   const warnings = await simulatorBootWarnings(device.id).catch(() => []);
   const notice = simulatorBootWarningNotice(device, warnings);
   if (notice) {
@@ -40,7 +47,9 @@ export async function bootSimulatorFromTab(device: Device): Promise<void> {
   try {
     await bootSimulator(device.id);
   } catch (error) {
-    toast.error(simulatorErrorMessage(error, `Couldn't start ${device.name}.`), {
+    const message = simulatorErrorMessage(error, `Couldn't start ${device.name}.`);
+    if (device.platform === "android") setSimulatorBootError(device.id, message);
+    toast.error(message, {
       id: `simulator-boot:${device.id}`,
     });
   }

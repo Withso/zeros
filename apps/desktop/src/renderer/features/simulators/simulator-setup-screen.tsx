@@ -59,7 +59,7 @@ function SetupStatusRow({ row, active }: { row: SimulatorSetupRow; active: boole
         <ToneIcon tone={row.tone} />
         <span
           aria-live={active ? "polite" : "off"}
-          className="min-w-0 flex-1 truncate text-xs leading-4.5"
+          className="min-w-0 flex-1 break-words text-xs leading-4.5"
           title={row.detail ? `${row.message} ${row.detail}` : row.message}
         >
           <span className="text-fg1">{row.message}</span>
