@@ -51,6 +51,7 @@ import {
   Tooltip,
 } from "@/renderer/shared/ui/primitives";
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
 import { GitStatusCard, STATUS_CARD } from "../../pr/git-status-card";
@@ -228,32 +229,32 @@ export function ReviewHeaderLoading({
   return (
     <header data-review-header="" data-review-header-loading="" className="flex min-h-52 shrink-0 flex-col px-5 pt-4 pb-3.5">
       <div className="flex min-h-7 min-w-0 items-center gap-0.5">
-        <span aria-hidden className="bg-bg2 h-6 w-16 rounded-full" />
+        <SkeletonLine className="h-6 w-16 rounded-full" />
         <span className="flex-1" />
-        <span aria-hidden className="bg-bg2 size-7 rounded-md" />
-        <span aria-hidden className="bg-bg2 size-7 rounded-md" />
+        <SkeletonLine className="size-7 rounded-md" />
+        <SkeletonLine className="size-7 rounded-md" />
       </div>
       <p className="text-fg3 m-0 mt-3 text-xs tabular-nums">
         {repoSlug ? `${repoSlug} · ` : ""}#{prNumber}
       </p>
       <div aria-hidden data-review-header-title-skeleton="" className="mt-0.5 flex h-14 flex-col justify-between">
-        <span className="bg-bg2 h-3.5 w-full max-w-2xl rounded-sm" />
-        <span className="bg-bg2 h-3.5 w-2/3 max-w-2xl rounded-sm" />
+        <SkeletonLine className="h-3.5 w-full max-w-2xl" />
+        <SkeletonLine className="h-3.5 w-2/3 max-w-2xl" />
       </div>
       <div className="mt-3 flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
         <span className="inline-flex min-w-0 items-center gap-2 text-xs">
-          <span aria-hidden className="bg-bg2 size-5 shrink-0 rounded-full" />
-          <span aria-hidden className="bg-bg2 h-3.5 w-20 rounded-sm" />
+          <SkeletonLine className="size-5 rounded-full" />
+          <SkeletonLine className="h-3.5 w-20" />
         </span>
         <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
           <BranchChip title="Base branch">{baseBranch}</BranchChip>
           <ArrowLeft aria-label="from" className="text-fg3 size-3.5 shrink-0" />
           <BranchChip title={branch} shrink>{branch}</BranchChip>
-          <span aria-hidden className="bg-bg2 size-6 shrink-0 rounded-md" />
+          <SkeletonLine className="size-6 rounded-md" />
         </span>
       </div>
       <p data-review-header-age-skeleton="" className="text-fg3 m-0 mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
-        <span aria-hidden className="bg-bg2 h-4.5 w-24 rounded-sm" />
+        <SkeletonLine className="h-4.5 w-24" />
       </p>
     </header>
   );
@@ -528,14 +529,18 @@ function PrStatusUnavailableCard() {
 
 function PrStatusLoadingCard({ action }: { action: boolean }) {
   return (
-    <div data-review-pr-status="loading" aria-busy="true" className={REVIEW_CARD}>
+    <div data-review-pr-status="loading" aria-busy="true" className={cn(REVIEW_CARD, "border-transparent")}>
       <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
-        <span aria-hidden className="bg-bg2 size-4 shrink-0 rounded-full" />
+        <SkeletonLine className="size-4 rounded-full" />
         <div aria-hidden className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="bg-bg2 h-3.5 w-32 max-w-full rounded-sm" />
-          <span className="bg-bg2 h-3.5 w-24 max-w-full rounded-sm" />
+          <SkeletonLine className="h-3.5 w-32 max-w-full" />
+          <SkeletonLine className="h-3.5 w-24 max-w-full" />
         </div>
-        {action ? <span aria-hidden data-review-pr-action-skeleton="" className="bg-bg2 h-7 w-24 shrink-0 rounded-md" /> : null}
+        {action ? (
+          <span aria-hidden data-review-pr-action-skeleton="" className="block h-7 w-24 shrink-0">
+            <SkeletonLine className="h-full w-full rounded-md" />
+          </span>
+        ) : null}
       </div>
     </div>
   );
@@ -557,8 +562,10 @@ export function ReviewOverviewLoading({ comments, baseBranch }: { comments: Reac
         comments={<ReviewSection title="Comments">{comments}</ReviewSection>}
         rail={
           <ReviewSection title="Changes">
-            <span aria-hidden data-review-details-skeleton="" className="bg-bg2 block h-3.5 w-24 rounded-sm" />
-            <span aria-hidden className="bg-bg2 block h-7 w-24 rounded-md" />
+            <span aria-hidden data-review-details-skeleton="" className="block h-3.5 w-24">
+              <SkeletonLine className="h-full w-full" />
+            </span>
+            <SkeletonLine className="h-7 w-24 rounded-md" />
           </ReviewSection>
         }
       />
@@ -804,7 +811,9 @@ export function ReviewRail({
             <DiffStat additions={changes.additions} deletions={changes.deletions} />
           </span>
         ) : (
-          <span aria-hidden data-review-details-skeleton="" className="bg-bg2 block h-3.5 w-24 rounded-sm" />
+          <span aria-hidden data-review-details-skeleton="" className="block h-3.5 w-24">
+            <SkeletonLine className="h-full w-full" />
+          </span>
         )}
         <Button variant="ghost" size="compact" className="text-fg2 -ml-1.5 w-fit" onClick={onOpenChanges}>
           Open changes

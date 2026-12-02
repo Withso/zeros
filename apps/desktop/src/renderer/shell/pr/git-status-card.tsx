@@ -12,6 +12,7 @@ import { ChevronDown, CircleCheck, CircleDot, GitMerge } from "lucide-react";
 
 import { Button, IconButton, Tooltip } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import type { PrIslandAction, PrIslandState } from "./pr-status";
 
 /** Review Overview's card: bg1-raised on border2 with 8px corners. */
@@ -66,13 +67,15 @@ export function GitStatusCard({
     ],
   ];
   return (
-    <div data-review-git-status={state?.kind ?? "loading"} className={STATUS_CARD} aria-busy={!state || undefined}>
+    <div data-review-git-status={state?.kind ?? "loading"} className={cn(STATUS_CARD, !state && "border-transparent")} aria-busy={!state || undefined}>
       <div className="flex min-h-13 min-w-0 items-center gap-2.5 py-2.5 pr-2.5 pl-3.5">
         <tone.icon aria-hidden className={cn("size-4 shrink-0", tone.className)} />
         {state ? (
           <span className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">{state.label}</span>
         ) : (
-          <span aria-hidden data-review-git-status-skeleton="" className="bg-bg2 h-3.5 w-36 max-w-full flex-1 rounded-sm" />
+          <span data-review-git-status-skeleton="" className="flex min-w-0 max-w-full flex-1">
+            <SkeletonLine className="h-3.5 w-36 max-w-full" />
+          </span>
         )}
         {(state?.actions ?? []).map((action) => {
           const { running, disabled, reason } = actionState(action);

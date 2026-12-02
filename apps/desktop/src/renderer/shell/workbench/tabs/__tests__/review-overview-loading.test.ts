@@ -44,7 +44,13 @@ it("uses the same Git status card and inner row for the cold skeleton", () => {
     const rowClass = rowStart < 0 ? null : html.slice(rowStart, rowEnd).match(/class="([^"]+)"/)?.[1] ?? null;
     return { cardClass, rowClass };
   };
-  expect(geometry(overview)).toEqual(geometry(gitStatus));
+  const coldGeometry = geometry(overview);
+  expect(coldGeometry).toEqual(geometry(gitStatus));
+  expect(coldGeometry.cardClass).toContain("border-transparent");
+  expect(coldGeometry.cardClass?.split(/\s+/)).toContain("border");
+  expect(coldGeometry.cardClass).not.toContain("border-border2");
+  expect(overview).toContain('data-slot="skeleton"');
+  expect(overview).toContain("bg-bg2/40");
 });
 
 it("matches the loaded age line height and preserves the full title in the reserved header", () => {
@@ -89,6 +95,8 @@ it("matches the loaded age line height and preserves the full title in the reser
   expect(headerClass(pending)).toContain("min-h-52");
   expect(pending).toContain('data-review-header-title-skeleton=""');
   expect(pending).toContain('data-review-header-age-skeleton=""');
+  expect(pending).toContain('data-slot="skeleton"');
+  expect(pending).toContain("bg-bg2/40");
   const ageBarClass = pending.match(/data-review-header-age-skeleton=""[^>]*>\s*<span[^>]*class="([^"]+)"/)?.[1];
   expect(ageBarClass).toContain("h-4.5");
   expect(full).toContain(title);
@@ -119,6 +127,12 @@ it("reserves the PR verdict card while checks and reviews are pending", () => {
     onAddToChat: () => {},
   }));
   expect(html).toContain('data-review-pr-status="loading"');
+  const cardClass = html.match(/data-review-pr-status="loading"[^>]*class="([^"]+)"/)?.[1] ?? "";
+  expect(cardClass).toContain("border-transparent");
+  expect(cardClass.split(/\s+/)).toContain("border");
+  expect(cardClass).not.toContain("border-border2");
+  expect(html).toContain('data-slot="skeleton"');
+  expect(html).toContain("bg-bg2/40");
   expect(html).not.toContain("Ready to merge");
   expect(html).not.toContain("53 checks passed");
 });

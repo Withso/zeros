@@ -9,6 +9,7 @@ import { ChevronDown, Circle, CircleCheck, ScanSearch } from "lucide-react";
 
 import { Button, LIST_ROW_IN_GROUP, ListRow } from "@/renderer/shared/ui/primitives";
 import { cn } from "@/renderer/shared/ui/cn";
+import { SkeletonLine } from "@/renderer/shared/ui/primitives/skeleton";
 import { AgentIcon } from "@/renderer/features/agent/agent-icon";
 import {
   reviewCommentLocation,
@@ -25,8 +26,9 @@ import { REVIEW_CARD, ReviewSection } from "./review-overview";
 
 const ROW_LIMIT = 50;
 const INCOMPLETE = "Some comments couldn't be loaded, so this list may be incomplete.";
+const ROW_LAYOUT = "relative flex min-h-10 min-w-0 items-center gap-2.5 py-1 pr-2 pl-3.5";
 const ROW =
-  "group border-border1 relative flex min-h-10 min-w-0 items-center gap-2.5 py-1 pr-2 pl-3.5 hover:bg-bg1-raised-hover has-[[data-list-row-disclosure]:focus-visible]:inset-ring has-[[data-list-row-disclosure]:focus-visible]:inset-ring-accent [&+&]:border-t";
+  cn("group border-border1", ROW_LAYOUT, "hover:bg-bg1-raised-hover has-[[data-list-row-disclosure]:focus-visible]:inset-ring has-[[data-list-row-disclosure]:focus-visible]:inset-ring-accent [&+&]:border-t");
 const EMPTY_COMMENT_ITEMS: readonly ReviewCommentItem[] = Object.freeze([]);
 const retainedCommentSnapshots = new Map<string, readonly ReviewCommentItem[]>();
 
@@ -40,12 +42,12 @@ function cacheComments(key: string, items: readonly ReviewCommentItem[]) {
 
 export function ReviewCommentsSkeleton() {
   return (
-    <div data-review-comments="" data-review-comments-skeleton="" aria-busy="true" className={REVIEW_CARD}>
+    <div data-review-comments="" data-review-comments-skeleton="" aria-busy="true" className={cn(REVIEW_CARD, "border-transparent")}>
       {[0, 1, 2].map((row) => (
-        <div key={row} aria-hidden className={ROW}>
-          <span className="bg-bg2 size-3.5 shrink-0 rounded-full" />
-          <span className="bg-bg2 size-5 shrink-0 rounded-full" />
-          <span className="bg-bg2 h-3 w-40 max-w-full flex-1 rounded-sm" />
+        <div key={row} aria-hidden className={cn(ROW_LAYOUT, "border-transparent [&+&]:border-t")}>
+          <SkeletonLine className="size-3.5 rounded-full" />
+          <SkeletonLine className="size-5 rounded-full" />
+          <SkeletonLine className="h-3 w-40 max-w-full flex-1 shrink" />
         </div>
       ))}
     </div>

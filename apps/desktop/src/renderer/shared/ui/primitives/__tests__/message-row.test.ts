@@ -52,20 +52,26 @@ describe("MessageRow", () => {
 });
 
 describe("SkeletonLine", () => {
-  it("is a quiet 8px bg2 bar that screen readers skip", () => {
+  it("is a dim, borderless 8px bg2 bar that screen readers skip", () => {
     const markup = renderToStaticMarkup(createElement(SkeletonLine, { style: { width: "46%" } }));
     const set = rootClasses(markup);
-    for (const cls of ["h-2", "bg-bg2", "rounded-sm"]) expect(set, cls).toContain(cls);
+    for (const cls of ["h-2", "bg-bg2/40", "rounded-sm"]) expect(set, cls).toContain(cls);
     expect(markup).toContain('aria-hidden="true"');
     expect(markup).toContain("width:46%");
-    expect([...set].some((cls) => cls.startsWith("animate-"))).toBe(false);
+    expect([...set].some((cls) => cls === "border" || cls.startsWith("border-") || cls.startsWith("animate-"))).toBe(false);
   });
 
-  it("steps up to selected-bg on a card, whose bg1-raised fill is bg2 in Light", () => {
-    const set = rootClasses(renderToStaticMarkup(createElement(SkeletonLine, { surface: "card" })));
-    expect(set).toContain("bg-selected-bg");
-    expect(set).not.toContain("bg-bg2");
-    for (const cls of ["h-2", "rounded-sm"]) expect(set, cls).toContain(cls);
+  it("keeps one dim fill on raised surfaces while supporting content-sized shapes", () => {
+    const markup = renderToStaticMarkup(createElement(
+      "div",
+      { className: "bg-bg1-raised" },
+      createElement(SkeletonLine, { className: "size-5 rounded-full" }),
+    ));
+    const skeleton = markup.match(/data-slot="skeleton" class="([^"]+)"/)?.[1] ?? "";
+    expect(skeleton).toContain("bg-bg2/40");
+    expect(skeleton).toContain("size-5");
+    expect(skeleton).toContain("rounded-full");
+    expect(skeleton).not.toContain("bg-selected-bg");
   });
 });
 

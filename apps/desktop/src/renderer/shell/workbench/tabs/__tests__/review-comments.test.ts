@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { ReviewCommentItem } from "../../../../features/code-review/review-comment-reference";
-import { CommentsSection } from "../review-comments";
+import { CommentsSection, ReviewCommentsSkeleton } from "../review-comments";
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -32,6 +32,20 @@ const render = (props: { items?: readonly ReviewCommentItem[]; loading?: boolean
   );
 
 describe("Comments read state", () => {
+  it("uses dim skeletons and hides loading borders without changing their space", () => {
+    const html = renderToString(createElement(ReviewCommentsSkeleton));
+    const cardClass = html.match(/data-review-comments-skeleton="" aria-busy="true" class="([^"]+)"/)?.[1] ?? "";
+    const rowClass = html.match(/<div aria-hidden="true" class="([^"]+)"/)?.[1] ?? "";
+    expect(cardClass).toContain("border-transparent");
+    expect(cardClass.split(/\s+/)).toContain("border");
+    expect(cardClass).not.toContain("border-border2");
+    expect(rowClass).toContain("border-t");
+    expect(rowClass).toContain("border-transparent");
+    expect(rowClass).not.toContain("border-border1");
+    expect(html).toContain('data-slot="skeleton"');
+    expect(html).toContain("bg-bg2/40");
+  });
+
   it("never calls an unread or partly read list empty", () => {
     expect(render({ loading: true })).toContain('aria-busy="true"');
     expect(render({ incomplete: true })).toContain("may be incomplete");
