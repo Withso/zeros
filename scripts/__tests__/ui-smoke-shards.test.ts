@@ -26,6 +26,7 @@ const originalOrder = [
   "chat-selection",
   "git-review-actions",
   "code-review",
+  "review-composer-in-view",
   "cloud-github",
   "cloud-github-pr",
   "code-review-retention",
