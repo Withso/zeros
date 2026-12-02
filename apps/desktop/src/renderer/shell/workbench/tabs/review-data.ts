@@ -50,7 +50,8 @@ import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
 import { workspacePrRefVersion } from "../../pr/pr-ref-version";
 import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { cloudGithubPrScope, useCloudGithubPrScope } from "../../../platform/cloud-github-pr-scope";
-import { documentIsForeground, observeForeground, pollWhileForeground } from "../../../shared/lib/element-activity";
+import { documentIsForeground, observeForeground, pollAtCadence, pollWhileForeground } from "../../../shared/lib/element-activity";
+import { canReadCloudPrDirect, cloudPrLiveCadenceMs } from "../../../platform/cloud-pr-direct";
 import {
   CHECKS_POLL_ACTIVE_MS,
   FULL_POLL_MS,
@@ -426,6 +427,33 @@ async function refreshChecksOnly(
   return e.inflightChecks;
 }
 
+/** Re-pull the PR row and checks of a cloud PR this Mac reads from GitHub itself (one GitHub query, no control-plane
+ * cost) at Conductor's cadence. Commits and the timeline stay on the slow lane, so `loadedAt` is not advanced. */
+async function refreshStatusOnly(
+  provider: ReviewProvider,
+  target: ReviewTarget,
+  key: string,
+): Promise<void> {
+  if (key !== reviewCacheKey(provider, target.workspaceId, Number(target.reviewRef))) return;
+  const e = entryFor(key);
+  if (e.inflightChecks || e.inflightFull) return;
+  const generation = e.generation;
+  e.inflightChecks = (async () => {
+    try {
+      const [pr, checks] = await Promise.allSettled([provider.getPr(target), provider.getChecks(target)]);
+      if (!currentReviewEntry(provider, target, key, e) || e.generation !== generation) return;
+      const live = pr.status === "fulfilled" ? livePr(pr.value) : null;
+      patch(key, {
+        ...(live ? { pr: preservePrMergeCapabilities(live, e.snap.pr) } : {}),
+        ...(checks.status === "fulfilled" ? { checks: checks.value } : {}),
+      });
+    } finally {
+      e.inflightChecks = null;
+    }
+  })();
+  return e.inflightChecks;
+}
+
 /** Re-pull ONLY the timeline (post-comment reconcile). When GitHub's list
  *  read lags behind the write (eventual consistency), the confirmed comment
  *  is re-appended with its real id so it never blinks out of the stream. */
@@ -649,8 +677,23 @@ export function useReviewLiveData(args: {
     pending,
     effectiveState,
   });
+  // Live lane: a cloud PR this Mac reads from GitHub itself follows Conductor's cadence for its row and checks,
+  // and replaces the checks-only lane.
+  const liveCadence = useCallback(
+    () => active ? cloudPrLiveCadenceMs(target.workspaceId, Number(target.reviewRef), entryFor(key).snap.pr?.mergeableState) : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
+    [active, key],
+  );
+  // Decided per render (the catalog pin and connection status arrive with reads); focus is the cadence's own gate.
+  const live = active && provider.family === "github" && isCloudWorkspace(target.workspaceId) &&
+    canReadCloudPrDirect(target.workspaceId, Number(target.reviewRef));
   useEffect(() => {
-    if (!pollChecks) return;
+    if (!live) return;
+    return pollAtCadence(() => { void refreshStatusOnly(provider, target, key); }, liveCadence);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
+  }, [live, provider, key, liveCadence]);
+  useEffect(() => {
+    if (!pollChecks || live) return;
     return pollWhileForeground(() => {
       // A fresh full read already contains checks. Return events share the
       // full lane above, so they cannot start a redundant checks request.
@@ -658,7 +701,7 @@ export function useReviewLiveData(args: {
         void refreshChecksOnly(provider, target, key);
     }, CHECKS_POLL_ACTIVE_MS);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
-  }, [pollChecks, provider, key]);
+  }, [pollChecks, live, provider, key]);
 
   // Writes apply to the revision this render shows: the controls a person clicks were drawn from it, even when a
   // background refresh has already published a newer snapshot to the store.

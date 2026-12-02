@@ -11,6 +11,7 @@ import { isElectron, nativeInvoke } from "./runtime";
 import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp } from "./cloud-github-pr";
 import { cloudGithubPrPin } from "./cloud-github-pr-capability";
 import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
+import { documentIsForeground } from "../shared/lib/element-activity";
 import type { PR, PrChecksResult } from "./git";
 
 type Direct = { pr: PR; checks: PrChecksResult };
@@ -47,6 +48,24 @@ function request(workspaceId: string, prNumber: number) {
   // Exactly the declared fields: a parsed target can carry more (a relative path, an engine id).
   return { organizationId: scope.target.organizationId, workspaceId: scope.target.workspaceId, ...(folder ? { folder } : {}), prNumber,
     expected: { repositoryId: pin.repositoryId, branch: pin.branch } };
+}
+
+/** Whether a read of this PR would be asked of this Mac now (rather than the control plane). */
+export function canReadCloudPrDirect(workspaceId: string, prNumber: number): boolean {
+  if (!isElectron()) return false;
+  let body: ReturnType<typeof request>;
+  try { body = request(workspaceId, prNumber); } catch { return false; }
+  const stamp = body && cloudPrDisplayStamp(workspaceId, prNumber);
+  return !!stamp && (declined.get(JSON.stringify([stamp, workspaceId, body])) ?? 0) <= Date.now();
+}
+
+/** Conductor's PR status cadence for a PR this Mac reads itself: 5 s while the window is visible and focused, 1 s
+ * while GitHub is still computing mergeability. Null otherwise: a PR read through the control plane keeps its own
+ * slower lanes, and an unfocused or hidden window does not poll (PR surfaces refresh when it returns). */
+export const CLOUD_PR_LIVE_MS = 5_000, CLOUD_PR_UNKNOWN_MS = 1_000;
+export function cloudPrLiveCadenceMs(workspaceId: string, prNumber: number | null | undefined, mergeableState?: string | null): number | null {
+  if (prNumber == null || !documentIsForeground() || !canReadCloudPrDirect(workspaceId, prNumber)) return null;
+  return mergeableState === "unknown" ? CLOUD_PR_UNKNOWN_MS : CLOUD_PR_LIVE_MS;
 }
 
 /** A cloud workspace's PR details or checks read on this Mac, or null to use the control-plane path. */

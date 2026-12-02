@@ -10,6 +10,18 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1_000_000); });
 afterEach(() => { expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); });
 
 describe("cloud PR observation cadence", () => {
+  it("answers later calls for the control-plane window by default, and for the given window for a Mac read", async () => {
+    const cache = new CloudPrStatusReads(), load = vi.fn(async () => success());
+    await cache.read("server#42", load);
+    vi.setSystemTime(1_000_000 + 29_000);
+    await cache.read("server#42", load);
+    expect(load).toHaveBeenCalledOnce();
+    await cache.read("mac#42", load, 0, 2_500);
+    vi.setSystemTime(1_000_000 + 29_000 + 2_600);
+    await cache.read("mac#42", load, 0, 2_500);
+    expect(load).toHaveBeenCalledTimes(3);
+  });
+
   it("refreshes a healthy observation immediately for an acknowledged ref change", async () => {
     const cache = new CloudPrStatusReads(), load = vi.fn(async () => success());
     await cache.read("workspace#42", load, 1);

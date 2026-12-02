@@ -185,6 +185,17 @@ describe("cloud PR status read on the Mac", () => {
     expect(await code(reader.read(request))).toBe("ok");
   });
 
+  it("stops reading until GitHub's window resets once fewer than 500 points remain (Conductor's gate)", async () => {
+    const { reader, githubFetch, advance } = harness();
+    const resetAt = new Date(1_000_000 + 120_000).toISOString();
+    githubFetch.mockResolvedValueOnce(Response.json({ data: graph({}, { rateLimit: { cost: 1, remaining: 499, resetAt } }) }));
+    expect(await code(reader.read(request))).toBe("ok");
+    expect(await code(reader.read(request))).toBe("GITHUB_RATE_LIMITED");
+    expect(githubFetch).toHaveBeenCalledOnce();
+    advance(121_000);
+    expect(await code(reader.read(request))).toBe("ok");
+  });
+
   it("shares a read with views asking while it is outstanding", async () => {
     const { reader, githubFetch, credential } = harness();
     const [one, two] = await Promise.all([reader.read(request), reader.read(request)]);

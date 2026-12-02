@@ -4,7 +4,12 @@ import type { PR, PrChecksResult } from "../../../../platform/git";
 
 const fixture = vi.hoisted(() => ({
   effects: [] as Array<() => void | (() => void)>,
-  refs: [] as Array<{ current: unknown }>, cursor: 0,
+  refs: [] as Array<{ current: unknown }>, cursor: 0, liveMs: null as number | null,
+}));
+// A cloud PR this Mac reads from GitHub itself, when `liveMs` is set.
+vi.mock("../../../../platform/cloud-pr-direct", () => ({
+  canReadCloudPrDirect: () => fixture.liveMs !== null,
+  cloudPrLiveCadenceMs: () => fixture.liveMs !== null && document.visibilityState === "visible" && document.hasFocus() ? fixture.liveMs : null,
 }));
 vi.mock("react", async original => ({ ...await original<typeof import("react")>(),
   useCallback: (callback: unknown) => callback,
@@ -28,7 +33,7 @@ function Fixture(workspaceId = "personal-workspace", active = true, refreshKey =
 }
 beforeEach(async () => {
   vi.resetModules(); vi.useFakeTimers(); vi.setSystemTime(1_000_000);
-  fixture.effects.length = 0; fixture.refs.length = 0;
+  fixture.effects.length = 0; fixture.refs.length = 0; fixture.liveMs = null;
   review = await import("../review-data");
   focused = true;
   page = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => focused });
@@ -62,6 +67,22 @@ describe("Review writes", () => {
 });
 
 describe("Local Review observation activity", () => {
+  it("re-reads only the PR row and checks of a cloud PR this Mac reads itself, at Conductor's cadence while focused", async () => {
+    const id = "cloud://org/live";
+    fixture.liveMs = 5_000;
+    await review.prefetchReviewLiveData(provider, id, 42);
+    for (const read of [provider.getPr, provider.getChecks, provider.getCommits, provider.getTimeline]) vi.mocked(read).mockClear();
+    Fixture(id);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(provider.getPr).toHaveBeenCalledOnce(); expect(provider.getChecks).toHaveBeenCalledOnce();
+    expect(provider.getCommits).not.toHaveBeenCalled(); expect(provider.getTimeline).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(provider.getPr).toHaveBeenCalledTimes(2);
+    focused = false; page.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(provider.getPr).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["personal-workspace", "organization-workspace", "cloud://org/workspace"])(
     "refreshes %s immediately on a ref hint while retaining its confirmed PR", async id => {
       const { invalidateWorkspacePrRefs } = await import("../../../pr/pr-ref-version");

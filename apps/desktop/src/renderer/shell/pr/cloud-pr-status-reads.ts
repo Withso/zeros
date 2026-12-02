@@ -11,7 +11,8 @@ const unavailable = (): Result => [{ status: "rejected", reason: new Error("PR s
 export class CloudPrStatusReads {
   private readonly entries = new Map<string, Entry>();
 
-  read(key: string, load: () => Promise<Result>, refsVersion = 0): Promise<Result> {
+  /** `freshMs`: how long a successful read answers later calls; by default the control-plane window (30 s). */
+  read(key: string, load: () => Promise<Result>, refsVersion = 0, freshMs = 30_000): Promise<Result> {
     const previous = this.entries.get(key);
     if (previous?.pending) {
       if (refsVersion > previous.refsVersion && refsVersion > (previous.next?.refsVersion ?? -1)) previous.next = { refsVersion, load };
@@ -37,7 +38,7 @@ export class CloudPrStatusReads {
         }
         const failed = result.some(value => value.status === "rejected");
         entry.failures = failed ? Math.min(4, entry.failures + 1) : 0;
-        entry.retryAt = Date.now() + (failed ? Math.min(300_000, 60_000 * 2 ** (entry.failures - 1)) : 30_000);
+        entry.retryAt = Date.now() + (failed ? Math.min(300_000, 60_000 * 2 ** (entry.failures - 1)) : freshMs);
         entry.pending = false;
         return result;
       }

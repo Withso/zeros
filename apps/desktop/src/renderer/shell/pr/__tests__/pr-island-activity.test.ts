@@ -4,7 +4,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as refreshRules from "../pr-status-refresh";
 import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
-import { documentIsForeground } from "../../../shared/lib/element-activity";
+import { documentIsForeground, pollAtCadence } from "../../../shared/lib/element-activity";
 import { CloudPrStatusReads } from "../cloud-pr-status-reads";
 import { invalidateWorkspacePrRefs, workspacePrRefVersion } from "../pr-ref-version";
 
@@ -48,12 +48,13 @@ beforeEach(() => {
 afterEach(() => { unmount(); expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); vi.unstubAllGlobals(); });
 function mount(path = "/personal/project", id = "personal-workspace", rawKind = "ready", cache = new Map(),
   options: { refreshKey?: number; forceRefreshAt?: number; failed?: boolean; reads?: ReturnType<typeof vi.fn>[];
-    prState?: string; sync?: ReturnType<typeof vi.fn>; cloudStatus?: string } = {}) {
+    prState?: string; sync?: ReturnType<typeof vi.fn>; cloudStatus?: string; liveMs?: number } = {}) {
   const reads = options.reads ?? [vi.fn(async () => null), vi.fn(async () => null),
     vi.fn(async () => { if (options.failed) throw new Error("unavailable"); return { number: 42, state: "ready" }; }), vi.fn(async () => null)];
   const setLive = vi.fn();
   const context = {
-    ...refreshRules, useDocumentActive, documentIsForeground, isCloudWorkspace, parseCloudScopedId,
+    ...refreshRules, useDocumentActive, documentIsForeground, pollAtCadence, isCloudWorkspace, parseCloudScopedId,
+    cloudPrLiveCadenceMs: () => options.liveMs ?? null,
     document, window, Date, Promise, cloudPrReads, reconciledCloudPrReads, workspacePrRefVersion, cloudPrRefVersion: workspacePrRefVersion,
     useCloudGithubPrDocument: () => ({ status: options.cloudStatus ?? "ready" }),
     useCloudGithubPrScope: () => cloudScope, cloudGithubPrScope: () => cloudScope,
@@ -66,7 +67,7 @@ function mount(path = "/personal/project", id = "personal-workspace", rawKind = 
     disposers: [] as Array<() => void>,
   };
   vm.runInNewContext(code, context); cleanups.push(...context.disposers);
-  return { reads, setLive, cache };
+  return { reads, setLive, cache, setForceRefreshAt: context.setForceRefreshAt };
 }
 
 describe("Local PR island activity", () => {
@@ -174,6 +175,25 @@ describe("Local PR island activity", () => {
     expect(first.reads[1]).toHaveBeenCalledTimes(30);
     expect(first.reads[2]).toHaveBeenCalledOnce();
     expect(first.reads[3]).toHaveBeenCalledOnce();
+  });
+  it("asks for a fresh read at Conductor's 5 s cadence for a cloud PR this Mac reads itself, and only while focused", async () => {
+    const id = "cloud://organization/live";
+    const { setForceRefreshAt } = mount(id, id, "ready", new Map(), { liveMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(setForceRefreshAt).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(setForceRefreshAt).toHaveBeenCalledTimes(2);
+    focused = false;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(setForceRefreshAt).toHaveBeenCalledTimes(2);
+  });
+  it("keeps the slow poll for a cloud PR read through the control plane", async () => {
+    const id = "cloud://organization/server";
+    const { setForceRefreshAt } = mount(id, id, "ready", new Map());
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(setForceRefreshAt).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(setForceRefreshAt).toHaveBeenCalledOnce();
   });
   it("reads published PR status while the cloud VM is stopped without asking it for Git state", async () => {
     const id = "cloud://organization/workspace";

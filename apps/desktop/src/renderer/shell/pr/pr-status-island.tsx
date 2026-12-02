@@ -100,7 +100,8 @@ import { registerPrWorkspaceCacheForget } from "./pr-cache-forget";
 import { useDocumentActive } from "../../state/use-document-active";
 import { isCloudWorkspace, parseCloudScopedId } from "../../platform/bridge/cloud-workspace-key";
 import { cloudPrRefVersion } from "../../platform/cloud-github-pr";
-import { documentIsForeground } from "../../shared/lib/element-activity";
+import { documentIsForeground, pollAtCadence } from "../../shared/lib/element-activity";
+import { cloudPrLiveCadenceMs } from "../../platform/cloud-pr-direct";
 import { CloudPrStatusReads } from "./cloud-pr-status-reads";
 import {
   claimWorkspaceGitAction, releaseWorkspaceGitAction, useWorkspaceGitActionClaim,
@@ -445,7 +446,10 @@ export function PrStatusIsland({
       ...(status.status === "fulfilled" ? { status: status.value } : {}),
       ...(counts.status === "fulfilled" ? { counts: counts.value } : {}),
     }));
-    void (local ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion)).then(([p, c]) => {
+    // A PR this Mac reads from GitHub itself costs the control plane nothing: its observation window is Conductor's
+    // cadence rather than the control-plane window.
+    const live = local ? null : cloudPrLiveCadenceMs(workspace.id, prNumber, livePr(prev?.pr ?? null)?.mergeableState);
+    void (local ? readGithub() : cloudPrReads.read(dataKey, readGithub, refsVersion, live === null ? undefined : live / 2)).then(([p, c]) => {
       if (cancelled || cloudGithubPrScope(workspace.id) !== scope || cloudPrRefVersion(workspace.id) !== refsVersion) return;
       settle({
         ...(p.status === "fulfilled" ? { pr: p.value } : {}),
@@ -509,7 +513,8 @@ export function PrStatusIsland({
       }
       const now = Date.now();
       const latestActivity = Math.max(batch?.at ?? 0, lastRequestAtRef.current);
-      if (!shouldRefreshPrStatusOnResume(latestActivity, now)) return;
+      const live = local ? null : cloudPrLiveCadenceMs(workspace.id, prNumber, livePr(batch?.pr ?? null)?.mergeableState);
+      if (trigger === "interval" && live !== null ? now - latestActivity < live / 2 : !shouldRefreshPrStatusOnResume(latestActivity, now)) return;
       // Claim this boundary synchronously so visibilitychange + focus coalesce.
       lastRequestAtRef.current = now;
       setForceRefreshAt(now);
@@ -518,6 +523,11 @@ export function PrStatusIsland({
       () => requestExternalRefresh("interval"),
       PR_STATUS_FULL_POLL_MS,
     ) : undefined;
+    // A cloud PR this Mac reads itself also follows Conductor's cadence. Until it can (the catalog pin and connection
+    // status arrive with reads), the lane only re-checks once a minute and the slow poll above stays in charge.
+    const liveMs = () => cloudPrLiveCadenceMs(workspace.id, prNumber, livePr(lastKnownData.get(dataKey)?.pr ?? null)?.mergeableState);
+    const stopCadence = observing && !local ? pollAtCadence(() => { if (liveMs() !== null) requestExternalRefresh("interval"); },
+      () => liveMs() ?? PR_STATUS_FULL_POLL_MS) : undefined;
     // Keep the return listener while this surface is selected. It advances
     // the force generation promptly even when its interval was disarmed.
     const onResume = () => requestExternalRefresh("resume");
@@ -525,10 +535,11 @@ export function PrStatusIsland({
     window.addEventListener("focus", onResume);
     return () => {
       if (timer !== undefined) window.clearInterval(timer);
+      stopCadence?.();
       document.removeEventListener("visibilitychange", onResume);
       window.removeEventListener("focus", onResume);
     };
-  }, [active, observing, dataKey, prNumber, workspace.prState, local]);
+  }, [active, observing, dataKey, prNumber, workspace.id, workspace.prState, local]);
 
   /** Patch the current settled batch in place (optimistic transition after a
    *  direct action lands) — the derived state flips INSTANTLY; the refresh-key

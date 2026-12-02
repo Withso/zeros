@@ -40,6 +40,24 @@ export function pollWhileForeground(poll: () => void, intervalMs: number): () =>
   return () => { disposed = true; stop(); unwatch(); };
 }
 
+/** Poll at an interval chosen before each wait; null waits for the next foreground change. Waits end on
+ * wall-clock multiples of the interval, so surfaces polling the same thing at the same interval fire together
+ * and share one request. Visibility and focus changes reschedule. */
+export function pollAtCadence(poll: () => void, cadence: () => number | null): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+  const schedule = () => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    const ms = disposed ? null : cadence();
+    if (ms === null || !(ms > 0)) return;
+    timer = setTimeout(() => { timer = undefined; if (disposed) return; poll(); schedule(); }, ms - (Date.now() % ms) || ms);
+  };
+  const unwatch = observeForeground(schedule);
+  schedule();
+  return () => { disposed = true; if (timer !== undefined) clearTimeout(timer); unwatch(); };
+}
+
 type Entry = { listeners: Set<(active: boolean) => void>; intersects: boolean; active?: boolean };
 const entries = new Map<Element, Entry>();
 let intersection: IntersectionObserver | undefined;

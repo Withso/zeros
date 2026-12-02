@@ -7,7 +7,7 @@ vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
   cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }) }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
-import { readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
+import { cloudPrLiveCadenceMs, readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
 import { cloudScopedId, cloudTargetForValue, parseCloudScopedId } from "../bridge/cloud-workspace-key";
 import { CloudPrStatusRequestSchema } from "../../../../electron/cloud-pr-reader";
 
@@ -150,5 +150,18 @@ describe("readCloudPr: the control plane when this Mac cannot read", () => {
     server.mockClear();
     await expect(readCloudPr(id, "pr", 7, server)).rejects.toMatchObject({ code: "GITHUB_RATE_LIMITED" });
     expect(server).not.toHaveBeenCalled();
+  });
+});
+
+describe("Conductor's cadence for a PR this Mac reads itself", () => {
+  it("is 5 s, 1 s while mergeability is unknown, and none for a PR read through the control plane", async () => {
+    expect(cloudPrLiveCadenceMs(id, 7)).toBe(5_000);
+    expect(cloudPrLiveCadenceMs(id, 7, "unknown")).toBe(1_000);
+    expect(cloudPrLiveCadenceMs(id, null)).toBeNull();
+    f.invoke.mockRejectedValueOnce(declined());
+    await readCloudPrDirect(id, "pr", 7)!.catch(() => {});
+    expect(cloudPrLiveCadenceMs(id, 7)).toBeNull();
+    f.pin.mockReturnValue(null);
+    expect(cloudPrLiveCadenceMs(id, 8)).toBeNull();
   });
 });

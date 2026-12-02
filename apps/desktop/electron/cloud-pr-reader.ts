@@ -259,6 +259,9 @@ function sameIdentity(data: unknown, request: ReadTarget, credential: CloudPrRea
     pr.headRefName === request.branch;
 }
 
+/** GitHub GraphQL points under which this Mac stops reading PR status until the window resets (Conductor's gate). */
+export const RATE_LIMIT_FLOOR = 500;
+
 /** One reader per process. It keeps no token: each read asks for this Mac's current credential. */
 export function createCloudPrReader(deps: CloudPrReaderDeps) {
   const now = deps.now ?? Date.now;
@@ -465,7 +468,12 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
       failedRequired.add(source[source.length - 1]!);
     }
     if (!body.data || !sameIdentity(body.data, request, held)) throw failure.fallback();
-    return projectCloudPrStatus(body.data, failedRequired);
+    const status = projectCloudPrStatus(body.data, failedRequired);
+    // Conductor's gate: with under 500 points left, no PR status polls until GitHub's window resets.
+    const { remaining, resetAt } = status.rateLimit;
+    if (remaining !== null && remaining < RATE_LIMIT_FLOOR)
+      block(request.githubUserId, Math.min(resetAt !== null && resetAt > now() ? resetAt : now() + 60_000, now() + 3_600_000));
+    return status;
   };
   return {
     async read(value: unknown): Promise<CloudPrStatus> {
