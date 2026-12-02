@@ -355,3 +355,26 @@ describe("a repository of a workspace of several", () => {
     expect(f.refresh).not.toHaveBeenCalled();
   });
 });
+
+describe("writes when PR status is read on this Mac", () => {
+  it("takes one fresh server read of the PR before a write that has none, then applies against what was shown", async () => {
+    const { noteCloudPrDisplayed } = await import("../cloud-github-pr");
+    noteCloudPrDisplayed(cloudWorkspaceKey(target), 7, pr.headSha, pr.baseSha);
+    f.request.mockReset();
+    f.request.mockResolvedValueOnce({ authority, result: pr }).mockResolvedValueOnce({ authority, result: { merged: true } });
+    await requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 });
+    expect(f.request.mock.calls.map(call => (call[2] as { body: { op: string } }).body.op)).toEqual(["gh.prGet", "gh.prMarkReady"]);
+    expect((f.request.mock.calls[1]![2] as { body: { params: { headSha: string } } }).body.params.headSha).toBe(pr.headSha);
+  });
+
+  it("refuses a write when the server's revision is not the one this Mac showed, or nothing was shown", async () => {
+    const { noteCloudPrDisplayed } = await import("../cloud-github-pr");
+    noteCloudPrDisplayed(cloudWorkspaceKey(target), 7, "c".repeat(40), pr.baseSha);
+    f.request.mockReset();
+    f.request.mockResolvedValue({ authority, result: pr });
+    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 })).rejects.toMatchObject({ code: "PR_CHANGED" });
+    expect(f.request).toHaveBeenCalledOnce();
+    clearCloudGithubPr();
+    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 8 })).rejects.toThrow(/Refresh/);
+  });
+});

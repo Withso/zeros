@@ -290,6 +290,7 @@ const commandTable: Record<string, CommandHandler> = {
   gh_auth_snapshot: notImpl("gh_auth_snapshot", 3.7),
   gh_app_cancel: notImpl("gh_app_cancel", 3.7),
   gh_cloud: notImpl("gh_cloud", 3.7),
+  cloud_pr_status: notImpl("cloud_pr_status", 3.7),
   gh_app_connect: notImpl("gh_app_connect", 3.7),
   gh_method_select: notImpl("gh_method_select", 3.7),
   gh_pat_connect: notImpl("gh_pat_connect", 3.7),

@@ -96,6 +96,24 @@ export function createCloudGithubConnectionRoutes(
       );
     },
   );
+  // Conductor's model: the Mac reads its own PR status from GitHub with the person's own GitHub App token, which this
+  // route issues and renews (Conductor's POST /github/token). The renderer never calls it; Electron main does.
+  app.post(
+    "/v1/cloud-v2/github/token",
+    bodyLimit({ maxSize: 1024 }),
+    rateLimit("cloud-github-token", 60, 60_000),
+    async (c) => {
+      const parsed = query
+        .extend({ rejectedTokenHash: z.string().regex(/^[a-f0-9]{64}$/).optional() })
+        .strict()
+        .safeParse(await c.req.json().catch(() => null));
+      if (!parsed.success) throw new HttpError(422, "invalid_input", "Invalid GitHub token request.");
+      // A Dev fixture's assigned App stays on the server path.
+      if (fixture) throw new HttpError(409, "github_method_unsupported", "This connection reads pull requests through Zeros.");
+      const scope = { organizationId: parsed.data.organizationId, userId: c.get("user").id };
+      return c.json(await service.desktopToken(scope, parsed.data.rejectedTokenHash));
+    },
+  );
   app.get(
     "/v1/cloud-v2/github/repositories",
     rateLimit("cloud-github-repositories", 60, 60_000),

@@ -1,3 +1,4 @@
+import { resetCloudPrDirect, setCloudPrDirectRepository } from "../platform/cloud-pr-direct";
 import type { WorkspaceAddress } from "@zeros/protocol/local-orchestration";
 import { clearChatSenders } from "../platform/chat-senders";
 import type { Workspace, WorkspaceRepository } from "../platform/git";
@@ -560,6 +561,7 @@ export function refreshCloudWorkspaceTitleSoon(target: CloudWorkspaceTarget): vo
 }
 
 export function clearCloudWorkspaceCatalog(): void {
+  resetCloudPrDirect();
   // Another account's attributions never carry over.
   clearChatSenders();
   for (const { timer } of titleReads.values()) clearTimeout(timer);
@@ -845,3 +847,9 @@ function cloudWorkspaceRepositories(doc: CloudWorkspaceDocument, key: string): W
   return entries.every(entry => entry.folder && !entry.folder.includes("/")) && new Set(entries.map(entry => entry.folder)).size === entries.length
     ? entries : undefined;
 }
+
+// A single-repository cloud workspace's PR status is read on this Mac against the workspace's own repository.
+setCloudPrDirectRepository(target => {
+  const doc = cloudWorkspaceDocument(target);
+  return doc ? `${doc.repository.owner}/${doc.repository.name}` : null;
+});

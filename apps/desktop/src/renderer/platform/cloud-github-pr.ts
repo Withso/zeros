@@ -136,6 +136,26 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
   return requestCloudGithubPr(scope.target, op, input, ...(scope.repository ? [scope.repository] : []));
 }
 
+/** The head and base this Mac last showed for a PR it reads from GitHub itself, by route key and account generation.
+ * A write is applied only against a fresh server read whose revision matches what was shown. */
+const displayed = new Map<string, { headSha: string; baseSha: string; stamp: string }>();
+const displayStamp = (organizationId: string) =>
+  JSON.stringify([getOrganizationStoreGeneration(), epoch, scopeEpochs.get(organizationId) ?? 0]);
+export function noteCloudPrDisplayed(workspaceId: string, prNumber: number, headSha: unknown, baseSha: unknown): void {
+  if (typeof headSha !== "string" || typeof baseSha !== "string" || !/^[a-f0-9]{40}$/.test(headSha) || !/^[a-f0-9]{40}$/.test(baseSha)) return;
+  let scope: CloudGithubPrRoute | null;
+  try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return; }
+  if (!scope) return;
+  const key = JSON.stringify([scope.repository?.key ?? cloudWorkspaceKey(scope.target), prNumber]);
+  displayed.delete(key);
+  displayed.set(key, { headSha, baseSha, stamp: displayStamp(scope.target.organizationId) });
+  while (displayed.size > 128) displayed.delete(displayed.keys().next().value!);
+}
+function shownRevision(target: CloudWorkspaceTarget, key: string, prNumber: number) {
+  const shown = displayed.get(JSON.stringify([key, prNumber]));
+  return shown && shown.stamp === displayStamp(target.organizationId) ? shown : undefined;
+}
+
 /** The last confirmed authority for a workspace id, resolved the same way as its requests. */
 export function cloudGithubPrAuthorityFor(workspaceId: unknown, op = "gh.repoAccess"): CloudGithubPrAuthority | undefined {
   let scope: CloudGithubPrRoute | null;
@@ -189,6 +209,8 @@ export function requestCloudGithubPr(
   op: string,
   input: Record<string, unknown>,
   repository?: CloudGithubPrRepository,
+  /** A write already preceded by its own server read of the PR. */
+  prepared = false,
 ): Promise<unknown> {
   if (!CLOUD_GITHUB_PR_OPERATIONS.has(op) || !cloudGithubPrAvailable(target))
     return Promise.reject(
@@ -216,12 +238,19 @@ export function requestCloudGithubPr(
     delete params.originUrl;
   }
   if (write) {
+    if ((!captured || captured.catalog !== context) && !prepared && typeof params.prNumber === "number" &&
+        shownRevision(target, key, params.prNumber))
+      return prepareFromShown(target, op, input, repository, key, params.prNumber);
     if (!captured || captured.catalog !== context)
       return Promise.reject(
         new Error("Refresh GitHub status before applying this action."),
       );
     if (typeof params.prNumber === "number") {
       const revision = captured.revisions.get(params.prNumber);
+      // This Mac reads PR status from GitHub itself: a write takes one fresh server read of the PR and applies only
+      // if its revision is the one this Mac showed.
+      if (!revision && !prepared && shownRevision(target, key, params.prNumber))
+        return prepareFromShown(target, op, input, repository, key, params.prNumber);
       if (!revision)
         return Promise.reject(
           new Error("Refresh this pull request before applying this action."),
@@ -384,6 +413,17 @@ export function requestCloudGithubPr(
     });
   if (!write) flights.set(flightKey, pending);
   return pending;
+}
+
+function prepareFromShown(target: CloudWorkspaceTarget, op: string, input: Record<string, unknown>,
+  repository: CloudGithubPrRepository | undefined, key: string, prNumber: number): Promise<unknown> {
+  const shown = shownRevision(target, key, prNumber)!;
+  return requestCloudGithubPr(target, "gh.prGet", { prNumber }, repository).then(value => {
+    const pr = value as { headSha?: unknown; baseSha?: unknown } | null;
+    if (pr?.headSha !== shown.headSha || pr?.baseSha !== shown.baseSha)
+      throw Object.assign(new Error("The pull request changed. Refresh before applying this action."), { code: "PR_CHANGED" });
+    return requestCloudGithubPr(target, op, input, repository, true);
+  });
 }
 
 /** Treat an unknown catalog or result as needing revalidation. */

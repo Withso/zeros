@@ -311,3 +311,30 @@ describe("cloud GitHub connection HTTP boundary", () => {
     ).toBe(404);
   });
 });
+
+describe("desktop GitHub token (Conductor's /github/token)", () => {
+  const read = (app: Hono, body: unknown) => app.request("/v1/cloud-v2/github/token", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+  it("returns the person's own App token for the organization, renewing it after a reported failure", async () => {
+    const { app, service, scope } = fixture();
+    const desktopToken = vi.fn(async () => ({ accessToken: "ghu_synthetic", expiresAtMs: 1_900_000_000_000, login: "contributor", generation }));
+    Object.assign(service, { desktopToken });
+    const response = await read(app, { organizationId });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ accessToken: "ghu_synthetic", expiresAtMs: 1_900_000_000_000, login: "contributor", generation });
+    expect(desktopToken).toHaveBeenCalledWith(scope, undefined);
+    await read(app, { organizationId, rejectedTokenHash: "c".repeat(64) });
+    expect(desktopToken).toHaveBeenLastCalledWith(scope, "c".repeat(64));
+    expect((await read(app, { organizationId, rejectedTokenHash: "not-a-hash" })).status).toBe(422);
+  });
+
+  it("refuses a Dev fixture connection, which keeps the server path", async () => {
+    const chooser = { status: vi.fn() } as unknown as DevGithubChooser;
+    const { app } = fixture(chooser);
+    const response = await read(app, { organizationId });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: { code: "github_method_unsupported" } });
+  });
+});
