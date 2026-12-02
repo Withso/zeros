@@ -247,6 +247,7 @@ it("keeps the route template on timing and cost events and carries the operation
   });
   await app.request("/v1/items/a", { method: "POST" });
   await new Promise(resolve => setTimeout(resolve, 0));
-  expect(timings.length + costs.length).toBeGreaterThan(0);
+  expect(timings).toHaveLength(1);
+  expect(costs).toHaveLength(1);
   for (const event of [...timings, ...costs]) expect(event).toMatchObject({ route: "/v1/items/:item", operation: "gh.prSync" });
 });
