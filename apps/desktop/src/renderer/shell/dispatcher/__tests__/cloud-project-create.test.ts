@@ -28,6 +28,10 @@ describe("Create from a cloud project", () => {
         repositories: [{ repository: "withso/zeros-design-demo", baseBranch: "next" }], severalRepositories: true });
     expect(cloudCreateRequest({ organization: { id: org }, repository: { owner: "withso", repo: "okit" }, baseBranch: null, project: okit }))
       .toEqual({ organizationId: org, repository: { owner: "withso", name: "okit" }, projectId: okit.id });
+    // A one-repository project continues a picked branch or pull request head, like a repository alone.
+    expect(cloudCreateRequest({ organization: { id: org }, repository: { owner: "withso", repo: "okit" }, baseBranch: "fix/login",
+      targetBranch: "release", project: okit }))
+      .toEqual({ organizationId: org, repository: { owner: "withso", name: "okit" }, sourceBranch: "fix/login", baseBranch: "release", projectId: okit.id });
     // Without projects: the repository alone, continuing a picked branch under its own name.
     expect(cloudCreateRequest({ organization: { id: org }, repository: { owner: "withso", repo: "okit" }, baseBranch: "main" }))
       .toEqual({ organizationId: org, repository: { owner: "withso", name: "okit" }, sourceBranch: "main" });

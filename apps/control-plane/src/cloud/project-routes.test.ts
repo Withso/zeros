@@ -138,6 +138,27 @@ describe("a create from a project", () => {
     expect(f.createWorkspace.mock.calls[0]![0]).not.toHaveProperty("folder");
   });
 
+  it("continues a picked branch or pull request head in a one-repository project, under its own name", async () => {
+    const githubDefaultBranch = vi.fn(async () => "main");
+    // A plain branch: its own name, tracking it, targeting GitHub's default; its head is the start.
+    const plain = create(alice, ZEROS, { githubDefaultBranch } as never);
+    expect((await plain.send({ organizationId: org, repository: "withso/zeros", sourceBranch: "feature/topic" })).status).toBe(201);
+    expect(plain.deps.projectAccess).toHaveBeenCalledWith(org, alice, [{ repository: "withso/zeros", repositoryId: "42", baseBranch: "feature/topic" }]);
+    expect(plain.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ branch: "feature/topic", baseBranch: "main", sourceExisting: true,
+      repositories: [expect.objectContaining({ branch: "feature/topic", baseBranch: "main", baseCommit: "c".repeat(38) + "42" })] }));
+    // A pull request head targets the pull request's base.
+    const pr = create(alice, ZEROS, { githubDefaultBranch } as never);
+    expect((await pr.send({ organizationId: org, repository: "withso/zeros", sourceBranch: "fix/login", baseBranch: "release" })).status).toBe(201);
+    expect(pr.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ branch: "fix/login", baseBranch: "release", sourceExisting: true }));
+    expect(githubDefaultBranch).toHaveBeenCalledTimes(1);
+    // GitHub's own default is never continued: a new branch from it, as before.
+    const fresh = create(alice, ZEROS, { githubDefaultBranch } as never);
+    expect((await fresh.send({ organizationId: org, repository: "withso/zeros", sourceBranch: "main" })).status).toBe(201);
+    const input = fresh.createWorkspace.mock.calls[0]![0];
+    expect(input).toMatchObject({ baseBranch: "main", branch: expect.stringMatching(/^zeros\/zeros-/) });
+    expect(input).not.toHaveProperty("sourceExisting");
+  });
+
   it("creates a project's workspace with every repository, one branch name in each and each repository's own base branch", async () => {
     const f = create(alice, APP);
     expect((await f.send({ organizationId: org, projectId: P2, baseBranch: "release", repositories: [{ repository: "acme/web", baseBranch: "next" }] })).status).toBe(201);

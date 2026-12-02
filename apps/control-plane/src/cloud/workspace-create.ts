@@ -187,7 +187,17 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         const computerBuildId = base.state === "ready" ? base.buildId : base.state === "preparing" ? base.buildId : null;
         if (!computerBuildId) throw basePreparation(base);
         if (!deps.projectAccess) throw new HttpError(503, "github_unavailable", "Repository access could not be verified.");
-        // A project's workspace gets one new branch in every repository, so a picked source is only where it starts.
+        const several = project.repositories.length > 1;
+        // One repository: a picked branch or pull request head is continued under its own name, as for a repository
+        // create. Its target is the pull request's base, else GitHub's default, which itself is never continued.
+        // Several repositories share one new branch name, so there a picked source is only where it starts.
+        let continuedSource: string | undefined, continuedTarget: string | undefined;
+        if (!several && input.sourceBranch !== undefined) {
+          const target = input.baseBranch ?? (deps.githubDefaultBranch
+            ? await deps.githubDefaultBranch(input.organizationId, userId, { repository: first.repository, repositoryId: first.repositoryId })
+            : undefined);
+          if (target && target !== input.sourceBranch) { continuedSource = input.sourceBranch; continuedTarget = target; }
+        }
         const branchFor = (entry: (typeof project.repositories)[number], index: number) => (index === 0 ? input.sourceBranch ?? input.baseBranch : undefined)
           ?? input.repositories?.find(requested => requested.repository.toLowerCase() === entry.repository)?.baseBranch ?? entry.defaultBranch ?? null;
         const checked = await deps.projectAccess(input.organizationId, userId, project.repositories.map((entry, index) => ({
@@ -201,15 +211,18 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
           : [];
         const executionRuntime = deps.actingUserDefault ? await deps.activeCreateRuntime?.(runtimeCanary) : undefined;
         if (deps.actingUserDefault && !executionRuntime) throw executionWorkerRequired();
-        const id = randomUUID(), several = project.repositories.length > 1;
+        const id = randomUUID();
         const name = input.name ?? (several ? project.name : first.repository.split("/")[1]!);
         // One branch name in every repository; the folders are fixed now, whatever the project is called later.
-        const branch = input.branch ?? `${prefix}${slug(name)}-${id.slice(0, 8)}`;
+        const branch = continuedSource ?? input.branch ?? `${prefix}${slug(name)}-${id.slice(0, 8)}`;
+        // A continued source starts from its own head (projectAccess read it); its target is recorded as the base.
+        const baseFor = (entry: (typeof checked)[number], index: number) => index === 0 && continuedTarget ? continuedTarget : entry.baseBranch;
         const folder = projectFolderName(project.name), folders = repositoryFolderNames(project.repositories.map(entry => entry.repository));
         return record({ id, organizationId: input.organizationId, creatorUserId: userId, name, repository: first.repository, branch,
-          baseBranch: checked[0]!.baseBranch, computerBuildId, sourceRepositoryId: first.repositoryId, projectId: project.id,
+          baseBranch: baseFor(checked[0]!, 0), computerBuildId, sourceRepositoryId: first.repositoryId, projectId: project.id,
+          ...(continuedSource ? { sourceExisting: true as const } : {}),
           repositories: checked.map((entry, index) => ({ repository: project.repositories[index]!.repository, repositoryId: entry.repositoryId,
-            folder: folders[index]!, branch, baseBranch: entry.baseBranch, baseCommit: entry.baseCommit })),
+            folder: folders[index]!, branch, baseBranch: baseFor(entry, index), baseCommit: entry.baseCommit })),
           checkoutFolder: `${folder}/${folders[0]}`, ...(several ? { folder } : {}), ...(submodules.length ? { submodules } : {}),
           ...(runtimeCanary ? { runtimeCanary } : {}), ...(executionRuntime ? { executionRuntime } : {}) });
       }
