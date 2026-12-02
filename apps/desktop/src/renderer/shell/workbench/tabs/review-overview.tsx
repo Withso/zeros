@@ -253,7 +253,7 @@ export function ReviewHeaderLoading({
         </span>
       </div>
       <p data-review-header-age-skeleton="" className="text-fg3 m-0 mt-2.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs">
-        <span aria-hidden className="bg-bg2 h-3.5 w-24 rounded-sm" />
+        <span aria-hidden className="bg-bg2 h-4.5 w-24 rounded-sm" />
       </p>
     </header>
   );

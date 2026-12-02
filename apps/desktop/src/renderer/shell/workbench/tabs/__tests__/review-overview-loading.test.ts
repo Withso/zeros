@@ -21,7 +21,7 @@ it("reserves the Review Overview status, comments, and details footprint on cold
   expect(html).not.toContain("Counting…");
 });
 
-it("reserves the same header footprint before and after the PR read without truncating its title", () => {
+it("matches the loaded age line height and preserves the full title in the reserved header", () => {
   const title = "Read only the cloud workspace a change hint names; repair the catalog after every stream restart";
   const pr = {
     state: "ready",
@@ -63,6 +63,8 @@ it("reserves the same header footprint before and after the PR read without trun
   expect(headerClass(pending)).toContain("min-h-52");
   expect(pending).toContain('data-review-header-title-skeleton=""');
   expect(pending).toContain('data-review-header-age-skeleton=""');
+  const ageBarClass = pending.match(/data-review-header-age-skeleton=""[^>]*>\s*<span[^>]*class="([^"]+)"/)?.[1];
+  expect(ageBarClass).toContain("h-4.5");
   expect(full).toContain(title);
 });
 
