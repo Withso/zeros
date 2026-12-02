@@ -554,3 +554,55 @@ describe("review round 7", () => {
     expect(githubFetch).toHaveBeenCalledOnce();
   });
 });
+
+describe("review round 8", () => {
+  const twoRepos = (webBranch = "feature") => workspaceDoc({ root: "/home/user/project", repositories: [
+    { repository: "withso/zeros-dev-fixture", checkoutPath: "/home/user/project/web", branch: webBranch, baseBranch: "main", github: { ...pinned, branch: webBranch } },
+    { repository: "withso/zeros-dev-fixture", checkoutPath: "/home/user/project/api", branch: "feature", baseBranch: "main", github: pinned },
+  ] });
+
+  it("re-checks the connection on a reopened window's first read, as Conductor's fresh command does", async () => {
+    const { reader, state } = harness();
+    expect(await code(reader.read({ ...request, hint: { connection: '["window-1",1,0,0,null]', checkout: "1" } }))).toBe("ok");
+    state.status = connection("pat");
+    // The window closed before any further read; a new one opens under the same session, without a confirmed generation.
+    expect(await code(reader.read({ ...request, hint: { connection: '["window-2",1,0,0,null]', checkout: "1" } }))).toBe("MAC_READ_UNAVAILABLE");
+  });
+
+  it("compares a pending reply's pin with the latest document, not an older re-read that finished later", async () => {
+    const { reader, state, githubFetch, controlPlane } = harness();
+    state.doc = twoRepos();
+    const hint = (checkout: string) => ({ connection: "c1", checkout, workspace: "1" });
+    await reader.read({ ...request, folder: "web", hint: hint("1") });
+    await reader.read({ ...request, folder: "api", hint: hint("1") });
+    let releaseGithub!: (response: Response) => void;
+    githubFetch.mockImplementationOnce(() => new Promise(resolve => { releaseGithub = resolve; }));
+    const web = reader.read({ ...request, folder: "web", hint: hint("1") });
+    await vi.waitFor(() => expect(releaseGithub).toBeTypeOf("function"));
+    const original = controlPlane.getMockImplementation()!;
+    let releaseOlder!: () => void;
+    const olderReply = twoRepos();
+    controlPlane.mockImplementationOnce(async () => { await new Promise<void>(resolve => { releaseOlder = resolve; }); return olderReply; });
+    const api = reader.read({ ...request, folder: "api", hint: hint("2") });
+    await vi.waitFor(() => expect(releaseOlder).toBeTypeOf("function"));
+    // A newer re-read (web moved to another branch) replaces the entry and completes first.
+    state.doc = twoRepos("next");
+    controlPlane.mockImplementation(original);
+    await reader.read({ ...request, folder: "web", hint: hint("3") }).catch(() => {});
+    releaseOlder();
+    releaseGithub(Response.json({ data: graph() }));
+    expect(await code(web)).toBe("MAC_READ_UNAVAILABLE");
+    await api.catch(() => {});
+  });
+
+  it("re-reads a workspace document once for a workspace-wide ref notice, whichever repositories ask", async () => {
+    const { reader, state, controlPlane } = harness();
+    state.doc = workspaceDoc({ root: "/home/user/project", repositories: Array.from({ length: 10 }, (_, i) => ({
+      repository: "withso/zeros-dev-fixture", checkoutPath: `/home/user/project/r${i}`, branch: "feature", baseBranch: "main", github: pinned })) });
+    for (let i = 0; i < 10; i++) await reader.read({ ...request, folder: `r${i}`, hint: { connection: "c1", checkout: "1", workspace: "1" } });
+    controlPlane.mockClear();
+    await Promise.all(Array.from({ length: 10 }, (_, i) =>
+      reader.read({ ...request, folder: `r${i}`, hint: { connection: "c1", checkout: "1", workspace: "2" } })));
+    expect(controlPlane.mock.calls.filter(([path]) => path.startsWith("/v1/cloud-v2/workspaces/"))).toHaveLength(1);
+  });
+});

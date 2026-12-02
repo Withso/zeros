@@ -101,6 +101,15 @@ describe("the request main receives", () => {
   });
 });
 
+describe("a native reply without both parts", () => {
+  it("is main declining: the control plane reads the PR", async () => {
+    f.invoke.mockResolvedValueOnce(null);
+    const server = vi.fn(async () => pr);
+    await expect(readCloudPr(id, "pr", 7, server)).resolves.toEqual(pr);
+    expect(server).toHaveBeenCalledOnce();
+  });
+});
+
 describe("a refusal made under an earlier confirmed generation", () => {
   it("starts no server read and is not remembered for the current one", async () => {
     let fail!: (error: unknown) => void;

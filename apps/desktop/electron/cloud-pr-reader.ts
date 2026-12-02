@@ -42,7 +42,9 @@ export const CloudPrStatusRequestSchema = z.object({
   expected: z.object({ repositoryId: githubId, branch: z.string().min(1).max(255) }).strict().optional(),
   /** The renderer's change markers: a new `connection` (account, connection generation) re-reads the organization's
    * connection, a new `checkout` (branch or head lifetime) re-reads the workspace. They only prompt reads. */
-  hint: z.object({ connection: z.string().min(1).max(256), checkout: z.string().min(1).max(64),
+  hint: z.object({ connection: z.string().min(1).max(320), checkout: z.string().min(1).max(64),
+    /** The workspace's own ref notices, shared by its repositories. */
+    workspace: z.string().min(1).max(32).optional(),
     /** The cloud connection generation the renderer last confirmed (Settings or status read). */
     generation: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict().optional(),
 }).strict();
@@ -331,6 +333,8 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     if (generationChanged) { generationsAsked.set(org, confirmed); while (generationsAsked.size > 64) generationsAsked.delete(generationsAsked.keys().next().value!); }
     const connectionChanged = marker(connectionHints, org, request.hint?.connection) || generationChanged;
     const checkoutChanged = marker(hints, JSON.stringify([docKey, request.folder ?? null]), request.hint?.checkout);
+    // A workspace-wide ref notice re-reads the shared document once, for all of its repositories.
+    const workspaceChanged = marker(hints, JSON.stringify([docKey, "workspace"]), request.hint?.workspace);
     const heldPin = (() => { const doc = documents.get(docKey); return doc?.ok ? pinOf(doc.value, request) : null; })();
     // The renderer seeing another pin prompts a sooner re-read; the control plane's answer decides.
     const differs = !!request.expected && (!heldPin || heldPin.repositoryId !== request.expected.repositoryId || heldPin.branch !== request.expected.branch);
@@ -344,7 +348,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
             ? app.githubUserId : null };
       }, connectionChanged ? "now" : "none"),
       evidence(documents, docKey, () => deps.controlPlane(`/v1/cloud-v2/workspaces/${request.workspaceId}`),
-        checkoutChanged || connectionChanged ? "now" : differs ? "soon" : "none"),
+        checkoutChanged || workspaceChanged || connectionChanged ? "now" : differs ? "soon" : "none"),
     ]);
     const githubUserId = account.ok ? account.value?.githubUserId : null, pin = doc.ok ? pinOf(doc.value, request) : null;
     if (!githubUserId || !pin) return null;
@@ -353,16 +357,20 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     const resolvedPin = JSON.stringify(pin);
     return { read: { ...pin, prNumber: request.prNumber, githubUserId },
       // The connection lifetime a shared GitHub request must belong to: a read from before a switch never serves after.
-      lifetime: [account.value?.generation ?? null, request.hint?.connection ?? null, request.hint?.checkout ?? null],
+      lifetime: [account.value?.generation ?? null, request.hint?.connection ?? null, request.hint?.checkout ?? null,
+        request.hint?.workspace ?? null],
       // Current while the account evidence is the same entry and this repository's pin is unchanged (a sibling
       // repository's re-read of the same workspace document leaves it current).
       // A sibling repository's pending re-read of the document is awaited, then this repository's pin compared.
       current: async () => {
         const nowAccount = accounts.get(org);
         if (nowAccount !== account || !account.ok || account.pending) return false;
-        const nowDoc = documents.get(docKey);
-        if (nowDoc?.pending) await nowDoc.pending;
-        return accounts.get(org) === account && !!nowDoc?.ok && JSON.stringify(pinOf(nowDoc.value, request)) === resolvedPin;
+        // Compare against the latest document: after awaiting a re-read, look the entry up again, since a newer one
+        // may have replaced it meanwhile.
+        let latest = documents.get(docKey);
+        for (let round = 0; latest?.pending && round < 4; round++) { await latest.pending; latest = documents.get(docKey); }
+        return accounts.get(org) === account && !!latest?.ok && !latest.pending &&
+          JSON.stringify(pinOf(latest.value, request)) === resolvedPin;
       } };
   };
   const query = async (credential: CloudPrReaderCredential, request: ReadTarget) => {

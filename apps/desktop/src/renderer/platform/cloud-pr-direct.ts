@@ -79,6 +79,12 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
     nativeInvoke<Direct>("cloud_pr_status", invoke).then(result => {
       settle();
       if (!current()) { for (const waiter of batch.waiters) waiter.reject(changed()); return; }
+      // A reply without both parts (an older or test bridge) is main declining: the control plane reads it.
+      if (!result || typeof result !== "object" || !result.pr || !result.checks) {
+        const declinedReply = Object.assign(new Error("This pull request is read through Zeros."), { code: "MAC_READ_UNAVAILABLE" });
+        for (const waiter of batch.waiters) waiter.reject(declinedReply);
+        return;
+      }
       for (const waiter of batch.waiters) waiter.resolve(waiter.part === "pr" ? result.pr : result.checks);
     }, error => {
       settle();

@@ -149,20 +149,35 @@ export function noteCloudGithubConnectionGeneration(organizationId: string, gene
 /** The two change markers main keys its evidence by: the account and confirmed connection generation (per
  * organization), and the checkout's lifetime (per workspace repository: its catalog version, which a new branch or
  * head advances, and its acknowledged ref version, which a worker's ref notice advances first). */
+/** This renderer's own lifetime: a reopened window is a new one, so main re-checks the connection on its first read
+ * rather than reuse a selection the previous window may have seen change (Conductor's fresh command per window). */
+const rendererInstance = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Math.random());
+/** The ref version a PR surface and its native read share: a worker's ref notice names the workspace, so a
+ * repository of several takes the workspace's version along with its own. */
+export function cloudPrRefVersion(workspaceId: string): number {
+  let scope: CloudGithubPrRoute | null = null;
+  try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", {}); } catch { /* not routable as a PR scope */ }
+  const own = workspacePrRefVersion(workspaceId);
+  return scope ? Math.max(own, workspacePrRefVersion(cloudWorkspaceKey(scope.target)),
+    scope.repository ? workspacePrRefVersion(scope.repository.key) : 0) : own;
+}
 export function cloudPrChangeMarkers(workspaceId: string, prNumber: number):
-  { connection: string; checkout: string; generation?: string } | null {
+  { connection: string; checkout: string; workspace: string; generation?: string } | null {
   let scope: CloudGithubPrRoute | null;
   try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
   if (!scope) return null;
   const version = cloudGithubPrCatalogContext(scope.target, scope.repository?.key)?.version;
   const organizationId = scope.target.organizationId, generation = connectionGenerations.get(organizationId);
-  // A worker's ref notice names the workspace; a repository of several takes it along with its own.
   const root = cloudWorkspaceKey(scope.target);
-  const refs = Math.max(workspacePrRefVersion(workspaceId), workspacePrRefVersion(root),
-    scope.repository ? workspacePrRefVersion(scope.repository.key) : 0);
+  const own = Math.max(workspacePrRefVersion(workspaceId), scope.repository ? workspacePrRefVersion(scope.repository.key) : 0);
   return version === undefined ? null : {
-    connection: JSON.stringify([getOrganizationStoreGeneration(), epoch, scopeEpochs.get(organizationId) ?? 0, generation ?? null]),
-    checkout: `${version}:${refs}`, ...(generation ? { generation } : {}) };
+    connection: JSON.stringify([rendererInstance, getOrganizationStoreGeneration(), epoch, scopeEpochs.get(organizationId) ?? 0,
+      generation ?? null]),
+    // This repository's own lifetime (its catalog version and its own ref notices).
+    checkout: `${version}:${own}`,
+    // The workspace's ref notices, shared by its repositories: one document re-read covers them all.
+    workspace: String(workspacePrRefVersion(root)),
+    ...(generation ? { generation } : {}) };
 }
 /** The account, connection generation and exact catalog lifetime (repository and branch pin) a Mac read of this PR
  * starts in; null for a PR that is not a cloud workspace's. A reply or refusal under another one is not used. */
