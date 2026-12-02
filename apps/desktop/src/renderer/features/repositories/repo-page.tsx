@@ -32,7 +32,7 @@
 // context menu ("Repository Settings"), and the legacy `repo:<id>:<section>`
 // settings deep links (settings-page redirects them here).
 
-import { ArchiveLineUnits } from "../dashboard/archive-line";
+import { ArchiveLineText } from "../dashboard/archive-line";
 import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { isCloudWorkspace } from "../../platform/bridge/cloud-workspace-key";
 import { localWorkShowsEverywhere } from "../team/organization-capabilities";
@@ -213,7 +213,7 @@ function RepoWorkspaceRow({
         }
       }}
       aria-busy={archiving || undefined}
-      className="hover:bg-bg2 flex cursor-pointer items-center gap-3 rounded-md px-3 py-2 transition-colors select-none"
+      className={`hover:bg-bg2 flex min-w-0 cursor-pointer gap-3 rounded-md px-3 py-2 transition-colors select-none ${archiveLine ? "items-start" : "items-center"}`}
     >
       {historyOnly ? (
         w.archivedAt == null ? (
@@ -226,18 +226,26 @@ function RepoWorkspaceRow({
       ) : (
         <StatusIcon status={w.status} className="size-3.5 shrink-0" />
       )}
-      <span className="text-fg1 min-w-0 truncate text-sm font-medium">
-        {row.title}
-      </span>
       {archiveLine ? (
-        // A cloud workspace's retention line, where its branch would be: the row keeps its height.
-        <ArchiveLineUnits line={archiveLine} className="text-fg3 h-4.5 flex-1 basis-0 text-xs" />
-      ) : row.branch !== row.title && (
-        <span className="text-fg3 hidden min-w-0 truncate font-mono text-xs sm:block">
-          {row.branch}
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="text-fg1 min-w-0 truncate text-sm font-medium">
+            {row.title}
+          </span>
+          <ArchiveLineText line={archiveLine} className="text-fg3 text-xs leading-4" />
         </span>
+      ) : (
+        <>
+          <span className="text-fg1 min-w-0 truncate text-sm font-medium">
+            {row.title}
+          </span>
+          {row.branch !== row.title && (
+            <span className="text-fg3 hidden min-w-0 truncate font-mono text-xs sm:block">
+              {row.branch}
+            </span>
+          )}
+        </>
       )}
-      <span className="text-fg2 ml-auto flex shrink-0 items-center gap-3 text-xs tabular-nums">
+      <span className={`text-fg2 ml-auto flex shrink-0 items-center gap-3 text-xs tabular-nums ${archiveLine ? "self-start pt-0.5" : ""}`}>
         {historyOnly && (
           <span>{w.archivedAt == null ? "Folder missing" : "Archived"}</span>
         )}

@@ -274,3 +274,27 @@ it("round-trips a Local queued skill, mention and their adjacent prose", async (
     content: [{ content: [{ type: "skill", attrs }, { type: "text", text: " on " }, { type: "mention", attrs: mention }] }],
   });
 });
+
+describe.each(["/personal/a", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])("paste undo in %s", cwd => {
+  const paste = (text: string) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files: [], getData: (type: string) => (type === "text/plain" ? text : "") } });
+    act(() => { api.editor!.view.dom.dispatchEvent(event); });
+  };
+  const type = (text: string) => act(() => { for (const ch of text) api.editor!.view.dispatch(api.editor!.state.tr.insertText(ch)); });
+
+  it("undoes a paste separately from the text typed around it", async () => {
+    await render(cwd);
+    const ed = api.editor!;
+    act(() => { ed.commands.clearContent(); ed.commands.focus("end"); ed.view.dispatch(closeHistory(ed.state.tr)); });
+    type("typed");
+    paste(" pasted");
+    await act(async () => { await Promise.resolve(); });
+    type(" more");
+    expect(api.serialize()?.displayText).toBe("typed pasted more");
+    act(() => { ed.commands.undo(); });
+    expect(api.serialize()?.displayText).toBe("typed pasted");
+    act(() => { ed.commands.undo(); });
+    expect(api.serialize()?.displayText).toBe("typed");
+  });
+});

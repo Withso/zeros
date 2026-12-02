@@ -57,7 +57,7 @@ export async function runCloudWorkspaceDetailsSmoke({ page, harnessBase, check }
       for (const text of ["Zeros Cloud", "Running", "Setup", "Succeeded", "Agent cost", "$1.23 · estimated", "4 cores · 12% used", "8 GB · 50% used", "64 GB · 10% used"])
         await expect(popup.getByText(text, { exact: true })).toBeVisible();
       expect(await color(popup, "backgroundColor")).toBe(await token("--bg3"));
-      const hint = popup.getByText("Sleeps after 15 minutes without agent activity. Dev servers and terminals stop.", { exact: true });
+      const hint = popup.getByText("Sleeps after 15 minutes without agent activity. Servers and terminals stop.", { exact: true });
       expect(await color(hint, "color")).toBe(await token("--fg3"));
       expect(await color(hint, "textAlign")).toBe("left");
       expect((await hint.boundingBox()).x).toBeCloseTo((await popup.getByRole("status").boundingBox()).x);

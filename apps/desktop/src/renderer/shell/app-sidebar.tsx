@@ -147,6 +147,7 @@ import {
   type SidebarWorkspaceEntry,
   sidebarItemSelectionKey,
   sidebarScrollTopToReveal,
+  sidebarDrawnItems,
   sidebarWorkspaceItems,
   sidebarWorkspaceListFilter,
   visibleRepositoryItems,
@@ -832,8 +833,19 @@ export function AppSidebar({ hidden = false }: { hidden?: boolean }) {
     () => openDispatcher(contextProject?.id),
     [contextProject?.id, openDispatcher],
   );
+  // ⌘1–9 and ⌥⌘↑/↓ follow the rows on screen: a collapsed section, repository
+  // or group hides its other workspaces from numbering, as from view.
+  const drawnWorkspaces = useMemo(
+    () => sidebarDrawnItems(sections, {
+      collapsedSections: preferences.view.collapsedSections,
+      collapsedGroups: view.collapsedGroups,
+      collapsedRepositories,
+      activeSelectionKey,
+    }).flatMap(item => item.kind === "workspace" ? [item.workspace] : []),
+    [sections, preferences.view.collapsedSections, view.collapsedGroups, collapsedRepositories, activeSelectionKey],
+  );
   useWorkspaceNavigationHotkeys({
-    workspaces: navigableWorkspaces,
+    workspaces: drawnWorkspaces,
     onSelect: handleSelectWorkspace,
     onCreate: handleCreateWorkspace,
   });

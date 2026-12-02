@@ -135,10 +135,10 @@ describe("conversation/workbench sizing bounds stay in lockstep with CSS", () =>
     expect(CONVERSATION_COLUMN_ATTR).toBe("data-zeros-column-2");
   });
 
-  it("pins hidden retained layers and iframes during seam gestures", () => {
+  it("pins hidden retained layers and eligible Browser iframes during seam gestures", () => {
     // The freeze marker (resize-gesture-freeze.ts) must ride the same
-    // conditional as `inert` on every retained-deck layer, and sit
-    // unconditionally on the browser iframe. Losing one of these silently
+    // conditional as `inert` on every retained-deck layer, and follow the
+    // Browser iframe's Local/Cloud policy. Losing one silently
     // re-adds a full hidden-subtree relayout to every drag frame; the drag
     // still works, it just gets slower the more content is open — exactly
     // the regression this architecture replaced.
@@ -151,7 +151,7 @@ describe("conversation/workbench sizing bounds stay in lockstep with CSS", () =>
       expect(source).toContain('"data-zeros-resize-freeze": ""');
     }
     expect(workbench).toContain('"data-zeros-resize-freeze": ""');
-    expect(browserTab).toContain('data-zeros-resize-freeze=""');
+    expect(browserTab).toContain("browserIframeResizeFreezeProps({ cloudBrowser, live })");
   });
 
   it("keeps retained Browser iframe siblings in stable DOM order", () => {

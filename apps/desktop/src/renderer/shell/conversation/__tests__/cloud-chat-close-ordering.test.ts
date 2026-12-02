@@ -53,7 +53,7 @@ function harness(local = false, running = false, pristine = false) {
     ptyKill: vi.fn(), closeSession, dispatch, visibleChats: [chat],
     spawnDefaultChatForWorkspace: spawn, activeWorkspacePath: chat.folder, toast,
     sessions: { getCloseActivity: () => ({ running, queuedCount: 0 }), closeSession },
-    setPaneActiveChat: vi.fn(), resolvePaneActiveChatId: () => chat.id, layout: {},
+    setPaneActiveChat: vi.fn(), resolvePaneActiveChatId: () => chat.id, layout: {}, previousPaneChat: () => null,
   });
   vm.runInContext(code, context);
   return { state, chat, actions, spawn, confirm, closeSession, toast, edits,
