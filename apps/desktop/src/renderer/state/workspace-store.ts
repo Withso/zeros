@@ -64,6 +64,8 @@ import { loadProjects, normalizeProjectRoot } from "./projects-store";
 import { peekLiveWorkspaceUnion } from "./use-projects";
 import { pruneOrganizationDestinations } from "./organization-destination-cache";
 import { getActiveTeamId } from "../features/team/active-team";
+import { getKnownPersonalOrganizationIds } from "../features/team/organization-membership-history";
+import { PERSONAL_ORGANIZATION_ID } from "../features/team/personal-organization";
 import {
   findProjectForFolder,
   folderIsOwnedByProject,
@@ -598,6 +600,7 @@ function captureSettingsReturn(
       )
       .sort((a, b) => normalizeProjectRoot(b.path).length - normalizeProjectRoot(a.path).length)[0]
     : null;
+  const localOwnerId = localOwner?.organizationId;
   return {
     page: state.activePage,
     chatId: state.activeChatId,
@@ -605,7 +608,11 @@ function captureSettingsReturn(
     repoId: state.activeRepoId,
     organizationId: folder && isCloudWorkspace(folder)
       ? getActiveTeamId()
-      : localOwner?.organizationId ?? null,
+      : localOwnerId &&
+          localOwnerId !== PERSONAL_ORGANIZATION_ID &&
+          !getKnownPersonalOrganizationIds().includes(localOwnerId)
+        ? localOwnerId
+        : null,
   };
 }
 
