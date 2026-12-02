@@ -73,6 +73,7 @@ export interface TranscriptTurnShared {
   signInAgentId: string | null;
   surfaceActive: boolean;
   deferContent: boolean;
+  provisionalTranscript: boolean;
   scrollRoot: HTMLElement | null;
   readOnly: boolean;
   transcriptReadOnly: boolean;
@@ -164,7 +165,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
     ? latestTerminalNotice(turn.providerEvents, failureTurnId)
     : undefined;
   const terminalAuthCard = authRequired && !!failureTurnId && !!shared.chatId && ownsProviderFooter &&
-    !shared.deferContent && !!turnFailureForCard({
+    !shared.provisionalTranscript && !!turnFailureForCard({
       events: turn.providerEvents, turnId: failureTurnId, fallback: tail?.failure, provider: shared.signInAgentId,
     })?.remedy;
   const visibleEvents = useMemo(() => {
@@ -342,7 +343,7 @@ export const TranscriptTurn = memo(function TranscriptTurn({
                 // Cached rows have no native turn/usage authority. Do not
                 // mount turn metadata reads or reset/fork controls until the
                 // transcript has validated.
-                !shared.deferContent &&
+                !shared.provisionalTranscript &&
                 (!authState || terminalAuthCard) &&
                 turn.recordedTurnId &&
                 shared.chatId &&

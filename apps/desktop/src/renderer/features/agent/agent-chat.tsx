@@ -66,6 +66,7 @@ import {
 import { newChatId } from "../../state/chat-id";
 import { retryAgentTurn, warmRetryTranscript } from "./retry-agent-turn";
 import { cloudPromptTurnActivity } from "./cloud-prompt-presentation";
+import { shouldRenderTranscriptTurnInitially } from "./transcript-content-policy";
 import { promptTerminal } from "./cloud-prompt-channel";
 import { useCloudFailureRecovery } from "./use-cloud-failure-recovery";
 import { TurnFailureCard } from "./turn-failure-card";
@@ -2930,13 +2931,13 @@ function AgentChatBody({
   useLayoutEffect(() => {
     stableTurnsRef.current = turns;
   }, [turns]);
-  const initialCachedTurnIndex = useMemo(() => {
-    if (!provisionalTranscript || !chatId) return -1;
+  const initialAnchorTurnIndex = useMemo(() => {
+    if (!chatId) return -1;
     const saved = useSessionsStore.getState().scrollPositions[chatId];
     return saved && !saved.atBottom
       ? turns.findIndex(turn => turn.userPrompt?.id === saved.anchorId)
       : -1;
-  }, [chatId, provisionalTranscript, turns]);
+  }, [chatId, turns]);
 
   // Hold the previous array while prompt ids and previews are unchanged: turns
   // rebuild on every streamed chunk, and a fresh array would re-fire
@@ -4687,7 +4688,8 @@ function AgentChatBody({
       agentDisplayName: transcriptAgentName,
       signInAgentId,
       surfaceActive,
-      deferContent: provisionalTranscript,
+      deferContent: true,
+      provisionalTranscript,
       scrollRoot: scrollEl,
       readOnly,
       transcriptReadOnly,
@@ -4930,7 +4932,13 @@ function AgentChatBody({
                       isProviderTurnTail(turns, i),
                   })}
                   recovered={authenticationRecoveredAt > i}
-                  initialContent={initialCachedTurnIndex >= 0 ? Math.abs(i - initialCachedTurnIndex) <= 4 : i >= turns.length - 6}
+                  initialContent={shouldRenderTranscriptTurnInitially({
+                    index: i,
+                    turnCount: turns.length,
+                    anchorIndex: initialAnchorTurnIndex,
+                    activeProviderSegment: receipt.active && (isStreaming || !!session.cloudOutbox),
+                    pendingLocalTurn: turnIsPendingLocal,
+                  })}
                   editing={editing}
                   editToolbarPills={editing ? editToolbarPills : undefined}
                   editAgentContext={

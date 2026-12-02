@@ -71,8 +71,8 @@ interface TurnContainerProps {
   /** True for the most recent turn; only one turn is active at a time. */
   isActive: boolean;
   children: React.ReactNode | (() => React.ReactNode);
-  /** Only provisional cloud windows defer rich offscreen trees. The retained
-   * cache is already bounded; a revealed turn stays mounted for scroll-back. */
+  /** Shared Local and Cloud transcripts defer rich offscreen trees. Revealed
+   * trees stay mounted for scroll-back until their chat leaves the bounded deck. */
   deferContent?: boolean;
   initialContent?: boolean;
   surfaceActive?: boolean;
@@ -121,9 +121,7 @@ export const TurnContainer = memo(function TurnContainer({
     <div
       ref={element}
       className={className}
-      // Keep the existing intrinsic-size/anchor geometry while the rich tree
-      // is deferred. The visible tail and saved reading anchor mount in the
-      // first commit; scrolling reveals the rest before they enter the view.
+      // Keep the existing intrinsic-size geometry while rich content is deferred.
       style={showContent ? undefined : { contentVisibility: "hidden" }}
       data-transcript-deferred={showContent ? undefined : ""}
       data-checkpoint-id={turn.userPrompt?.id}
