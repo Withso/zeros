@@ -3,7 +3,7 @@ import type { Project } from "../../state/projects-store";
 
 const ws = "11111111-1111-4111-8111-111111111111", org = "22222222-2222-4222-8222-222222222222";
 const state = vi.hoisted(() => ({ invokes: [] as Array<{ cmd: string; args?: unknown }>, listeners: new Map<string, (value: unknown) => void>(),
-  docs: [] as Array<{ id: string; organizationId: string; name?: string; number?: number }>, workspaces: [] as unknown[], projects: [] as Project[], refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true as boolean | Promise<boolean> }));
+  docs: [] as Array<{ id: string; organizationId: string; name?: string; title?: string | null; number?: number }>, workspaces: [] as unknown[], projects: [] as Project[], refreshed: 0, toasts: [] as string[], pendingOpen: null as unknown, open: vi.fn(), agentShown: true as boolean | Promise<boolean> }));
 vi.mock("../runtime", async original => ({ ...await original<typeof import("../runtime")>(), isElectron: () => true,
   nativeInvoke: async (cmd: string, args?: unknown) => {
     state.invokes.push({ cmd, args });
@@ -14,6 +14,7 @@ vi.mock("../runtime", async original => ({ ...await original<typeof import("../r
 vi.mock("../../state/cloud-workspace-catalog", async (original) => ({
   ...await original<typeof import("../../state/cloud-workspace-catalog")>(),
   cloudWorkspaceDocumentById: (id: string) => state.docs.find(doc => doc.id === id),
+  getCloudWorkspaceRows: () => state.workspaces,
   refreshCloudWorkspaceCatalog: async () => { state.refreshed++; },
 }));
 vi.mock("../../shared/ui/primitives/elements", () => ({ toast: { error: (text: string) => { state.toasts.push(text); } } }));
@@ -37,6 +38,21 @@ const scoped = (chatId: string) => cloudScopedId({ organizationId: org, workspac
 beforeEach(() => { state.invokes = []; state.listeners.clear(); state.docs = []; state.workspaces = []; state.projects = []; state.refreshed = 0; state.toasts = []; state.pendingOpen = null; state.agentShown = true; state.open.mockClear(); resetChatUnreadForTests(); });
 
 describe("NotifyUser in the renderer", () => {
+  it.each([
+    [null, "Untitled"],
+    ["  Named workspace  ", "Named workspace"],
+    [undefined, "branch-slug"],
+  ] as const)("uses the Cloud workspace label for attention notifications with title %j", (title, workspaceName) => {
+    state.docs = [{ id: ws, organizationId: org, name: "branch-slug", title }];
+    noteAttention(scoped(workspaceName), update);
+    expect(state.invokes[0]).toMatchObject({ cmd: "notify_user_attention", args: { workspaceName } });
+  });
+  it("uses the rendered branch label for a legacy Cloud sidebar row", () => {
+    state.workspaces = [{ id: `cloud://${org}/${ws}`, branch: "zeros/visible", placement: "cloud" }];
+    state.docs = [{ id: ws, organizationId: org, name: "older-name" }];
+    noteAttention(scoped("legacy-row"), update);
+    expect(state.invokes[0]).toMatchObject({ args: { workspaceName: "visible" } });
+  });
   it.each([
     [{ id: "named", branch: "private-prompt-branch", title: "Review workspace" }, "Review workspace"],
     [{ id: "untitled", branch: "private-prompt-branch", title: null }, "Untitled"],
@@ -64,7 +80,7 @@ describe("NotifyUser in the renderer", () => {
     const id = scoped(`attach-${actor}`);
     const store = useSessionsStore.getState();
     const executionId = `execution-${actor}`;
-    state.docs = [{ id: ws, organizationId: org, name: "Cloud workspace" }];
+    state.docs = [{ id: ws, organizationId: org, name: "branch-slug", title: "Cloud workspace" }];
     store.patchSession(id, { cwd: `cloud://${org}/${ws}`, sessionId: executionId, status: "streaming",
       foregroundTurnId: `attached-${actor}`, activeTurnStartedAt: 1 });
     const stop = startNotifyUser();

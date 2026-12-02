@@ -141,3 +141,15 @@ it("asks for an install-first flow only when choosing repositories", async () =>
   await beginCloudGithubConnection(user, org, generation, true);
   expect(f.request.mock.calls[0]?.[2].body).toMatchObject({ action: "oauth", install: true });
 });
+
+it("accepts the Dev Worker's broker handoff and rejects a preview receiver marker", async () => {
+  const handoff = {
+    url: `https://github.com/login/oauth/authorize?state=zgf_${"s".repeat(43)}`,
+    generation: next,
+  };
+  f.request.mockImplementation(async (_path, schema) => schema.parse(handoff));
+  await expect(beginCloudGithubConnection(user, org, generation, true)).resolves.toEqual(handoff);
+
+  f.request.mockImplementation(async (_path, schema) => schema.parse({ fixtureBroker: true }));
+  await expect(beginCloudGithubConnection(user, org, generation, true)).rejects.toThrow();
+});

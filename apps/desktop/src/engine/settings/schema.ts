@@ -3,6 +3,7 @@ import { z } from "zod";
 import { foldRetiredAgentControl } from "./retired-agent-control";
 import { personalPreferencesSchema } from "@zeros/protocol/personal-preferences";
 import { GITHUB_AUTH_METHODS } from "@zeros/protocol/github-auth";
+import { AWS_PROFILE_PATTERN, AWS_REGION_PATTERN } from "@zeros/protocol/claude-bedrock";
 import { SIMULATOR_IDLE_SHUTDOWN_CHOICES } from "@zeros/protocol/simulators";
 import {
   DESIGN_DIRECTORY_ID_PATTERN,
@@ -13,6 +14,7 @@ import {
   designBuildOutputPathError,
 } from "../design/style-source-path";
 
+export const RUN_MODES = ["concurrent", "nonconcurrent"] as const;
 export const PROVIDER_AUTH_METHODS = [
   "cli",
   "api-key",
@@ -98,6 +100,12 @@ const scriptsSchema = z
     archive_timeout_seconds: z.number().int().min(1).max(3600).describe(
       "Archive script deadline in seconds (1–3600). Defaults to 30.",
     ),
+    run_mode: z
+      .enum(RUN_MODES)
+      .describe("Whether run scripts of multiple workspaces may run at once."),
+    auto_run_after_setup: z
+      .boolean()
+      .describe("Start the run script automatically after setup."),
   })
   .partial();
 
@@ -121,6 +129,12 @@ const gitSchema = z
           "workspace name with a single `/`, so `acme` gives `acme/Cream`. A " +
           "leading or trailing slash is optional and ignored.",
       ),
+    delete_branch_on_archive: z
+      .boolean()
+      .describe("Delete the branch when archiving."),
+    archive_on_merge: z
+      .boolean()
+      .describe("Archive a workspace automatically when its PR merges."),
     fetch_submodules: z
       .boolean()
       .describe(
@@ -136,6 +150,9 @@ const providerSchema = z
       .describe("How this agent authenticates."),
     executable_path: z.string().describe("Override the agent executable path."),
     base_url: z.string().describe("Gateway/base-URL override (non-secret)."),
+    bedrock: z.boolean().describe("Use Amazon Bedrock for Local Claude chats."),
+    aws_region: z.string().regex(AWS_REGION_PATTERN).max(64),
+    aws_profile: z.string().trim().min(1).max(128).regex(AWS_PROFILE_PATTERN),
   })
   .partial();
 
@@ -448,6 +465,7 @@ const modelsSchema = z
       .describe(
         "Agent the default model belongs to. Disambiguates a model id that's shared across agents or whose value embeds another family's name.",
       ),
+    review: z.string().describe("Model used for code reviews."),
     default_fast_mode: z
       .boolean()
       .describe(
@@ -475,6 +493,12 @@ const modelsSchema = z
       .describe("Model used to generate chat titles."),
     claude_code: claudeModelsSchema.describe("Claude-specific model defaults."),
     codex: codexModelsSchema.describe("Codex-specific model defaults."),
+  })
+  .partial();
+
+const workspacesSchema = z
+  .object({
+    path: z.string().describe("Root folder where new worktrees are created."),
   })
   .partial();
 
@@ -553,6 +577,7 @@ export const userSettingsSchema = repoSettingsSchema.extend({
     ),
   mcp: mcpSchema.optional(),
   models: modelsSchema.optional(),
+  workspaces: workspacesSchema.optional(),
   browser: browserSchema.optional(),
   computer_use: computerUseSchema.optional(),
   simulators: simulatorsSchema.optional(),
@@ -577,6 +602,7 @@ export const repoLocalSettingsSchema = userSettingsSchema
     github: true,
   })
   .extend({
+    models: modelsSchema.pick({ review: true }).strict().optional(),
     settings_version: z.literal(2).optional(),
     settings_migration_notes: z.array(z.string()).optional(),
   })
@@ -585,6 +611,7 @@ export const repoLocalSettingsSchema = userSettingsSchema
 /** A single checkout's override cannot change provisioning for other workspaces. */
 export const workspaceLocalSettingsSchema = repoLocalSettingsSchema.omit({
   file_include_globs: true,
+  workspaces: true,
 });
 
 export const managedSettingsSchema = userSettingsSchema;
@@ -603,12 +630,13 @@ export type SettingsLayerName =
   | "workspace-local"
   | "managed";
 
-/** Team and shared repository layers cannot set these personal keys, including agent credentials, executables and gateways. */
+/** Team and shared repository layers cannot set these personal keys, including agent credentials, executables and gateways; repo-local may still set `workspaces.path`. */
 export const USER_ONLY_KEYS = [
   "preferences",
   "preferences_version",
   "agent_preferences_version",
   "models",
+  "workspaces",
   "browser",
   "computer_use",
   "simulators",
@@ -641,6 +669,7 @@ const USER_ONLY_BY_LAYER: Record<string, readonly string[]> = {
     "simulators",
     "tool_approvals_enabled",
     "providers",
+    "workspaces",
     "github",
   ],
 };
@@ -688,22 +717,6 @@ function firstIssue(error: z.ZodError): string {
   return issue ? issue.message : "invalid value";
 }
 
-// Unknown user and managed keys normally pass through, so explicitly retire these paths.
-export const RETIRED_SETTINGS: ReadonlySet<string> = new Set([
-  "workspaces",
-  "git.delete_branch_on_archive",
-  "git.archive_on_merge",
-  "scripts.auto_run_after_setup",
-  "scripts.run_mode",
-  "models.review",
-]);
-
-function isRetiredSetting(key: string, warnings: string[]): boolean {
-  if (!RETIRED_SETTINGS.has(key)) return false;
-  warnings.push(`${key}: retired setting — ignored`);
-  return true;
-}
-
 /** Validate fields separately so a bad value cannot discard its valid siblings. */
 function sanitizeTable(
   shape: Record<string, z.ZodType>,
@@ -719,18 +732,16 @@ function sanitizeTable(
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) {
     if (DANGEROUS_KEYS.has(k)) continue;
-    const key = `${basePath}.${k}`;
-    if (isRetiredSetting(key, warnings)) continue;
     // Never treat inherited properties as schema entries.
     const field = hasOwn(shape, k) ? shape[k] : undefined;
     if (!field) {
       if (preserveUnknown) out[k] = v;
-      else warnings.push(`${key}: unsupported key — ignored`);
+      else warnings.push(`${basePath}.${k}: unsupported key — ignored`);
       continue;
     }
     const r = field.safeParse(v);
     if (r.success) out[k] = r.data;
-    else warnings.push(`${key}: ${firstIssue(r.error)} — ignored`);
+    else warnings.push(`${basePath}.${k}: ${firstIssue(r.error)} — ignored`);
   }
   return out;
 }
@@ -766,7 +777,6 @@ function sanitizeModels(
   const out: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(value)) {
     if (DANGEROUS_KEYS.has(key)) continue;
-    if (isRetiredSetting(`models.${key}`, warnings)) continue;
     if (key === "claude_code") {
       const table = sanitizeTable(
         claudeModelsSchema.shape,
@@ -911,6 +921,7 @@ const TABLE_SHAPES: Record<string, Record<string, z.ZodType>> = {
   scripts: scriptsSchema.shape,
   git: gitSchema.shape,
   prompts: promptsSchema.shape,
+  workspaces: workspacesSchema.shape,
   browser: browserSchema.shape,
   computer_use: computerUseSchema.shape,
   simulators: simulatorsSchema.shape,
@@ -950,7 +961,11 @@ export function sanitizeLayer(
 
   for (const [key, value] of Object.entries(source)) {
     if (DANGEROUS_KEYS.has(key)) continue;
-    if (isRetiredSetting(key, warnings)) continue;
+    if (key === "models" && (layer === "repo-local" || layer === "workspace-local")) {
+      const models = sanitizeTable({ review: modelsSchema.shape.review }, value, "models", warnings, false);
+      if (models && Object.keys(models).length) doc.models = models;
+      continue;
+    }
     if (userOnly.includes(key)) {
       warnings.push(`${key}: user-only key — ignored in ${layer} settings`);
       continue;

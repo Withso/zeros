@@ -6,11 +6,11 @@ import { cloudWorkspaceKey } from "../../../platform/bridge/cloud-workspace-key"
 import type { Workspace } from "../../../platform/git";
 import { PrStatusIsland } from "../pr-status-island";
 
-const calls = vi.hoisted(() => ({ push: vi.fn(), error: vi.fn() }));
+const calls = vi.hoisted(() => ({ push: vi.fn(), error: vi.fn(), archive: vi.fn(), archiveOnMerge: false, merged: false }));
 vi.mock("../../../platform/git", async importOriginal => ({
   ...await importOriginal<typeof import("../../../platform/git")>(),
   gitPush: calls.push,
-  ghPrGet: vi.fn(async () => ({ number: 1, state: "ready", baseBranch: "main" })),
+  ghPrGet: vi.fn(async () => ({ number: 1, state: calls.merged ? "merged" : "ready", headSha: "f".repeat(40), headBranch: "feature", baseBranch: "main" })),
   ghPrChecks: vi.fn(async () => null),
 }));
 vi.mock("../../../platform/use-cloud-github-pr", async () => ({
@@ -26,8 +26,11 @@ vi.mock("../../../shared/ui/primitives/elements", async importOriginal => ({
   toast: { error: calls.error },
 }));
 vi.mock("../../../state/use-document-active", () => ({ useDocumentActive: (active: boolean) => active }));
-vi.mock("../../../state/archive-actions", () => ({ useArchiveWorkspace: () => vi.fn() }));
+vi.mock("../../../state/archive-actions", () => ({ useArchiveWorkspace: () => calls.archive }));
 vi.mock("../../../features/settings/use-git-remote", () => ({ useGitRemote: () => "origin" }));
+vi.mock("../../../features/settings/use-settings", () => ({
+  useResolvedSettings: () => ({ resolved: { effective: { git: { archive_on_merge: calls.archiveOnMerge } } } }),
+}));
 vi.mock("../use-open-review-tab", () => ({ useShowReviewTab: () => vi.fn() }));
 vi.mock("../use-send-to-active-chat", () => ({ useSendToActiveChat: () => vi.fn() }));
 vi.mock("../use-agent-working", () => ({ useWorkspaceAgentWorking: () => false }));
@@ -75,6 +78,29 @@ it.each(["never", "after failure", "before failure"] as const)("reports an unver
     await act(async () => retry());
     expect(calls.push.mock.calls).toEqual(Array.from({ length: switchOwner === "never" ? 2 : 1 }, () => [{ workspaceId: workspace.id }]));
   } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("does not submit a merged Local archive until the owner enables Archive on merge", async () => {
+  const workspace = { id: "merged-local", path: "/fixture/checkout", repoRoot: "/fixture/root", branch: "feature",
+    baseBranch: "main", prNumber: 1, prState: "merged" } as Workspace;
+  const root = createRoot(document.createElement("div"));
+  const render = () => act(async () => root.render(createElement(PrStatusIsland, { workspace, active: true, localDesktop: true })));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  calls.merged = true;
+  try {
+    await render();
+    expect(calls.archive).not.toHaveBeenCalled();
+    calls.archiveOnMerge = true;
+    await render();
+    expect(calls.archive).toHaveBeenCalledExactlyOnceWith(workspace, expect.objectContaining({
+      mergedPullRequest: { head: "f".repeat(40), number: 1 },
+    }));
+  } finally {
+    calls.merged = false;
+    calls.archiveOnMerge = false;
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   }

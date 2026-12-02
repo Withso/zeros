@@ -11,6 +11,7 @@ import { isCloudWorkspacePageOwner } from "@zeros/protocol/cloud-workspace-link"
 import { isWorkspaceNumber, type WorkspaceAddress } from "@zeros/protocol/local-orchestration";
 import { prepareCloudPromptErasure } from "./cloud-prompt-erasure";
 import { cloudAccountRequest } from "./cloud-workspaces";
+import { ControlPlaneError } from "../features/team/control-plane";
 import { nativeCloudChatCache } from "./cloud-chat-cache";
 import { readNativeCloudHistory } from "./cloud-chat-cache-history";
 import type { CloudCacheKnown } from "../../../shared/cloud-chat-cache";
@@ -261,6 +262,8 @@ export function isCloudV2BaseBranch(value: string): boolean {
 /** Without a base branch the server uses the branch its Cloud Computer installed. */
 export async function createCloudV2Workspace(input: {
   organizationId: string; repository: string; baseBranch?: string; name?: string;
+  /** An existing GitHub branch to continue under its own name; baseBranch is then its target (default: the repository's). */
+  sourceBranch?: string;
   /** Projects: the project to create from (`repository` is its first), and a base branch for any of its other repositories. */
   projectId?: string; repositories?: readonly { repository: string; baseBranch: string }[];
 }, idempotencyKey: string = key()): Promise<CloudV2Workspace> {
@@ -273,16 +276,28 @@ const CreateReplySchema = CloudV2WorkspaceReplySchema.extend({
 });
 /** The create's whole reply: the workspace, and what it says to the person once. */
 export async function createCloudV2WorkspaceReply(input: Parameters<typeof createCloudV2Workspace>[0], idempotencyKey: string = key()) {
-  if ([input.baseBranch, ...(input.repositories ?? []).map(entry => entry.baseBranch)].some(branch => branch !== undefined && !isCloudV2BaseBranch(branch)))
+  if ([input.baseBranch, input.sourceBranch, ...(input.repositories ?? []).map(entry => entry.baseBranch)].some(branch => branch !== undefined && !isCloudV2BaseBranch(branch)))
     throw new Error("Choose a branch from GitHub for this cloud workspace.");
   const body = {
     organizationId: uuid.parse(input.organizationId), repository: input.repository,
     ...(input.projectId ? { projectId: uuid.parse(input.projectId) } : {}),
     ...(input.baseBranch !== undefined ? { baseBranch: input.baseBranch } : {}),
+    ...(input.sourceBranch !== undefined ? { sourceBranch: input.sourceBranch } : {}),
     ...(input.repositories?.length ? { repositories: input.repositories.map(entry => ({ repository: entry.repository, baseBranch: entry.baseBranch })) } : {}),
     ...(input.name ? { name: input.name } : {}),
   };
-  return cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body, idempotencyKey }, workspaceTitleFeatures);
+  try {
+    return await cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema, { body, idempotencyKey }, workspaceTitleFeatures);
+  } catch (error) {
+    // A control plane that predates sourceBranch rejects the unknown field before creating anything. Ask it the
+    // previous way: a new branch from the source, which is that server's behaviour. A distinct key keeps the
+    // retry from matching the refused request.
+    if (input.sourceBranch === undefined || !(error instanceof ControlPlaneError) || error.status !== 400 || error.code !== "invalid_request")
+      throw error;
+    const { sourceBranch: _sourceBranch, ...previous } = body;
+    return cloudAccountRequest("/v1/cloud-v2/workspaces", CreateReplySchema,
+      { body: { ...previous, baseBranch: input.sourceBranch }, idempotencyKey: `${idempotencyKey}:previous` }, workspaceTitleFeatures);
+  }
 }
 
 /** Retention: the person has seen that a restore came back without some work. */
@@ -343,9 +358,9 @@ export const CloudV2ConnectSchema = z.object({
   features: z.array(z.string().max(64)).max(32).optional(),
 });
 /** Activity extends a running lease without waking a stopped VM. */
-export async function pingCloudV2WorkspaceActivity(target: CloudWorkspaceTarget): Promise<void> {
+export async function pingCloudV2WorkspaceActivity(target: CloudWorkspaceTarget, kind?: "file-edit", ageMs?: number): Promise<void> {
   await cloudAccountRequest(`/v1/cloud-v2/workspaces/${uuid.parse(target.workspaceId)}/activity`, z.object({ running: z.boolean() }),
-    { body: {}, idempotencyKey: crypto.randomUUID() }, sharingFor(target.workspaceId));
+    { body: { kind, ageMs }, idempotencyKey: crypto.randomUUID() }, sharingFor(target.workspaceId));
 }
 
 // Pass wake policy in the query to preserve older strict connect bodies.

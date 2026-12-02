@@ -216,9 +216,20 @@ const NO_MAIN_HMR = process.env.ZEROS_NO_MAIN_HMR === "1";
 const useMainSupervisor =
   WATCH && !RUN_ONLY && !NO_MAIN_HMR;
 const launchBin = binPath ? `"${binPath}"` : "electron";
+const acceptance = devAuth.source === "preview" && process.env.ZEROS_DEV_ACCEPTANCE_DIR;
+if (acceptance) {
+  const root = fs.lstatSync(acceptance);
+  if (process.platform !== "darwin" || !root.isDirectory() || root.uid !== process.getuid() || (root.mode & 0o077) !== 0)
+    throw new Error("The acceptance launcher requires a private macOS run directory");
+  env.ZEROS_DATA_DIR = path.join(acceptance, SLUG);
+  fs.mkdirSync(env.ZEROS_DATA_DIR, { recursive: true, mode: 0o700 });
+  env.HOME = env.ZEROS_DATA_DIR;
+  env.ZEROS_DEV_ACCEPTANCE_TARGET = devAuth.target.value;
+  delete env.SSH_AUTH_SOCK;
+}
 const launchExpr = useMainSupervisor
   ? `node scripts/dev-main-supervisor.mjs "${binPath ?? require("electron")}"`
-  : `env -u ELECTRON_RUN_AS_NODE ${launchBin} .`;
+  : `env -u ELECTRON_RUN_AS_NODE ${launchBin}${acceptance ? " -r ./scripts/dev-acceptance/main-hook.cjs --use-mock-keychain" : ""} .`;
 const appCmd =
   `wait-on -d 750 http://localhost:${vitePort} ` +
   `dist-electron/main.cjs dist-electron/preload.cjs dist-engine/cli.js && ` +

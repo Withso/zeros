@@ -208,7 +208,9 @@ export const TextMessage: Renderer<AgentTextMessage> = memo(
     // by unit (render first, then reveal); an in-between one appears whole.
     const live = useMarkdown && ctx.isStreaming && ctx.lastMessageId === message.id;
     const liveLocal = !!ctx.liveTextSource && live && ctx.attachmentImagesActive !== false;
-    const parse = useMemo(() => liveLocal ? createStreamingMarkdownRenderer() : renderMarkdownSegments, [liveLocal]);
+    // Chat keeps the answer's single line breaks.
+    const parse = useMemo(() => liveLocal ? createStreamingMarkdownRenderer({ breaks: true })
+      : (value: string) => renderMarkdownSegments(value, { breaks: true }), [liveLocal]);
     const segments = useMemo(
       () => (useMarkdown ? parse(text) : null),
       [useMarkdown, text, parse],

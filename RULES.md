@@ -25,6 +25,11 @@ runtime compatibility, product quality, user data, and the public repository.
 
 ## 2. Repository boundaries
 
+For Zeros Dev preview acceptance, use
+[`pnpm dev:acceptance`](.agents/skills/zeros-dev-acceptance/SKILL.md). Live runs
+require user authorization and a Dev-scoped gateway connection. Keep the report
+redacted and mark unavailable provider, chat or sweep evidence unverified.
+
 The top-level layout is intentional:
 
 | Path                    | Responsibility                                                                                            |
@@ -263,14 +268,17 @@ the current primitives, token sources, and contrast policy.
 - Update the owning CLI help, configuration, workflow, or tests in the same
   change when a boundary, command, deploy root, environment variable, or
   ownership rule moves.
-- A comment states only a non-obvious why that the code cannot show: an
-  invariant, a trust or security boundary, a compatibility contract, an ordering
-  or concurrency requirement, or a quirk of an external platform, provider, or
-  protocol. Do not narrate the code, restate names or types, add dividers, keep
-  history or ticket narratives (the PR records them), or leave commented-out
-  code. Functional comments, directives, generated files, and license headers
-  are never cleanup targets: the `zstack-comments` skill lists them, and
-  `node scripts/zstack/comments.mjs verify` proves a cleanup changed nothing else.
+- Write an explanatory comment only when the code cannot show the reason:
+  a security or trust boundary, a compatibility contract, an ordering,
+  concurrency or lifecycle requirement, an external platform, provider,
+  protocol or browser quirk, or the concrete constraint behind a deliberate
+  surprise. State the reason once where the decision is made. When editing
+  code, fix or remove stale and narrative comments attached to it. Do not narrate what the code does.
+  Omit restated names or types, dividers, history or ticket narratives (the PR records them),
+  and commented-out code.
+  Preserve the `zstack-comments` keep-list, including functional comments,
+  directives, generated and vendored files, legal notices, contracts and
+  invariants. Use `node scripts/zstack/comments.mjs verify` for cleanup-only diffs.
 
 ## 8. Local and cloud workspaces
 

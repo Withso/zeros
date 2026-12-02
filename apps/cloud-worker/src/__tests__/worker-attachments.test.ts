@@ -2,7 +2,6 @@ import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { CloudWorker } from "../worker";
-import { SessionStore } from "../sessions/session-store";
 import { repositoryFixture } from "../workspace/__tests__/repository-fixture";
 import { CLIENT_A, FakeRelay, browserFrame, config } from "./worker-fixtures";
 
@@ -30,14 +29,16 @@ async function fixture() {
   return { ...files, relay, worker, heartbeat, write };
 }
 
-it("keeps a large background upload busy across activity heartbeats and returns idle after abort", async () => {
-  const { relay, heartbeat, write } = await fixture();
+it("fences adoption during a background upload without keeping the machine awake", async () => {
+  const { relay, heartbeat, write, worker } = await fixture();
   expect(await write()).toMatchObject({ type: "WORKSPACE_RESPONSE", result: { pending: true, bytes: 3 } });
   const busy = () => relay.frames.filter(frame => frame.t === "idle" && !frame.idle).length;
-  expect(busy()).toBe(1);
+  expect(worker.runtimeCensus.attachments).toBe(true);
+  expect(busy()).toBe(0);
   heartbeat();
-  await expect.poll(busy).toBe(2);
+  expect(busy()).toBe(0);
   await write({ abort: true, base64: "" });
+  expect(worker.runtimeCensus.attachments).toBe(false);
   expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: true });
 });
 
@@ -50,20 +51,4 @@ it("retires private partial files before acknowledging workspace Stop", async ()
   expect(relay.frames).toContainEqual({ t: "stop-ack", id: stop.id });
   expect(await readdir(join(state, "attachment-uploads"))).toEqual([]);
   expect(await readdir(root)).not.toContain(".context");
-});
-
-it("does not publish idle when another upload starts while persistence drains", async () => {
-  const { relay, write } = await fixture();
-  await write();
-  let release!: () => void, draining = false;
-  vi.spyOn(SessionStore.prototype, "flush").mockImplementationOnce(() => {
-    draining = true;
-    return new Promise<void>(resolve => { release = resolve; });
-  });
-  const aborting = write({ abort: true, base64: "" });
-  await expect.poll(() => draining).toBe(true);
-  await write({ uploadId: "second" });
-  release();
-  await aborting;
-  expect(relay.frames.filter(frame => frame.t === "idle").at(-1)).toEqual({ t: "idle", idle: false });
 });

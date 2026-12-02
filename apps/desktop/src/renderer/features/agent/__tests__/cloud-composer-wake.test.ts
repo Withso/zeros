@@ -107,6 +107,7 @@ function harness(cloud = true, status = "stopped", resident = true) {
 
   const provider: any = { ...lifecycle, ...retention, backgroundBlocksPrompt, takeQueuedPromptDispatch, Error, BLANK: {}, useCallback: (fn: unknown) => fn, isCloudWorkspace, parseCloudWorkspaceKey, parseCloudScopedId,
     cloudPrompts: { available: () => false, send: vi.fn() }, migrateCloudSends: vi.fn(async () => {}),
+    listAgents: vi.fn(),
     hasCloudWorkspaceAccountAccess: (organizationId: string) => cloudWorkspaceAccountAccess(account.me, organizationId),
     cloudComputerV2: cloud && cloudWorkspaceAccountAccess(account.me), WorkspaceRuntimeClient, bridge: new WorkspaceRuntimeClient(), getStore: () => store, useWorkspaceStore: { getState: () => workspace },
     refreshModelCatalog: vi.fn(), cloudCatalogGeneration: () => 1, cloudWorkspaceDocument: () => doc, prepareForSend: prepare, cloudSendWaitRef: { current: wait },

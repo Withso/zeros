@@ -20,9 +20,6 @@ import { CloudRecoveryReplySchema, CloudRecoveryRequestSchema, CloudRuntimeUpdat
 import { PUSH_SIGNALS_REPORT_MS, SHARED_TURN_CONTEXT_HEADER } from "@zeros/protocol/cloud-v2-relay";
 import { joinBasePath } from "./base-url";
 
-// The control plane deduplicates active_at writes inside this window.
-const ACTIVITY_WRITE_WINDOW_MS = 30_000;
-
 type ConfigFrame = Extract<CloudV2ControlFrame, { t: "config" }>;
 export type HybridStatus = "connected" | "disconnected" | "credential-unavailable" | "unauthorized" | "stopped" | "protocol-error";
 interface Options {
@@ -222,12 +219,10 @@ export class HybridTransport implements Transport {
     }
     if (frame.t === "idle") {
       if (frame.idle && !this.idle) {
-        // The last periodic busy report can predate completion by minutes.
-        // Refresh once after the write window so even a recent report cannot swallow it.
+        // The final busy pulse starts the idle clock at completion even when the next periodic report is minutes away.
         this.pendingCompletionAt = Date.now();
         clearTimeout(this.busyTimer);
-        this.busyTimer = setTimeout(() => { this.busyTimer = undefined; void this.activity(); }, ACTIVITY_WRITE_WINDOW_MS);
-        this.busyTimer.unref?.();
+        this.busyTimer = undefined;
       } else if (!frame.idle && this.idle) {
         this.pendingCompletionAt = undefined;
         clearTimeout(this.busyTimer);
@@ -672,12 +667,11 @@ export class HybridTransport implements Transport {
       do {
         this.activityRequested = false;
         const completedAt = this.pendingCompletionAt;
-        const refreshingCompletion = completedAt !== undefined && Date.now() - completedAt >= ACTIVITY_WRITE_WINDOW_MS;
-        const idle = this.idle && !refreshingCompletion;
+        const idle = this.idle && completedAt === undefined;
         if (!idle) this.lastBusy = Date.now();
         const pushed = await this.listener.activity(idle);
         const reply = pushed ?? CloudV2WorkerActivityReplySchema.parse(await this.request("activity", activityBody(idle)));
-        if (refreshingCompletion && this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
+        if (this.pendingCompletionAt === completedAt) this.pendingCompletionAt = undefined;
         if (pushed?.prompts) await this.handlers!.frame({ t: "prompts" });
         if (["stopped", "failed", "deleting", "deleted"].includes(reply.state)) { this.options.onStatus?.("stopped"); return; }
         if (reply.loginRevision !== this.applied?.loginRevision || Date.now() - this.configAt >= 12 * 60 * 60_000)

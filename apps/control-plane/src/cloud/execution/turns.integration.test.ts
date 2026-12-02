@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import pg from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CloudV2PromptPullReplySchema } from "@zeros/protocol/cloud-v2-prompts";
+import { revokeStaleBackgroundTurns } from "./background-turn.js";
+import { hashCloudV2Token } from "../tokens.js";
 import { executionFixture, type ExecutionFixture } from "./test-fixture.js";
 
 const database = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -175,10 +177,63 @@ database("begin-time actors through the real desktop and worker routes", () => {
     expect((await pool.query("SELECT state FROM cloud_v2_execution_contexts WHERE id=$1", [contextId])).rows[0].state).toBe("revoked");
   });
 
+  it("waits for a fresh turn when the other sender becomes visible just before the reuse lock", async () => {
+    await f.login(); await f.activate();
+    const features = `${f.features},shared-turn-follow-ups-v1`;
+    expect((await f.hello(features)).status).toBe(200);
+    const first = await f.dispatch(), contextId = first.begun.contextId;
+    expect((await f.worker("turn-lease", first.lease, { features })).status).toBe(200);
+    expect((await f.worker("prompts/outcome", { userMessageId: first.begin.userMessageId, dispatchId: first.begin.dispatchId, state: "completed" }, { features })).status).toBe(200);
+    const follow = f.prompt();
+    expect((await f.send(follow)).status).toBe(201);
+    const { prompts } = await (await f.worker("prompts/pull", { waitMs: 0 })).json();
+    const deliveryId = prompts[0].deliveryId, userMessageId = follow.userMessageId;
+    expect((await f.worker("prompts/ack", { userMessageId, deliveryId })).status).toBe(200);
+    const begin = { userMessageId, deliveryId, dispatchId: randomUUID() };
+    const original = f.cp.execution.context.bind(f.cp.execution);
+    // Stage the competing sender becoming eligible in a second transaction.
+    // A full enqueue serializes on the chat. Changing the receipt's epoch lets
+    // us control precisely when begin can see it and its context invalidation.
+    const teammate = f.prompt();
+    expect((await f.send(teammate, f.viewer)).status).toBe(201);
+    const binds = [f.workspace.id, teammate.userMessageId];
+    await pool.query("UPDATE cloud_v2_prompt_outbox SET epoch=epoch+1 WHERE workspace_id=$1 AND user_message_id=$2", binds);
+    const checker = await pool.connect();
+    let committed = false;
+    let waiting: Response;
+    try {
+      await checker.query("BEGIN");
+      await checker.query("UPDATE cloud_v2_prompt_outbox SET epoch=epoch-1 WHERE workspace_id=$1 AND user_message_id=$2", binds);
+      vi.spyOn(f.cp.execution, "context").mockImplementation(async (tx, id, workspace, lock) => {
+        if (lock && id === contextId && !committed) {
+          await revokeStaleBackgroundTurns(checker, hashCloudV2Token(f.token), f.boot, [contextId], true);
+          await checker.query("COMMIT");
+          committed = true;
+        }
+        return original(tx, id, workspace, lock);
+      });
+      waiting = await f.worker("prompts/begin", begin, { features, reuseContextId: contextId });
+      expect(committed).toBe(true);
+    } finally {
+      if (!committed) await checker.query("ROLLBACK");
+      checker.release();
+    }
+    expect(await waiting.json()).toMatchObject({ error: { code: "actor_busy" } });
+    expect((await f.worker(`execution-leases/${contextId}/retired`, { retirementId: randomUUID(), reason: "revoked", processes: 0 })).status).toBe(200);
+    const fresh = await (await f.worker("prompts/begin", begin, { features })).json();
+    expect(fresh).toMatchObject({ dispatch: true, mode: "prompt" });
+    expect(fresh.contextId).not.toBe(contextId);
+    expect(await (await f.worker("prompts/begin", begin, { features })).json()).toEqual(fresh);
+    const lease = await f.worker("turn-lease", { ...first.lease, userMessageId, dispatchId: begin.dispatchId, contextId: fresh.contextId,
+      generation: fresh.actingUser.generation }, { features });
+    expect(lease.status).toBe(200);
+  });
+
   it.each([
     { authority: "renewal", waits: true }, { authority: "poll", waits: true },
     { authority: "renewal", waits: false }, { authority: "poll", waits: false },
-  ])("keeps a running follow-up through $authority (another sender waits: $waits)", async ({ authority, waits }) => {
+    { authority: "poll", waits: false, stuck: true }, { authority: "renewal", waits: true, stuck: true },
+  ])("keeps a running follow-up through $authority (another sender waits: $waits, stuck: $stuck)", async ({ authority, waits, stuck }) => {
     await f.login();
     await f.activate();
     const poll = authority === "poll";
@@ -218,6 +273,18 @@ database("begin-time actors through the real desktop and worker routes", () => {
     expect(await check()).toEqual(live); // dispatching
     await outcome(followUpBegin, "accepted");
     expect(await check()).toEqual(live); // accepted
+    if (stuck) {
+      await pool.query("UPDATE cloud_v2_prompt_outbox SET updated_at=clock_timestamp()-interval '25 hours' WHERE workspace_id=$1 AND user_message_id=$2",
+        [f.workspace.id, followUp.userMessageId]);
+      await outcome(followUpBegin, "accepted"); // A replay cannot restart the turn's clock.
+      expect(await check()).toEqual([poll ? { contextId, reason: "expired" } : { contextId, refused: "expired" }]);
+      if (waits) {
+        expect((await f.worker(`execution-leases/${contextId}/retired`, { retirementId: randomUUID(), reason: "expired", processes: 0 }, { features })).status).toBe(200);
+        const next = await f.worker("prompts/begin", await claim(waiting.userMessageId), { features });
+        expect(await next.json()).toMatchObject({ mode: "prompt", actingUser: { userId: f.viewer.id } });
+      }
+      return;
+    }
     await outcome(followUpBegin, "completed");
     if (!waits) {
       expect(await check()).toEqual(live);

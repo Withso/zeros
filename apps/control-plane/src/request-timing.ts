@@ -20,12 +20,14 @@ function clockUs(): number | null {
 }
 
 type RequestTimingState = { transactions: number; heldMs: number; waitMs: number; closed: boolean; cost?: DatabaseCostState;
-  spans?: DatabaseTimingSpan[]; started: number; droppedSpans: number };
+  spans?: DatabaseTimingSpan[]; started: number; droppedSpans: number; operation?: string };
 
 /** Application-issued queries only. Encoded producer payload bytes are not
  * disk/WAL bytes or billing. null means missing coverage, never zero cost. */
 export type RequestDatabaseCost = Readonly<{
   version: 1; scope: "application-query-port"; method: string; route: string; status: number | "error";
+  /** A multiplexed route's fixed operation, separate from the route template. */
+  operation?: string;
   clockDomainId: string; clockSource: "node-process-hrtime"; startedAtUs: number | null; completedAtUs: number | null;
   clockCoverage: "complete" | "unavailable";
   queriesStarted: number; queriesCompleted: number; queriesFailed: number; queriesInFlight: number;
@@ -510,6 +512,14 @@ function recordScopedTransactionTiming(waitMs: number, totalMs?: number): void {
  * pool wait, and the remaining time it held the connection. Work outside a
  * request (background loops) and work that outlives the logged request
  * (detached stream callbacks, timers) is not counted. */
+/** A route that multiplexes fixed operations (the cloud PR route's `gh.*`) names the one this request runs, so timing
+ * and slow-request logs attribute cost by operation. Only a member of the route's own fixed set is accepted, never
+ * request data. The route template itself is unchanged everywhere. */
+export function labelRequestOperation(operation: unknown, allowed: ReadonlySet<string>): void {
+  const timing = active.getStore();
+  if (timing && !timing.closed && typeof operation === "string" && allowed.has(operation)) timing.operation = operation;
+}
+
 export function recordTransactionTiming(waitMs: number, totalMs: number): void {
   recordScopedTransactionTiming(waitMs, totalMs);
   const timing = active.getStore();
@@ -589,20 +599,22 @@ export function requestTiming(options: {
       throw error;
     } finally {
       timing.closed = true;
+      const route = routePath(c) || "unmatched", operation = timing.operation;
       if (timing.spans) emitTiming(Object.freeze({ version: 1, scope: "transaction-helpers-and-provider-locks",
-        method: /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER", route: routePath(c) || "unmatched",
+        method: /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER", route, ...(operation ? { operation } : {}),
         status: !failed && c.finalized ? c.res.status : "error", spans: Object.freeze(timing.spans), droppedSpans: timing.droppedSpans }));
       if (timing.cost) {
         timing.cost.closed = true;
-        emit(costSummary(timing.cost, /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER",
-          routePath(c) || "unmatched", !failed && c.finalized ? c.res.status : "error"));
+        const summary = costSummary(timing.cost, /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER",
+          route, !failed && c.finalized ? c.res.status : "error");
+        emit(operation ? Object.freeze({ ...summary, operation }) : summary);
       }
       const ms = performance.now() - started;
       if (ms >= options.slowMs) {
         const method = /^[A-Z]{3,7}$/.test(c.req.method) ? c.req.method : "OTHER";
         const status = !failed && c.finalized ? String(c.res.status) : "error";
         log(
-          `[http] slow ${method} ${routePath(c) || "unmatched"} ${status} ${Math.round(ms)}ms ` +
+          `[http] slow ${method} ${route}${operation ? `#${operation}` : ""} ${status} ${Math.round(ms)}ms ` +
             `tx=${timing.transactions} txMs=${Math.round(timing.heldMs)} waitMs=${Math.round(timing.waitMs)}`,
         );
       }

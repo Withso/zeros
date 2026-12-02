@@ -300,6 +300,20 @@ it("refuses required environment pins on old workers instead of stripping or rel
   }
   expect(f.deps.store.acceptWorkerHello).toHaveBeenCalledTimes(1);
 });
+it("requires explicit Dev fixture Git support on hello and refresh", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  const devFixture = { url: "https://dev-api.zeros.build/p/zd-ghfix001/abc123abc123/v1/github/fixture/git",
+    capability: "a".repeat(64) };
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, devFixture } });
+  for (const [path, input] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    const old = await f.request(path, input, { "x-zeros-worker-features": "dev-fixture-git-v10" });
+    expect(old.status).toBe(409);
+    expect(await old.json()).toEqual({ error: { code: "worker_runtime_mismatch" } });
+    const current = await f.request(path, input, { "x-zeros-worker-features": "dev-fixture-git-v1" });
+    expect((await current.json()).config.workspace.devFixture).toEqual(devFixture);
+  }
+  expect(f.deps.store.acceptWorkerHello).toHaveBeenCalledTimes(1);
+});
 it("requires exact repository setup support before hello readiness or refreshed config", async () => {
   const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
   vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, setupScript: "fixture-setup/install.sh", setup: "echo inline" } });
@@ -558,6 +572,20 @@ it("independently gates baseCommit and setup on hello and HTTP config refresh", 
       if (features.includes("workspace-setup-v1")) expect(workspace.setup).toBe("pnpm install");
       else expect(workspace).not.toHaveProperty("setup");
     }
+  }
+});
+
+it("continues an existing source branch only on a worker that can, and starts an older one from that branch", async () => {
+  const f = fixture(), original = await f.deps.config({} as CloudV2Workspace);
+  vi.mocked(f.deps.config).mockResolvedValue({ ...original, workspace: { ...original.workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true } });
+  for (const [path, body] of [["hello", { bootId: f.bootId, protocol: 2, runtimeSha256: "a".repeat(64) }], ["config", undefined]] as const) {
+    for (const features of ["", "checkout-v2", "checkout-source-v10"]) {
+      const workspace = (await (await f.request(path, body, { "x-zeros-worker-features": features })).json()).config.workspace;
+      expect(workspace).not.toHaveProperty("sourceExisting");
+      expect(workspace).toMatchObject({ branch: "feature/topic", baseBranch: "feature/topic" });
+    }
+    const workspace = (await (await f.request(path, body, { "x-zeros-worker-features": "checkout-v2, checkout-source-v1" })).json()).config.workspace;
+    expect(workspace).toMatchObject({ branch: "feature/topic", baseBranch: "main", sourceExisting: true });
   }
 });
 

@@ -77,6 +77,9 @@ export function loadSummaryGit(
         ahead: status.ahead ?? null,
         behind: status.behind ?? null,
         upstream: status.upstream ?? null,
+        publish: status.pushBranch && status.pushRemote ? { remote: status.pushRemote, branch: status.pushBranch } : null,
+        sourceUpstream: status.sourceUpstream ?? null,
+        fork: status.forkSource ?? null,
         branch: status.summary?.branch,
         base: status.summary?.base,
       };

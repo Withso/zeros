@@ -29,7 +29,7 @@ not prove its contents, and bypassing the wrapper remains a review concern.
 | Rule | Enforcers | Scope and remaining judgment |
 | --- | --- | --- |
 | [A1](../../AGENTS.md#zeros-repository-guide-for-coding-agents) Apply the repository instructions before changing code. <!-- rule:AGENTS.md:99a3da3cf75fe887 --> | judgment only | Review; no general automated gate. |
-| [A2](../../AGENTS.md#working-method) Verify current source, schemas, configuration and tests; use skills for workflow. <!-- rule:AGENTS.md:658ef04cedaa43b7 --> | judgment only | Review; no general automated gate. |
+| [A2](../../AGENTS.md#working-method) Verify behavior and comment claims against current code. Use skills for workflow. <!-- rule:AGENTS.md:04d725bec5e3cc9f --> | judgment only | Review; no general automated gate. |
 | [A3](../../AGENTS.md#working-method) Trace imports and non-import references before moves or renames. <!-- rule:AGENTS.md:4c250f3951001147 --> | `repository-layout.test.ts` | Known paths and barrels only; completeness of the trace is judgment. |
 | [A4](../../AGENTS.md#working-method) Preserve behavior and serialized compatibility unless migration is requested. <!-- rule:AGENTS.md:f7751a7426ca1cdc --> | `check:protocol`, `check:migrations`, `check:packaging-paths` | These contracts are checked; feature equivalence and migration intent need review. |
 | [A5](../../AGENTS.md#working-method) Keep changes scoped and preserve unrelated dirty-tree work. <!-- rule:AGENTS.md:3c84174f8be7b8e7 --> | judgment only | Review; no general automated gate. |
@@ -83,6 +83,7 @@ not prove its contents, and bypassing the wrapper remains a review concern.
 | [R5](../../RULES.md#1-preserve-behavior-and-compatibility) Target selection writes metadata; history mutations require a separate explicit action. <!-- rule:RULES.md:8925a107258591dd --> | judgment only | No general gate proves a selector cannot initiate a history mutation. |
 | [R6](../../RULES.md#1-preserve-behavior-and-compatibility) Derive each Git view/count from its comparison; All owns the badge and AD is 0/0/1/1. <!-- rule:RULES.md:8de56d451d22b90c --> | `git/diff.test.ts` | Git comparison cases; UI badge plumbing also needs adjacent UI tests. |
 | [R7](../../RULES.md#1-preserve-behavior-and-compatibility) Keep changes scoped and preserve unrelated dirty-tree work. <!-- rule:RULES.md:60aea82be91c14f0 --> | judgment only | Review; no general automated gate. |
+| [R105](../../RULES.md#2-repository-boundaries) Use the Dev acceptance runner with a Dev-scoped connection and report unavailable evidence. <!-- rule:RULES.md:49c55489a2ad156a --> | `dev-acceptance.test.ts` | Covers connection scope, report redaction and unavailable evidence. Live authorization remains an operator responsibility. |
 | [R8](../../RULES.md#2-repository-boundaries) Keep the intentional top-level repository layout. <!-- rule:RULES.md:31421a910ea7b6f4 --> | `repository-layout.test.ts` | Audited directories and known boundaries only. |
 | [R9](../../RULES.md#2-repository-boundaries) Desktop owns Electron, Local engine and renderer. <!-- rule:RULES.md:7365215863b2da59 --> | `repository-layout.test.ts` | Known layout/deployment contracts; choosing the correct owner is judgment. |
 | [R10](../../RULES.md#2-repository-boundaries) Control plane owns the API, feedback and migrations. <!-- rule:RULES.md:220727fe056c00b7 --> | `repository-layout.test.ts` | Known layout/deployment contracts; choosing the correct owner is judgment. |
@@ -158,7 +159,7 @@ not prove its contents, and bypassing the wrapper remains a review concern.
 | [R81](../../RULES.md#7-tests-and-change-discipline) Check licenses after dependency, generated-code or packaged-asset changes. <!-- rule:RULES.md:e308066b41057772 --> | `check:licenses` | Audited graphs/notices only; provenance still needs human review. |
 | [R82](../../RULES.md#7-tests-and-change-discipline) Report a platform-only check as unverified unless run on that platform. <!-- rule:RULES.md:1c439a8c961d31f3 --> | judgment only | Receipts show the host; interpreting or overstating evidence remains judgment. |
 | [R83](../../RULES.md#7-tests-and-change-discipline) Update the owning CLI help, configuration, workflow or tests when its contract changes. <!-- rule:RULES.md:d3f10c2a7086e455 --> | judgment only | No general gate knows which source contract or operator interface owns the change. |
-| [R103](../../RULES.md#7-tests-and-change-discipline) Keep comments for non-obvious reasons; protect functional directives, generated files and licenses. <!-- rule:RULES.md:8da281276b746424 --> | `zstack-comments.test.ts`, `zstack/comments.mjs` | The debt ratchet and opt-in verify command check size, protected comments and unchanged code; whether a comment carries a necessary reason remains judgment. |
+| [R103](../../RULES.md#7-tests-and-change-discipline) Keep comments for non-obvious reasons; protect functional directives, generated files and licenses. <!-- rule:RULES.md:04a4ad7dbde20d5d --> | `zstack-comments.test.ts`, `zstack/comments.mjs` | The debt ratchet and opt-in verify command check size, protected comments and unchanged code; whether a comment carries a necessary reason remains judgment. |
 | [R84](../../RULES.md#8-local-and-cloud-workspaces) Preserve Local Personal, organization-local and cloud behavior; use the zeros-workspaces skill. <!-- rule:RULES.md:a062673c2f8b1555 --> | `test:workspace-lifecycle`, `workspace-cache-transitions.test.ts`, `cloud-workspace-key.test.ts`, `project-capabilities.test.ts`, `control-plane:typecheck`, `worker/contract-parity.test.ts` | Covered lifecycle, owner switches, typed cloud keys, capabilities and wire boundaries; each changed feature needs placement review. |
 
 ## Named enforcers
@@ -173,6 +174,7 @@ a workflow job. CI lanes run only under the repository's existing scope policy.
 | `CI secret scan` | CI lane | `.github/workflows/ci.yml#secret-scan` |
 | `agent:check` | script | `package.json#agent:check` |
 | `dev-environment-setup.test.ts` | test | `scripts/__tests__/dev-environment-setup.test.ts` |
+| `dev-acceptance.test.ts` | test | `scripts/__tests__/dev-acceptance.test.ts` |
 | `agent-env-check.test.ts` | test | `scripts/__tests__/agent-env-check.test.ts` |
 | `agent:merge` | script | `package.json#agent:merge` |
 | `build:ui` | script | `package.json#build:ui` |

@@ -33,6 +33,12 @@ function workspaceReady(owner: Pick<CloudPromptOwner, "organizationId" | "worksp
   return !doc || ["ready", "busy"].includes(doc.status);
 }
 
+/** The workspace's live connection is up, so its turn events reach this Mac and wake status reads. */
+function liveConnected(target: CloudWorkspaceTarget): boolean {
+  const bridge = getActiveBridge() as { statusForWorkspace?: (folder: string) => string } | null;
+  return bridge?.statusForWorkspace?.(cloudWorkspaceKey(target)) === "connected";
+}
+
 /** Process-owned delivery, independent of React's retained chat surfaces and
  * the current bridge. Hooks only subscribe it to exact account/catalog changes. */
 export class CloudPromptRuntime {
@@ -41,7 +47,8 @@ export class CloudPromptRuntime {
   private coordinator = this.newCoordinator();
   /** A committed prompt's status is not re-read while its workspace is not ready; readiness releases it. */
   private newCoordinator(): CloudPromptCoordinator {
-    return new CloudPromptCoordinator(this.journal, () => this.scheduleReconcile(), owner => !workspaceReady(owner));
+    return new CloudPromptCoordinator(this.journal, () => this.scheduleReconcile(), owner => !workspaceReady(owner),
+      owner => liveConnected({ organizationId: owner.organizationId, workspaceId: owner.workspaceId }));
   }
   private readyWorkspaces = new Set<string>();
   /** On a catalog change, any workspace that became ready releases its parked status reads (one read each). */
@@ -304,8 +311,8 @@ export class CloudPromptRuntime {
         return target && ["ready", "busy"].includes(cloudWorkspaceDocument(target)?.status ?? "") && this.available(chatId) ? chatId : null;
       },
       liveConnected: chatId => {
-        const target = workspaceOf(chatId), bridge = getActiveBridge() as { statusForWorkspace?: (folder: string) => string } | null;
-        return !!target && bridge?.statusForWorkspace?.(cloudWorkspaceKey(target)) === "connected";
+        const target = workspaceOf(chatId);
+        return !!target && liveConnected(target);
       },
       visible: () => typeof document === "undefined" || document.visibilityState !== "hidden",
       reread: chatId => this.historyChanged(chatId),

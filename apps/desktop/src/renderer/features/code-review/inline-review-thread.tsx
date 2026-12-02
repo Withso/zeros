@@ -194,6 +194,7 @@ function ThreadDivider({ children }: { children: ReactNode }) {
 export const InlineReviewThread = memo(function InlineReviewThread({
   thread,
   state = "current",
+  moved,
   operations,
   drafts,
   active,
@@ -202,6 +203,8 @@ export const InlineReviewThread = memo(function InlineReviewThread({
 }: {
   thread: CodeReviewThreadItem;
   state?: ReviewAnchorState;
+  /** Lines the anchored code occupies now, when edits moved it. */
+  moved?: { startLine: number; endLine: number };
   operations: CodeReviewOperations;
   drafts: ReviewDraftStore;
   active: boolean;
@@ -236,7 +239,7 @@ export const InlineReviewThread = memo(function InlineReviewThread({
   const authorName = (comment: CodeReviewThreadComment) => isViewer(comment) ? "You" : comment.author.name;
   const range = thread.anchorMissing
     ? "File discussion"
-    : reviewRangeLabel(thread.anchor);
+    : reviewRangeLabel(moved ? { ...thread.anchor, ...moved } : thread.anchor);
   const runMutation = (kind: "resolve" | "delete", action: () => Promise<void>) => {
     if (!active || busyRef.current) return;
     busyRef.current = true;

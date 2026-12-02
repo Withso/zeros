@@ -1,3 +1,4 @@
+import { filterRunActionsForPlatform, parseRunActions } from "@zeros/protocol/run-actions";
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { writeWorkspaceInstructions } from "./workspace/instructions";
@@ -12,7 +13,6 @@ import { safeParseClientBridgeMessage } from "@zeros/protocol/schemas";
 import { CodeReviewError, CODE_REVIEW_DELETE_CAPABILITY } from "@zeros/protocol/code-review";
 import { MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION } from "@zeros/protocol/version";
 import { Agents, type AppClient, type DriverFactories } from "./agents";
-import { RECENT_ACTIVITY_MS } from "./activity";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 import type { TimingObserver } from "./agent-timings";
 import { CodexDriver } from "./drivers/codex/driver";
@@ -24,15 +24,14 @@ import { HistoryMirrorMetrics } from "./sessions/history-mirror-metrics";
 import { MessageChangeNotices } from "./sessions/message-change-notices";
 import type { Transport } from "./transport";
 import { ChatService } from "./workspace/chat-service";
-import { cloneMissingCheckout, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
+import { cloneMissingCheckout, fixtureGitEnvironment, prepareCheckout, type CheckoutRefresh, type CheckoutResult } from "./workspace/checkout";
 import { fetchPlannedSubmodules } from "./workspace/submodules";
 import { WorkspaceSetup, readSetupOutput, type SetupRunner } from "./workspace/setup";
 import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
-import { SyncTransferActivity } from "./workspace/sync-activity";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
-import { WorkspaceService, type WorkspaceServiceOptions } from "./workspace/service";
+import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
 import { GithubBroker, GithubTokens, githubEnvironment, type GithubToken } from "./credentials/github";
 import { githubAuthenticationError } from "./credentials/github-failure";
@@ -88,7 +87,8 @@ interface WorkerOptions {
   runtimeClock?: () => number;
   transport: Transport;
   drivers?: DriverFactories;
-  prepareCheckout?: (workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv, timing?: StartupTimingObserver) => Promise<CheckoutResult | void>;
+  prepareCheckout?: (workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv, timing?: StartupTimingObserver,
+    options?: { owned?: boolean }) => Promise<CheckoutResult | void>;
   /** A repository after the first that is not on disk: cloned before its branch is prepared. */
   cloneCheckout?: (workspace: WorkerConfig["workspace"], repository: string, gitEnvironment: NodeJS.ProcessEnv) => Promise<boolean>;
   setupRunner?: SetupRunner;
@@ -152,6 +152,35 @@ export class CloudWorker {
   private runtimePublished = false;
   private configurations = 0;
   private scope?: WorkspaceScope;
+  private archiveConfirmation?: { keepBranch: true } | { keepBranch: false; expires: number; heads: Map<WorkspaceService, string> };
+
+  private async archiveRead(params: Record<string, unknown>) {
+    this.scope?.assertId(params.workspaceId);
+    const services = [this.workspace, ...[...this.repositories.values()].map(entry => entry.service)];
+    if (!this.scope || services.length !== this.scope.repositories.length || services.some(service => !service))
+      throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "A repository is still loading.");
+    const merged = params.mergedPullRequest as { head?: unknown; branch?: unknown } | undefined;
+    const release = merged ? this.runtimeGate.holdArchive() : undefined;
+    if (merged && !release) return { eligible: false, reason: "busy" as const };
+    let heldForStop = false;
+    try {
+      const checkouts = await Promise.all(services.map(service => service!.archiveStatus()));
+      const keepBranch = params.keepBranch === true;
+      const needsApproval = checkouts.flatMap((row, i) => !keepBranch && row.deletesBranch && !row.published ? [[i, row.head] as const] : []);
+      const confirmation = needsApproval.length ? createHash("sha256").update(JSON.stringify([this.instanceId, needsApproval])).digest("hex") : undefined;
+      this.archiveConfirmation = keepBranch ? { keepBranch: true } : undefined;
+      if (confirmation && confirmation === params.confirmedUnpushedHead)
+        this.archiveConfirmation = { keepBranch: false, expires: Date.now() + 60_000, heads: new Map(needsApproval.map(([i, head]) => [services[i]!, head])) };
+      if (merged && (this.busy || this.runtimeGate.archiveInUse())) return { eligible: false, reason: "busy" as const };
+      const eligible = !merged || canArchiveMergedCheckouts(checkouts, merged);
+      if (release && eligible && !confirmation) {
+        heldForStop = true;
+        setTimeout(release, 30_000).unref(); // Lost renderer or rejected lifecycle request.
+      }
+      return { eligible, confirmation: confirmation === params.confirmedUnpushedHead ? undefined : confirmation };
+    } finally { if (!heldForStop) release?.(); }
+  }
+
   private store?: SessionStore;
   private agents?: Agents;
   private mcp?: McpGateway;
@@ -164,7 +193,6 @@ export class CloudWorker {
   /** workspace-repositories-v1: the repositories after the first, each with its own checkout, services and setup. */
   private repositories = new Map<string, RepositoryRuntime>();
   private sync?: SyncService;
-  private readonly syncTransfers = new SyncTransferActivity();
   private terminals?: Terminals;
   private application?: ApplicationEnvironment;
   private watchdog?: MemoryWatchdog;
@@ -206,6 +234,7 @@ export class CloudWorker {
   private started = false;
   private stopping?: Promise<void>;
   private acceptedConfigurationRevision?: bigint;
+  private fixture?: WorkerConfig["workspace"]["devFixture"];
   private configurationRevision?: bigint;
   private configuredReviewAvailable = false;
   private planReviewAvailable = false;
@@ -218,7 +247,6 @@ export class CloudWorker {
   private environmentMutation?: Promise<number>;
   private idle?: boolean;
   private activeMutations = 0;
-  private lastMutationAt = -Infinity;
   private heartbeat?: ReturnType<typeof setInterval>;
   private unsubscribers: Array<() => void> = [];
 
@@ -484,7 +512,7 @@ export class CloudWorker {
       this.runtimeUpdater?.stop();
       // The VM can stop only after the native turn's final rows reach the HTTP
       // mirror. Keep the transport alive until this correlated ack is sent.
-      this.stopping ??= this.prepareStop();
+      this.stopping ??= this.prepareStop(message.archive === true);
       await this.stopping;
       // A lost HTTPS response may need a retry after quiescing. Do not cache a
       // mirror failure in the promise that prevents new work from starting.
@@ -496,7 +524,6 @@ export class CloudWorker {
     if (message.t === "close") {
       this.pendingClients.delete(message.clientId);
       const client = this.clients.get(message.clientId); if (client) this.terminals?.detach(client);
-      if (client && !client.passive && !client.rejected) this.terminals?.personActivity();
       if (client?.passive) this.options.onSync?.(`sync served client=${client.id.slice(0, 8)} reads=${client.served ?? 0}`);
       if (client?.contextId) this.contexts?.release(client.contextId);
       clearInterval(this.resourceWatchers.get(message.clientId)); this.resourceWatchers.delete(message.clientId);
@@ -527,7 +554,6 @@ export class CloudWorker {
       this.clients.set(client.id, client);
       await this.configuring;
       if (!this.scope || !this.online || this.disposed || this.stopping || this.clients.get(client.id) !== client) return;
-      if (!client.passive) this.terminals?.personActivity();
       await client.send(this.readyFrame());
       return;
     }
@@ -558,10 +584,7 @@ export class CloudWorker {
       try {
         if (!this.sync) throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "Sync is not available.");
         const result = await this.sync.handle(frame.op, frame.params ?? {});
-        // A Mac moving bytes keeps the VM awake (bounded); an in-sync mirror's snapshots never do.
-        // Per Mac (device), across its sockets: a reconnect loop cannot restart the 30-minute allowance.
         if (client.passive && SYNC_TRANSFER_OPS.has(frame.op)) {
-          this.syncTransfers.transferred(client.device ?? client.id, Date.now());
           client.served = (client.served ?? 0) + 1;
         }
         await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
@@ -574,7 +597,6 @@ export class CloudWorker {
     }
     if (frame.type.startsWith("AGENT_")) {
       if (frame.type !== "AGENT_LIST_AGENTS" && frame.type !== "AGENT_INIT_AGENT") await this.touchCheckout();
-      if (frame.type === "AGENT_PROMPT" || frame.type === "AGENT_STEER") this.terminals?.personActivity();
       if ((frame.type === "AGENT_PROMPT" || frame.type === "AGENT_STEER") && this.localCommandsEnabled) await this.retireLocalCommandSender(frame.sessionId);
       return this.agents!.handle(client, frame);
     }
@@ -598,12 +620,25 @@ export class CloudWorker {
         if (mutation) {
           this.activeMutations++;
           activeMutation = true;
-          this.lastMutationAt = Date.now();
-          await this.reportIdle();
         }
         const service = /^(chats|messages|turns)\./.test(frame.op) ? this.chats! : this.workspaceFor(frame.params ?? {});
-        const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, () => service.handle(frame.op, frame.params ?? {}));
-        if (frame.op === "attachment.write") await this.reportIdle();
+        const result = await this.asClient(client, frame.id, frame.op, frame.params ?? {}, async () => {
+          if (frame.op === "workspace.get" && frame.params?.archiveCheck === true)
+            return { archiveCheck: await this.archiveRead(frame.params) };
+          if (frame.op === "workspace.runInfo") {
+            this.scope!.assertId(frame.params?.workspaceId);
+            return this.terminals!.runInfo(client, frame.params?.sessionIds);
+          }
+          if (frame.op === "workspace.runLog") {
+            this.scope!.assertId(frame.params?.workspaceId);
+            const id = frame.params?.sessionId;
+            const output = typeof id === "string" ? await this.terminals!.output({
+              kind: "run_script", terminalId: id, userId: client.userId, maxLines: 512,
+            }) : undefined;
+            return { log: output?.lines.join("\n") ?? "", truncated: output?.truncated ?? false };
+          }
+          return service.handle(frame.op, frame.params ?? {});
+        });
         await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: frame.id, op: frame.op, result }));
       } catch (error) {
         // Activated: one journal line names the refusing step (closed class and code, never a path or value).
@@ -617,10 +652,7 @@ export class CloudWorker {
           message: error instanceof WorkspaceError || error instanceof CodeReviewError ? error.message : "The workspace request could not be completed.",
           ...(this.acting && failure ? { failure: failure.failure } : {}), ...(detail ? { detail } : {}) }));
       } finally {
-        if (activeMutation) {
-          this.activeMutations--;
-          this.lastMutationAt = Date.now();
-        }
+        if (activeMutation) this.activeMutations--;
       }
     }
   }
@@ -668,6 +700,7 @@ export class CloudWorker {
     this.githubUserTokensEnabled = config.githubUserTokens === 1;
     if (this.options.workspaceId && config.workspace.id !== this.options.workspaceId) throw new Error("Workspace identity changed.");
     const scope = new WorkspaceScope(config.workspace);
+    this.fixture = config.workspace.devFixture;
     // A public one needs no token and gets none: its fetch can't ask, and Git never names it here.
     this.submoduleRepositories = new Set(config.workspace.submodules?.filter(entry => !entry.public).map(entry => entry.repository.toLowerCase()));
     if (this.scope && (this.scope.key !== scope.key || this.scope.root !== scope.root || this.scope.workspace.repository !== scope.workspace.repository)) throw new Error("Workspace identity changed.");
@@ -699,9 +732,16 @@ export class CloudWorker {
     if (!this.scope) {
       if (!await this.initialize(scope, config, timing)) return;
     } else {
+      this.application!.protect([this.fixture?.capability]);
       if (!changed || changed.includes("api")) { this.application!.protect([config.api?.token]); this.workspaceApi!.configure(config.api); }
       if (!changed || changed.some(key => key.startsWith("workspace.")))
-        await measureStartup("worker_reconfigure_workspace", () => this.workspace!.configure(config.workspace), timing);
+        await measureStartup("worker_reconfigure_workspace", async () => {
+          await this.workspace!.configure(config.workspace);
+          for (const repository of scope.repositories.slice(1)) {
+            const entry = this.repositories.get(repository.repository.toLowerCase());
+            await entry?.service?.configure(scope.forRepository(repository).workspace);
+          }
+        }, timing);
       await measureStartup("worker_reconfigure_mcp", () => this.mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
       if (!this.stopping) await (config.actingUser === 1 ? this.reviews!.configurePerRequester() : this.reviews!.configure(config.codeReview));
       if (!this.reviews!.enabled) this.workspaceMcp.revokeReview();
@@ -740,8 +780,6 @@ export class CloudWorker {
           const batch = CloudV2PromptPullReplySchema.safeParse(reply);
           if (batch.success && batch.data.prompts.length) {
             await this.touchCheckout();
-            for (const { receipt, personActivity } of batch.data.prompts)
-              if (personActivity !== false) this.terminals?.personActivity(Date.parse(receipt.acceptedAt));
           }
         }
         return reply;
@@ -765,10 +803,9 @@ export class CloudWorker {
     if (config.runtimeUpdate === 1 && this.options.transport.runtimeUpdate && this.options.runtimePermit && !this.runtimeUpdater) {
       this.runtimeUpdater = new RuntimeUpdate({ gate: this.runtimeGate, permit: this.options.runtimePermit, instanceId: this.instanceId,
         revision: () => this.configurationRevision?.toString(), request: this.options.transport.runtimeUpdate.bind(this.options.transport),
-        flush: async handoffId => {
+        flush: async () => {
           await this.flushServices();
           if (!await this.history!.flush()) throw new Error("History mirror is unavailable.");
-          await this.terminals?.saveDetachedActivity(join(this.options.directory, "terminal-activity.json"), handoffId);
         } });
       this.runtimeUpdater.setPushSignals(this.pushSignals);
       this.runtimeUpdater.start();
@@ -782,6 +819,10 @@ export class CloudWorker {
     void this.reportIdle(true).catch(() => this.options.onError?.("storage"));
     if (initial) recordStartupTiming("worker_configure", started, timing);
     else recordStartupTiming("worker_reconfigure", started, timing);
+  }
+
+  private workspaceGitEnvironment(repository: string): NodeJS.ProcessEnv {
+    return this.fixture ? fixtureGitEnvironment(this.gitEnvironment, repository, this.fixture) : this.gitEnvironment;
   }
 
   private async initialize(scope: WorkspaceScope, config: WorkerConfig, timing?: StartupTimingObserver): Promise<boolean> {
@@ -809,9 +850,11 @@ export class CloudWorker {
         : asStarter(async () => {
           // An active create's control plane leaves the clone to the starter: a ready copy's fork may lack the first
           // checkout too, and it is cloned here like any later one (nothing when it is there).
-          if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, this.gitEnvironment);
+          const gitEnvironment = this.workspaceGitEnvironment(config.workspace.repository);
+          if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, gitEnvironment);
           return this.withSubmodules(0, config.workspace.submodules, config.workspace.checkoutPath,
-            await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, this.gitEnvironment, timing));
+            await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, gitEnvironment, timing,
+              config.workspace.sourceExisting ? { owned: await hasWorkspaceState(this.options.directory) } : {}));
         }), timing)
         .catch(async error => {
           await this.options.transport.reportCheckoutFailure?.().catch(() => {});
@@ -824,7 +867,6 @@ export class CloudWorker {
       storeOpening.catch(() => {});
       reviews = new WorkerCodeReview(scope, this.options.directory, deletion => {
         if (this.reviews !== reviews) return;
-        this.lastMutationAt = Date.now(); void this.reportIdle();
         void this.broadcast(createMessage({ type: "DB_CHANGED", source: "engine", kinds: ["codeReview"], workspaceIds: [scope.workspace.id],
           ...(deletion ? { reviewDeletion: deletion } : {}) }));
       });
@@ -845,7 +887,7 @@ export class CloudWorker {
       }
       if (this.disposed || this.stopping) return false;
       const application = new ApplicationEnvironment(config.environment && { variables: config.environment.variables, files: config.environment.files });
-      application.protect([config.api?.token]);
+      application.protect([config.api?.token, config.workspace.devFixture?.capability]);
       const workspaceApi = new WorkspaceApiEnvironment(scope.workspace.id);
       workspaceApi.configure(config.api);
       const restoreMarker = join(this.options.directory, "restored-from-checkpoint");
@@ -871,7 +913,8 @@ export class CloudWorker {
       const rootScope = scope.atRoot();
       for (const chat of store.list().chats) if (chat.folder !== rootScope.folder(chat.folder)) await store.upsert({ ...chat, folder: rootScope.root });
       if (this.disposed || this.stopping) return false;
-      const run = this.options.workspaceServices?.run ?? commandRunner(scope.root, this.gitEnvironment);
+      const run: ReturnType<typeof commandRunner> = this.options.workspaceServices?.run ?? ((program, args, options) =>
+        commandRunner(scope.root, program === "git" ? this.workspaceGitEnvironment(config.workspace.repository) : this.gitEnvironment)(program, args, options));
       await reviewConfiguring;
       if (this.disposed || this.stopping) return false;
       const sync = new SyncService(scope, (program, args, options) => run(program, args, options), () => this.syncHint(sync),
@@ -882,6 +925,7 @@ export class CloudWorker {
         onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(setup)),
         historyDiff: params => agents!.turns.historyDiff(params),
         ...this.options.workspaceServices,
+        createdBranch: checkout?.createdBranch,
         codeReview: reviews,
         onStartupTiming: timing,
         pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
@@ -905,9 +949,11 @@ export class CloudWorker {
         onFailure: (executionId, failure) => agents?.mcpFailure(executionId, failure) });
       await measureStartup("worker_services_mcp", () => mcp!.configure(config.mcpServers ?? [], config.loginRevision), timing);
       if (this.disposed || this.stopping) return false;
+      const currentGitEnvironment = () => this.workspaceGitEnvironment(config.workspace.repository);
       agents = new Agents(store, rootScope, this.options.drivers ?? {
-        codex: () => new CodexDriver({ gitEnvironment: this.gitEnvironment }), claude: () => new ClaudeDriver({ gitEnvironment: this.gitEnvironment, checkNativeSessions: true }),
-        cursor: () => new CursorDriver({ gitEnvironment: this.gitEnvironment }),
+        codex: () => new CodexDriver({ gitEnvironment: currentGitEnvironment() }),
+        claude: () => new ClaudeDriver({ gitEnvironment: currentGitEnvironment(), checkNativeSessions: true }),
+        cursor: () => new CursorDriver({ gitEnvironment: currentGitEnvironment() }),
       }, config,
         (frame) => this.broadcast(frame), () => { this.runtimeGate.activity(); void this.reportIdle(); }, this.options.onTiming, this.options.modelDiscovery,
         (executionId, context) => context ? this.contextGateway(context, rootScope.root, agents!).then(gateway => gateway.providers(executionId)) : mcp!.providers(executionId),
@@ -932,7 +978,7 @@ export class CloudWorker {
       this.notifyUserService = new NotifyUserService({ activeTurn: executionId => agents!.activeTurn(executionId),
         publish: (executionId, update) => agents!.attention(executionId, update),
         ...(this.options.transport.notifyUser ? { deliver: (request, signal) => this.options.transport.notifyUser!(request, signal) } : {}) });
-      terminals = new Terminals(rootScope, { gitEnvironment: this.gitEnvironment, currentApplicationEnvironment: cwd => {
+      terminals = new Terminals(rootScope, { currentGitEnvironment, currentApplicationEnvironment: cwd => {
         if (this.acting) return application.variables;
         const repository = [...repositories.values()].find(entry => {
           const path = relative(entry.checkoutRoot, cwd);
@@ -943,9 +989,7 @@ export class CloudWorker {
         zerosEnvironment: () => workspaceApi.variables(), redact: text => application.text(text),
         ...(config.actingUser === 1 && this.contexts ? { people: this.terminalPeople(this.contexts, application) } : {}),
         ...(this.options.log ? { log: this.options.log } : {}),
-        records: join(this.options.directory, "terminals"), broadcast: frame => this.broadcast(frame), activity: () => { this.runtimeGate.activity("terminal"); void this.reportIdle(); } });
-      if (this.options.runtimeResume?.handoffId)
-        await terminals.restoreDetachedActivity(join(this.options.directory, "terminal-activity.json"), this.options.runtimeResume.handoffId);
+        records: join(this.options.directory, "terminals"), broadcast: frame => this.broadcast(frame), activity: () => this.runtimeGate.activity("terminal") });
       const chats = new ChatService(store, rootScope, (chatId) => agents!.closeChat(chatId), agents.turns, {
         historyReplacement: () => this.historyReplacementEnabled,
         mutate: agents.mutateChat.bind(agents),
@@ -984,6 +1028,7 @@ export class CloudWorker {
         unborn: checkout?.unborn,
         signal: this.environmentLifetime.signal,
         recordNoop: holdTurns,
+        ...(!this.acting ? { startRun: async () => { await this.startRepositoryRun(workspace!); } } : {}),
         runner: this.options.setupRunner, activity: () => { void this.reportIdle(); }, onStorageError: () => this.options.onError?.("storage"),
         ...(this.options.transport.reportSetup ? { report: (status: CloudV2SetupStatus) => this.options.transport.reportSetup!(status) } : {}),
         beforeRun: async () => {
@@ -1160,7 +1205,21 @@ export class CloudWorker {
     return { handle: (op: string) => this.handleRepositoryGit(runtime.service!, runtime.setup, op, rest) };
   }
 
+  private async startRepositoryRun(service: WorkspaceService, actionId?: string) {
+    if (this.acting || !this.terminals) return unsupported();
+    const actions = filterRunActionsForPlatform(parseRunActions(await service.runScripts()), "linux");
+    const action = actions.find(row => actionId === undefined ? row.isDefault : row.id === actionId);
+    // The primary Run belongs to the workspace tab, even when its checkout sits under a project folder.
+    const folder = service === this.workspace ? service.scope.workspaceRoot : service.scope.root;
+    const alreadyRunning = action ? await this.terminals.startRun(service.scope.root, action, folder) : false;
+    return { ok: true, hasCommand: !!action, alreadyRunning };
+  }
+
   private async handleRepositoryGit(service: WorkspaceService, setup: WorkspaceSetup | undefined, op: string, params: Record<string, unknown>) {
+    if (op === "workspace.startRun" && typeof params.actionId === "string") {
+      service.scope.assertId(params.workspaceId);
+      return this.startRepositoryRun(service, params.actionId);
+    }
     const result = await service.handle(op, params);
     if (op === "git.commit" || (op === "git.push" && (result as { publishedFirstCommit?: boolean })?.publishedFirstCommit) ||
         ((op === "git.pull" || op === "git.rebase") && !(result as { conflicts?: string[] })?.conflicts?.length)) {
@@ -1234,7 +1293,7 @@ export class CloudWorker {
         await this.seedRepositoryEnvironment(repositoryScope, directory, entry);
         const run = commandRunner(repositoryScope.root, this.gitEnvironment);
         runtime.service = await WorkspaceService.open(repositoryScope, directory, {
-          onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
+          createdBranch: checkout?.createdBranch, onStartupTiming: timing, nextCheckoutSequence: () => ++this.checkoutSequence,
           onHeadChanged: () => operationEnvironment.exit(() => this.resumeRepositorySetup(runtime.setup)),
           pollingAllowed: () => this.runtimeGate.open && (!this.options.runtimeResume || this.runtimePublished),
           activity: () => this.runtimeGate.activity(),
@@ -1254,6 +1313,7 @@ export class CloudWorker {
           runtime.application.replace({ variables: entry.environment.variables, files: entry.environment.files });
         runtime.setup = new WorkspaceSetup({ directory, workspace: repositoryScope.workspace, gitEnvironment: this.gitEnvironment,
           unborn: checkout?.unborn,
+          ...(!this.acting ? { startRun: async () => { await this.startRepositoryRun(runtime.service!); } } : {}),
           application: runtime.application, signal: this.environmentLifetime.signal,
           // Its own status, under its name; the first repository's stays the workspace's.
           ...(reportRepositorySetup ? { report: (status: CloudV2SetupStatus) => reportRepositorySetup(entry.repository, status) } : {}),
@@ -1333,12 +1393,8 @@ export class CloudWorker {
   private armIdleHeartbeat(): void {
     clearInterval(this.heartbeat);
     if (!this.started || this.disposed) return;
-    this.heartbeat = setInterval(() => { void this.reportIdleHeartbeat(); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
+    this.heartbeat = setInterval(() => { void this.reportIdle(this.busy); }, this.pushSignals ? PUSH_SIGNALS_REPORT_MS : 55_000);
     this.heartbeat.unref?.();
-  }
-  private async reportIdleHeartbeat(): Promise<void> {
-    await this.terminals?.sampleCommandActivity();
-    await this.reportIdle(this.busy);
   }
 
   /** A context's Git author env; its include file is removed when the context ends. */
@@ -1380,7 +1436,7 @@ export class CloudWorker {
     await setup;
     await Promise.allSettled(others);
   }
-  private async prepareStop(): Promise<void> {
+  private async prepareStop(archive = false): Promise<void> {
     clearInterval(this.heartbeat); this.watchdog?.stop();
     const workspaceTools = this.workspaceMcp.dispose();
     // A delivery waiting behind a mutation can hold inbox/configuration drain.
@@ -1395,6 +1451,13 @@ export class CloudWorker {
     await this.promptInbox?.dispose();
     await agentsClosing;
     await this.terminals?.dispose();
+    if (archive) {
+      const approved = this.archiveConfirmation;
+      this.archiveConfirmation = undefined;
+      if (!approved?.keepBranch) await Promise.allSettled([this.workspace, ...[...this.repositories.values()].map(entry => entry.service)].map(service =>
+        service?.archiveBranch(approved && approved.expires >= Date.now() ? approved.heads.get(service) : undefined,
+          commandRunner(service.scope.root, this.acting ? {} : this.gitEnvironment))));
+    }
     await this.mcp?.dispose();
     await workspaceTools;
     this.reviews?.close();
@@ -1405,9 +1468,7 @@ export class CloudWorker {
     catch { this.options.onError?.("transport"); return false; }
   }
   private get busy(): boolean {
-    return Boolean(this.agents?.busy || this.terminals?.busy || this.setup?.busy || [...this.repositories.values()].some(entry => entry.setup?.busy) || this.workspace?.uploading ||
-      this.activeMutations || (this.options.transport.localCommandsPending ?? 0) > 0 || Date.now() - this.lastMutationAt < RECENT_ACTIVITY_MS ||
-      this.syncTransfers.active(Date.now()));
+    return Boolean(this.agents?.busy || this.setup?.busy || [...this.repositories.values()].some(entry => entry.setup?.busy));
   }
   get runtimeCensus(): RuntimeCensus {
     return {

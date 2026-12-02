@@ -725,6 +725,9 @@ export function insertWorkspaceWithLifecycle(
   const handle = open();
   const tx = handle.transaction(() => {
     insertWorkspace(workspace);
+    if (entry.operation === "create" && !isManagedWorktreePath(workspace.path)) {
+      setWorkspaceMeta(workspace.id, LOCATED_WORKSPACE_PATH, workspace.path);
+    }
     beginWorkspaceLifecycle(entry);
     const setMeta = handle.prepare(
       `INSERT INTO workspace_meta (workspace_id, key, value)

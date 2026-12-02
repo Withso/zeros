@@ -5,6 +5,10 @@ type Waiter = { resolve(): void; reject(error: Error): void };
 type Job = { waiters: Waiter[]; channel: CloudPromptChannel; current(): boolean; retired: boolean; running: boolean; refreshing: boolean; committing: boolean; due: number; recover: boolean; requested: boolean; readStartedAt: number };
 /** Refresh signals that land together (hydrate, ENGINE_READY, chat focus) share one follow-up read. */
 const REFRESH_SPACING_MS = 1_000;
+/** A committed prompt's status is re-read this often while nothing else asks for it. */
+const POLL_MS = 2_000;
+/** While the live connection is up, its turn events wake each read; the timer is only a safety net. */
+const LIVE_POLL_MS = 15_000;
 
 /** One bounded scheduler for explicit durable work, shared by every chat view.
  * It never opens a bridge or wakes a VM. Idle conversations have no timer. */
@@ -16,8 +20,16 @@ export class CloudPromptCoordinator {
   /** `waiting`: the owner's workspace is not ready (stopped, waking, provisioning). Committed prompts then wait for
    * readiness (refreshPending) instead of re-reading their status every 2 s; undelivered prompts still deliver. */
   constructor(readonly journal: CloudPromptJournal, private readonly idle: () => void = () => {},
-    private readonly waiting: (owner: CloudPromptOwner) => boolean = () => false) {}
+    private readonly waiting: (owner: CloudPromptOwner) => boolean = () => false,
+    private readonly live: (owner: CloudPromptOwner) => boolean = () => false) {}
   private parked(job: Job): boolean { return !job.channel.needsDelivery && this.waiting(job.channel.owner); }
+  /** A plain status poll (nothing requested it) waits longer while the live connection is up. Checked at each tick,
+   * so a dropped connection returns to the short interval at once. A Send or Stop still to deliver keeps the short
+   * retry: the server cannot announce work that never reached it. */
+  private dueAt(job: Job): number {
+    return !job.requested && job.due !== Infinity && job.due > 0 && !job.channel.needsDelivery && this.live(job.channel.owner)
+      ? job.due - POLL_MS + LIVE_POLL_MS : job.due;
+  }
   owns(channel: CloudPromptChannel): boolean {
     const job = this.jobs.get(promptOwnerKey(channel.owner));
     return job?.channel === channel && job.current();
@@ -79,7 +91,7 @@ export class CloudPromptCoordinator {
     const now = Date.now(), ready: Job[] = [];
     for (const [key, job] of this.jobs) {
       if (!job.current()) { this.retire(job); this.jobs.delete(key); continue; }
-      if (!job.committing && ((!job.running && job.due <= now && (job.requested || job.channel.pending)) ||
+      if (!job.committing && ((!job.running && this.dueAt(job) <= now && (job.requested || job.channel.pending)) ||
           job.refreshing && job.waiters.length > 0)) ready.push(job);
     }
     // Foreground commits never wait behind their own status/history read. The
@@ -107,7 +119,7 @@ export class CloudPromptCoordinator {
         finally {
           if (commitOnly) job.committing = false; else { job.running = false; job.refreshing = false; }
           this.inFlight--;
-          job.due = job.requested ? this.followUp(job) : this.parked(job) ? Infinity : Date.now() + 2_000;
+          job.due = job.requested ? this.followUp(job) : this.parked(job) ? Infinity : Date.now() + POLL_MS;
           if (job.current() && !job.running && !job.committing && !job.channel.pending) this.idle();
           if ([...this.jobs.values()].some(candidate => candidate.current() && !candidate.committing &&
               (!candidate.running && (candidate.channel.pending || candidate.requested) || candidate.refreshing && candidate.waiters.length)))
@@ -115,6 +127,6 @@ export class CloudPromptCoordinator {
         }
       })();
     }
-    if ([...this.jobs.values()].some(job => !job.running && !job.committing && (job.channel.pending || job.requested) && job.due !== Infinity)) this.schedule(2_000);
+    if ([...this.jobs.values()].some(job => !job.running && !job.committing && (job.channel.pending || job.requested) && job.due !== Infinity)) this.schedule(POLL_MS);
   }
 }

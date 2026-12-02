@@ -1589,18 +1589,22 @@ export class CodexAppServerAdapter implements AgentAdapter {
           );
       };
       const runReview = async () => {
-        // review/start uses the thread's live settings.
+        const chatModel = model ?? session.threadModel ?? null;
+        const configured = session.env?.ZEROS_REVIEW_MODEL?.trim();
+        const reviewModel = configured && !configured.startsWith("claude-") ? configured : chatModel;
+        const settings = { threadId: session.threadId, model: chatModel, effort: effort ?? null, serviceTier: fastTier };
         await session.runtime.requestTyped("thread/settings/update", {
-          threadId: session.threadId,
-          model: model ?? session.threadModel ?? null,
-          effort: effort ?? null,
-          serviceTier: fastTier,
+          ...settings, model: reviewModel, serviceTier: reviewModel === chatModel ? fastTier : null,
         });
         if (model) session.threadModel = model;
-        return session.runtime.runReview(
-          { threadId: session.threadId, target: { type: "uncommittedChanges" }, delivery: "inline" },
-          turnOptions,
-        );
+        try {
+          return await session.runtime.runReview(
+            { threadId: session.threadId, target: { type: "uncommittedChanges" }, delivery: "inline" },
+            turnOptions,
+          );
+        } finally {
+          if (reviewModel !== chatModel) await session.runtime.requestTyped("thread/settings/update", settings);
+        }
       };
       let result = await (nativeWorkingTreeReview ? runReview() : runTurn());
       const canRetry = () => session.translator.shouldRetryTurn && !session.cancelRequested &&

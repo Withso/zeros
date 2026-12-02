@@ -69,7 +69,7 @@ class BackgroundRefresh implements CheckoutRefresh {
   get runtimeBusy(): boolean { return this.running; }
 
   constructor(readonly mayFastForward: boolean, private readonly run: Git,
-    private readonly branch: string, private readonly baseBranch: string, private readonly startCommit: string | undefined,
+    private readonly branch: string, private readonly follow: string, private readonly startCommit: string | undefined,
     private readonly timing?: StartupTimingObserver) {}
 
   start(): Promise<void> {
@@ -105,7 +105,7 @@ class BackgroundRefresh implements CheckoutRefresh {
     const run = (args: string[]) => this.run(args, this.controller.signal);
     if ((await run(["symbolic-ref", "--quiet", "HEAD"])).trim() !== `refs/heads/${this.branch}`) return;
     if ((await run(["rev-parse", "HEAD"])).trim() !== this.startCommit) return;
-    const target = (await run(["rev-parse", "--verify", `refs/remotes/origin/${this.baseBranch}^{commit}`])).trim();
+    const target = (await run(["rev-parse", "--verify", `refs/remotes/origin/${this.follow}^{commit}`])).trim();
     if (target === this.startCommit || (await run(["status", "--porcelain", "--untracked-files=no"])).trim()) return;
     await run(["merge-base", "--is-ancestor", this.startCommit!, target]);
     if (this.touched || this.controller.signal.aborted) return;
@@ -129,6 +129,23 @@ const CLONE_TIMEOUT_MS = 15 * 60_000;
  * bootstrap lease. An existing checkout is left alone, and a folder that holds
  * anything else is never cloned over. True when it cloned.
  */
+export function fixtureGitEnvironment(base: NodeJS.ProcessEnv, repository: string,
+  fixture: NonNullable<WorkerConfig["workspace"]["devFixture"]>): NodeJS.ProcessEnv {
+  const settings = [
+    [`url.${fixture.url}.insteadOf`, `https://github.com/${repository}.git`],
+    [`http.${fixture.url}/.extraHeader`, `Authorization: Bearer ${fixture.capability}`],
+    [`http.${fixture.url}/.followRedirects`, "false"],
+    ["user.name", "Zeros Dev Fixture"],
+    ["user.email", "fixture@zeros.example"],
+  ];
+  const env: NodeJS.ProcessEnv = { GIT_CONFIG_COUNT: String(settings.length) };
+  settings.forEach(([key, value], index) => {
+    env[`GIT_CONFIG_KEY_${index}`] = key;
+    env[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return mergeGitEnvironment(base, env);
+}
+
 export async function cloneMissingCheckout(workspace: WorkerConfig["workspace"], repository: string, gitEnvironment: NodeJS.ProcessEnv = {},
   origin = `https://github.com/${repository}.git`): Promise<boolean> {
   if (!REPOSITORY.test(repository)) throw new WorkspaceError("VALIDATION_FAILED", "Invalid repository.");
@@ -151,8 +168,11 @@ export async function cloneMissingCheckout(workspace: WorkerConfig["workspace"],
   return true;
 }
 
-export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv = {}, timing?: StartupTimingObserver): Promise<CheckoutResult> {
-  const run = checkoutGit(workspace.checkoutPath, gitEnvironment), { branch, baseBranch, baseCommit } = workspace;
+/** `owned`: this workspace's worker has run on this disk before (its saved state is here). Absent, a checkout is
+ * treated as the workspace's own: only a first boot may move an existing continued branch. */
+export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv = {}, timing?: StartupTimingObserver,
+  options: { owned?: boolean } = {}): Promise<CheckoutResult> {
+  const run = checkoutGit(workspace.checkoutPath, gitEnvironment), { branch, baseBranch, baseCommit, sourceExisting } = workspace;
   // Every Git command below runs in the checkout; without it each fails, which read as an invalid branch name.
   if (!await stat(workspace.checkoutPath).then(found => found.isDirectory(), () => false))
     throw new WorkspaceError("CHECKOUT_MISSING", "The workspace's repository checkout is missing.");
@@ -170,6 +190,21 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
     const branchRef = `refs/heads/${branch}`;
     const current = await run(["symbolic-ref", "-q", "HEAD"]).then(value => value.trim(), () => "");
     const unborn = !exists && current && !await run(["rev-parse", "--verify", "--quiet", "HEAD"]).then(() => true, () => false);
+    if (!exists && !current) {
+      const archivedRef = `refs/zeros/archived/${branch}`;
+      const restoredRef = "refs/zeros/restored-head";
+      const refs = await run(["for-each-ref", "--format=%(refname) %(objectname)", archivedRef, restoredRef]);
+      const anchors = refs.trim().split("\n").map(line => line.split(" "))
+        .filter(([ref]) => ref === archivedRef || ref === restoredRef);
+      if (anchors.length) {
+        const head = (await run(["rev-parse", "--verify", "HEAD"])).trim();
+        const matching = anchors.filter(([, oid]) => oid === head);
+        if (!matching.length) throw new Error("Detached checkout no longer matches its saved head.");
+        await run(["switch", "--no-track", "-c", branch, head]);
+        for (const [ref] of matching) await run(["update-ref", "--no-deref", "-d", ref!, head]);
+        return { createdBranch: false };
+      }
+    }
     if (unborn) {
       if (current === branchRef) {
         // A resumed empty workspace owns its index and worktree even if origin now has commits.
@@ -181,6 +216,7 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
       }
     }
     let pinned = false, startCommit: string | undefined;
+    if (sourceExisting) return await continueSource(run, { branch, branchRef, baseCommit, exists, current, owned: options.owned !== false }, timing);
     if (!exists) {
       const baseRef = `refs/remotes/origin/${baseBranch}`;
       const hasPinned = () => baseCommit !== undefined
@@ -204,4 +240,54 @@ export async function prepareCheckout(workspace: WorkerConfig["workspace"], gitE
       : current === branchRef ? Promise.resolve("") : run(["switch", "--", branch]), timing);
     return { createdBranch: !exists, refresh: new BackgroundRefresh(!exists && !pinned, run, branch, baseBranch, startCommit, timing) };
   } catch { throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "Could not prepare the workspace branch. Existing work has been retained."); }
+}
+
+/** An existing GitHub branch (a picked branch or pull request head), continued under its own name and following
+ * origin/<branch>, never the base. A missing branch starts from the recorded head (baseCommit) only when that is at
+ * or ahead of a freshly read origin/<branch>: a pin an older control plane took from the target is ignored. A branch the disk
+ * already holds is moved only on this workspace's first boot there (a Cloud Computer build or a rebuild left it),
+ * and only when it is clean and fully published; otherwise only a missing upstream is put back. */
+async function continueSource(run: Git, input: { branch: string; branchRef: string; baseCommit: string | undefined; exists: boolean; current: string; owned: boolean },
+  timing?: StartupTimingObserver): Promise<CheckoutResult> {
+  const { branch, branchRef, baseCommit, exists, current, owned } = input;
+  const remoteRef = `refs/remotes/origin/${branch}`;
+  const read = (ref: string) => run(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).then(value => value.trim() || undefined, () => undefined);
+  const ancestor = (older: string, newer: string) => run(["merge-base", "--is-ancestor", older, newer]).then(() => true, () => false);
+  const fetch = () => measureStartup("worker_checkout_fetch", () => run(["fetch", "--no-auto-maintenance", "--no-tags", "origin",
+    `+${branchRef}:${remoteRef}`]), timing);
+  const track = async (always: boolean) => {
+    if (!always && await run(["config", "--get", `branch.${branch}.merge`]).then(() => true, () => false)) return;
+    await run(["config", `branch.${branch}.remote`, "origin"]);
+    await run(["config", `branch.${branch}.merge`, branchRef]);
+  };
+  let start: string | undefined;
+  if (!exists) {
+    let remote = await read(remoteRef), pin = baseCommit !== undefined ? await read(baseCommit) : undefined;
+    // The cached ref settles the start only with no recorded head or one at or ahead of it. Otherwise GitHub may have
+    // moved either way (a push, or a rewind behind the cached tip), or the pin is the target's: read the branch again.
+    if (!remote || (baseCommit !== undefined && !(pin && await ancestor(remote, pin)))) {
+      await fetch().catch((error: unknown) => { if (!remote) throw error; });
+      remote = await read(remoteRef); pin = baseCommit !== undefined ? await read(baseCommit) : undefined;
+    }
+    start = pin && remote && await ancestor(remote, pin) ? pin : remote;
+    if (!start) throw new Error("Missing workspace source.");
+    await measureStartup("worker_checkout_switch", () => run(["switch", "--no-track", "-c", branch, start!]), timing);
+    await track(true);
+    return { createdBranch: true, refresh: new BackgroundRefresh(true, run, branch, branch, start, timing) };
+  }
+  if (!owned) {
+    await fetch().catch(() => {});
+    const [target, tip] = await Promise.all([read(remoteRef), read(branchRef)]);
+    const clean = !(await run(["status", "--porcelain", "--untracked-files=no"])).trim();
+    const published = !!tip && !!(await run(["for-each-ref", "--count=1", "--contains", tip, "--format=%(refname)", "refs/remotes"])).trim();
+    if (target && tip && clean && published) {
+      if (target !== tip || current !== branchRef)
+        await measureStartup("worker_checkout_switch", () => run(["switch", "--no-track", "-C", branch, target]), timing);
+      await track(true);
+      return { createdBranch: true, refresh: new BackgroundRefresh(true, run, branch, branch, target, timing) };
+    }
+  }
+  await measureStartup("worker_checkout_switch", () => current === branchRef ? Promise.resolve("") : run(["switch", "--", branch]), timing);
+  await track(false);
+  return { createdBranch: false, refresh: new BackgroundRefresh(false, run, branch, branch, undefined, timing) };
 }

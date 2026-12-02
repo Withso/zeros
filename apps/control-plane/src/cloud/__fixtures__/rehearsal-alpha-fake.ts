@@ -191,7 +191,7 @@ export class FakeAlpha {
         row.state = "running"; row.boatSandboxId = this.machine(`${row.name} from base`);
       }
     }
-    if (this.proEndedAt !== null && this.now - this.proEndedAt >= 20 * 60_000)
+    if (this.proEndedAt !== null && this.now - this.proEndedAt >= 15 * 60_000)
       for (const row of this.workspaces.values()) if (row.state === "running") { row.state = "stopped"; row.stoppedDays = 0; this.machines.get(row.boatSandboxId)!.state = "stopped"; }
     for (const row of this.workspaces.values()) {
       if (row.state !== "stopped" || row.stoppedDays === null) continue;

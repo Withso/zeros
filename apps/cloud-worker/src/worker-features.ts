@@ -1,10 +1,11 @@
+import { DEV_FIXTURE_GIT_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { ENVIRONMENT_RELOAD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE } from "@zeros/protocol/cloud-v2-relay";
-import { WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CLOUD_RECOVERY_QUIESCE_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_DIGEST_FEATURE, CREATOR_AGENT_LOGINS_FEATURE, CREATOR_AGENT_MODELS_FEATURE, CREATOR_COMMIT_IDENTITY_FEATURE, MESSAGE_AUTHORITY_FEATURE, PUSH_SIGNALS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, WORKSPACE_SUBMODULES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
+import { CHECKOUT_SOURCE_FEATURE, WORKSPACE_REPOSITORIES_FEATURE, ACTING_USER_FEATURE, BOOT_TIMINGS_FEATURE, CLOUD_RECOVERY_QUIESCE_FEATURE, HISTORY_DIGEST_DELETIONS_FEATURE, HISTORY_DIGEST_FEATURE, CREATOR_AGENT_LOGINS_FEATURE, CREATOR_AGENT_MODELS_FEATURE, CREATOR_COMMIT_IDENTITY_FEATURE, MESSAGE_AUTHORITY_FEATURE, PUSH_SIGNALS_FEATURE, HISTORY_BATCH_FEATURE, BEGIN_LEASE_FEATURE, TURN_EVENTS_FEATURE, WORKSPACE_SUBMODULES_FEATURE } from "@zeros/protocol/cloud-v2-relay";
 import { CLOUD_ANSWER_RECEIPTS_FEATURE, CLOUD_PLAN_REVIEW_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE } from "@zeros/protocol/cloud-v2-prompts";
 
 /** Advertised on hello and on the relay's inbound dial. The control plane gates
  * each configuration on the list it saw, so the two must be identical. */
-export const CLOUD_WORKER_FEATURES = ["prompt-outbox-v1", "mcp-v1", "workspace-setup-v1", "checkout-v2", "agent-interactions-v1", CLOUD_PLAN_REVIEW_FEATURE, CLOUD_ANSWER_RECEIPTS_FEATURE, "github-pr-v1",
+export const CLOUD_WORKER_FEATURES = ["repository-behavior-v1", "prompt-outbox-v1", "mcp-v1", "workspace-setup-v1", "checkout-v2", "agent-interactions-v1", CLOUD_PLAN_REVIEW_FEATURE, CLOUD_ANSWER_RECEIPTS_FEATURE, "github-pr-v1",
   "git-identity-v1", "github-user-token-v1", "code-review-v1", "history-replace-v1", "workspace-environment-v1", "repository-setup-v1",
   "runtime-update-v1", "worker-push-v1", "workspace-api-v1", "session-name-v1", "chat-edit-v1", "local-commands-v1", "setup-status-v1", "notify-user-v1", "sync-v1", "local-commands-reason-v1",
   /** Team sharing slice B: runs each turn, terminal, client mutation and setup as its leased person, after a clean-boot attestation. */
@@ -37,4 +38,6 @@ export const CLOUD_WORKER_FEATURES = ["prompt-outbox-v1", "mcp-v1", "workspace-s
   /** A workspace of several repositories: a checkout, services and setup per repository, and a repository on each token request. */
   WORKSPACE_REPOSITORIES_FEATURE,
   /** Fetches config.workspace.submodules into a new checkout, and asks for a submodule's (read-only) token by name. */
-  WORKSPACE_SUBMODULES_FEATURE, ENVIRONMENT_RELOAD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE].join(",");
+  WORKSPACE_SUBMODULES_FEATURE,
+  /** Creates a missing workspace branch named by config.workspace.sourceExisting from origin/<branch>, tracking it. */
+  CHECKOUT_SOURCE_FEATURE, ENVIRONMENT_RELOAD_FEATURE, SHARED_TURN_FOLLOW_UPS_FEATURE, CLOUD_PROMPT_ACTIVITY_FEATURE, DEV_FIXTURE_GIT_FEATURE].join(",");

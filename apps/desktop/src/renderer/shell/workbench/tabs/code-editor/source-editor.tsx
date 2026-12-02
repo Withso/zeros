@@ -28,6 +28,7 @@ import { setWorkbenchEditorDirty, takeWorkbenchEditorClosing } from "./editor-st
 import { resolveDiskContentSync } from "./source-editor-sync";
 import { consumeForgottenEditorDraft, editorDraftJournal, editorDraftKey } from "./draft-journal";
 import { onNativeBeforeQuit } from "@/renderer/platform/runtime";
+import { recordCloudFileEdit } from "@/renderer/state/cloud-file-edit-activity";
 import { recordWorkspaceActivity } from "@/renderer/state/workspace-store";
 import type { CodeReviewController } from "@/renderer/features/code-review/use-code-review";
 import { useEditorCodeReview } from "@/renderer/features/code-review/use-editor-code-review";
@@ -183,6 +184,7 @@ export function SourceEditor({
   // closes the tiny type→immediate-Terminal-click window deterministically.
   const changeDraft = useCallback(
     (next: string) => {
+      void recordCloudFileEdit(cwd);
       editedSinceOpen.current = true;
       currentDraft.current = next;
       setDraft(next);
@@ -191,7 +193,7 @@ export function SourceEditor({
       setRetryAttempt(0);
       setWorkbenchEditorDirty(editorId, next !== baselineRef.current);
     },
-    [editorId],
+    [cwd, editorId],
   );
 
   const restoreDraft = useCallback(

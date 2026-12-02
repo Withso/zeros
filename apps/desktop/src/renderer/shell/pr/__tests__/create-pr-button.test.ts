@@ -199,6 +199,37 @@ it.each(["personal-local", "organization-local"])("uses the configured compare r
   expect(fixture.authority).not.toHaveBeenCalled();
 });
 
+it("compares a continued branch's source branch on its source remote", async () => {
+  fixture.status.mockResolvedValue({ staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null,
+    upstream: "fork/topic", pushBranch: "topic", pushRemote: "fork" });
+  fixture.catalog.mockResolvedValue({ effectiveRemote: "origin", remotes: [
+    { name: "origin", url: "https://github.com/project/upstream.git", isGitHub: true },
+    { name: "fork", url: "https://github.com/person/fork.git", isGitHub: true },
+  ] });
+  render("personal-local");
+  fixture.menu.get("Create PR manually")!();
+  await vi.waitFor(() => expect(fixture.open).toHaveBeenCalledExactlyOnceWith(
+    "https://github.com/person/fork/compare/main...topic?expand=1",
+  ));
+});
+
+it("briefs the agent to publish a continued branch on its source remote", async () => {
+  fixture.status.mockResolvedValue({ staged: [], unstaged: [], untracked: [], conflicted: [], conflictState: null,
+    upstream: null, pushBranch: "topic", pushRemote: "fork" });
+  fixture.catalog.mockResolvedValue({ effectiveRemote: "origin", remotes: [
+    { name: "origin", url: "https://github.com/project/upstream.git", isGitHub: true },
+    { name: "fork", url: "https://github.com/person/fork.git", isGitHub: true },
+  ] });
+  fixture.send.mockReturnValue(true);
+  render("personal-local");
+  fixture.menu.get("Create draft PR")!();
+  await vi.waitFor(() => expect(fixture.send).toHaveBeenCalledOnce());
+  const text = fixture.send.mock.calls[0][0].text as string;
+  expect(text).toContain("git push -u 'fork' 'HEAD:refs/heads/topic'");
+  expect(text).toContain("--repo 'person/fork'");
+  expect(text).toContain("--head 'topic'");
+});
+
 it.each(["personal-local", "organization-local"])("opens the configured GitHub SSH alias compare page for %s", async id => {
   fixture.catalog.mockResolvedValue({
     effectiveRemote: "upstream",

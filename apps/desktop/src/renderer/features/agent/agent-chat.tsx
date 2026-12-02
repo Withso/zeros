@@ -379,6 +379,26 @@ interface AgentChatProps {
   workspaceProvisioning?: boolean;
 }
 
+function TranscriptRetryButton({ retryAt, retry }: { retryAt?: number; retry: () => void }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (retryAt === undefined) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const time = Date.now();
+      setNow(time);
+      const remaining = retryAt - time;
+      if (remaining > 0) timer = setTimeout(tick, remaining % 1_000 || 1_000);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  }, [retryAt]);
+  const seconds = Math.max(0, Math.ceil(((retryAt ?? 0) - now) / 1_000));
+  return <Button variant="ghost" size="compact" disabled={seconds > 0} onClick={retry}>
+    {seconds > 0 ? `Retrying in ${seconds}s` : "Retry"}
+  </Button>;
+}
+
 export function AgentChat(props: AgentChatProps) {
   const chat = useChatById(props.chatId);
   const cwd = chat?.folder ?? props.session.cwd;
@@ -4832,9 +4852,8 @@ function AgentChatBody({
             {transcriptHistoryStatus === "unavailable" && (
               <div role="status" aria-label="Chat history unavailable" className={TRANSCRIPT_STATUS_ROW_CLS}>
                 <span>{session.transcriptReadError ?? "Chat history isn’t available yet."}</span>
-                <Button variant="ghost" size="compact" onClick={() => { void session.hydrateChat({ retry: true }).catch(() => {}); }}>
-                  Retry
-                </Button>
+                <TranscriptRetryButton retryAt={surfaceActive ? session.transcriptRetryAt : undefined}
+                  retry={() => { void session.hydrateChat({ retry: true }).catch(() => {}); }} />
               </div>
             )}
             {/* Describes the workspace, not the session, so it is not gated on status

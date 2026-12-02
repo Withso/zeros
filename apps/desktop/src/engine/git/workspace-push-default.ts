@@ -17,18 +17,45 @@ const PROBE_ENV_NAMES = new Set([
   "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM",
 ]);
 
-async function pushDefaultConfigPath(): Promise<string> {
-  const config = path.join(zerosStateRoot(), "workspace-push-default-v1.gitconfig");
+// A workspace continuing a branch or PR has a fresh local branch that tracks
+// the source; `push.default = upstream` makes a plain `git push` publish there.
+const CONFIGS = {
+  auto: ["workspace-push-default-v1.gitconfig", "[push]\n\tautoSetupRemote = true\n"],
+  upstream: ["workspace-push-upstream-v1.gitconfig", "[push]\n\tdefault = upstream\n"],
+  both: ["workspace-push-upstream-auto-v1.gitconfig", "[push]\n\tautoSetupRemote = true\n\tdefault = upstream\n"],
+} as const;
+
+async function pushDefaultConfigPath(variant: keyof typeof CONFIGS): Promise<string> {
+  const [name, content] = CONFIGS[variant];
+  const config = path.join(zerosStateRoot(), name);
   if (!existsSync(config)) {
     const temporary = config + "." + randomUUID();
     try {
-      await writeFile(temporary, "[push]\n\tautoSetupRemote = true\n", { mode: 0o600, flag: "wx" });
+      await writeFile(temporary, content, { mode: 0o600, flag: "wx" });
       await rename(temporary, config);
     } finally {
       await rm(temporary, { force: true });
     }
   }
   return config;
+}
+
+/** Whether `git config --get` finds no value: exit 1 with no output. Null when
+ *  the probe itself failed or the configuration is malformed. */
+async function configMissing(
+  key: string,
+  cwd: string,
+  env: Record<string, string>,
+): Promise<boolean | null> {
+  try {
+    await runFile("git", ["config", "--includes", "--get", key], {
+      cwd, env, timeoutMs: 2000, maxBufferBytes: 64 * 1024,
+    });
+    return false;
+  } catch (error) {
+    const failure = error as { code?: unknown; stderr?: string };
+    return failure.code === 1 && failure.stderr === "" ? true : null;
+  }
 }
 
 /** Supply the default to a Local managed workspace process after probing the
@@ -63,17 +90,15 @@ export async function workspacePushEnvironment(
     return env;
   }
 
-  try {
-    await runFile("git", ["config", "--includes", "--get", KEY], {
-      cwd, env: probeEnv, timeoutMs: 2000, maxBufferBytes: 64 * 1024,
-    });
-    return env;
-  } catch (error) {
-    // Exit 1 with no output is the missing-key status. Preserve the caller's
-    // environment if the probe instead failed or had malformed config.
-    const failure = error as { code?: unknown; stderr?: string };
-    if (failure.code !== 1 || failure.stderr !== "") return env;
-  }
+  // Preserve the caller's environment if a probe failed or config is malformed.
+  const autoSetup = await configMissing(KEY, cwd, probeEnv);
+  if (autoSetup === null) return env;
+  // A fork's pull request has no upstream to publish to; its push fails closed.
+  const continued =
+    (await configMissing(`branch.${workspace.branch}.zerosPushBranch`, cwd, probeEnv)) === false &&
+    (await configMissing(`branch.${workspace.branch}.zerosPushFork`, cwd, probeEnv)) === true &&
+    (await configMissing("push.default", cwd, probeEnv)) === true;
+  if (!autoSetup && !continued) return env;
 
   try {
     const { stdout } = await runFile("git", ["rev-parse", "--absolute-git-dir"], {
@@ -90,7 +115,9 @@ export async function workspacePushEnvironment(
       ...env,
       GIT_CONFIG_COUNT: String(count + 1),
       ["GIT_CONFIG_KEY_" + count]: "includeIf.gitdir:" + exactGitDir + ".path",
-      ["GIT_CONFIG_VALUE_" + count]: await pushDefaultConfigPath(),
+      ["GIT_CONFIG_VALUE_" + count]: await pushDefaultConfigPath(
+        continued ? (autoSetup ? "both" : "upstream") : "auto",
+      ),
     };
   } catch {
     return env;

@@ -6,11 +6,10 @@
 // data key exists only in the command and sealed in the database. Compare
 // contents, not timestamps, to reuse an unchanged checkpoint.
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectsV2Command, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
-import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { createHash, hkdfSync } from "node:crypto";
 import { z } from "zod";
 import { openCredentialBytes, sealCredentialBytes, type CloudAgentCredentialKeys } from "../agent-credentials/agent-credential-envelope.js";
-import type { CloudV2RuntimeStore } from "./runtime.js";
+import { presignCloudStorage, type CloudStorage, type PreviewCloudStorage } from "./storage-credentials.js";
 import { runtimeObjectMissing } from "./runtime-source.js";
 import { ENVIRONMENT_CHECKPOINT_SCRIPT } from "./checkpoint-environment.js";
 import { activeRestoreFetchSteps, CLOUD_V2_RESTORE_AUTH_PREFIX } from "./checkpoint-active-restore.js";
@@ -59,15 +58,17 @@ export const CLOUD_V2_CHECKPOINT_ERRORS = ["checkpoint_failed", "checkpoint_too_
   "checkpoint_corrupt", "checkpoint_repository_missing", "checkpoint_prerequisites_missing", "checkpoint_restore_failed"] as const;
 export type CloudV2CheckpointError = typeof CLOUD_V2_CHECKPOINT_ERRORS[number];
 
+const CHECKPOINT_ROOT = "cloud-v2/checkpoints/";
+
 export function cloudV2CheckpointObject(workspaceId: string, checkpointId: string): string {
   const workspace = workspaceId.toLowerCase(), checkpoint = checkpointId.toLowerCase();
   if (!UUID.test(workspace) || !UUID.test(checkpoint)) throw new Error("Invalid checkpoint identity");
-  return `cloud-v2/checkpoints/${workspace}/${checkpoint}.zck`;
+  return `${CHECKPOINT_ROOT}${workspace}/${checkpoint}.zck`;
 }
 const checkpointPrefix = (workspaceId: string) => {
   const workspace = workspaceId.toLowerCase();
   if (!UUID.test(workspace)) throw new Error("Invalid checkpoint identity");
-  return `cloud-v2/checkpoints/${workspace}/`;
+  return `${CHECKPOINT_ROOT}${workspace}/`;
 };
 function objectOf(workspaceId: string, object: string): string {
   const match = OBJECT.exec(object);
@@ -296,6 +297,8 @@ function prologue(kind: "checkpoint" | "restore", lines: string[], activeRestore
  * holds, and the base commit whose objects it left out (null if none). */
 export type CheckpointReuse = { fingerprint: string; base: string | null };
 type ArchiveInput = CheckpointPaths & { baseBranch: string; key: Buffer; maxBytes?: number; reuse?: CheckpointReuse | null;
+  /** A fixture restore must work offline even after its remote base history is rewritten. */
+  includeBaseHistory?: true;
   /** A retention backup (CLOUD_V2_RETENTION_ENABLED): the same archive without
    * the providers' agent session files and ignored chat attachments. Restore
    * applies only the parts an archive holds, so it reads either kind unchanged. */
@@ -335,6 +338,7 @@ function archiveSteps(input: ArchiveInput, revision: string): string[] {
     // Digests of the parts outside Git; a part that cannot be read disables reuse.
     "have_repo='' tree='' staged_tree='' base_commit='' digests=1; : > \"$work/parts\"",
     ...repositoryCapture(`${CLOUD_V2_WORKER_STATE}/environment-seed/manifest.json`, !input.backup),
+    ...(input.includeBaseHistory ? ["base_commit=''"] : []),
     // Before the fingerprint, which then covers every repository.
     ...otherRepositoriesCapture(input.repositories ?? [], !input.backup),
     ...submodulesCapture(input.submodules ?? []),
@@ -956,6 +960,8 @@ export function checkpointCommand(input: ArchiveInput & { uploadUrl: string }): 
 }
 
 export type RestoreInput = CheckpointPaths & { key: Buffer; sha256: string; githubToken?: string; repositoryUrl?: string; active?: boolean; recovery?: boolean;
+  /** The Dev fixture broker already populated this single checkout. Replaying its archive stays offline. */
+  sourcePreloaded?: true;
   /** A workspace of several repositories: every one after the first, each with its own token and clone URL. */
   repositories?: readonly { checkoutPath: string; githubToken?: string; repositoryUrl?: string }[];
   /** C4: the submodules the workspace plans now, parents first. Absent or empty, the restore is exactly as before. */
@@ -982,7 +988,11 @@ export function checkpointRestoreSteps(input: RestoreInput, fetch: readonly stri
   const remote = input.active ? input.repositoryUrl ?? "" : input.repositoryUrl === undefined ? "" : https(input.repositoryUrl);
   return [
     ...prologue("restore", paths(input), input.active),
-    ...(input.active ? activeRestoreFetchSteps(token, remote) : []),
+    ...(input.sourcePreloaded ? [
+      "export GIT_ALLOW_PROTOCOL='' GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0",
+      "unset GIT_CONFIG_PARAMETERS GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES",
+      "git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c credential.helper= \"$@\"; }",
+    ] : input.active ? activeRestoreFetchSteps(token, remote) : []),
     // A workspace of several repositories: every other repository's objects are
     // fetched with its own token here too, so every credential is gone before
     // any checkpoint content exists.
@@ -1002,7 +1012,7 @@ export function checkpointRestoreSteps(input: RestoreInput, fetch: readonly stri
     "tar -xzf \"$work/plain\" -C \"$c\" --no-same-owner || fail checkpoint_corrupt",
     "rm -f \"$work/plain\"; m=\"$c/manifest\"",
     "[ \"$(head -n 1 \"$m\")\" = 'zeros-checkpoint 1' ] || fail checkpoint_corrupt",
-    ...restoreHelpers(!!input.active, token),
+    ...restoreHelpers(!!input.active || input.sourcePreloaded === true, token),
     "step=sessions",
     "if [ -f \"$c/home.tar\" ]; then tar -xf \"$c/home.tar\" -C \"$home\" --no-same-owner; fi",
     ...repositoryRestore(input, remote),
@@ -1073,13 +1083,16 @@ function repositoryRestore(input: RestoreInput, remote: string): string[] {
     "    [ \"$(git cat-file -t \"$tree\")\" = tree ] || fail checkpoint_corrupt",
     "    git update-ref --no-deref \"$name\" \"$tree\"",
     "  done < <(grep '^turn-tree ' \"$m\" || true)",
+    "  git update-ref --no-deref -d refs/zeros/restored-head",
     "  line=$(grep '^head ' \"$m\" || true)",
     "  case \"$line\" in",
     // An unborn branch stays unborn even where the Cloud Computer has it.
     "    'head ref '*) ref=${line#head ref }; branch \"$ref\"",
     "      if ! grep -q '^commit ' \"$m\"; then git update-ref -d \"$ref\" || true; fi",
     "      git symbolic-ref HEAD \"$ref\" ;;",
-    "    'head detached '*) sha=${line#head detached }; need \"$sha\"; git update-ref --no-deref HEAD \"$sha\" ;;",
+    // A replacement checkout lacks the on-disk archive ref. Preserve the recorded tip for worker branch preparation.
+    "    'head detached '*) sha=${line#head detached }; need \"$sha\"; git update-ref --no-deref HEAD \"$sha\"",
+    "      git update-ref --no-deref refs/zeros/restored-head \"$sha\" ;;",
     "  esac",
     // A legacy checkpoint also copies seeded files through its ignored archive
     // and may contain a later staged copy. Exclude before either reaches disk.
@@ -1558,21 +1571,27 @@ export interface CloudV2CheckpointStorage {
   workspacePrefixes?(after: string | undefined, limit: number): Promise<{ ids: string[]; unparsed: number; next?: string }>;
 }
 
-export function cloudV2CheckpointStorage(client: S3Client, store: Pick<CloudV2RuntimeStore, "bucket">): CloudV2CheckpointStorage {
+export function cloudV2CheckpointStorage(client: S3Client, store: Pick<CloudStorage, "bucket"> | PreviewCloudStorage, previewScope?: string): CloudV2CheckpointStorage {
   const Bucket = store.bucket;
+  const root = previewScope ? `${CHECKPOINT_ROOT}${previewScope}/` : CHECKPOINT_ROOT;
+  // The database and checkpoint encryption still use the canonical object name.
+  const storageKey = (object: string) => root + object.slice(CHECKPOINT_ROOT.length);
+  const keyFor = (workspaceId: string, object: string) => storageKey(objectOf(workspaceId, object));
   return {
-    uploadUrl: (workspaceId, object) => getSignedUrl(client, new PutObjectCommand({ Bucket, Key: objectOf(workspaceId, object) }), { expiresIn: URL_TTL_SECONDS }),
-    downloadUrl: (workspaceId, object) => getSignedUrl(client, new GetObjectCommand({ Bucket, Key: objectOf(workspaceId, object) }), { expiresIn: URL_TTL_SECONDS }),
+    // The VM prepares the archive before its first PUT. Allow time for the whole command and dispatch.
+    uploadUrl: (workspaceId, object) => presignCloudStorage(client, new PutObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }),
+      URL_TTL_SECONDS, store, CLOUD_V2_CHECKPOINT_SECONDS + 30),
+    downloadUrl: (workspaceId, object) => presignCloudStorage(client, new GetObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }), URL_TTL_SECONDS, store),
     async size(workspaceId, object) {
-      try { return (await client.send(new HeadObjectCommand({ Bucket, Key: objectOf(workspaceId, object) }))).ContentLength ?? null; }
+      try { return (await client.send(new HeadObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }))).ContentLength ?? null; }
       catch (error) { if (runtimeObjectMissing(error)) return null; throw error; }
     },
     async delete(workspaceId, object) {
-      await client.send(new DeleteObjectCommand({ Bucket, Key: objectOf(workspaceId, object) }));
+      await client.send(new DeleteObjectCommand({ Bucket, Key: keyFor(workspaceId, object) }));
     },
     async prune(workspaceId, keep = [], before) {
-      const Prefix = checkpointPrefix(workspaceId);
-      const kept = new Set(keep.map(object => objectOf(workspaceId, object)));
+      const Prefix = storageKey(checkpointPrefix(workspaceId));
+      const kept = new Set(keep.map(object => keyFor(workspaceId, object)));
       let ContinuationToken: string | undefined;
       do {
         const page = await client.send(new ListObjectsV2Command({ Bucket, Prefix, ContinuationToken, MaxKeys: 1000 }));
@@ -1584,7 +1603,7 @@ export function cloudV2CheckpointStorage(client: S3Client, store: Pick<CloudV2Ru
       } while (ContinuationToken);
     },
     async workspacePrefixes(after, limit) {
-      const Prefix = "cloud-v2/checkpoints/";
+      const Prefix = root;
       const page = await client.send(new ListObjectsV2Command({ Bucket, Prefix, Delimiter: "/", MaxKeys: Math.min(1000, Math.max(1, limit)),
         ...(after ? { StartAfter: after } : {}) }));
       const ids: string[] = []; let unparsed = 0, last: string | undefined;

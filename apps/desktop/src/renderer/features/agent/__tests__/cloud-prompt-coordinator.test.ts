@@ -120,3 +120,47 @@ it("does not re-read a committed prompt's status while its workspace is not read
     expect(vi.mocked(value.list).mock.calls.length).toBe(reads + 1);
     coordinator.stop();
   });
+
+it("re-reads a running prompt's status every 15 s while the live connection delivers its turn events, and every 2 s without it", async () => {
+  vi.useFakeTimers();
+  let live = true;
+  const records = new Map<string, PromptJournalRecord>();
+  const journal: CloudPromptJournal = {
+    read: async key => records.get(promptOwnerKey(key)) ?? emptyPromptJournal(key),
+    change: async (key, update) => { const value = update(records.get(promptOwnerKey(key)) ?? emptyPromptJournal(key)); records.set(promptOwnerKey(key), value); return value; },
+    owners: async () => [...records.values()].map(record => record.owner),
+    erase: async key => { records.delete(promptOwnerKey(key)); },
+  };
+  const coordinator = new CloudPromptCoordinator(journal, () => {}, () => false, () => live);
+  const value = api();
+  const receipt = { workspaceId: owner.workspaceId, chatId: owner.chatId, userMessageId: "running", sequence: "1", epoch: "0", acceptedAt: new Date(0).toISOString(), workspaceState: "running" as const };
+  vi.mocked(value.enqueue).mockResolvedValue(receipt);
+  vi.mocked(value.list).mockResolvedValue({ epoch: "0", nextAfter: null, items: [{ receipt, state: "accepted", cancelRequested: false, payload: null }] });
+  const chat = coordinator.channel(owner, value, () => true, vi.fn());
+  await chat.enqueue(async () => ({ chatId: owner.chatId, userMessageId: "running", agentId: "codex", prompt: [{ type: "text", text: "ok" }], startedAt: 1 }));
+  await coordinator.flush(chat); await vi.advanceTimersByTimeAsync(0);
+  const reads = () => vi.mocked(value.list).mock.calls.length, first = reads();
+  // Connected: a turn event wakes the read at once; the timer is only a safety net.
+  await vi.advanceTimersByTimeAsync(14_000); expect(reads()).toBe(first);
+  await vi.advanceTimersByTimeAsync(2_000); expect(reads()).toBe(first + 1);
+  coordinator.wake(chat); await vi.advanceTimersByTimeAsync(0); expect(reads()).toBe(first + 2);
+  // The connection drops: the next read comes within 2 s, not at the end of the longer wait.
+  live = false; await vi.advanceTimersByTimeAsync(2_100); expect(reads()).toBe(first + 3);
+  await vi.advanceTimersByTimeAsync(2_100); expect(reads()).toBe(first + 4);
+  coordinator.stop();
+});
+
+it("retries an undelivered Send every 2 s even while the live connection is up", async () => {
+  vi.useFakeTimers();
+  const f = fixture(), value = api();
+  const coordinator = new CloudPromptCoordinator(f.journal, () => {}, () => false, () => true);
+  vi.mocked(value.enqueue).mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockResolvedValue({ workspaceId: owner.workspaceId, chatId: owner.chatId, userMessageId: "retry", sequence: "1", epoch: "0", acceptedAt: new Date(0).toISOString(), workspaceState: "running" });
+  const chat = coordinator.channel(owner, value, () => true, vi.fn());
+  await chat.enqueue(async () => ({ chatId: owner.chatId, userMessageId: "retry", agentId: "codex", prompt: [{ type: "text", text: "ok" }], startedAt: 1 }));
+  await coordinator.flush(chat).catch(() => {}); await vi.advanceTimersByTimeAsync(0);
+  expect(value.enqueue).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(2_100);
+  expect(value.enqueue).toHaveBeenCalledTimes(2);
+  coordinator.stop();
+});

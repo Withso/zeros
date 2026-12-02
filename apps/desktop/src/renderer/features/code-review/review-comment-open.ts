@@ -19,6 +19,7 @@ export function revealReviewComment(
     path: reference.path,
     side: reference.side ?? "new",
     line: reference.line,
+    threadKey: reference.key,
   });
   return true;
 }

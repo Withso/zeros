@@ -212,7 +212,7 @@ export class Agents {
     return this.disposed || this.chatMutations.size > 0 || this.outboxOpenings.size > 0 || this.waitingOpens.size > 0 ||
       [...this.chats.values()].some(route => Boolean(route.admitting || route.opening || route.preparing || route.retiring || route.active ||
         route.nativeRunning || route.pumping || route.settling || route.cancelling || route.outboxSteering || route.steers.size ||
-        route.interactions?.runtimeBusy || this.hasBackground(route) || [...(route.tools?.values() ?? [])].some(tool => tool.active)));
+        route.interactions?.runtimeBusy || this.hasBackgroundOrPending(route) || [...(route.tools?.values() ?? [])].some(tool => tool.active)));
   }
 
   /** Team sharing slice B: where an activated turn's lease comes from. */
@@ -269,7 +269,7 @@ export class Agents {
     if (this.chatMutations.has(chatId) || this.outboxOpenings.has(chatId) || (route && (
       route.admitting || route.active || route.pumping || route.settling || route.stopInFlight ||
       route.preparing || route.opening || route.cancelling || route.outboxSteering || route.steers.size ||
-      route.interactions?.runtimeBusy || route.workflowRunning || this.hasBackground(route)
+      route.interactions?.runtimeBusy || route.workflowRunning || this.hasBackgroundOrPending(route)
     ))) throw new WorkspaceError("VALIDATION_FAILED", "Wait for this conversation to finish before switching agent.");
 
     // Fence new admissions before retiring the idle provider without a Stop.
@@ -424,7 +424,7 @@ export class Agents {
     if (freshEpoch) this.cancelWaitingOpens(chatId);
     const interrupt = !!route && (active ? (active.outbox
       ? BigInt(active.outbox.epoch) < BigInt(epoch)
-      : active.cancelRequested || freshEpoch) : this.hasBackground(route) && freshEpoch);
+      : active.cancelRequested || freshEpoch) : this.hasBackgroundOrPending(route) && freshEpoch);
     const running = !!route?.nativeRunning;
     if (!interrupt || !route) {
       let tools: Promise<void> | undefined;
@@ -439,7 +439,8 @@ export class Agents {
     route.stopping++; route.stopInFlight = (route.stopInFlight ?? 0) + 1;
     if (active) active.cancelRequested = true;
     const tools = this.stopWorkspaceTools(route);
-    const stopped = Promise.all([route.interactions?.dismiss(INPUT_CANCELLED), route.driver?.interrupt(), tools]);
+    const stopped = Promise.all([route.interactions?.dismiss(INPUT_CANCELLED),
+      route.driver?.stopRoute ? route.driver.stopRoute() : route.driver?.interrupt(), tools]);
     void stopped.catch(() => {});
     try {
       await this.store.stopOutbox(chatId, epoch);
@@ -490,7 +491,7 @@ export class Agents {
         case "AGENT_STEER": return await this.steer(client, message);
         case "AGENT_CANCEL": {
           const route = this.route(message);
-          route.cancelling ??= this.cancel(route);
+          route.cancelling ??= this.cancel(route, INPUT_CANCELLED, true);
           try {
             const state = await route.cancelling;
             await client.send(createMessage({ type: "WORKSPACE_RESPONSE", source: "engine", requestId: message.id,
@@ -767,7 +768,7 @@ export class Agents {
       this.scope.folder(metadata.chat.folder);
     }
     if ((metadata?.chat?.agentId && metadata.chat.agentId !== agentId) || (route && route.agentId !== agentId)) {
-      if (!this.store.canRebind(chatId) || (route && (route.admitting || route.active || route.nativeRunning || route.steers.size || route.cancelling || this.hasBackground(route))))
+      if (!this.store.canRebind(chatId) || (route && (route.admitting || route.active || route.nativeRunning || route.steers.size || route.cancelling || this.hasBackgroundOrPending(route))))
         throw new WorkspaceError("session-expired", "This conversation belongs to another agent.");
     }
     if (!route || route.closed || route.agentId !== agentId) {
@@ -818,7 +819,7 @@ export class Agents {
     this.assertCurrent(route);
     if (route.permissionMode === "plan" && this.config.agentInteractions !== 1)
       throw new WorkspaceError("CLOUD_V2_UNSUPPORTED", "This cloud worker does not support Plan mode yet. Update it before sending this Plan request.");
-    if (route.driver && (route.nativeRunning || this.hasBackground(route))) return;
+    if (route.driver && (route.nativeRunning || this.hasBackground(route) || route.context && route.driver.backgroundWorkPending)) return;
     const context = this.acting ? route.context : undefined;
     if (this.acting && (!context || !this.contexts?.live(context.id)))
       throw tagged(new WorkspaceError("session-expired", "This turn's person is no longer current. Send the message again."), "context_not_live");
@@ -833,7 +834,7 @@ export class Agents {
     // server definition. Reopen between turns after that pushed revision.
     const shared = [login, this.config.mcpServers ?? [], this.config.mcpServers?.length ? this.config.loginRevision : undefined, this.config.agentInteractions, this.config.codeReview];
     const key = JSON.stringify(context ? [...shared, context.id] : shared);
-    if (route.driver && route.login === key) return;
+    if (route.driver && route.login === key && !route.driver.closed) return;
     if (!login) throw new WorkspaceError("auth-required", "Connect this agent before sending a message.");
     const factory = this.factories[route.agentId];
     if (!factory) throw new WorkspaceError("agent-unavailable", "This agent is not installed in the worker.");
@@ -995,8 +996,13 @@ export class Agents {
         const interactions = route.interactions;
         const onLog = this.providerLogs.get(route) ?? distinctProviderLog((message) => console.warn(message));
         this.providerLogs.set(route, onLog);
-        const native = await driver.open({ sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast,
+        const native = await driver.open({ reviewModel: this.config.workspace.behavior?.review, sessionId: route.id, cwd: this.scope.root, model: route.model, effort: route.effort, fast: route.fast,
           onLog,
+          onBackgroundWorkChange: () => {
+            if (route.closed || route.driver !== driver) return;
+            this.activity();
+            if (!route.active) this.pump(route);
+          },
           ...(this.application ? { application: context?.lease.environment ? this.personalApplication(context.lease.environment, context.env) : this.application } : {}),
           ...(context ? { zerosEnvironment: this.actingVariables(route.chatId, context), gitEnvironment: this.commitIdentity?.(context.lease.contextId, context.lease.gitIdentity) ?? gitIdentityEnvironment(context.lease.gitIdentity) }
             : this.zeros ? { zerosEnvironment: this.zeros.variables(route.chatId) } : {}),
@@ -1072,7 +1078,7 @@ export class Agents {
         await new Promise(resolve => setTimeout(resolve, Math.min(reuse ? 1000 : 30_000, 500 * 2 ** Math.min(attempt, 6))));
         if (route.closed || stopping !== route.stopping || this.lifetime.signal.aborted) return false;
         // A legacy control plane ignores the context hint. Once the task drains, retire and retry normally.
-        if (reuse && (!this.hasBackground(route) || reuse.ended)) {
+        if (reuse && (!this.hasBackgroundOrPending(route) || reuse.ended)) {
           if (route.context === reuse) await this.retireContext(route);
           reuse = undefined;
           if (route.closed || stopping !== route.stopping || this.lifetime.signal.aborted || entry.cancelRequested) return false;
@@ -1241,7 +1247,7 @@ export class Agents {
         let reusedDriver: Runtime["driver"];
         try {
           // Hold the background lease through begin. A drain during admission must not replace its driver.
-          if (route.context && !this.hasBackground(route)) await this.retireContext(route);
+          if (route.context && !this.hasBackgroundOrPending(route)) await this.retireContext(route);
           const review = entry.planReview;
           const requestId = entry.requestId;
           if (review) this.store.parkedPlanText(route.chatId, review.id, entry.reviewerUserId);
@@ -1421,11 +1427,12 @@ export class Agents {
             failure && error ? { ...failure, message: error } : failure);
           const receipt = this.store.receipt(route.chatId, entry.requestId)!;
           const context = route.context;
-          if (context && (context === reusedContext || receipt.state === "completed" && context.id === begun)) {
+          if (context && (context === reusedContext || context.id === begun &&
+              (receipt.state === "completed" || receipt.state === "cancelled" && this.hasBackgroundOrPending(route)))) {
             context.backgroundHeld = true;
             // The worker can also see settings changes and driver limits absent from the saved prompt.
             this.contexts?.retainBackground(context.id, endedAt + WORKSPACE_IDLE_KEEP_AWAKE_MS, () =>
-              route.context === context && !route.active && !route.pumping && !route.closed && this.hasBackground(route) &&
+              route.context === context && !route.active && !route.pumping && !route.closed && this.hasBackgroundOrPending(route) &&
               this.store.hasQueued(route.chatId, entry => !!entry.outbox && !entry.cancelRequested && !this.canReuseTurnContext(route, entry)));
           }
           const recordedPrompt = await this.turns.finish(route.chatId, entry.userMessageId, {
@@ -1463,7 +1470,7 @@ export class Agents {
       route.active = undefined; route.closed = true; this.activity();
     }).finally(() => {
       route.pumping = undefined;
-      if (route.context && !route.active && (!this.hasBackground(route) || route.context.ended) && !route.cancelling && !route.stopInFlight)
+      if (route.context && !route.active && (!this.hasBackgroundOrPending(route) || route.context.ended) && !route.cancelling && !route.stopInFlight)
         void this.retireContext(route).finally(() => { if (this.store.hasQueued(route.chatId, canClaim)) this.pump(route); });
       else if (this.store.hasQueued(route.chatId, canClaim)) this.pump(route);
     });
@@ -1478,10 +1485,10 @@ export class Agents {
     }
   }
 
-  private async cancel(route: Runtime, reason = INPUT_CANCELLED): Promise<"succeeded" | "failed" | "cancelled"> {
+  private async cancel(route: Runtime, reason: string, stopBackground = false): Promise<"succeeded" | "failed" | "cancelled"> {
     const pumping = route.pumping;
     const running = !!route.nativeRunning || this.hasBackground(route);
-    await this.stop(route, reason);
+    await this.stop(route, reason, stopBackground);
     // Preparation is fenced by stopping/paused; no native turn was admitted.
     // A live turn, however, must retire and persist before its Stop is confirmed.
     if (running) { await pumping; await route.events; }
@@ -1490,7 +1497,7 @@ export class Agents {
       : receipt?.state === "failed" || receipt?.state === "interrupted" ? "failed" : "cancelled";
   }
 
-  private async stop(route: Runtime, reason = INPUT_CANCELLED): Promise<void> {
+  private async stop(route: Runtime, reason = INPUT_CANCELLED, stopBackground = false): Promise<void> {
     this.cancelWaitingOpens(route.chatId);
     route.stopping++; route.stopInFlight = (route.stopInFlight ?? 0) + 1;
     if (route.active) route.active.cancelRequested = true;
@@ -1498,7 +1505,7 @@ export class Agents {
     // Claim the dismissal first, then interrupt before any provider callback
     // can continue while the control-plane Stop receipt is in flight.
     const dismissed = route.interactions?.dismiss(reason);
-    const interrupted = route.driver?.interrupt();
+    const interrupted = stopBackground && route.driver?.stopRoute ? route.driver.stopRoute() : route.driver?.interrupt();
     void interrupted?.catch(() => {});
     try {
       await dismissed;
@@ -1584,7 +1591,7 @@ export class Agents {
 
   private waitingForInput(route: Runtime): boolean { return !!route.interactions?.blocking || !!route.idleInputStop && !!route.active; }
   private hasIndependentWork(route: Runtime): boolean {
-    if (route.background?.tasks.length) return true;
+    if (route.driver?.backgroundWork || route.background?.tasks.length) return true;
     const blocked = new Set([...(route.interactions?.toolIds ?? []), ...(route.blockedInputTools ?? [])]);
     const tools = route.tools ?? new Map();
     // Ancestor agent tools wait for their child too. Sibling tools and native
@@ -1598,11 +1605,17 @@ export class Agents {
     return [...tools].some(([id, tool]) => tool.active && !blocked.has(id) && (!tool.nativeId || !blocked.has(tool.nativeId)));
   }
 
-  private hasBackground(route: Runtime): boolean { return !!route.background && (route.background.tasks.length > 0 || (!!route.background.activity && route.background.activity.state !== "idle")); }
+  private hasBackground(route: Runtime): boolean {
+    return !!route.driver?.backgroundWork || !!route.background && (route.background.tasks.length > 0 || (!!route.background.activity && route.background.activity.state !== "idle"));
+  }
+
+  private hasBackgroundOrPending(route: Runtime): boolean {
+    return this.hasBackground(route) || route.driver?.backgroundWorkPending === true;
+  }
 
   private canReuseTurnContext(route: Runtime, entry?: InboxEntry): boolean {
     const context = route.context;
-    if (!this.acting || !context || context.ended || !this.contexts?.live(context.id) || !route.driver || route.driver.promptRequiresRestart ||
+    if (!this.acting || !context || context.ended || !this.contexts?.live(context.id) || !route.driver || route.driver.closed || route.driver.promptRequiresRestart ||
         route.workflowRunning || route.background?.activity && route.background.activity.state !== "idle") return false;
     return !entry || !!entry.outbox && !entry.planReview && entry.senderUserId === context.lease.userId &&
       entry.outbox.model === route.model && entry.outbox.effort === route.effort &&
@@ -1610,7 +1623,7 @@ export class Agents {
   }
 
   private backgroundBlocksPrompt(route: Runtime, entry?: InboxEntry): boolean {
-    if (this.acting || route.context) return this.hasBackground(route) && !this.canReuseTurnContext(route, entry);
+    if (this.acting || route.context) return this.hasBackgroundOrPending(route) && !this.canReuseTurnContext(route, entry);
     if (route.workflowRunning) return true;
     const background = route.background;
     return !!background && (

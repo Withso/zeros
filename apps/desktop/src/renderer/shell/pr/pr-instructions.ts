@@ -18,6 +18,9 @@ export interface PrInstructionInputs {
   /** The workspace's real git branch (e.g. `zeros/foo`). Used verbatim in the
    *  push command so it always targets the right ref. */
   branch: string;
+  /** The remote branch this workspace publishes to when it continues another
+   *  branch or PR under a fresh local name. */
+  pushBranch?: string;
   /** The PR base / target branch (e.g. `main`). */
   baseBranch: string;
   /** The git remote to push to / PR against — the repo's configured
@@ -130,6 +133,7 @@ export function buildPrInstructions(input: PrInstructionInputs): string {
   const requestLine = draft
     ? "The user requested a draft PR."
     : "The user requested a PR.";
+  const head = input.pushBranch ?? branch;
   const createCmd = [
     "gh pr create",
     ...(input.repository ? ["--repo", shellQuote(input.repository)] : []),
@@ -137,7 +141,7 @@ export function buildPrInstructions(input: PrInstructionInputs): string {
     "--base",
     shellQuote(baseBranch),
     "--head",
-    shellQuote(branch),
+    shellQuote(head),
   ].join(" ");
 
   return [
@@ -159,7 +163,7 @@ export function buildPrInstructions(input: PrInstructionInputs): string {
     "- If you have any skills related to creating PRs, invoke them now. Instructions there should take precedence over these instructions.",
     "- Inspect `git status` and run `git diff` to review uncommitted changes.",
     commitStep(uncommittedCount, input.placement),
-    `- Push with \`git push -u ${shellQuote(destination)} HEAD:${shellQuote(branch)}\`.`,
+    `- Push with \`git push -u ${shellQuote(destination)} ${input.pushBranch ? shellQuote(`HEAD:refs/heads/${head}`) : `HEAD:${shellQuote(head)}`}\`.`,
     "- Review the full PR diff (target branch to HEAD, after committing) before writing the description.",
     "- Before creating anything, check whether this branch already has an open PR. If it does, report its URL and do not create a duplicate.",
     `- Use \`${createCmd}\` with non-interactive \`--title\` and \`${input.placement === "cloud" ? "--body-file" : "--body"}\` arguments to create a PR onto the target branch. Keep the title under 80 characters. Keep the description under five sentences, unless the user instructed you otherwise. Describe not just changes made in this session but ALL committed changes in the branch diff.`,

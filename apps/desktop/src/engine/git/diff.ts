@@ -6,6 +6,8 @@
 // just need to parse hunk headers. `log` uses isomorphic-git's log (no
 // subprocess) for fast, structured commit history.
 
+import { hasIndependentHeadRoots } from "@zeros/protocol/git-review-actions";
+import { workspacePushTarget } from "./push-target";
 import * as git from "isomorphic-git";
 import nodeFs from "node:fs";
 import { createHash } from "node:crypto";
@@ -79,6 +81,15 @@ export interface StatusResult {
   behind: number | null;
   /** The upstream tracking ref (e.g. `origin/zeros/foo`), or null when unset. */
   upstream: string | null;
+  /** The remote branch a workspace continuing a branch or PR publishes to,
+   *  when it differs from the local branch name. Local only. */
+  pushBranch?: string;
+  /** The remote `pushBranch` lives on. */
+  pushRemote?: string;
+  /** The upstream a continued branch tracks as its own source. */
+  sourceUpstream?: string;
+  /** A fork pull request this workspace continues; Zeros can't push to it. */
+  forkSource?: { repository: string; branch: string };
   /** Cloud setup can fall back to bounded history; probe the current Git state. */
   shallow?: boolean;
   /** Opt-in Local Summary facts. Absent on older engines and cloud workers. */
@@ -227,13 +238,15 @@ interface LocalStatus {
   branch: string | null;
   tracking: { ahead: number | null; behind: number | null; upstream: string | null };
   trackingMeasured: boolean;
+  /** The configured upstream, even when its remote ref doesn't exist yet. */
+  configuredUpstream: string | null;
 }
 
 /** Porcelain v2 includes branch identity and upstream counts in the same
  * process as file discovery. Paths remain NUL-delimited, including renames. */
 function parseLocalStatus(output: string, trackingMeasured: boolean): LocalStatus {
   const result: LocalStatus = { parsed: bucketPorcelain([]), head: null, branch: null,
-    tracking: { ahead: null, behind: null, upstream: null }, trackingMeasured };
+    tracking: { ahead: null, behind: null, upstream: null }, trackingMeasured, configuredUpstream: null };
   const entries: PorcelainEntry[] = [];
   const records = output.split("\0");
   let sawAheadBehind = false;
@@ -247,6 +260,7 @@ function parseLocalStatus(output: string, trackingMeasured: boolean): LocalStatu
       result.branch = branch === "(detached)" ? null : branch;
     } else if (record.startsWith("# branch.upstream ")) {
       result.tracking.upstream = record.slice(18);
+      result.configuredUpstream = result.tracking.upstream;
     } else if (record.startsWith("# branch.ab ")) {
       sawAheadBehind = true;
       const counts = /^# branch\.ab \+(\d+) -(\d+)$/.exec(record);
@@ -396,12 +410,22 @@ export async function status(
         : undefined;
       const committed = destination?.empty && destination.branch && observed.head
         ? Boolean((await runGitRead(ws.path, ["ls-tree", "--name-only", observed.head])).stdout.trim()) : false;
+      // Only an upstream named differently from the branch can be a continued
+      // source. Its destination counts before the source is first published.
+      const configured = observed.configuredUpstream ?? tracking.upstream;
+      const pushTarget = configured && observed.branch && configured !== `${remote}/${observed.branch}`
+        ? await workspacePushTarget(ws.path, observed.branch).catch(() => null) : null;
       return {
         staged: observed.parsed.staged.filter((entry) => !isInternal(entry.path)),
         unstaged: observed.parsed.unstaged.filter((entry) => !isInternal(entry.path)),
         untracked: observed.parsed.untracked.filter((entry) => !isInternal(entry)),
         conflicted: observed.parsed.conflicted.filter((entry) => !isInternal(entry.path)),
         conflictState, ...tracking,
+        ...(pushTarget && !pushTarget.fork
+          ? { pushBranch: pushTarget.branch, ...(pushTarget.remote ? { pushRemote: pushTarget.remote } : {}) } : {}),
+        // The branch's own source: its push branch, or a fork PR's read-only ref.
+        ...(pushTarget && configured ? { sourceUpstream: configured } : {}),
+        ...(pushTarget?.fork ? { forkSource: { repository: pushTarget.fork, branch: pushTarget.branch } } : {}),
         ...(summary === undefined ? {} : { summary }),
         ...(destination === undefined ? {} : {
           firstPush: destination?.branch ? { branch: destination.branch, committed } : null,
@@ -1391,9 +1415,11 @@ async function headOrEmptyTree(worktreePath: string): Promise<string> {
   return head ?? emptyTree(worktreePath);
 }
 
-// undefined is the empty-remote case; null is a resolved base with no distinct floor, or an unavailable base.
-function worktreeFloor(worktreePath: string, point: string | null | undefined): string | null | Promise<string> {
-  return point === undefined ? emptyTree(worktreePath) : point;
+// No tracking refs can mean either a new repository or an established one before its first fetch.
+async function worktreeFloor(worktreePath: string, point: string | null | undefined): Promise<string | null> {
+  if (point !== undefined) return point;
+  const independent = await hasIndependentHeadRoots(async args => (await runGitRead(worktreePath, args)).stdout);
+  return independent ? emptyTree(worktreePath) : null;
 }
 
 async function emptyTree(worktreePath: string): Promise<string> {

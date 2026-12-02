@@ -421,7 +421,21 @@ export type CreateWorkspaceArgs = {
   placement?: "local" | "cloud";
   repoSlug?: string;
   baseBranch?: string;
-  basePullRequest?: { number: number; remote: string; headSha: string; targetBranch: string };
+  /** With `headBranch`, the workspace continues the PR: it pushes to that
+   *  branch, targets `targetBranch` (the PR's base) and opens linked. */
+  basePullRequest?: {
+    number: number;
+    remote: string;
+    headSha: string;
+    targetBranch: string;
+    headBranch?: string;
+    url?: string;
+    /** A fork's `owner/repo`; pushes there are refused. */
+    headRepository?: string;
+  };
+  /** A non-default `baseBranch` is continued: pushes go to it, the target is
+   *  the repository default. */
+  continueSource?: boolean;
   prompt?: string;
   setupScript?: string;
   copyPaths?: string[];
@@ -1074,7 +1088,7 @@ export interface RestoreResult {
 /** Default the legacy stashUncommitted wire flag on so older engines preserve uncommitted files. */
 export async function workspaceArchive(args: {
   workspaceId: string;
-  stashUncommitted?: boolean;
+  keepBranch?: boolean; confirmedUnpushedHead?: string; mergedPullRequest?: { number: number; head: string; branch?: string }; stashUncommitted?: boolean;
 }): Promise<ArchiveResult> {
   return bridgeWorkspaceArchive(requireBridge("archive the workspace"), {
     stashUncommitted: true,
@@ -1224,6 +1238,7 @@ export async function workspaceRunInfo(args: {
 /** Pass actionId, never a shell command; the engine resolves the command from repo settings. */
 export async function workspaceStartRun(args: {
   workspaceId: string;
+    confirmation?: string;
   repoRoot?: string;
   actionId: string;
   sessionId: string;
@@ -1325,6 +1340,7 @@ export async function dialogPickFolder(
 }
 
 export interface StatusResult {
+  archiveOnMerge?: boolean;
   firstPush?: { branch: string; committed: boolean } | null;
   firstPushRequired?: boolean;
   firstPushProbeUnavailable?: boolean;
@@ -1337,6 +1353,16 @@ export interface StatusResult {
   ahead?: number | null;
   behind?: number | null;
   upstream?: string | null;
+  /** The remote branch a workspace continuing a branch or PR publishes to,
+   *  when it differs from the local branch. Absent on older engines. */
+  pushBranch?: string;
+  /** The remote `pushBranch` lives on. Absent on older engines. */
+  pushRemote?: string;
+  /** The upstream a continued branch tracks as its own source (its push
+   *  branch, or a fork pull request's read-only ref). */
+  sourceUpstream?: string;
+  /** A fork pull request this workspace continues; Zeros can't push to it. */
+  forkSource?: { repository: string; branch: string };
   /** Only cloud workers with bounded-history support report this flag. */
   shallow?: boolean;
   /** Local-only, opt-in branch/base facts; older engines omit this field. */

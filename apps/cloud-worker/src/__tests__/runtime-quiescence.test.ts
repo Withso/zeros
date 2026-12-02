@@ -17,6 +17,26 @@ describe("runtime update admission", () => {
     f.census[kind] = false; expect(f.gate.ticket()).toBeNull(); f.advance(30_000);
     expect(f.gate.ticket()).not.toBeNull();
   });
+  it("seals archive against concurrent work and permits the existing viewer", async () => {
+    const { gate, census } = fixture();
+    census.clients = true;
+    const request = await gate.admit(), concurrent = await gate.admit();
+    expect(gate.holdArchive()).toBeNull();
+    concurrent();
+    census.setup = true;
+    expect(gate.holdArchive()).toBeNull();
+    census.setup = false;
+    const release = gate.holdArchive();
+    expect(release).toBeTypeOf("function");
+    request();
+    let entered = false;
+    const waiting = Promise.resolve(gate.admit()).then(leave => { entered = true; leave(); });
+    await Promise.resolve();
+    expect(entered).toBe(false);
+    release!();
+    await waiting;
+    expect(entered).toBe(true);
+  });
   it("unknown activity and a missed census category both refuse", () => {
     const f = fixture();
     f.census.storage = null; f.gate.ticket(); f.advance(60_000); expect(f.gate.ticket()).toBeNull();

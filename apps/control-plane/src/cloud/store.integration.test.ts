@@ -7,7 +7,7 @@ import { resetMigratedTestDatabase } from "../test-database.js";
 import { CloudV2Store } from "./store.js";
 import { createCloudV2Routes, type CloudV2RouteDeps } from "./routes.js";
 import { createCloudV2WorkerRoutes } from "./worker-routes.js";
-import { CloudV2Lifecycle } from "./lifecycle.js";
+import { CLOUD_V2_IDLE_STOP_MS, CloudV2Lifecycle } from "./lifecycle.js";
 import type { CloudV2Compute } from "./boat.js";
 import { HttpError } from "../authz.js";
 import { grantTestPro } from "../test-pro.js";
@@ -365,7 +365,7 @@ d("cloud v2 store", () => {
   it("normally stops a busy machine at the twelve-hour person activity cap", async () => {
     const w = await create();
     await store.transition(w.id, ["creating"], "running");
-    const cutoff = new Date(Date.now() - 20 * 60_000);
+    const cutoff = new Date(Date.now() - CLOUD_V2_IDLE_STOP_MS);
     await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '11 hours' WHERE id=$1", [w.id]);
     expect((await store.idleSince(cutoff)).map(row => row.id)).not.toContain(w.id);
     const userMessageId = randomUUID();
@@ -409,7 +409,7 @@ d("cloud v2 store", () => {
     const w = await create(), token = await store.rotateWorkerToken(w.id), boot = randomUUID();
     await store.acceptWorkerHello(token, boot);
     await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours' WHERE id=$1", [w.id]);
-    const cutoff = new Date(Date.now() - 20 * 60_000);
+    const cutoff = new Date(Date.now() - CLOUD_V2_IDLE_STOP_MS);
     const app = new Hono();
     app.onError((error, c) => error instanceof HttpError ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: "internal" }, 500));
     app.route("/", createCloudV2WorkerRoutes({ store, runtimeSha256: "a".repeat(64),
@@ -438,7 +438,7 @@ d("cloud v2 store", () => {
   it("uses the control plane's client and prompt activity with a worker that sends only busy or idle", async () => {
     const w = await create();
     await store.transition(w.id, ["creating"], "running");
-    const cutoff = new Date(Date.now() - 20 * 60_000);
+    const cutoff = new Date(Date.now() - CLOUD_V2_IDLE_STOP_MS);
     const capped = async () => (await store.idleSince(cutoff)).some(row => row.id === w.id);
     await pool.query("UPDATE cloud_v2_workspaces SET running_at=now()-interval '13 hours' WHERE id=$1", [w.id]);
     expect(await capped()).toBe(true);
@@ -561,6 +561,26 @@ d("cloud v2 store", () => {
     expect(await store.beginRestore(w.id, "bx_legacy", attemptRequest())).toBe("no_computer");
     expect((await pool.query("SELECT checkpoint_object,source_repositories FROM cloud_v2_workspaces WHERE id=$1", [w.id])).rows[0])
       .toEqual({ checkpoint_object: saved.object, source_repositories: ["withso/zeros"] });
+  });
+
+  it("admits only one concurrent workspace for a Dev fixture receipt and restores it without a Computer", async () => {
+    const input = { organizationId: org, creatorUserId: creator, name: "Dev fixture",
+      repository: "zeros-dev-tester-1/zd-fixture-1", branch: `zd-ghfix001-${"a".repeat(32)}`, baseBranch: "main",
+      computerBuildId: null, sourceRepositoryId: "19", devFixture: true as const };
+    const results = await Promise.allSettled([1, 2].map(() => store.createWorkspace({ ...input, id: randomUUID() })));
+    const workspaces = results.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+    expect(workspaces).toHaveLength(1);
+    const refused = results.find(result => result.status === "rejected");
+    expect(refused?.reason).toMatchObject({ code: "idempotency_conflict" });
+    const w = workspaces[0]!;
+    await store.transition(w.id, ["creating"], "running", { boatSandboxId: "bx_fixture" });
+    await store.transition(w.id, ["running"], "stopping");
+    await save(w.id, "bx_fixture", checkpoint(w.id));
+    await store.transition(w.id, ["stopping"], "stopped");
+    await store.transition(w.id, ["stopped"], "starting");
+    const request = attemptRequest();
+    expect(await store.beginRestore(w.id, "bx_fixture", { ...request, stockFixture: true }))
+      .toMatchObject({ attempt: request.attempt, create: { from: null, name: request.name, env: request.env } });
   });
 
   it("refuses a late save from an earlier stop, so it can never replace a newer checkpoint", async () => {

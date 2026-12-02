@@ -42,7 +42,7 @@ const ALLOWED: Record<string, string> = {
   "src/reset-database.ts#inspectRowCounts": "Operator reset approval counts on the owner connection.",
   // Operator CLIs open their own transaction and set app.system before any
   // table access, on the pool the operator supplies.
-  "src/manage-account-pro.ts#manageAccountPro": "Operator CLI; sets app.system in its own transaction.",
+  "src/account-pro.ts#manageAccountPro": "Guarded Pro transaction; sets app.system before accessing account tables.",
   "src/manage-cloud-execution.ts#manageCloudExecution": "Migration-owner CLI; sets the central transaction-local system/protocol context before accessing tables.",
   "src/manage-cloud-workspace-entitlement.ts#manageCloudWorkspaceEntitlement":
     "Operator CLI; sets app.system in its own transaction.",

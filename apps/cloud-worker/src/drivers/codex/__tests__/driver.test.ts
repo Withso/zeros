@@ -29,6 +29,13 @@ const prose = (events: SessionNotification[]) => events.flatMap(({ update }) =>
   update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" ? [update.content.text] : []).join("");
 
 describe("Codex driver with an offline app-server process", () => {
+  it("uses the repository review model for native review", async () => {
+    const { driver, events } = setup();
+    await driver.open({ ...openInput, reviewModel: "repo-review" });
+    await driver.prompt(content("/review"));
+    expect(JSON.parse(prose(events))).toEqual({ config: 'review_model="repo-review"', target: { type: "uncommittedChanges" } });
+  });
+
   it("sends default and logs once when Fast is selected and the catalog is unavailable", async () => {
     const { driver, events } = setup({ modelListUnavailable: true });
     const onLog = vi.fn();

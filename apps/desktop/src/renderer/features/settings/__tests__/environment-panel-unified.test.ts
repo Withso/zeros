@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const f = vi.hoisted(() => ({ allowed: true, personal: false, member: true, scope: "cloud", user: "owner", epoch: 1,
-  organization: "11111111-1111-4111-8111-111111111111", read: vi.fn(), local: vi.fn(),
+  organization: "11111111-1111-4111-8111-111111111111", read: vi.fn(), local: vi.fn(), picker: vi.fn(),
   data: { repositoryId: "123", revision: 1, versionId: "22222222-2222-4222-8222-222222222222", updatedAt: null,
     variables: [{ name: "APP_SECRET", bytes: 30 }], files: [{ path: "config/.env.local", bytes: 40 }] } }));
 vi.mock("../../../config/release-channel", () => ({ isFeatureEnabled: () => f.allowed }));
@@ -20,7 +20,10 @@ vi.mock("../environment-selection", () => ({
   readEnvironmentSelection: () => ({ scope: f.scope, repository: { id: "123", owner: "fixture", name: "repo", defaultBranch: "main", canPush: true, private: true } }),
   saveEnvironmentSelection: vi.fn(),
 }));
-vi.mock("../cloud-repository-picker", () => ({ CloudRepositoryPicker: () => "Choose repository" }));
+vi.mock("../cloud-repository-picker", () => ({ CloudRepositoryPicker: (props: unknown) => {
+  f.picker(props);
+  return "Choose repository";
+} }));
 vi.mock("../../../state/use-recovering-read", () => ({ useRecoveringRead: () => { f.read(); return { data: f.data, loading: false, error: null, readError: null, refresh() {} }; } }));
 
 import { EnvironmentPanel } from "../environment-panel";
@@ -37,6 +40,10 @@ it("shows this Mac and the cloud as two groups on one page, whatever tab was sav
   expect(html).not.toContain("Cloud environment");
   expect(f.local).toHaveBeenCalledTimes(1);
   expect(saveEnvironmentSelection).not.toHaveBeenCalled();
+});
+it("requires repository configuration support in the Cloud Environment picker", () => {
+  render();
+  expect(f.picker).toHaveBeenCalledWith(expect.objectContaining({ requiresRepositoryConfiguration: true }));
 });
 it.each(["personal", "paused", "withdrawn"])("shows only this Mac without cloud reads for %s", mode => {
   if (mode === "personal") f.personal = true;

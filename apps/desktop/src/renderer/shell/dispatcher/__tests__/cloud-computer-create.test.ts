@@ -131,17 +131,24 @@ describe("Create from the active Cloud Computer", () => {
     state.repositories = [first];
     expect(create().computerRepository).toBe(first);
   });
-  it("sends picked branches and pull requests as plain branch names, fenced by repository owner", () => {
+  it("continues picked branches and pull requests under their own names, fenced by repository owner", () => {
     const owner = create().sourceOwner!;
     const branch = create({ owner, base: computerBranchBase("feature/topic") });
     expect(branch.baseBranch).toBe("feature/topic");
+    // The target stays the repository default, which the server knows.
     expect(cloudCreateRequest(branch)).toEqual({
       organizationId: computerOrg,
       repository: { owner: "example", name: "project" },
-      baseBranch: "feature/topic",
+      sourceBranch: "feature/topic",
     });
-    const pr = { owner, base: computerPrBase({ number: 7, title: "Topic", url: "https://github.com/example/project/pull/7", headBranch: "topic" }) };
+    const pr = { owner, base: computerPrBase({ number: 7, title: "Topic", url: "https://github.com/example/project/pull/7", headBranch: "topic", baseBranch: "release" }) };
     expect(create(pr).baseBranch).toBe("topic");
+    expect(cloudCreateRequest(create(pr))).toEqual({
+      organizationId: computerOrg,
+      repository: { owner: "example", name: "project" },
+      sourceBranch: "topic",
+      baseBranch: "release",
+    });
     state.org = otherComputerOrg;
     expect(create(pr).baseBranch).toBeNull();
   });

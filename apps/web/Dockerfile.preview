@@ -48,6 +48,8 @@ ENV WRANGLER_SEND_METRICS=false \
     CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false
 WORKDIR /app
 COPY --from=build --chown=node:node /repo/apps/web ./
+# WORKDIR creates /app as root; wrangler writes .wrangler/ beside dist at start.
+RUN chown node:node /app
 USER node
 EXPOSE 8080
 CMD ["sh", "scripts/preview-serve.sh"]

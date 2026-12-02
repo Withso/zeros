@@ -164,17 +164,42 @@ it("accepts a router path only as a Zeros Dev preview's own base, and origins ex
     expect(() => loadConfig({ ...base, CLOUD_V2_API_URL: apiUrl })).toThrow("CLOUD_V2_API_URL");
   const database = new URL("postgresql://aws-eu-central-1-1.pg.psdb.cloud:5432/postgres?sslmode=verify-full");
   database.username = "pscale_api_runtime.zdab12cd34"; database.password = "synthetic-test-password";
-  const preview = { ...base, NODE_ENV: "production", HOST: "0.0.0.0", RAILWAY_PROJECT_ID: "eb9b82dc-f117-48f1-8806-e63e9d2984c6",
-    RAILWAY_ENVIRONMENT_NAME: "zd-1", DATABASE_URL: database.toString(), DATABASE_MIGRATIONS_ON_BOOT: "false",
+  const preview = { ...base, BOAT_API_KEY: undefined, ZEROS_PREVIEW_BOAT_PROOF: "c".repeat(64), NODE_ENV: "production", HOST: "0.0.0.0", RAILWAY_PROJECT_ID: "eb9b82dc-f117-48f1-8806-e63e9d2984c6",
+    WORKOS_API_KEY: undefined, ZEROS_PREVIEW_WORKOS_PROOF: "d".repeat(64),
+    RAILWAY_ENVIRONMENT_NAME: "zd-ab12cd34", DATABASE_URL: database.toString(), DATABASE_MIGRATIONS_ON_BOOT: "false",
     ZEROS_DEV_ENVIRONMENT: "preview", ZEROS_PREVIEW_ID: "ab12cd34", ZEROS_PREVIEW_LEASE: "0123456789ab", ZEROS_PREVIEW_COMMIT: "a".repeat(40), ZEROS_PREVIEW_ROUTER_PROOF: "b".repeat(64), AUTH_PROVIDER: "workos",
-    AUTH_AUDIENCE: "https://dev-api.zeros.build", APP_ORIGIN: "https://dev-app.zeros.build", INVITE_LINK_BASE: "https://dev-app.zeros.build/invite" };
+    AUTH_AUDIENCE: "https://dev-api.zeros.build", APP_ORIGIN: "https://dev-app.zeros.build", INVITE_LINK_BASE: "https://dev-app.zeros.build/invite",
+    CLOUD_V2_API_URL: "https://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab",
+    CLOUD_V2_REALTIME_URL: "wss://dev-api.zeros.build/p/zd-ab12cd34/0123456789ab" };
+  expect(loadConfig(preview).cloudV2).toMatchObject({ boat: { preview: { id: preview.ZEROS_PREVIEW_ID, proof: preview.ZEROS_PREVIEW_BOAT_PROOF } },
+    readyCopies: false, sharedBaseOverride: { kind: "off" } });
+  expect(loadConfig({ ...preview, CLOUD_V2_ENABLED: "false", ZEROS_PREVIEW_BOAT_PROOF: undefined }).cloudV2).toBeNull();
+  for (const extra of [{ BOAT_API_KEY: "direct-provider-key" }, { BOAT_BILLING_ORG: "team_fixture" }, { ZEROS_PREVIEW_BOAT_PROOF: "" },
+    { CLOUD_V2_READY_COPIES_ENABLED: "true" }, { CLOUD_V2_SHARED_BASE_SNAPSHOT: "auto" },
+    { CLOUD_V2_SHARED_BASE_SNAPSHOT: "zeros-dev-ab12cd34-0123456789ab-base-aaaaaaaaaaaa" },
+    { CLOUD_V2_SHARED_BASE_SNAPSHOT: "zeros-alpha-base-aaaaaaaaaaaa" }])
+    expect(() => loadConfig({ ...preview, ...extra })).toThrow("preview Boat");
+  expect(() => loadConfig({ ...base, ZEROS_PREVIEW_BOAT_PROOF: preview.ZEROS_PREVIEW_BOAT_PROOF })).toThrow("unexpected preview Boat");
   for (const suffix of ["", "/"])
-    expect(loadConfig({ ...preview, CLOUD_V2_API_URL: `https://dev-api.zeros.build/p/zd-1/0123456789ab${suffix}`,
-      CLOUD_V2_REALTIME_URL: `wss://dev-api.zeros.build/p/zd-1/0123456789ab${suffix}` }).cloudV2)
-      .toMatchObject({ apiUrl: "https://dev-api.zeros.build/p/zd-1/0123456789ab", realtimeUrl: "wss://dev-api.zeros.build/p/zd-1/0123456789ab" });
-  // Another slot's or lease's base is not this preview's.
-  for (const path of ["/p/zd-2/0123456789ab", "/p/zd-1/ffffffffffff", "/p/zd-1/0123456789ab/extra"])
+    expect(loadConfig({ ...preview, CLOUD_V2_API_URL: preview.CLOUD_V2_API_URL + suffix,
+      CLOUD_V2_REALTIME_URL: preview.CLOUD_V2_REALTIME_URL + suffix }).cloudV2)
+      .toMatchObject({ apiUrl: preview.CLOUD_V2_API_URL, realtimeUrl: preview.CLOUD_V2_REALTIME_URL });
+  const noStaticKeys = { ...preview, CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "", CLOUD_V2_RUNTIME_STORE_SECRET_ACCESS_KEY: "" };
+  for (const input of [preview, noStaticKeys]) {
+    const config = loadConfig(input).cloudV2!;
+    const storage = { endpoint: env.CLOUD_V2_RUNTIME_STORE_ENDPOINT, bucket: env.CLOUD_V2_RUNTIME_STORE_BUCKET, credentialProvider: expect.any(Function) };
+    expect(config.runtime.store).toEqual(storage);
+    expect(config.previewCheckpoints).toEqual(storage);
+    expect(config.previewCheckpoints).not.toEqual(config.runtime.store);
+  }
+  expect(loadConfig(base).cloudV2?.runtime.store).toMatchObject({ accessKeyId: "fixture", secretAccessKey: "fixture" });
+  expect(loadConfig(base).cloudV2?.previewCheckpoints).toBeUndefined();
+  expect(() => loadConfig({ ...base, CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID: "" })).toThrow("CLOUD_V2_RUNTIME_STORE_ACCESS_KEY_ID");
+  for (const path of ["", "/p/zd-other001/0123456789ab", "/p/zd-ab12cd34/ffffffffffff", "/p/zd-ab12cd34/0123456789ab/extra"]) {
     expect(() => loadConfig({ ...preview, CLOUD_V2_API_URL: `https://dev-api.zeros.build${path}` })).toThrow("CLOUD_V2_API_URL");
+    expect(() => loadConfig({ ...preview, CLOUD_V2_REALTIME_URL: `wss://dev-api.zeros.build${path}` })).toThrow("CLOUD_V2_REALTIME_URL");
+  }
+  expect(() => loadConfig({ ...preview, ZEROS_PREVIEW_ID: "../other" })).toThrow(/preview/i);
 });
 it("keeps cloud in Personal organizations off until a deployment enables it", () => {
   const key = generateKeyPairSync("ed25519").privateKey.export({ format: "der", type: "pkcs8" }).toString("base64");

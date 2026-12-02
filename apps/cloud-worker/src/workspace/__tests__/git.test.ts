@@ -48,6 +48,23 @@ it("includes the first committed README in All changes only", async () => {
     .toEqual({ all: 1, uncommitted: 0, staged: 0, unstaged: 0 });
 });
 
+it("excludes established history when the unfetched base name is missing", async () => {
+  const { scope, git } = await repositoryFixture();
+  await git("branch", "-m", "main", "trunk");
+  await git("remote", "add", "origin", "https://example.invalid/fixture.git");
+  const service = new GitService(scope);
+  const changes = () => service.handle("git.diff", { mode: "worktree-vs-base", base: "missing" });
+  expect(await changes()).toMatchObject({ hunks: [] });
+  expect(await service.handle("git.changeCounts", {})).toMatchObject({ all: 0 });
+
+  // Another branch exists, but only tracks an unrelated root.
+  await git("switch", "--orphan", "unrelated");
+  await git("commit", "--allow-empty", "-m", "unrelated");
+  await git("switch", "workspace/fixture");
+  await git("branch", "-D", "trunk");
+  expect(await changes()).toMatchObject({ hunks: [{ filePath: "readme.txt" }] });
+});
+
 it("returns no commits for a deleted base in a populated repository", async () => {
   const { scope, git } = await repositoryFixture();
   await git("update-ref", "refs/remotes/origin/main", "main");
@@ -250,7 +267,7 @@ it.each(["verified", "unavailable"])("checks untracked destinations before an or
     expect(run.mock.calls.some(([, args]) => args[0] === "push")).toBe(false);
   } else {
     await expect(push).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
-    expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], expect.any(Object));
+    expect(run).toHaveBeenCalledWith("git", ["push", "--porcelain", "-u", "origin", `refs/heads/${branch}`], expect.any(Object));
   }
   expect(run.mock.calls.filter(([, args]) => args[0] === "ls-remote"))
     .toEqual([["git", ["ls-remote", "--", mirror, "HEAD", "refs/heads/*"], { readOnly: true, timeout: 10_000 }]]);
@@ -327,7 +344,7 @@ it.each(["a distinct push URL", "no tracking ref"])("waits for a branch probe wi
 
   probeTimesOut = false;
   await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
-  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
+  expect(run).toHaveBeenCalledWith("git", ["push", "--porcelain", "-u", "origin", `refs/heads/${branch}`], { timeout: 120_000 });
 });
 
 it("pushes to a large tracked repository even when listing its remote refs would time out", async () => {
@@ -335,7 +352,7 @@ it("pushes to a large tracked repository even when listing its remote refs would
   await git("remote", "add", "origin", "https://github.com/fixture/large.git");
   await git("update-ref", "refs/remotes/origin/main", "HEAD");
   const branch = await git("branch", "--show-current");
-  const command = commandRunner(root);
+  const command = commandRunner(root, { GIT_CONFIG_GLOBAL: "/dev/null" });
   const run = vi.fn<typeof command>(async (program, args, options) => {
     if (args[0] === "ls-remote") throw gitCommandError("", { killed: true });
     if (args[0] === "push") return { stdout: "", code: 0 };
@@ -344,7 +361,56 @@ it("pushes to a large tracked repository even when listing its remote refs would
   const service = new GitService(scope, { run });
   await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: `origin/${branch}` });
   expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
-  expect(run).toHaveBeenCalledWith("git", ["push", "-u", "origin", branch], { timeout: 120_000 });
+  expect(run).toHaveBeenCalledWith("git", ["push", "--porcelain", "-u", "origin", `refs/heads/${branch}`], { timeout: 120_000 });
+});
+
+it("reuses evidence for a distinct rewritten push target only while its tracking ref and destination match", async () => {
+  const { directory, root, scope, git } = await repositoryFixture();
+  const fetchUrl = join(directory, "fetch.git"), pushUrl = join(directory, "push.git");
+  await git("init", "--bare", fetchUrl);
+  await git("init", "--bare", pushUrl);
+  await git("remote", "add", "origin", fetchUrl);
+  await git("push", "origin", "main");
+  await git("config", `url.${pushUrl}.pushInsteadOf`, fetchUrl);
+  const command = commandRunner(root);
+  let rejectPush = false;
+  const run = vi.fn<typeof command>(async (program, args, options) => {
+    if (rejectPush && args[0] === "push") throw new Error("push rejected");
+    return command(program, args, options);
+  });
+  const service = () => new GitService(scope, { run });
+  await git("push", "--dry-run", "origin", "main");
+  expect(await git("config", "--local", "--list")).not.toContain("zerospublished");
+  await expect(service().handle("git.push", {})).rejects.toThrow("Push the first commit");
+  await git("push", pushUrl, "main");
+  rejectPush = true;
+  await expect(service().handle("git.push", {})).rejects.toThrow("push rejected");
+  expect(await git("config", "--local", "--list")).not.toContain("zerospublished");
+  rejectPush = false;
+  await service().handle("git.push", {});
+  run.mockClear();
+  await service().handle("git.push", {});
+  expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(false);
+  const branch = await git("branch", "--show-current");
+  await git("update-ref", "-d", `refs/remotes/origin/${branch}`);
+  run.mockClear();
+  await service().handle("git.push", {});
+  expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(true);
+  // A custom fetch refspec leaves the conventional tracking ref at an unrelated commit.
+  await git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/fetch-only/*");
+  await git("commit", "--allow-empty", "-m", "unrelated tracking point");
+  await git("update-ref", `refs/remotes/origin/${branch}`, "HEAD");
+  await git("commit", "--allow-empty", "-m", "publish a different object");
+  await service().handle("git.push", {});
+  run.mockClear();
+  await service().handle("git.push", {});
+  expect(run.mock.calls.some(([, args]) => args[0] === "ls-remote")).toBe(true);
+  const empty = join(directory, "empty.git");
+  await git("init", "--bare", empty);
+  await git("remote", "set-url", "--push", "origin", empty);
+  await expect(service().handle("git.push", {})).rejects.toThrow("Push the first commit");
+  await git("remote", "set-url", "--add", "--push", "origin", pushUrl);
+  await expect(service().handle("git.push", {})).rejects.toThrow("Seed each empty push destination");
 });
 
 it.each(["the push URL differs", "the last tracking ref was pruned"])("rechecks a non-GitHub destination when %s", async firstPushEvidence => {
@@ -602,4 +668,63 @@ it("lists the changed files instead of an empty diff when the tracked patch is t
   expect(result.text).toContain("A new.txt (untracked)");
   expect(result.text).toContain("Ask for one file at a time");
   expect(result.text).not.toContain("+changed line");
+});
+
+it("explains a continued branch's push that another clone got to first, and pushes after a pull", async () => {
+  const { directory, git, scope } = await repositoryFixture();
+  const bare = join(directory, "remote.git"), other = join(directory, "other");
+  await git("init", "--bare", "--initial-branch=main", bare);
+  await git("remote", "add", "origin", bare);
+  await git("switch", "-c", "feature/topic");
+  await git("push", "-u", "origin", "main", "feature/topic");
+  // Another workspace's VM holds the same branch and pushes first.
+  const run = commandRunner(directory), elsewhere = (...args: string[]) => commandRunner(other)("git", args);
+  await run("git", ["clone", "--branch", "feature/topic", bare, other]);
+  await elsewhere("-c", "user.name=Other", "-c", "user.email=other@example.invalid", "commit", "--allow-empty", "-m", "theirs");
+  await elsewhere("push");
+  await git("commit", "--allow-empty", "-m", "mine");
+  const continued = new GitService(new WorkspaceScope({ ...scope.workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true }));
+  await expect(continued.handle("git.push", {})).rejects.toMatchObject({
+    code: "GIT_COMMAND_FAILED", message: "Someone else pushed to feature/topic. Pull their changes, then push again.",
+  });
+  // The refusal refreshes the tracking ref, so status reports the new commit and Pull is offered at once.
+  expect(await git("rev-list", "--count", "HEAD..origin/feature/topic")).toBe("1");
+  await expect(continued.handle("git.pull", { strategy: "rebase" })).resolves.toMatchObject({ applied: true });
+  await expect(continued.handle("git.push", {})).resolves.toMatchObject({ remoteRef: "origin/feature/topic", ahead: 0, behind: 0 });
+});
+
+it("pushes and pulls a branch that shares its name with a tag", async () => {
+  const { directory, git, scope } = await repositoryFixture();
+  const bare = join(directory, "remote.git"), other = join(directory, "other");
+  await git("init", "--bare", "--initial-branch=main", bare);
+  await git("remote", "add", "origin", bare);
+  await git("switch", "-c", "release/1");
+  await git("push", "-u", "origin", "main", "refs/heads/release/1:refs/heads/release/1");
+  await git("tag", "release/1"); await git("push", "origin", "refs/tags/release/1");
+  const service = new GitService(new WorkspaceScope({ ...scope.workspace, branch: "release/1", baseBranch: "main", sourceExisting: true }));
+  await git("commit", "--allow-empty", "-m", "mine");
+  await expect(service.handle("git.push", {})).resolves.toMatchObject({ remoteRef: "origin/release/1", ahead: 0, behind: 0 });
+  const run = commandRunner(directory), elsewhere = (...args: string[]) => commandRunner(other)("git", args);
+  await run("git", ["clone", "--branch", "release/1", bare, other]);
+  await elsewhere("-c", "user.name=Other", "-c", "user.email=other@example.invalid", "commit", "--allow-empty", "-m", "theirs");
+  await elsewhere("push", "origin", "refs/heads/release/1:refs/heads/release/1");
+  const theirs = (await elsewhere("rev-parse", "HEAD")).stdout.trim();
+  await expect(service.handle("git.pull", { strategy: "merge" })).resolves.toMatchObject({ applied: true });
+  expect(await git("rev-parse", "HEAD")).toBe(theirs);
+});
+
+it("pushes a branch to the destination its remote's push mapping names", async () => {
+  const { directory, git, scope } = await repositoryFixture();
+  const bare = join(directory, "remote.git");
+  await git("init", "--bare", "--initial-branch=main", bare);
+  await git("remote", "add", "origin", bare);
+  await git("push", "origin", "main");
+  await git("switch", "-c", "topic");
+  await git("config", "remote.origin.push", "refs/heads/topic:refs/heads/integration/topic");
+  await git("commit", "--allow-empty", "-m", "mapped");
+  const head = await git("rev-parse", "HEAD");
+  await new GitService(scope).handle("git.push", {});
+  const remote = (...args: string[]) => commandRunner(bare)("git", args);
+  expect((await remote("rev-parse", "refs/heads/integration/topic")).stdout.trim()).toBe(head);
+  await expect(remote("rev-parse", "--verify", "--quiet", "refs/heads/topic")).rejects.toThrow();
 });

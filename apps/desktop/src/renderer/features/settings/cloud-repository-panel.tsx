@@ -9,13 +9,15 @@ import { useActiveOrganization, useTeams } from "../team/team-store";
 import { usableCloudOrganization } from "../team/personal-cloud";
 import { editableRepositories } from "./cloud-computer-model";
 import { computers, computerKey, patchRepository, TYPING_SAVE_MS, useRecipeDraft, type CachedComputer } from "./cloud-computer-store";
+import { CloudBehaviorSettings } from "./cloud-behavior-settings";
 import { SettingsGroup, SettingsSection } from "./settings-ui";
 import { BuildSecretsSection } from "./build-secrets-section";
 import { useCloudProjectFor } from "./cloud-github-levels";
 
-export type CloudRepositoryTab = "git" | "environment";
+export type CloudRepositoryTab = "git" | "actions" | "environment";
 export const CLOUD_REPOSITORY_TABS: ReadonlyArray<{ id: CloudRepositoryTab; label: string }> = [
   { id: "git", label: "Git" },
+  { id: "actions", label: "Actions" },
   { id: "environment", label: "Environment" },
 ];
 
@@ -68,7 +70,7 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
   const update = (patch: { ref?: string; setup?: string; setupScript?: string }) =>
     draft.edit(patchRepository(configured, repository, patch), TYPING_SAVE_MS);
 
-  if (!canManage) return <SettingsSection title="Cloud Computer" description="Only owners and admins manage it." />;
+  if (!canManage && part) return <SettingsSection title="Cloud Computer" description="Only owners and admins manage it." />;
   if (data && !row)
     return (
       <SettingsGroup>
@@ -125,10 +127,14 @@ function RepositoryScope({ userId, organizationId, canManage, repository, tab, o
           <Button variant="ghost" onClick={onOpenComputer}>Build on Cloud Computer</Button>
         </div>
         <TabsContent value="git">
-          {branch}
+          {canManage && branch}
+          <CloudBehaviorSettings repository={repository} part="git" active={active && tab === "git"} />
+        </TabsContent>
+        <TabsContent value="actions">
+          <CloudBehaviorSettings repository={repository} part="actions" active={active && tab === "actions"} />
         </TabsContent>
         <TabsContent value="environment">
-          {setup}
+          {canManage ? setup : <SettingsSection title="Cloud Computer" description="Only owners and admins manage it." />}
         </TabsContent>
       </Tabs>
     </div>

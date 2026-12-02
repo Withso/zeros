@@ -14,7 +14,8 @@
 //     and can leave checkpoint conflicts — both are surfaced.
 
 import { projectGroupLookup } from "./project-identity";
-import { useCallback } from "react";
+import { Button } from "../shared/ui/primitives/button";
+import { createElement, Fragment, useCallback } from "react";
 import { unstable_batchedUpdates } from "react-dom";
 import { forgetAdoptedWorktree, recordAdoptedWorktree } from "./adopted-worktrees";
 
@@ -483,6 +484,10 @@ function showCorruptedWorkspaceToast(workspace: Workspace): void {
 }
 
 interface ArchiveFeedbackOptions {
+  keepBranch?: boolean;
+  onDeferred?: () => void;
+  confirmedUnpushedHead?: string;
+  mergedPullRequest?: { number: number; head: string };
   label?: string;
   /** Runs in the same React batch that moves the confirmed row into Archived. */
   onArchived?: (workspace: Workspace) => void;
@@ -498,10 +503,9 @@ function commitConfirmedArchive(
   repoint = true,
 ): void {
   trackGitOp({ op: "workspace_archive", outcome: "ok" });
-  // Child workspaces an agent created from this one archive with it, including
-  // after a timed-out archive is confirmed late.
+  // Cascade an explicit archive. Each child needs its own eligibility check for automatic archive.
   for (const child of peekLiveWorkspaceUnion()) {
-    if (child.parentWorkspaceId === original.id && !child.archivedAt) {
+    if (!opts?.mergedPullRequest && child.parentWorkspaceId === original.id && !child.archivedAt) {
       void archiveWorkspaceWithFeedback(child, dispatch);
     }
   }
@@ -649,15 +653,21 @@ export async function archiveWorkspaceWithFeedback(
   // The click publishes its complete destination before yielding to I/O. Keep
   // confirmed rows, runtime state, and drafts until the operation finishes.
   unstable_batchedUpdates(() => {
-    beginWorkspaceArchive(workspace.id, workspace);
-    repointViewIfActive(workspace, dispatch);
+    if (!opts?.mergedPullRequest) {
+      beginWorkspaceArchive(workspace.id, workspace);
+      repointViewIfActive(workspace, dispatch);
+    }
   });
   await runArchive(workspace, dispatch);
 }
 
 async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<void> {
+  const opts = archiveFlights.get(workspace.id)?.opts;
   try {
     const result = await workspaceArchive({
+      ...(opts?.keepBranch ? { keepBranch: true } : {}),
+      ...(opts?.confirmedUnpushedHead ? { confirmedUnpushedHead: opts.confirmedUnpushedHead } : {}),
+      ...(opts?.mergedPullRequest ? { mergedPullRequest: { ...opts.mergedPullRequest, branch: workspace.branch } } : {}),
       workspaceId: workspace.id,
       stashUncommitted: true,
     });
@@ -671,6 +681,29 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
     };
     settleArchived(workspace, archivedWorkspace);
   } catch (err) {
+    if (opts?.mergedPullRequest && !isWorkspaceOpStillRunning(err)) {
+      if (isGitErrorShape(err) && err.context?.archiveInUse === true) opts.onDeferred?.();
+      settleArchiveLive(workspace, null);
+      return;
+    }
+    const head = isGitErrorShape(err) ? err.context?.unpushedHead : null;
+    if (typeof head === "string") {
+      settleArchiveLive(workspace, null);
+      const id = `archive-branch-${workspace.id}`;
+      const archive = (keepBranch: boolean) => {
+        toast.dismiss(id);
+        void archiveWorkspaceWithFeedback(workspace, dispatch, { ...opts, keepBranch, confirmedUnpushedHead: head });
+      };
+      toast.info("Archive workspace with unpushed commits?", {
+        id,
+        description: "This branch has unpushed commits. The archive keeps a local recovery snapshot.",
+        duration: Infinity,
+        actions: createElement(Fragment, null,
+          createElement(Button, { variant: "secondary", onClick: () => archive(true) }, "Archive and keep branch"),
+          createElement(Button, { variant: "primary", onClick: () => archive(false) }, "Archive and delete branch")),
+      });
+      return;
+    }
     // A concurrent device permanently deleted the row after this renderer
     // started archiving it. That is already a terminal removed state; scrub the
     // stale cache/UI instead of leaving a ghost row behind.
@@ -719,7 +752,7 @@ function settleArchived(original: Workspace, archived: Workspace): void {
     return;
   }
   archiveFlights.delete(original.id);
-  if (flight) commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, false);
+  if (flight) commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
   else commitConfirmedArchive(original, archived, useWorkspaceStore.getState().dispatch);
 }
 
@@ -793,7 +826,7 @@ async function restoreUndoneArchive(
         // never depends on one more read succeeding.
         if (latest && latest.archivedAt != null) {
           archiveFlights.delete(original.id);
-          commitConfirmedArchive(original, latest, flight.dispatch, flight.opts, false);
+          commitConfirmedArchive(original, latest, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
         } else if (latest && latest.present !== false && flight.desired === "archived") {
           // Archived again while the watch ran: archive the restored row, once
           // the engine's restore flight has let go of it.
@@ -810,7 +843,7 @@ async function restoreUndoneArchive(
     // The archive stands: publish it, as if the Unarchive never happened.
     archiveFlights.delete(original.id);
     trackGitOp({ op: "workspace_restore", outcome: "error", error: err });
-    commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, false);
+    commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
     toast.error(`Couldn't unarchive "${label}"`, {
       description: err instanceof Error ? err.message : String(err),
     });
@@ -911,10 +944,7 @@ export function useArchiveWorkspace(): (
     async (workspace, opts) => {
       // archiveWorkspaceWithFeedback owns the busy guard: an Archive after an
       // Unarchive the operation has not caught up with must still land.
-      // Agent prompts and every workspace PTY are cancelled by the engine
-      // inside the lifecycle single-flight. Keeping that authority server-side
-      // covers other windows/devices and prevents a renderer cancel request
-      // from hanging before archive is even submitted.
+      // The engine checks live work across devices inside the lifecycle single-flight.
       await archiveWorkspaceWithFeedback(workspace, dispatch, opts);
     },
     [dispatch],

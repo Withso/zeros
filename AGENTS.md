@@ -7,6 +7,7 @@ These instructions apply to the entire repository. Read and follow
 
 - Verify behavior in current source, schemas, configuration and tests. Use the
   agent skills for workflow, not as a substitute for tracing the code.
+  Comments are claims to verify against code, not evidence.
 - Trace imports, call sites, persistence keys, IPC names, environment names,
   deep links, and packaging paths before moving or renaming anything.
 - Preserve runtime behavior and serialized compatibility unless a migration is

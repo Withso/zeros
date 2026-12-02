@@ -156,6 +156,14 @@ describe("review comment references", () => {
     expect(reviewCommentDocument(result!)).toMatch(/^# GitHub check result for PR #42 by /);
   });
 
+  it("leaves outdated line comments to Activity", () => {
+    const items = threadCommentItems([
+      thread({ id: "current" }),
+      thread({ id: "outdated", outdated: true }),
+    ], 42);
+    expect(items.map((item) => item.reference.key)).toEqual(["github:current"]);
+  });
+
   it("puts unresolved comments first, each group oldest first", () => {
     const items = sortReviewComments([
       ...threadCommentItems([thread({ id: "done", resolved: true })], 1),

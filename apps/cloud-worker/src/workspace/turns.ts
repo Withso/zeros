@@ -381,14 +381,16 @@ export class TurnService {
     }
   }
 
-  private async metadata(pre: string, post: string, paths?: string[]): Promise<DiffFileSummary[]> {
+  /** `renames` is for display. Stored turns keep a move's two paths apart, because
+   * a reset restores each stored path from the turn's pre-image. */
+  private async metadata(pre: string, post: string, paths?: string[], renames = false): Promise<DiffFileSummary[]> {
     if (paths?.length === 0) return [];
     const files: DiffFileSummary[] = [];
     const targets = paths ? this.byRepository(paths) : this.repositories.map(repository => [repository, []] as const);
     for (const [repository, inside] of targets) {
       const from = this.trees(pre).get(repository.folder), to = this.trees(post).get(repository.folder);
       if (!from || !to) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");
-      const args = ["--no-ext-diff", "--no-textconv", "--no-renames", "-z", from, to, "--", ...inside.map(path => `:(literal)${path}`)];
+      const args = ["--no-ext-diff", "--no-textconv", renames ? "--find-renames" : "--no-renames", "-z", from, to, "--", ...inside.map(path => `:(literal)${path}`)];
       const [names, numbers] = await Promise.all([
         this.git(repository, ["diff", "--name-status", ...args]), this.git(repository, ["diff", "--numstat", ...args]),
       ]);
@@ -402,6 +404,7 @@ export class TurnService {
 
   /** `bare`: paths relative to each repository, for one repository's own view. */
   private async patch(pre: string, post: string, paths: string[], fullContext = false, bare = false): Promise<string> {
+    // Both sides of a move must be in `paths` for Git to pair them.
     if (!paths.length) return "";
     let patch = "";
     for (const [repository, inside] of this.byRepository(paths)) {
@@ -409,7 +412,7 @@ export class TurnService {
       if (!from || !to) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");
       // Its paths in the project folder: a/<folder>/… and b/<folder>/….
       const prefixes = repository.folder && !bare ? [`--src-prefix=a/${repository.folder}/`, `--dst-prefix=b/${repository.folder}/`] : [];
-      patch += await this.git(repository, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", ...prefixes,
+      patch += await this.git(repository, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames", ...prefixes,
         fullContext ? "-U2147483647" : "-U3", from, to, "--", ...inside.map(path => `:(literal)${path}`)], { maxBuffer: MAX_PATCH_BYTES });
     }
     return patch;
@@ -443,6 +446,12 @@ export class TurnService {
     const paths = turn.files.filter(file => path === undefined || path === file.path).map(file => file.path);
     if (!paths.length) return { patch: "" };
     if (!turn.preSnapshot || !turn.postSnapshot) throw new WorkspaceError("WORKSPACE_UNAVAILABLE", "This turn's recorded diff is no longer available.");
+    if (path !== undefined) {
+      // Either name of a moved file opens the move itself.
+      const moved = (await this.metadata(turn.preSnapshot, turn.postSnapshot, turn.files.map(file => file.path), true))
+        .find(file => file.oldPath && (file.path === path || file.oldPath === path));
+      if (moved?.oldPath) paths.splice(0, paths.length, moved.oldPath, moved.path);
+    }
     return { patch: await this.patch(turn.preSnapshot, turn.postSnapshot, paths) };
   }
 
@@ -482,7 +491,7 @@ export class TurnService {
       group.paths.push(path); groups.set(key, group);
     }
     const files: DiffFileSummary[] = [];
-    for (const group of groups.values()) files.push(...await this.metadata(group.pre, group.post, group.paths));
+    for (const group of groups.values()) files.push(...await this.metadata(group.pre, group.post, group.paths, true));
     // One repository's own view: its paths without its folder.
     if (within !== undefined) for (const file of files) {
       file.path = file.path.slice(within.length + 1);

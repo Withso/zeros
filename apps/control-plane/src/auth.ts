@@ -27,6 +27,7 @@ import {
 } from "./auth-token-contract.js";
 import { materializeProjectedMemberships } from "./workos-sync-events.js";
 import { isDeletionRecoveryRequest } from "./deletion-lifecycle.js";
+import { previewFixtureIdentity } from "./preview-workos.js";
 import { enqueueWorkOSUserDeletionCommand } from "./workos-command-outbox.js";
 import {
   assertAccountWorkOSProviderErasureSubjectLimit,
@@ -200,6 +201,19 @@ export function createAuthMiddleware(
         },
         401,
       );
+    }
+
+    if (config.previewWorkOS) {
+      if (identity.session.clientKind !== "desktop") {
+        return c.json({ error: { code: "forbidden", message: "Dev preview requires desktop sign-in" } }, 403);
+      }
+      const ownership = await previewFixtureIdentity(config.previewWorkOS, token);
+      if (ownership === "denied") {
+        return c.json({ error: { code: "forbidden", message: "Sign-in fixture is outside this preview" } }, 403);
+      }
+      if (ownership === "unavailable") {
+        return c.json({ error: { code: "authentication_temporarily_unavailable", message: "Dev fixture verification unavailable" } }, 503);
+      }
     }
 
     const user = await resolveAuthenticatedUser(

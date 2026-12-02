@@ -15,6 +15,16 @@ function setup() {
   drivers.push(driver); return { driver, ...h };
 }
 
+it("uses the saved Claude review model for the review turn and resumes with the chat model", async () => {
+  const { driver, queries } = setup();
+  await driver.open({ ...input, model: "claude-sonnet-5", reviewModel: "claude-opus-5" });
+  for (const [index, prompt, model] of [[0, "/review", "claude-opus-5"], [1, "Continue", "claude-sonnet-5"]] as const) {
+    const turn = driver.prompt(text(prompt)), query = queries[index], sent = await query.read();
+    expect(query.args.options.model).toBe(model);
+    query.push(result(sent.uuid)); await turn;
+  }
+});
+
 it("passes explicit app variables to the native query while retaining only the selected login and redacting echoes", async () => {
   const { driver, queries } = setup(), events: SessionNotification[] = [], canary = 'synthetic-app-"query"';
   driver.onEvent(event => events.push(event));

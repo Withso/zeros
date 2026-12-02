@@ -1,4 +1,5 @@
 import { app, safeStorage } from "electron";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import {
   isTerminalHistoryKey,
@@ -7,6 +8,8 @@ import {
   type TerminalHistoryKey,
   type TerminalHistoryRead,
 } from "../../../shared/terminal-history";
+import { holdQuitFor } from "../../quit-barrier";
+import { terminalHistoryCodec } from "../../terminal-history-codec";
 import { TerminalHistoryStore } from "../../terminal-history-store";
 import { snapshotLocalTerminals } from "../../terminal-history-snapshot";
 import { getMainWindow } from "../events";
@@ -16,15 +19,14 @@ let history: TerminalHistoryStore | undefined;
 
 function store(): TerminalHistoryStore {
   if (!history) {
-    history = new TerminalHistoryStore(join(app.getPath("userData"), "terminal-history"), safeStorage);
+    history = new TerminalHistoryStore(join(app.getPath("userData"), "terminal-history"), terminalHistoryCodec(safeStorage));
     const expiry = setInterval(() => {
-      try { history?.expire(); } catch { /* disk unavailable */ }
+      void history?.expire().catch(() => {});
     }, 60 * 60 * 1000);
     expiry.unref();
-    app.once("will-quit", () => {
-      clearInterval(expiry);
-      history?.flushRecency();
-    });
+    // A stalled disk must not prevent a quit or an update from completing.
+    holdQuitFor(() => Promise.race([history!.flushRecency(), delay(3_000, undefined, { ref: false })]));
+    app.once("will-quit", () => clearInterval(expiry));
   }
   return history;
 }
@@ -42,7 +44,7 @@ function validEntries(value: unknown): value is TerminalHistoryEntry[] {
   );
 }
 
-export const terminalHistory: CommandHandler = (args, event) => {
+export const terminalHistory: CommandHandler = async (args, event) => {
   const contents = getMainWindow()?.webContents;
   if (!contents || event.sender !== contents || event.senderFrame !== contents.mainFrame) {
     throw new Error("Terminal history requires the main renderer.");
@@ -54,7 +56,7 @@ export const terminalHistory: CommandHandler = (args, event) => {
     case "read":
       if (isTerminalHistoryKey(args.key)) {
         const history = store();
-        return { output: history.read(args.key), clearGeneration: history.clearedGeneration(args.key) } satisfies TerminalHistoryRead;
+        return { output: await history.read(args.key), clearGeneration: history.clearedGeneration(args.key) } satisfies TerminalHistoryRead;
       }
       break;
     case "save":

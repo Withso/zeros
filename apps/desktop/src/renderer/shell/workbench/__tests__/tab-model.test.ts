@@ -846,7 +846,8 @@ describe("normalizeWorkbenchTabs", () => {
 
     expect(out.find((tab) => tab.id === "changes-valid")).toMatchObject({
       changesView: "tree",
-      changesPresentation: "single",
+      // Changes always shows every file; a legacy single-file choice drops.
+      changesPresentation: undefined,
       changesRequestedFile: undefined,
       viewerMode: undefined,
     });

@@ -73,11 +73,16 @@ function localPullRequestSource(
     pr.headRepository &&
     pr.url.toLowerCase() ===
       `https://github.com/${pr.headRepository}/pull/${pr.number}`.toLowerCase();
+  // Continue the PR: push to its head branch, target its base, link it. A
+  // fork's head is in another repository, so its pushes are refused.
   return {
     number: pr.number,
     remote,
     headSha: pr.headSha ?? "",
-    targetBranch: sameRepository ? pr.headBranch : pr.baseBranch,
+    targetBranch: pr.baseBranch,
+    headBranch: pr.headBranch,
+    url: pr.url,
+    ...(!sameRepository ? { headRepository: pr.headRepository || "a fork" } : {}),
   };
 }
 
@@ -231,7 +236,9 @@ export function CreateFromSource({
     const source = localPullRequestSource(refreshedPr, selectedPr.remote);
     if (
       source.headSha === selectedPr.headSha &&
-      source.targetBranch === selectedPr.targetBranch
+      source.targetBranch === selectedPr.targetBranch &&
+      source.headBranch === selectedPr.headBranch &&
+      source.headRepository === selectedPr.headRepository
     ) return;
     onChange({ ...value, localPullRequest: source });
   }, [active, onChange, refreshedPr, selectedPr, value]);

@@ -12,7 +12,7 @@ import { conversationModePort } from "./design/conversation-mode";
 import { resolveDesignCaptureConfig, setDesignCaptureConfig } from "./design/capture-client";
 import { stopDesignVerification, revokeDesignVerification } from "./design/verification-service";
 import { stopDesignPreparationWorkers } from "./design/preparation-pool";
-import { configureDesignStyleBuilds, designStyleInputChanged, presentDesignStyleBuildRoots, stopDesignStyleBuilds } from "./design/style-builds";
+import { configureDesignStyleBuilds, designBuildsInUse, designStyleInputChanged, presentDesignStyleBuildRoots, stopDesignStyleBuilds } from "./design/style-builds";
 import { DesignChangePoller, designSnapshotDirectory } from "./design/change-poller";
 import { DesignFrameChanges } from "./design/frame-changes";
 import { DesignRecordingAhead, designRecordingAheadDeps } from "./design/recording-ahead";
@@ -186,7 +186,7 @@ import {
 import { RunManager } from "./run/run-manager";
 import { getLocalWorkspaceOwnerForPath, getWorkspaceById, getWorkspaceByPath, listWorkspaces } from "./git/state";
 import { listKnownRepoRoots } from "./db/projects";
-import { resolveRunActions } from "./settings/repo-scripts";
+import { exclusiveWorkspaceRuns, resolveRunActions } from "./settings/repo-scripts";
 import { configureSettingsOwnerLookup } from "./settings/team-context";
 import {
   filterRunActionsForPlatform,
@@ -321,6 +321,7 @@ import {
   getChat,
   deleteChat,
   getChatLocation,
+  resolveWorkspaceIdForFolder,
   updateChatProviderIdentity,
   upsertChat,
 } from "./db/chats";
@@ -1364,14 +1365,33 @@ export class ZerosEngine {
     this.workspace.setSetupStopper((workspaceId) =>
       this.setup.stop(workspaceId),
     );
-    // Archive/delete reaper: kill every engine-owned process still working
+    const archiveInUse = (workspaceId: string, root: string) => {
+      if (this.workspaceProcessStarts.get(workspaceId)?.size || this.workspaceAgentAdmissions.get(workspaceId)?.size ||
+          this.runs.archiveInUse(workspaceId) || this.setup.archiveInUse(workspaceId)) return true;
+      const owns = (cwd: string) => {
+        const owner = this.workspace.workspaceIdForCwd(cwd);
+        if (owner) return owner === workspaceId;
+        const relative = path.relative(root, cwd);
+        return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+      };
+      return this.pty.list().some(session => this.terminals.get(session.sessionId)?.workspaceId === workspaceId || owns(session.cwd)) ||
+        designBuildsInUse(owns) || [...this.activeAgentExecutions()].some(id => this.workspaceIdForAgentSession(id) === workspaceId);
+    };
+    this.workspace.setWorkspaceArchiveInUse(archiveInUse);
+    // Manual archive/delete kills every engine-owned process still working
     // inside the worktree BEFORE the folder is snapshotted/removed — the
     // setup PTY (a mid-flight `npm install` recreates directories under the
     // removal), live run-action PTYs, and shell terminals cwd'd there.
     // Terminal kills go through the explicit-close path so every client
     // drops the tab instead of showing "(exited)".
     this.workspace.setWorkspaceProcessReaper(
-      async (workspaceId, worktreePath) => {
+      async (workspaceId, worktreePath, mode = "stop-processes") => {
+        const assertIdleForAutomaticArchive = () => {
+          if (mode === "idle-only" && archiveInUse(workspaceId, worktreePath)) {
+            throw new GitError({ code: "VALIDATION_FAILED", message: "Workspace processes are still active.", context: { archiveInUse: true } });
+          }
+        };
+        assertIdleForAutomaticArchive();
         await revokeDesignVerification(workspaceId);
         await this.organizationMcp.remove(workspaceId);
         await this.launchedMcp.removeWhere(entry => entry.owner === workspaceId);
@@ -1409,44 +1429,9 @@ export class ZerosEngine {
           const owner = ownerOf(candidate);
           return owner ? owner === workspaceId : isUnderRoot(candidate);
         };
-        // Cancel manager-owned PRE-SPAWN flights before waiting: setup/run env
-        // resolution can otherwise consume the whole lifecycle timeout even
-        // though no child exists yet. These cancel-only entry points must never
-        // kill a live PTY — kill() drops the session synchronously and
-        // waitForExit() resolves true for an unknown one, so anything killed
-        // before the enumeration below would be invisible to the exit wait and
-        // the worktree could be removed while the process is still exiting.
-        // The live ones are stopped after their exit observers are registered.
-        this.setup.cancelPendingStart(workspaceId);
-        this.runs.cancelPendingStartsForWorkspace(workspaceId);
-        // Close/supersede only binds owned by this checkout. A session may not
-        // have an execution id yet, so its durable chat is the fallback owner.
-        for (const conversationId of this.conversationBindAborts.keys()) {
-          const location = getChatLocation(conversationId);
-          if (
-            location &&
-            (location.folder
-              ? belongsToWorkspace(location.folder)
-              : location.workspaceId === workspaceId)
-          ) {
-            this.invalidateConversationBind(conversationId);
-          }
+        if (mode === "stop-processes") {
+          await this.cancelWorkspaceStartsForCleanup(workspaceId, belongsToWorkspace);
         }
-        const admissions = [
-          ...(this.workspaceAgentAdmissions.get(workspaceId) ?? []),
-        ];
-        for (const admission of admissions) admission.controller.abort();
-        // Provider retirement includes process proof and outstanding grants.
-        // Keep archive ownership until that contract finishes; its successful
-        // completion must not lose a race against the ordinary start timeout.
-        await Promise.allSettled(
-          admissions.map((admission) => admission.completion),
-        );
-        // Starts already admitted before this lifecycle acquired its
-        // single-flight may still be resolving environment/session state and
-        // therefore have no PTY/session to enumerate yet. Wait for them first.
-        // Starts arriving after acquisition fail the lifecycle gate.
-        await this.waitForWorkspaceProcessStarts(workspaceId);
 
         // Agent prompts are not necessarily represented by a workspace PTY
         // (SDK-backed agents can share a gateway process). Cancel them at the
@@ -1486,7 +1471,8 @@ export class ZerosEngine {
         // A provider can ignore cooperative Stop while its process is still
         // safely disposable. Cancellation settles the durable turn first;
         // fail-closed session retirement below proves the stronger boundary.
-        await this.cancelLiveAgentSessions(agentSessionIds);
+        if (mode === "stop-processes") await this.cancelLiveAgentSessions(agentSessionIds);
+        else assertIdleForAutomaticArchive();
         const endedAgents = await Promise.all(
           [...agentSessionIds].map(async (sessionId) => {
             const agentId =
@@ -1539,22 +1525,6 @@ export class ZerosEngine {
             context: { workspaceId, worktreePath },
           });
         }
-        const ptyIds = this.pty
-          .list()
-          .filter((session) => belongsToWorkspace(session.cwd))
-          .map((session) => session.sessionId);
-        const ptyIdSet = new Set(ptyIds);
-        // Register exit observers BEFORE the managers call kill(); a fast process
-        // can otherwise exit between kill and waiter registration.
-        const exitWaits = ptyIds.map((sessionId) =>
-          this.pty.waitForExit(sessionId),
-        );
-        this.setup.stop(workspaceId);
-        this.runs.stopAllForWorkspace(workspaceId);
-        // Approved Design style builds are repository tasks in this checkout too.
-        // Observed now so a rejection before the proof below is never unhandled.
-        const designBuildsStopped = stopDesignStyleBuilds(belongsToWorkspace);
-        designBuildsStopped.catch(() => undefined);
         const terminalIds = new Set(
           this.terminals.sessionIds().filter((sessionId) => {
             const terminal = this.terminals.get(sessionId);
@@ -1574,57 +1544,15 @@ export class ZerosEngine {
             );
           }),
         );
-        for (const sessionId of terminalIds) {
-          // Exited terminals have only a registry row, no process. Live ones
-          // take the normal explicit-close path and disappear on PTY_EXIT.
-          if (ptyIdSet.has(sessionId)) {
-            this.explicitlyClosing.add(sessionId);
-            this.pty.kill(sessionId);
-          }
-        }
-        // Cover any engine-owned process cwd'd here that is not represented in
-        // setup/run/terminal registries. The operation owns this workspace, so no
-        // writer may survive into snapshot/removal.
-        for (const sessionId of ptyIds) {
-          if (!terminalIds.has(sessionId) && this.pty.has(sessionId)) {
-            this.pty.kill(sessionId);
-          }
-        }
-        const observed = await Promise.all(exitWaits);
-        if (observed.some((exited) => !exited)) {
-          throw new GitError({
-            code: "GIT_COMMAND_FAILED",
-            message: `Couldn't stop every process using ${worktreePath}`,
-            remediation:
-              "The workspace remains live. Close its terminals and running tasks, then retry.",
-            context: {
-              workspaceId,
-              worktreePath,
-              processCount: observed.filter((exited) => !exited).length,
-            },
-          });
-        }
-        try {
-          await Promise.all([
-            this.setup.proveWorkspaceBoundaryStopped(workspaceId),
-            this.runs.proveWorkspaceBoundariesStopped(workspaceId),
-            designBuildsStopped,
-          ]);
-        } catch (error) {
-          throw new GitError({
-            code: "CONTAINMENT_TEARDOWN_FAILED",
-            message: `Couldn't prove repository-task containment stopped for ${worktreePath}`,
-            cause: error,
-            remediation:
-              "The workspace remains live. Restart Zeros so stale process-domain recovery can run, then retry.",
-            context: { workspaceId, worktreePath },
-          });
+        if (mode === "stop-processes") {
+          await this.stopWorkspaceProcesses(workspaceId, worktreePath, belongsToWorkspace, terminalIds);
         }
         // Natural-exit tabs have no PTY_EXIT left to retire them. Once every
         // live process is confirmed gone, prune those stale rows too so restore
         // cannot surface a restartable terminal from the archived workspace.
         let terminalsChanged = false;
         for (const sessionId of terminalIds) {
+          if (mode === "idle-only" && this.pty.has(sessionId)) continue;
           this.explicitlyClosing.delete(sessionId);
           terminalsChanged =
             this.terminals.remove(sessionId) || terminalsChanged;
@@ -4071,6 +3999,120 @@ export class ZerosEngine {
     });
   }
 
+  private async cancelWorkspaceStartsForCleanup(
+    workspaceId: string,
+    belongsToWorkspace: (folder: string) => boolean,
+  ): Promise<void> {
+    // Cancel manager-owned PRE-SPAWN flights before waiting: setup/run env
+    // resolution can otherwise consume the whole lifecycle timeout even
+    // though no child exists yet. These cancel-only entry points must never
+    // kill a live PTY — kill() drops the session synchronously and
+    // waitForExit() resolves true for an unknown one, so anything killed
+    // before the enumeration below would be invisible to the exit wait and
+    // the worktree could be removed while the process is still exiting.
+    // The live ones are stopped after their exit observers are registered.
+    this.setup.cancelPendingStart(workspaceId);
+    this.runs.cancelPendingStartsForWorkspace(workspaceId);
+    // Close/supersede only binds owned by this checkout. A session may not
+    // have an execution id yet, so its durable chat is the fallback owner.
+    for (const conversationId of this.conversationBindAborts.keys()) {
+      const location = getChatLocation(conversationId);
+      if (
+        location &&
+        (location.folder
+          ? belongsToWorkspace(location.folder)
+          : location.workspaceId === workspaceId)
+      ) {
+        this.invalidateConversationBind(conversationId);
+      }
+    }
+    const admissions = [
+      ...(this.workspaceAgentAdmissions.get(workspaceId) ?? []),
+    ];
+    for (const admission of admissions) admission.controller.abort();
+    // Provider retirement includes process proof and outstanding grants.
+    // Keep archive ownership until that contract finishes; its successful
+    // completion must not lose a race against the ordinary start timeout.
+    await Promise.allSettled(
+      admissions.map((admission) => admission.completion),
+    );
+    // Starts already admitted before this lifecycle acquired its
+    // single-flight may still be resolving environment/session state and
+    // therefore have no PTY/session to enumerate yet. Wait for them first.
+    // Starts arriving after acquisition fail the lifecycle gate.
+    await this.waitForWorkspaceProcessStarts(workspaceId);
+  }
+
+  private async stopWorkspaceProcesses(
+    workspaceId: string,
+    worktreePath: string,
+    belongsToWorkspace: (folder: string) => boolean,
+    terminalIds: ReadonlySet<string>,
+  ): Promise<void> {
+    const ptyIds = this.pty
+      .list()
+      .filter((session) => belongsToWorkspace(session.cwd))
+      .map((session) => session.sessionId);
+    const ptyIdSet = new Set(ptyIds);
+    // Register exit observers BEFORE the managers call kill(); a fast process
+    // can otherwise exit between kill and waiter registration.
+    const exitWaits = ptyIds.map((sessionId) =>
+      this.pty.waitForExit(sessionId),
+    );
+    this.setup.stop(workspaceId);
+    this.runs.stopAllForWorkspace(workspaceId);
+    // Approved Design style builds are repository tasks in this checkout too.
+    // Observed now so a rejection before the proof below is never unhandled.
+    const designBuildsStopped = stopDesignStyleBuilds(belongsToWorkspace);
+    designBuildsStopped.catch(() => undefined);
+    for (const sessionId of terminalIds) {
+      // Exited terminals have only a registry row, no process. Live ones
+      // take the normal explicit-close path and disappear on PTY_EXIT.
+      if (ptyIdSet.has(sessionId)) {
+        this.explicitlyClosing.add(sessionId);
+        this.pty.kill(sessionId);
+      }
+    }
+    // Cover any engine-owned process cwd'd here that is not represented in
+    // setup/run/terminal registries. The operation owns this workspace, so no
+    // writer may survive into snapshot/removal.
+    for (const sessionId of ptyIds) {
+      if (!terminalIds.has(sessionId) && this.pty.has(sessionId)) {
+        this.pty.kill(sessionId);
+      }
+    }
+    const observed = await Promise.all(exitWaits);
+    if (observed.some((exited) => !exited)) {
+      throw new GitError({
+        code: "GIT_COMMAND_FAILED",
+        message: `Couldn't stop every process using ${worktreePath}`,
+        remediation:
+          "The workspace remains live. Close its terminals and running tasks, then retry.",
+        context: {
+          workspaceId,
+          worktreePath,
+          processCount: observed.filter((exited) => !exited).length,
+        },
+      });
+    }
+    try {
+      await Promise.all([
+        this.setup.proveWorkspaceBoundaryStopped(workspaceId),
+        this.runs.proveWorkspaceBoundariesStopped(workspaceId),
+        designBuildsStopped,
+      ]);
+    } catch (error) {
+      throw new GitError({
+        code: "CONTAINMENT_TEARDOWN_FAILED",
+        message: `Couldn't prove repository-task containment stopped for ${worktreePath}`,
+        cause: error,
+        remediation:
+          "The workspace remains live. Restart Zeros so stale process-domain recovery can run, then retry.",
+        context: { workspaceId, worktreePath },
+      });
+    }
+  }
+
   /** Drain work admitted before archive/delete acquired its lifecycle flight.
    *  Looping covers a start that registered just before acquisition while an
    *  earlier one was already being awaited. Fail closed after a bounded wait:
@@ -4116,7 +4158,7 @@ export class ZerosEngine {
    *  see the workspace.create block in handleWorkspaceRequest). Platform-
    *  filtered like the renderer's tabs; best-effort — a run failure must
    *  never surface on the create flow. */
-  private startRunOnCreateActions(workspaceId: string): void {
+  private startRunOnCreateActions(workspaceId: string, setupPassed = false): void {
     // A workspace an agent created gets its setup, not the user's auto-run
     // processes (dev servers per child would compete for ports and memory).
     if (this.localOrchestrationWorkspaces.delete(workspaceId)) return;
@@ -4124,7 +4166,7 @@ export class ZerosEngine {
       const ws = getWorkspaceById(workspaceId);
       if (!ws?.path || !this.workspaceAllowsProcessStart(workspaceId)) return;
       const actions = filterRunActionsForPlatform(
-        resolveRunActions(ws.path),
+        resolveRunActions(ws.path, { setupPassed }),
         normalizeRunPlatform(process.platform),
       );
       for (const action of actions) {
@@ -4139,6 +4181,7 @@ export class ZerosEngine {
             oneShot: runActionOneShot(action),
             cwd: ws.path,
             repoRoot: ws.repoRoot,
+            exclusive: exclusiveWorkspaceRuns(ws.path),
           }),
         ).catch((err) =>
           console.error(
@@ -7530,7 +7573,9 @@ export class ZerosEngine {
       startTurnRow({
         chatId,
         turnId,
-        workspaceId: loc?.workspaceId ?? null,
+        // A new workspace's first turn can start before its chat's cached id
+        // is filled in; resolve the folder so the turn is still its workspace's.
+        workspaceId: loc?.workspaceId ?? resolveWorkspaceIdForFolder(folder),
         // Store the worktree root — all turn paths/snapshots are relative to it,
         // and reset/diff (service.ts) run their git ops in this directory.
         folder: root,
@@ -8176,7 +8221,7 @@ export class ZerosEngine {
                     // run-on-create actions start once the install PASSES — a
                     // dev server before node_modules exists would just crash.
                     onPassed: () =>
-                      this.startRunOnCreateActions(created.workspaceId),
+                      this.startRunOnCreateActions(created.workspaceId, true),
                   }),
                 );
               }
@@ -8259,6 +8304,8 @@ export class ZerosEngine {
       }
     } catch (err) {
       const code = isGitError(err) || err instanceof CodeReviewError ? err.code : "WORKSPACE_OP_FAILED";
+      const archive = op === "workspace.archive" && isGitError(err) ? err.context : undefined;
+      const unpushedHead = archive?.unpushedHead;
       client.send(
         createMessage({
           type: "WORKSPACE_ERROR",
@@ -8268,6 +8315,9 @@ export class ZerosEngine {
           code,
           message: err instanceof Error ? err.message : String(err),
           remediation: isGitError(err) ? err.remediation : undefined,
+          ...(archive?.archiveInUse === true ? { context: { archiveInUse: true as const } } :
+            typeof unpushedHead === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(unpushedHead)
+              ? { context: { unpushedHead } } : {}),
         }),
       );
       // Mutation failures are operationally important even when they are an
@@ -9550,7 +9600,10 @@ export class ZerosEngine {
     return path.join(engineRuntimeDir(this.root), "busy");
   }
   private activeAgentExecutionCount(): number {
-    const executions = new Set([...this.activePrompts].map((prompt) => prompt.sessionId));
+    return this.activeAgentExecutions().size;
+  }
+  private activeAgentExecutions(): Set<string> {
+    const executions = new Set([...this.promptSessions, ...[...this.activePrompts].map(prompt => prompt.sessionId)]);
     for (const [executionId, response] of this.sessionLoadResponses) {
       if (!this.sessionAgent.has(executionId)) continue;
       const background = response.backgroundTasks;
@@ -9558,7 +9611,7 @@ export class ZerosEngine {
         executions.add(executionId);
       }
     }
-    return executions.size;
+    return executions;
   }
   private enterPrompt(prompt: ActivePromptContext): void {
     if (this.activePrompts.has(prompt)) return;

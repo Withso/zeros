@@ -22,6 +22,7 @@ function fixture(repositories: { repository: string; defaultBranch: string | nul
   const requireAdmin = vi.fn(async (): Promise<void> => { throw new HttpError(403, "forbidden", "Requires an owner or admin"); });
   const overview = vi.fn(async () => ({ activeBuildId: null as string | null }));
   const remoteHead = vi.fn<NonNullable<CloudV2RouteDeps["remoteHead"]>>(async () => "a".repeat(40));
+  const githubDefaultBranch = vi.fn<NonNullable<CloudV2RouteDeps["githubDefaultBranch"]>>(async () => "master");
   const log = vi.fn(async () => "source-derived-log-canary");
   const logRepositories = vi.fn(async () => [{ repository: "example/project", repositoryId: "42" }, { repository: "example/private", repositoryId: "43" }]);
   const installedRepositories = vi.fn(async () => repositories);
@@ -38,14 +39,14 @@ function fixture(repositories: { repository: string; defaultBranch: string | nul
     ? c.json({ error: { code: error.code, message: error.message } }, error.status)
     : c.json({ error: { code: "internal" } }, 500));
   app.route("/", createCloudV2Routes({
-    store: { createWorkspace, activeComputer, get, readCreateReceipt, createWorkspaceOnce }, computers: { requireMember, requireAdmin, overview, log, logRepositories }, installedRepositories, authorizeRepository, authorizeSourceTargets, authorizeBuildRepository, authorizeSource, remoteHead,
+    store: { createWorkspace, activeComputer, get, readCreateReceipt, createWorkspaceOnce }, computers: { requireMember, requireAdmin, overview, log, logRepositories }, installedRepositories, authorizeRepository, authorizeSourceTargets, authorizeBuildRepository, authorizeSource, remoteHead, githubDefaultBranch,
     sourceRepositoryId, bridgeBaseUrl: "wss://dev.example.test", ...extra,
   } as unknown as CloudV2RouteDeps));
   const create = (body: Record<string, unknown> = {}, key?: string) => app.request("/v1/cloud-v2/workspaces", {
     method: "POST", headers: { "content-type": "application/json", ...(key ? { "Idempotency-Key": key } : {}) },
     body: JSON.stringify({ organizationId: org, repository: "example/project", ...body }),
   });
-  return { app, create, requireMember, requireAdmin, overview, remoteHead, installedRepositories, authorizeRepository, authorizeSourceTargets, authorizeBuildRepository, sourceRepositoryId, authorizeSource, readCreateReceipt, createWorkspaceOnce, get, activeComputer, buildId, createWorkspace, log, logRepositories };
+  return { app, create, requireMember, requireAdmin, overview, remoteHead, githubDefaultBranch, installedRepositories, authorizeRepository, authorizeSourceTargets, authorizeBuildRepository, sourceRepositoryId, authorizeSource, readCreateReceipt, createWorkspaceOnce, get, activeComputer, buildId, createWorkspace, log, logRepositories };
 }
 
 describe("cloud workspace rename", () => {
@@ -109,6 +110,28 @@ describe("cloud workspace rename", () => {
 });
 
 describe("cloud v2 creation", () => {
+  it("creates an assigned fixture through the normal route using only the trusted run receipt", async () => {
+    const repository = "zeros-dev-tester-1/zd-fixture-1", branch = `zd-ghfix001-${"a".repeat(32)}`;
+    const prepare = vi.fn(async () => ({ repository, branch, baseBranch: "main", repositoryId: 73,
+      capability: "d".repeat(64), expiresAt: Date.now() + 60_000 }));
+    const f = fixture(null, { devGithub: { prepare, isFixtureRepository: name => name === repository } as CloudV2RouteDeps["devGithub"] });
+    const create = (input: Record<string, unknown>) => f.app.request("/v1/cloud-v2/workspaces", {
+      method: "POST", headers: { "content-type": "application/json", authorization: "Bearer synthetic" },
+      body: JSON.stringify({ organizationId: org, repository, ...input }),
+    });
+    expect((await create({ branch: "unrelated" })).status).toBe(409);
+    expect((await create({ baseBranch: "release" })).status).toBe(409);
+    expect(f.createWorkspace).not.toHaveBeenCalled();
+    const created = await create({});
+    expect(created.status).toBe(201);
+    expect(prepare).toHaveBeenLastCalledWith({ organizationId: org, userId: member }, repository, "Bearer synthetic");
+    expect(f.createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      repository, sourceRepositoryId: "73", branch, baseBranch: "main", computerBuildId: null, devFixture: true,
+    }));
+    expect(f.createWorkspace.mock.calls[0]?.[0]).not.toHaveProperty("capability");
+    expect(f.activeComputer).not.toHaveBeenCalled();
+  });
+
   it("advertises no chat edit route when its store is absent", async () => {
     const f = fixture(), id = "55555555-5555-4555-8555-555555555555";
     const document = await (await f.app.request(`/v1/cloud-v2/workspaces/${id}`)).json();
@@ -337,6 +360,59 @@ describe("cloud v2 creation", () => {
     expect(f.installedRepositories).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [{ sourceBranch: "feature/topic" }, "feature/topic", "master"],
+    [{ sourceBranch: "fix/login", baseBranch: "release" }, "fix/login", "release"],
+  ] as const)("continues a picked source branch under its own name, targeting the default or the pull request's base (%j)", async (body, branch, baseBranch) => {
+    const f = fixture();
+    const response = await f.create(body);
+    expect(response.status).toBe(201);
+    expect(f.remoteHead).toHaveBeenCalledWith(org, member, { repository: "example/project", repositoryId: "42" }, branch);
+    expect(f.remoteHead).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), baseBranch);
+    expect(f.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ branch, baseBranch, sourceExisting: true }));
+  });
+
+  it("starts a fresh workspace branch when the picked source is the base itself", async () => {
+    const f = fixture();
+    expect((await f.create({ sourceBranch: "master" })).status).toBe(201);
+    const created = f.createWorkspace.mock.calls[0]![0];
+    expect(created).toMatchObject({ baseBranch: "master", branch: expect.stringMatching(/^zeros\/project-/) });
+    expect(created).not.toHaveProperty("sourceExisting");
+  });
+
+  // The Computer can build develop where GitHub defaults to main: a pick of main must never be pushed to directly.
+  it("never continues GitHub's own default branch when the Computer builds another", async () => {
+    const f = fixture([{ repository: "example/project", defaultBranch: "develop" }]); f.githubDefaultBranch.mockResolvedValue("main");
+    expect((await f.create({ sourceBranch: "main" })).status).toBe(201);
+    expect(f.githubDefaultBranch).toHaveBeenCalledWith(org, member, { repository: "example/project", repositoryId: "42" });
+    const fresh = f.createWorkspace.mock.calls[0]![0];
+    expect(fresh).toMatchObject({ baseBranch: "main", branch: expect.stringMatching(/^zeros\/project-/) });
+    expect(fresh).not.toHaveProperty("sourceExisting");
+    expect(f.remoteHead).toHaveBeenLastCalledWith(org, member, { repository: "example/project", repositoryId: "42" }, "main");
+    expect((await f.create({ sourceBranch: "feature/topic" })).status).toBe(201);
+    // It targets GitHub's default, not the Computer's build branch.
+    expect(f.createWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ branch: "feature/topic", baseBranch: "main", sourceExisting: true }));
+    // Unverifiable: never a continuation.
+    f.githubDefaultBranch.mockRejectedValueOnce(new HttpError(503, "github_unavailable", "GitHub is temporarily unavailable."));
+    expect((await f.create({ sourceBranch: "feature/topic" })).status).toBe(503);
+  });
+
+  it("checks a pull request's head against its own target, not GitHub's default", async () => {
+    const f = fixture(); f.githubDefaultBranch.mockResolvedValue("fix/login");
+    expect((await f.create({ sourceBranch: "fix/login", baseBranch: "release" })).status).toBe(201);
+    expect(f.githubDefaultBranch).not.toHaveBeenCalled();
+    expect(f.createWorkspace).toHaveBeenCalledWith(expect.objectContaining({ branch: "fix/login", baseBranch: "release", sourceExisting: true }));
+  });
+
+  it("refuses a missing source branch and a source together with a new branch name", async () => {
+    const f = fixture(); f.remoteHead.mockResolvedValue(null);
+    const missing = await f.create({ sourceBranch: "feature/gone" });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: { code: "repository_branch_not_found", message: "Branch feature/gone does not exist in example/project." } });
+    expect((await f.create({ sourceBranch: "feature/topic", branch: "zeros/mine" })).status).toBe(400);
+    expect(f.createWorkspace).not.toHaveBeenCalled();
+  });
+
   it("refuses an omitted base when the build recorded no usable branch", async () => {
     const f = fixture([{ repository: "example/project", defaultBranch: null }]);
     const response = await f.create();
@@ -381,6 +457,31 @@ describe("cloud v2 creation", () => {
       expect(f.createWorkspace.mock.calls[0]![0]).not.toHaveProperty("sourceRepositoryId");
       expect(f.authorizeBuildRepository).not.toHaveBeenCalled();
       expect(f.remoteHead).not.toHaveBeenCalled();
+    });
+
+    it("records a pending continuation of a pull request's head, targeting its base", async () => {
+      const f = pendingFixture();
+      expect((await f.create({ sourceBranch: "fix/login", baseBranch: "release" })).status).toBe(201);
+      expect(f.createWorkspace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ branch: "fix/login", baseBranch: "release",
+        sourceExisting: true, pendingSource: true }));
+      expect(f.remoteHead).not.toHaveBeenCalled();
+    });
+
+    it("checks a plain branch pick against GitHub's default before recording it, so it is created synchronously", async () => {
+      const f = pendingFixture([{ repository: "example/project", defaultBranch: "develop" }]); f.githubDefaultBranch.mockResolvedValue("main");
+      expect((await f.create({ sourceBranch: "main" })).status).toBe(201);
+      const fresh = f.createWorkspace.mock.calls[0]![0];
+      expect(fresh).toMatchObject({ baseBranch: "main", branch: expect.stringMatching(/^zeros\/project-/) });
+      expect(fresh).not.toHaveProperty("sourceExisting");
+      expect(fresh).not.toHaveProperty("pendingSource");
+      expect((await f.create({ sourceBranch: "feature/topic" })).status).toBe(201);
+      // It targets GitHub's default, not the Computer's build branch.
+    expect(f.createWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ branch: "feature/topic", baseBranch: "main", sourceExisting: true }));
+      expect(f.createWorkspace.mock.calls[1]![0]).not.toHaveProperty("pendingSource");
+      // The build's own branch needs no check and stays pending, as a fresh branch from it.
+      expect((await f.create({ sourceBranch: "develop" })).status).toBe(201);
+      expect(f.createWorkspace).toHaveBeenLastCalledWith(expect.objectContaining({ baseBranch: "develop", pendingSource: true }));
+      expect(f.createWorkspace.mock.calls[2]![0]).not.toHaveProperty("sourceExisting");
     });
 
     it("keeps the creation key's receipt, replayed without a source check while pending", async () => {
@@ -467,7 +568,7 @@ describe("cloud v2 creation", () => {
 describe("cloud v2 connect wake intent", () => {
   const id = "33333333-3333-4333-8333-333333333333";
   const path = `/v1/cloud-v2/workspaces/${id}/connect`;
-  function setup() {
+  function setup(bridgeBaseUrl = "wss://dev.example.test") {
     const store = {
       get: vi.fn(async () => ({ id, state: "stopped", archivedAt: null as string | null })),
       transition: vi.fn(async () => null),
@@ -477,9 +578,17 @@ describe("cloud v2 connect wake intent", () => {
     app.use("*", async (c, next) => { c.set("user", { id: member } as never); await next(); });
     app.onError((error, c) => error instanceof HttpError
       ? c.json({ error: { code: error.code } }, error.status) : c.json({ error: { code: "internal" } }, 500));
-    app.route("/", createCloudV2Routes({ store, bridgeBaseUrl: "wss://dev.example.test" } as unknown as CloudV2RouteDeps));
+    app.route("/", createCloudV2Routes({ store, bridgeBaseUrl } as unknown as CloudV2RouteDeps));
     return { app, store };
   }
+
+  it("issues a WebSocket URL with the preview router's slot and lease", async () => {
+    const base = "wss://dev-api.zeros.build/p/zd-1/0123456789ab";
+    const { app } = setup(`${base}/`);
+    const response = await app.request(path, { method: "POST" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ url: `${base}/v2/cloud/workspaces/${id}/bridge` });
+  });
 
   describe("a workspace of several repositories", () => {
     const several = () => ({ id, state: "stopped", archivedAt: null, folder: "zeros-app", checkoutFolder: "zeros-app/api" });
@@ -663,6 +772,8 @@ describe("cloud v2 focused-window activity", () => {
   function setup(state: string, refused = false) {
     const store = {
       get: vi.fn(async () => { if (refused) throw new HttpError(404, "not_found", "Cloud workspace not found"); return { id, state }; }),
+      promptContext: vi.fn(async () => ({ workspace: { id, state }, proof: { accessEpoch: "1" } })),
+      markMachinePersonActivity: vi.fn(async () => {}),
       markActive: vi.fn(async () => {}),
     };
     const app = new Hono();
@@ -674,14 +785,21 @@ describe("cloud v2 focused-window activity", () => {
   }
   const ping = (app: Hono) => app.request(`/v1/cloud-v2/workspaces/${id}/activity`, { method: "POST" });
 
-  it("keeps a running workspace awake for the creator's focused window without waking a stopped one", async () => {
+  it("answers legacy focused-window pings without extending either sleep clock", async () => {
     const running = setup("running");
     expect(await (await ping(running.app)).json()).toEqual({ running: true });
     expect(running.store.get).toHaveBeenCalledWith(id, member);
-    expect(running.store.markActive).toHaveBeenCalledWith(id);
+    expect(running.store.markActive).not.toHaveBeenCalled();
     const stopped = setup("stopped");
     expect(await (await ping(stopped.app)).json()).toEqual({ running: false });
     expect(stopped.store.markActive).not.toHaveBeenCalled();
+  });
+
+  it("records an explicit unsaved file edit against the current creator grant", async () => {
+    const running = setup("running");
+    const response = await running.app.request(`/v1/cloud-v2/workspaces/${id}/activity`, { method: "POST", body: JSON.stringify({ kind: "file-edit" }) });
+    expect(response.status).toBe(200);
+    expect(running.store.markMachinePersonActivity).toHaveBeenCalledWith(id, "1", 0);
   });
 
   it("refuses anyone the workspace does not belong to", async () => {
