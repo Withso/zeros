@@ -18,6 +18,7 @@ import {
   buildFixCheckPrompt,
   buildReviewCommentContext,
 } from "../../pr/pr-action-prompts";
+import { githubPullRequestRepository } from "../../../features/code-review/review-comment-reference";
 import type { PrReviewThread } from "@zeros/protocol/github-review";
 
 // ── time formatting ──────────────────────────────────────────
@@ -444,7 +445,7 @@ export function derivePrStatusView(args: {
       id: `review:${r.author}`,
       kind: "review",
       title: `${r.author} requested changes`,
-      chatText: buildReviewCommentContext({ prNumber: pr.number, author: r.author, state: r.state, body: r.body }),
+      chatText: buildReviewCommentContext({ prNumber: pr.number, repository: githubPullRequestRepository(pr.url), author: r.author, state: r.state, body: r.body }),
     });
   }
   if (mergeable === "dirty") blockers.push({ id: "conflicts", kind: "conflicts", title: `Conflicts with ${pr.baseBranch}` });

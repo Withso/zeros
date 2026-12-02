@@ -125,6 +125,11 @@ describe("buildReviewCommentContext", () => {
     expect(t.endsWith("\n\n")).toBe(true);
   });
 
+  it("names the repository when it is known", () => {
+    const t = buildReviewCommentContext({ prNumber: 9, repository: "acme/api", author: "octocat", state: "", body: "hi" });
+    expect(t).toContain("PR acme/api#9 — @octocat:");
+  });
+
   it("plain comments get no verdict suffix", () => {
     const t = buildReviewCommentContext({
       prNumber: 9,
