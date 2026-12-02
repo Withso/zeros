@@ -472,7 +472,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     // Conductor's gate: with under 500 points left, no PR status polls until GitHub's window resets.
     const { remaining, resetAt } = status.rateLimit;
     if (remaining !== null && remaining < RATE_LIMIT_FLOOR)
-      block(request.githubUserId, Math.min(resetAt !== null && resetAt > now() ? resetAt : now() + 60_000, now() + 3_600_000));
+      block(identity(held), Math.min(resetAt !== null && resetAt > now() ? resetAt : now() + 60_000, now() + 3_600_000));
     return status;
   };
   return {
