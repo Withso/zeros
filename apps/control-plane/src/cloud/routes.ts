@@ -130,6 +130,8 @@ export type CloudV2RouteDeps = {
   /** fresh reads the identity live; renew renews a verification near expiry. */
   authorizeBuildRepository?(organizationId: string, userId: string, buildId: string, repository: string, options?: { fresh?: boolean; renew?: boolean }): Promise<CloudSourceTarget>;
   remoteHead(organizationId: string, userId: string, target: CloudSourceTarget, branch: string): Promise<import("./pending-create.js").RemoteBranchHead>;
+  /** GitHub's own default branch of the verified repository (not the Computer's build branch). */
+  githubDefaultBranch?(organizationId: string, userId: string, target: CloudSourceTarget): Promise<string>;
   authorizeSource?(workspace: CloudV2Workspace): Promise<void>;
   continueSource?(workspace: CloudV2Workspace, proof?: CloudSourceProof): Promise<CloudSourceContinuation>;
   /** Whether a create may return before its GitHub checks, which the

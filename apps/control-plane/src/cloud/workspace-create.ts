@@ -34,8 +34,12 @@ export const CloudWorkspaceCreateSchema = z.object({
   repositories: z.array(z.object({ repository: repositoryName, baseBranch: branchName }).strict()).max(10).optional(),
   /** One branch name, created in every repository. */
   branch: branchName.optional(),
+  /** An existing GitHub branch (a picked branch or a pull request's head) the workspace continues under its own name.
+   * baseBranch is then its target: the pull request's base, else the default. A project create starts from it instead. */
+  sourceBranch: branchName.optional(),
   name: z.string().trim().min(1).max(200).optional(),
-}).strict().refine(value => value.repository !== undefined || value.projectId !== undefined, "A repository or a project");
+}).strict().refine(value => value.repository !== undefined || value.projectId !== undefined, "A repository or a project")
+  .refine(value => value.sourceBranch === undefined || value.branch === undefined, "A source branch is the workspace branch");
 
 export type CloudWorkspaceCreateInput = z.infer<typeof CloudWorkspaceCreateSchema>;
 type CreateOptions = {
@@ -110,6 +114,11 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         return previous;
       }
     }
+    // The picked source, unless it is the base itself: that starts a fresh branch as before.
+    const continued = (baseBranch: string) => input.sourceBranch !== undefined && input.sourceBranch !== baseBranch ? input.sourceBranch : undefined;
+    // A plain branch pick targets the Computer's build branch, which need not be GitHub's default: GitHub's own default
+    // is never continued (Push would go straight to it), so such a pick is checked against GitHub before it is recorded.
+    const plainPick = (buildBranch: string | null) => input.baseBranch === undefined && buildBranch !== null && continued(buildBranch) !== undefined;
     const runtimeCanary = canary === undefined ? undefined : deps.runtimeCanary!.verify(canary,
       { creatorUserId: userId, organizationId: input.organizationId, createKey: key });
     const record = async (create: Parameters<CloudV2RouteDeps["store"]["createWorkspace"]>[0]) => {
@@ -178,7 +187,8 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         const computerBuildId = base.state === "ready" ? base.buildId : base.state === "preparing" ? base.buildId : null;
         if (!computerBuildId) throw basePreparation(base);
         if (!deps.projectAccess) throw new HttpError(503, "github_unavailable", "Repository access could not be verified.");
-        const branchFor = (entry: (typeof project.repositories)[number], index: number) => (index === 0 ? input.baseBranch : undefined)
+        // A project's workspace gets one new branch in every repository, so a picked source is only where it starts.
+        const branchFor = (entry: (typeof project.repositories)[number], index: number) => (index === 0 ? input.sourceBranch ?? input.baseBranch : undefined)
           ?? input.repositories?.find(requested => requested.repository.toLowerCase() === entry.repository)?.baseBranch ?? entry.defaultBranch ?? null;
         const checked = await deps.projectAccess(input.organizationId, userId, project.repositories.map((entry, index) => ({
           repository: entry.repository, repositoryId: entry.repositoryId, baseBranch: branchFor(entry, index) })));
@@ -215,13 +225,13 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     // N-1 source resolvers insert the default environment pin unconditionally;
     // finish source binding here before writing an explicit workspace pin.
     const pendingEntry = !deps.actingUserDefault && runtimeCanary === undefined && !Object.keys(options.env ?? {}).length && deps.asyncCreate?.() ? computer.repositories.find(named) : undefined;
-    if (pendingEntry) {
+    if (pendingEntry && !plainPick(pendingEntry.defaultBranch)) {
       const baseBranch = input.baseBranch ?? pendingEntry.defaultBranch;
       if (!baseBranch) throw new HttpError(409, "repository_branch_required", "Select a branch or rebuild the Cloud Computer to record its default branch");
-      const id = randomUUID(), name = input.name ?? requestedRepository.split("/")[1]!;
+      const id = randomUUID(), name = input.name ?? requestedRepository.split("/")[1]!, source = continued(baseBranch);
       return record({ id, organizationId: input.organizationId, creatorUserId: userId, name,
-        repository: pendingEntry.repository, branch: input.branch ?? `${prefix}${slug(name)}-${id.slice(0, 8)}`,
-        baseBranch, computerBuildId: computer.buildId, pendingSource: true });
+        repository: pendingEntry.repository, branch: source ?? input.branch ?? `${prefix}${slug(name)}-${id.slice(0, 8)}`,
+        baseBranch, computerBuildId: computer.buildId, pendingSource: true, ...(source ? { sourceExisting: true as const } : {}) });
     }
     // Display names can move. Select among the build's authorized ID bindings,
     // retaining the original recipe entry for checkout, setup and branch pins.
@@ -245,7 +255,7 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
         if (requested(entry)) originalError = error;
         continue;
       }
-      const branch = input.baseBranch ?? entry.defaultBranch;
+      const base = input.baseBranch ?? entry.defaultBranch, branch = base ? continued(base) ?? base : null;
       if (index === namedIndex && branch) { early = deps.remoteHead(input.organizationId, userId, resolved[index].target, branch); early.catch(() => {}); }
     }
     const candidates = resolved.filter(Boolean);
@@ -257,21 +267,29 @@ export function createCloudWorkspaceOperations(deps: CloudV2RouteDeps) {
     }
     const { entry: repository, target } = selected;
     if (runtimeCanary && runtimeCanary.repositoryId !== target.repositoryId) throw refuseRuntimeCanary();
-    const baseBranch = input.baseBranch ?? repository.defaultBranch;
+    let baseBranch = input.baseBranch ?? repository.defaultBranch;
     if (!baseBranch) throw new HttpError(409, "repository_branch_required", "Select a branch or rebuild the Cloud Computer to record its default branch");
+    // A continued source starts from its own head; the base is only its target.
+    let source = continued(baseBranch);
+    const startBranch = source ?? baseBranch;
     // A renamed repository can select another entry than the early lookup read.
-    const head = early && selected.entry === computer.repositories[namedIndex] ? await early
-      : await deps.remoteHead(input.organizationId, userId, target, baseBranch);
+    const [head, githubDefault] = await Promise.all([early && selected.entry === computer.repositories[namedIndex] ? early
+      : deps.remoteHead(input.organizationId, userId, target, startBranch),
+    plainPick(baseBranch) ? deps.githubDefaultBranch?.(input.organizationId, userId, target) ?? null : undefined]);
+    // GitHub's default, or no way to read it: a new branch from the pick, as before continuation.
+    if (githubDefault !== undefined && (githubDefault === null || githubDefault === source)) { baseBranch = startBranch; source = undefined; }
+    // A continued plain pick targets the repository's GitHub default, like a Local one, not the Computer's build branch.
+    else if (githubDefault) baseBranch = githubDefault;
     if (head === null)
-      throw new HttpError(404, "repository_branch_not_found", `Branch ${baseBranch} does not exist in ${target.repository}.`);
+      throw new HttpError(404, "repository_branch_not_found", `Branch ${startBranch} does not exist in ${target.repository}.`);
     const id = randomUUID();
     const name = input.name ?? requestedRepository.split("/")[1]!;
     const executionRuntime = deps.actingUserDefault ? await deps.activeCreateRuntime?.(runtimeCanary) : undefined;
     if (deps.actingUserDefault && !executionRuntime) throw executionWorkerRequired();
     const create = {
       id, organizationId: input.organizationId, creatorUserId: userId, name,
-      repository: repository.repository, branch: input.branch ?? `${prefix}${slug(name)}-${id.slice(0, 8)}`,
-      baseBranch, computerBuildId: computer.buildId,
+      repository: repository.repository, branch: source ?? input.branch ?? `${prefix}${slug(name)}-${id.slice(0, 8)}`,
+      baseBranch, computerBuildId: computer.buildId, ...(source ? { sourceExisting: true as const } : {}),
       sourceRepositoryId: target.repositoryId,
       // Every build repository the creator can read: a v3 image needs them all.
       readableRepositoryIds: candidates.map(candidate => candidate.target.repositoryId),

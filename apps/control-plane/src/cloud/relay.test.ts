@@ -1365,6 +1365,26 @@ describe("cloud v2 relay", () => {
       }
     });
 
+  it.each(["", "checkout-v2", "checkout-source-v10", "checkout-v2, checkout-source-v1"])(
+    "continues an existing source branch only on a worker that advertises it: %s", async features => {
+      workerServer.on("headers", headers => { headers.push(`X-Zeros-Worker-Features: ${features}`); });
+      const original = deps.config;
+      deps.config = async ws => { const value = await original(ws); return { ...value, workspace: { ...value.workspace, branch: "feature/topic", baseBranch: "main", sourceExisting: true } }; };
+      const frames: any[] = [];
+      workerServer.on("connection", ws => ws.on("message", raw => frames.push(JSON.parse(String(raw)))));
+      await app();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(1));
+      loginRevision = "1"; await relay.refreshLogins();
+      await vi.waitFor(() => expect(frames.filter(frame => frame.t === "config")).toHaveLength(2));
+      for (const frame of frames.filter(frame => frame.t === "config")) {
+        if (features.split(",").some(value => value.trim() === "checkout-source-v1"))
+          expect(frame.workspace).toMatchObject({ branch: "feature/topic", baseBranch: "main", sourceExisting: true });
+        else {
+          expect(frame.workspace).not.toHaveProperty("sourceExisting");
+          expect(frame.workspace).toMatchObject({ branch: "feature/topic", baseBranch: "feature/topic" });
+        }
+      }
+    });
   it.each([false, true])("negotiates repository behavior separately from Dev fixture Git over WebSocket (behavior=%s)", async supportsBehavior => {
     workerServer.on("headers", headers => {
       headers.push("X-Zeros-Worker-Features: dev-fixture-git-v1" + (supportsBehavior ? ",repository-behavior-v1" : ""));

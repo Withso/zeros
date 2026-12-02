@@ -247,6 +247,8 @@ export async function createCloudWorkspaceDocument(input: {
   repository: { owner: string; name: string };
   /** A plain branch name; omitted, the server uses its Cloud Computer's branch. */
   baseBranch?: string;
+  /** An existing GitHub branch the workspace continues under its own name; baseBranch is then its target. */
+  sourceBranch?: string;
   /** Projects: the project to create from, and a base branch for any of its other repositories. */
   projectId?: string;
   repositories?: readonly { repository: string; baseBranch: string }[];
@@ -262,6 +264,7 @@ export async function createCloudWorkspaceDocument(input: {
     organizationId: input.organizationId,
     repository: `${input.repository.owner}/${input.repository.name}`,
     ...(input.baseBranch !== undefined ? { baseBranch: input.baseBranch } : {}),
+    ...(input.sourceBranch !== undefined ? { sourceBranch: input.sourceBranch } : {}),
     ...(input.projectId ? { projectId: input.projectId } : {}),
     ...(input.repositories?.length ? { repositories: input.repositories } : {}),
     ...(input.name ? { name: input.name } : {}),

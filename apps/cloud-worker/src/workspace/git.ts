@@ -68,7 +68,8 @@ export class GitService {
     return pending;
   }
   flush(): Promise<void> { return this.mutations; }
-  async branch(): Promise<string> { return (await this.probe(["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? "HEAD"; }
+  // Not --short: a branch that shares its name with a tag would read as heads/<name>.
+  async branch(): Promise<string> { return (await this.probe(["symbolic-ref", "--quiet", "HEAD"]))?.replace(/^refs\/heads\//, "") ?? "HEAD"; }
   async head(): Promise<string | null> { return this.probe(["rev-parse", "--verify", "HEAD"]); }
   private async git(args: string[], options: CommandOptions = {}): Promise<string> { return (await this.run("git", args, options)).stdout; }
   private async probe(args: string[]): Promise<string | null> { try { return (await this.git(args, { readOnly: true })).trim() || null; } catch { return null; } }
@@ -477,6 +478,16 @@ export class GitService {
     catch { throw new WorkspaceError("VALIDATION_FAILED", "Invalid Git branch name."); }
     return branch;
   }
+  /** A continued GitHub branch can be pushed from several workspaces (each VM is its own clone), so a refusal
+   * because it moved says so, as Local does. */
+  private async continuedPush(branch: string, push: () => Promise<string>): Promise<string> {
+    try { return await push(); }
+    catch (error) {
+      if (error instanceof GitCommandError && error.remoteMoved && this.scope.workspace.sourceExisting && branch === this.scope.workspace.branch)
+        throw new GitCommandError(error.detail, `Someone else pushed to ${branch}. Pull their changes, then push again.`, true);
+      throw error;
+    }
+  }
   private async integration(args: string[]) {
     try { await this.git(args, { timeout: 120_000 }); return { applied: true, conflicts: [] as string[] }; }
     catch (error) {
@@ -507,8 +518,11 @@ export class GitService {
           throw new WorkspaceError("GITHUB_REMOTE_CHANGED", "Origin no longer points to this workspace's GitHub repository. Refresh its connection before publishing.");
         // Capture the commit and destination: a terminal edit of HEAD or origin
         // during the request cannot silently publish a different branch/repo.
-        const output = await this.git(["push", "--porcelain", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
-        await this.recordPublication(output, branch, destination);
+        await this.continuedPush(branch, async () => {
+          const output = await this.git(["push", "--porcelain", "--", destination, `${headSha}:refs/heads/${branch}`], { timeout: 120_000 });
+          await this.recordPublication(output, branch, destination);
+          return output;
+        });
         const currentDestination = (await this.git(["remote", "get-url", "--push", "--all", "origin"], { readOnly: true })).trim();
         if (destination !== currentDestination || branch !== await this.branch() || headSha !== await this.head() || baseBranch !== this.baseBranch ||
           repository !== (this.options.githubRepository?.() ?? this.scope.workspace.repository))
@@ -603,7 +617,9 @@ export class GitService {
         if (destination.empty)
           throw invalid(`Push the first commit to ${destination.branch ?? "the repository's default branch"} first`);
         const branch = await this.requireBranch();
-        const output = await this.git(["push", "--porcelain", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, branch], { timeout: 120_000 });
+        // A qualified source, so a tag of the same name never makes it ambiguous; no destination, so Git still applies
+        // a configured remote.<name>.push mapping.
+        const output = await this.continuedPush(branch, () => this.git(["push", "--porcelain", ...(params.setUpstream === false ? [] : ["-u"]), ...(params.force === true ? ["--force-with-lease"] : []), remote, `refs/heads/${branch}`], { timeout: 120_000 }));
         if (!destination.multiple) {
           await this.rememberPush(remote, branch, destination.url);
           if (remote === "origin" && (await this.probe(["remote", "get-url", "--push", "--all", remote])) === destination.url)
@@ -620,7 +636,7 @@ export class GitService {
       case "git.pull": {
         const remote = await this.remote(params.remote), branch = await this.requireBranch();
         if (params.strategy !== undefined && params.strategy !== "merge" && params.strategy !== "rebase") throw new WorkspaceError("VALIDATION_FAILED", "Invalid pull strategy.");
-        return this.integration(["pull", params.strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, branch]);
+        return this.integration(["pull", params.strategy === "merge" ? "--no-rebase" : "--rebase", ...(params.autoStash === true ? ["--autostash"] : []), remote, `refs/heads/${branch}`]);
       }
       case "git.rebase": return this.integration(["rebase", ...(params.autoStash === true ? ["--autostash"] : []), safeRef(params.ontoBranch)]);
       case "git.merge": return this.integration(["merge", "--no-edit", ...(params.noFF === true ? ["--no-ff"] : []), safeRef(params.branch)]);

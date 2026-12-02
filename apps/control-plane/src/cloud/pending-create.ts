@@ -54,7 +54,7 @@ export function createPendingSourceResolver(deps: PendingSourceDeps) {
         readable.push(resolved.repositoryId);
         if (index === named) {
           target = resolved;
-          head = deps.remoteHead(organizationId, userId, resolved, workspace.baseBranch);
+          head = deps.remoteHead(organizationId, userId, resolved, workspace.sourceExisting ? workspace.branch : workspace.baseBranch);
           head.catch(() => {});
         }
       } catch (error) {

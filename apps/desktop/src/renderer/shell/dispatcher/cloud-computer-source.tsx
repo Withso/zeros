@@ -80,8 +80,8 @@ export function computerBranchBase(name: string): DispatcherBase {
     source: "github",
   };
 }
-/** The worker creates the workspace branch from origin/<head branch> of the
- * installed repository, so only that repository's own pull requests are valid
+/** The worker checks out origin/<head branch> of the installed repository,
+ * so only that repository's own pull requests are valid
  * sources. Fork pull requests come later; an unknown head repository is refused. */
 export function computerPrSupported(
   row: { headRepository?: string | null },
@@ -91,8 +91,8 @@ export function computerPrSupported(
     row.headRepository.toLowerCase() === `${repository.owner}/${repository.name}`.toLowerCase();
 }
 
-/** A cloud workspace starts at the pull request's head branch. */
-export function computerPrBase(row: { number: number; title: string; url: string; headBranch: string }): DispatcherBase {
+/** A cloud workspace continues the pull request's head branch and targets its base branch. */
+export function computerPrBase(row: { number: number; title: string; url: string; headBranch: string; baseBranch: string }): DispatcherBase {
   return {
     kind: "pr",
     branch: `refs/heads/${row.headBranch}`,
@@ -100,6 +100,7 @@ export function computerPrBase(row: { number: number; title: string; url: string
     source: "github",
     prNumber: row.number,
     prUrl: row.url,
+    targetBranch: row.baseBranch,
   };
 }
 const EMPTY_BRANCHES: GithubBranch[] = [];

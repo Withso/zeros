@@ -34,6 +34,12 @@ it("checks the requested repository first with renewal, the rest fresh in order,
   expect(f.deps.resolve).toHaveBeenCalledWith("w", { sourceRepositoryId: "42", readableRepositoryIds: ["42", "41", "43"], baseCommit: "c".repeat(40) });
 });
 
+it("reads a continued source branch's head as the base commit, not the target's", async () => {
+  const f = fixture();
+  expect(await f.resolve({ ...workspace, branch: "feature/topic", sourceExisting: true })).toEqual({ baseCommit: "c".repeat(40) });
+  expect(f.deps.remoteHead).toHaveBeenCalledExactlyOnceWith("org", "user", { repository: "example/project", repositoryId: "42" }, "feature/topic");
+});
+
 it("checks only the requested repository on a base for ready copies, which holds no other source", async () => {
   const f = fixture();
   f.deps.activeComputer.mockResolvedValue({ buildId: "build", baseOnly: true, repositories: [

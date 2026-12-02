@@ -456,6 +456,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
                 ...(devFixture && { devFixture }),
                 ...(behavior ? { behavior } : {}),
                 github: { ...target, previousRepositories: [workspace.repository] }, ...(setup ?? layout.firstSetup ?? {}), ...(baseCommit ? { baseCommit } : {}),
+                ...(workspace.sourceExisting ? { sourceExisting: true as const } : {}),
                 ...repositoriesConfig(layout, { ...target, previousRepositories: [workspace.repository] }), ...workerSubmodules(layout) } } satisfies ConfigFrame;
           }, { serializable: true }));
         } catch (error) {
@@ -504,6 +505,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
         ...(behavior ? { behavior } : {}),
         ...(setup ?? layout.firstSetup ?? {}),
         ...(baseCommit ? { baseCommit } : {}),
+        ...(workspace.sourceExisting ? { sourceExisting: true as const } : {}),
         ...repositoriesConfig(layout, repositoryBinding, repositoryEnvironments),
         ...workerSubmodules(layout),
       },
@@ -539,6 +541,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       } } } : {}),
     authorizeRepository, authorizeRepositories, authorizeSourceTargets, authorizeBuildRepository, authorizeSource, continueSource,
     remoteHead: (org, user, target, branch) => github.remoteHead(org, user, target.repository, branch, target.repositoryId, true),
+    githubDefaultBranch: (org, user, target) => github.defaultBranch(org, user, target),
     github: { service: github.service, documents: github.documents },
     githubConnections: github.connections,
     ...(devGithub && { devGithub, devFixturePr }),
@@ -955,7 +958,9 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
       const target = await github.identities.primary(workspace); await actor?.check();
       const userId = actor?.userId ?? workspace.creatorUserId;
       if (!userId) throw new HttpError(409,"workspace_creator_required","This workspace has no execution initiator");
-      const head = await remoteHeads(workspace.organizationId, userId, workspace.repository, workspace.baseBranch, target.repositoryId);
+      // A continued branch starts from its own head, not its target's.
+      const head = await remoteHeads(workspace.organizationId, userId, workspace.repository,
+        workspace.sourceExisting ? workspace.branch : workspace.baseBranch, target.repositoryId);
       await actor?.check(); return head;
     },
     githubToken: async (workspace, repository) => repository ? otherRepositoryToken(workspace, repository)

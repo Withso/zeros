@@ -31,7 +31,7 @@ import { NotifyUserService } from "./notify-user/service";
 import { SyncService } from "./workspace/sync-service";
 import { SYNC_CAPABILITY, SYNC_HINT_KIND, SYNC_BATCH_CAPABILITY, SYNC_HAVE_V2_CAPABILITY, SYNC_TRANSFER_OPS } from "@zeros/protocol/workspace-sync";
 import { unsupported, WorkspaceError, WorkspaceScope, type WorkerConfig, type WorkerRepository } from "./workspace/scope";
-import { canArchiveMergedCheckouts, WorkspaceService, type WorkspaceServiceOptions } from "./workspace/service";
+import { canArchiveMergedCheckouts, WorkspaceService, hasWorkspaceState, type WorkspaceServiceOptions } from "./workspace/service";
 import { isGitMutation } from "./workspace/git";
 import { GithubBroker, GithubTokens, githubEnvironment, type GithubToken } from "./credentials/github";
 import { githubAuthenticationError } from "./credentials/github-failure";
@@ -87,7 +87,8 @@ interface WorkerOptions {
   runtimeClock?: () => number;
   transport: Transport;
   drivers?: DriverFactories;
-  prepareCheckout?: (workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv, timing?: StartupTimingObserver) => Promise<CheckoutResult | void>;
+  prepareCheckout?: (workspace: WorkerConfig["workspace"], gitEnvironment: NodeJS.ProcessEnv, timing?: StartupTimingObserver,
+    options?: { owned?: boolean }) => Promise<CheckoutResult | void>;
   /** A repository after the first that is not on disk: cloned before its branch is prepared. */
   cloneCheckout?: (workspace: WorkerConfig["workspace"], repository: string, gitEnvironment: NodeJS.ProcessEnv) => Promise<boolean>;
   setupRunner?: SetupRunner;
@@ -852,7 +853,8 @@ export class CloudWorker {
           const gitEnvironment = this.workspaceGitEnvironment(config.workspace.repository);
           if (bootstrapEnvironment) await (this.options.cloneCheckout ?? cloneMissingCheckout)(config.workspace, config.workspace.repository, gitEnvironment);
           return this.withSubmodules(0, config.workspace.submodules, config.workspace.checkoutPath,
-            await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, gitEnvironment, timing));
+            await (this.options.prepareCheckout ?? prepareCheckout)(config.workspace, gitEnvironment, timing,
+              config.workspace.sourceExisting ? { owned: await hasWorkspaceState(this.options.directory) } : {}));
         }), timing)
         .catch(async error => {
           await this.options.transport.reportCheckoutFailure?.().catch(() => {});

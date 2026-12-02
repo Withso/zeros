@@ -35,7 +35,9 @@ export function gitFailureDetail(stderr: string, error: { killed?: boolean; sign
 }
 /** GIT_COMMAND_FAILED with its closed detail, and our own fixed copy when the credential broker refused. */
 export class GitCommandError extends WorkspaceError {
-  constructor(readonly detail: GitFailureDetail, message = "The Git command could not be completed. Check the repository state and try again.") { super("GIT_COMMAND_FAILED", message); }
+  constructor(readonly detail: GitFailureDetail, message = "The Git command could not be completed. Check the repository state and try again.",
+    /** A push Git refused because the remote branch moved (not a server rule's `[remote rejected]`). Stays in the worker. */
+    readonly remoteMoved = false) { super("GIT_COMMAND_FAILED", message); }
 }
 
 const DETAIL_FOR_REASON: Record<CloudGithubUnavailableReason, GitFailureDetail> = {
@@ -50,7 +52,8 @@ export function gitCommandError(stderr: string, error: { killed?: boolean; signa
   if (reason) return new GitCommandError(DETAIL_FOR_REASON[reason], githubAuthenticationMessage(githubAuthenticationError(reason)));
   // Porcelain puts per-ref rejections on stdout. Classify only their summaries, without URLs or ref names.
   const rejections = [...porcelain.matchAll(/^!\t[^\t\r\n]+\t([^\r\n]+)$/gm)].map(match => match[1]).join("\n");
-  return new GitCommandError(gitFailureDetail(rejections ? `${stderr}\n${rejections}` : stderr, error));
+  const classified = rejections ? `${stderr}\n${rejections}` : stderr;
+  return new GitCommandError(gitFailureDetail(classified, error), undefined, /\[rejected\]|non-fast-forward|fetch first|stale info/i.test(classified));
 }
 
 /** No shell interpolation and no ambient provider/worker credentials. stderr

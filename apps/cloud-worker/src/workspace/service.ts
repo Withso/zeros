@@ -1,7 +1,7 @@
 import { parse as parseToml } from "smol-toml";
 import { CheckedFiles } from "./checked-files";
 import { randomUUID } from "node:crypto";
-import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createMessage, type BridgeMessage } from "@zeros/protocol/messages";
 import { commandRunner, type CommandRunner } from "./commands";
@@ -47,6 +47,13 @@ export interface WorkspaceServiceOptions {
   activity?(): void;
   onStartupTiming?: StartupTimingObserver;
   resources?: Pick<ResourceSampler, "sample">;
+}
+
+/** Whether this disk may hold a workspace's saved state. Only a definitely missing file is a first boot (a Cloud Computer
+ * snapshot or a rebuild from GitHub holds none); state that can't be read is never taken for one, as opening refuses it. */
+export async function hasWorkspaceState(directory: string): Promise<boolean> {
+  try { await stat(join(directory, "workspace.json")); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
 }
 
 /** Native wire contract from engine/workspace/service.ts and git/types.ts,

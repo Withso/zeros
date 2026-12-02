@@ -64,6 +64,8 @@ type CreateWorkspace = {
   /** The lifecycle runs the GitHub checks and sets the source scope before
    * any VM exists; until then the row has no scope (resolvePendingSource). */
   pendingSource?: true;
+  /** The branch is an existing GitHub branch the workspace continues (source_existing). */
+  sourceExisting?: true;
   /** The project it is created from (ready copies on); a personal project's workspace is its member's alone. */
   projectId?: string;
   /** A project create: every repository of the project in position order, the
@@ -136,6 +138,9 @@ export type CloudV2Workspace = {
   /** Created before its GitHub checks: no source scope, sandbox or worker
    * yet. Only the lifecycle's resolvePendingSource may end it. */
   sourcePending?: true;
+  /** The branch existed on GitHub at creation (a picked branch or pull request head): the worker checks it out from
+   * origin, tracking it, and its base commit is that branch's head. baseBranch is only its target. */
+  sourceExisting?: true;
   /** Failed for a recoverable reason after it had run, with its machine or a backup left: recovery may start it
    * again (failure-retry.ts). Absent otherwise, so other documents are unchanged. */
   recoverable?: true;
@@ -274,6 +279,8 @@ export type CloudV2WorkspaceRow = {
   state: CloudV2WorkspaceState; boat_sandbox_id: string | null; computer_build_id: string | null;
   error_code: string | null; active_at: Date | null; archived_at: Date | null; created_at: Date; updated_at: Date;
   source_pending: boolean;
+  /** 0283. */
+  source_existing?: boolean;
   created_by_session_id: string | null;
   setup_status: CloudV2SetupStatus | null;
   agent_cost_usd: string; agent_cost_turns: string; agent_cost_estimated_turns: string;
@@ -302,7 +309,7 @@ const WORKSPACE_COLUMNS_SQL = sql`id, org_id, creator_user_id, name, number, tit
   lost_work_restored, lost_work_since, keep_set_at, archive_reason, stopped_at, machine_stopped_at, machine_data_expired_at,
   archive_wake_done_at, checkpoint_object, retention_started_at, backup_probe, backup_probe_generation, stop_generation,
   checkpoint_stop_generation, changed_since_stop_generation, machine_gone_at, waiting_for_base_at, stop_archive_failed_generation, checkpoint_partial,
-  submodules_unrestored, checkpoint_saved_at, checkpoint_confirmed_at, running_at`;
+  submodules_unrestored, checkpoint_saved_at, checkpoint_confirmed_at, running_at, source_existing`;
 const COLUMNS = WORKSPACE_COLUMNS_SQL.text;
 export const CLOUD_V2_WORKSPACE_COLUMNS = COLUMNS.split(",").map(value => value.trim());
 
@@ -428,6 +435,7 @@ function workspace(row: Row): CloudV2Workspace {
     ...(row.setup_status ? { setup: row.setup_status } : {}),
     ...(Number(row.agent_cost_turns) > 0 ? { agentCost: { totalUsd: Number(row.agent_cost_usd), estimated: Number(row.agent_cost_estimated_turns) > 0 } } : {}),
     ...(row.source_pending ? { sourcePending: true as const } : {}),
+    ...(row.source_existing ? { sourceExisting: true as const } : {}),
     ...(cloudV2RecoverableFailure(row) ? { recoverable: true as const } : {}),
     ...(row.private_owner_user_id ? { privateOwnerUserId: row.private_owner_user_id } : {}),
     ...(row.project_id ? { projectId: row.project_id } : {}),
@@ -765,17 +773,17 @@ export class CloudV2Store {
     if (Object.keys(input.env ?? {}).length && sourceRepositoryId === undefined)
       throw new HttpError(409, "cloud_source_review_required", "A workspace environment requires a verified repository identity.");
     const row = (await tx.query<Row>(
-      `INSERT INTO cloud_v2_workspaces (id, org_id, creator_user_id, name, repository, branch, base_branch, state, computer_build_id, source_repositories, source_pending, api_access, created_by_session_id, execution_initiator_user_id, execution_intent_id, execution_mode, private_owner_user_id, project_id, checkout_path, folder, base_commit, waiting_for_base_at)
+      `INSERT INTO cloud_v2_workspaces (id, org_id, creator_user_id, name, repository, branch, base_branch, state, computer_build_id, source_repositories, source_pending, api_access, created_by_session_id, execution_initiator_user_id, execution_intent_id, execution_mode, private_owner_user_id, project_id, checkout_path, folder, base_commit, waiting_for_base_at, source_existing)
        VALUES ($1, $2, $3, $4, $5, $6, $7, 'creating', $8, $9::text[], $10,
          coalesce((SELECT workspace_api_access FROM cloud_api_access_settings WHERE org_id=$2 AND user_id=$3),true), $11, $3, gen_random_uuid(), $12, $13, $14,
          $15, $16, $17, CASE WHEN $14::uuid IS NOT NULL AND EXISTS (SELECT 1 FROM cloud_v2_computer_builds b WHERE b.id=$8 AND b.state IN ('queued','building','failed','cancelled'))
-           THEN clock_timestamp() END) RETURNING ${COLUMNS}`,
+           THEN clock_timestamp() END, $18) RETURNING ${COLUMNS}`,
       [input.id, input.organizationId, input.creatorUserId, input.name, input.repository, input.branch,
         input.baseBranch, input.computerBuildId,
         pending ? null : (scope ?? [{ repository: input.repository }]).map(source => source.repository.toLowerCase()), pending, input.createdBySessionId ?? null,
         executionRuntime ? "active" : "legacy", privateOwner, projectId,
         projectId ? input.checkoutFolder ?? null : null, projectId && (input.repositories?.length ?? 0) > 1 ? input.folder ?? null : null,
-        projectId ? input.repositories?.[0]?.baseCommit ?? null : null],
+        projectId ? input.repositories?.[0]?.baseCommit ?? null : null, input.sourceExisting === true],
     )).rows[0]!;
     if (!pending && sourceRepositoryId !== undefined) await this.bindSources(tx, workspace(row), sourceRepositoryId, scope, input.env);
     // The trigger made the first repository's row from the workspace's; it gets

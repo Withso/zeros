@@ -104,6 +104,34 @@ describe("cloud v2 create", () => {
     expect((fetch.mock.calls[0]![1] as RequestInit).headers).toMatchObject({ "idempotency-key": "create-intent-1" });
     expect(document.repository).toMatchObject({ owner: "Example", name: "Fixture", revision: "feature/ui" });
   });
+  it("sends a continued source branch and its target, refusing an unusable source before any request", async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("release") }, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-source",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/login", baseBranch: "release" });
+    expect(body(fetch)).toEqual({ organizationId, repository: "Example/Fixture", sourceBranch: "fix/login", baseBranch: "release" });
+    await expect(createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-source-bad",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "refs/pull/7/head" })).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+  it("asks a control plane that predates sourceBranch the previous way", async () => {
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) => fetch.mock.calls.length === 1
+      ? Response.json({ error: { code: "invalid_request", message: "Invalid cloud workspace request" } }, { status: 400 })
+      : Response.json({ workspace: workspace("fix/login") }, { status: 201 }));
+    vi.stubGlobal("fetch", fetch);
+    await createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-source",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/login", baseBranch: "release" });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(body(fetch, 1)).toEqual({ organizationId, repository: "Example/Fixture", baseBranch: "fix/login" });
+    expect((fetch.mock.calls[1]![1] as RequestInit).headers).toMatchObject({ "idempotency-key": "create-source:previous" });
+    // Any other refusal is the answer.
+    const refused = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ error: { code: "repository_branch_not_found", message: "Branch fix/gone does not exist" } }, { status: 404 }));
+    vi.stubGlobal("fetch", refused);
+    await expect(createCloudWorkspaceDocument({ organizationId, idempotencyKey: "create-gone",
+      repository: { owner: "Example", name: "Fixture" }, sourceBranch: "fix/gone" })).rejects.toThrow("does not exist");
+    expect(refused).toHaveBeenCalledTimes(1);
+  });
   it("omits the base branch so the server applies the Cloud Computer's branch", async () => {
     const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ workspace: workspace("trunk") }, { status: 201 }));
     vi.stubGlobal("fetch", fetch);
