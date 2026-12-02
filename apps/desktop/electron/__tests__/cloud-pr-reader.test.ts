@@ -618,8 +618,9 @@ describe("review round 9", () => {
       ? { workspace: { ...workspaceDoc().workspace, id: path.split("/").pop(), organizationId: "55555555-5555-4555-8555-555555555555" } }
       : base(path));
     expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", generation: g1 } }))).toBe("ok");
-    for (const other of many(70))
-      await reader.read({ organizationId: "55555555-5555-4555-8555-555555555555", workspaceId: other, prNumber: 56,
+    // 140 distinct organizations (more than any marker map held before), each with its own workspace.
+    for (const other of many(140))
+      await reader.read({ organizationId: other, workspaceId: other, prNumber: 56,
         hint: { connection: `o-${other}`, checkout: "1" } }).catch(() => {});
     state.status = { ...connection("pat"), generation: g2 };
     expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", generation: g2 } }))).toBe("MAC_READ_UNAVAILABLE");
@@ -641,7 +642,8 @@ describe("review round 9", () => {
     controlPlane.mockImplementation(async path => path.startsWith("/v1/cloud-v2/workspaces/") && !path.endsWith(workspaceId)
       ? { workspace: { ...workspaceDoc().workspace, id: path.split("/").pop() } } : base(path));
     expect(await code(reader.read({ ...request, hint: { connection: "c1", checkout: "1", workspace: "1" } }))).toBe("ok");
-    for (const other of many(40)) await reader.read({ ...request, workspaceId: other, hint: { connection: "c1", checkout: "1", workspace: "1" } });
+    // 70 other two-marker workspaces: 140 markers, beyond the 128 a shared marker map held before.
+    for (const other of many(70)) await reader.read({ ...request, workspaceId: other, hint: { connection: "c1", checkout: "1", workspace: "1" } });
     // The branch changed; the worker's ref notice arrives before the catalog.
     state.doc = workspaceDoc({ github: { ...pinned, branch: "next" } });
     controlPlane.mockClear();
