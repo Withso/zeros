@@ -41,6 +41,8 @@ import { useTerminalPanelLayoutStore } from "../shell/terminal/terminal-panel-la
 import { useSessionsStore } from "../features/agent/sessions-store";
 import { branchDisplayName } from "../shared/lib/branch-name";
 import { trackGitOp } from "../platform/observability/analytics/agent-events";
+import { plainGitFailure } from "../platform/plain-git-failure";
+import { copyToClipboard } from "../shared/lib/clipboard";
 import { toast } from "../shared/ui/primitives/elements";
 import { clearChatPaneFolders, moveChatPaneFolder } from "./chat-panes-store";
 import { forgetDesignWorkspaceView } from "../features/design-workspace/state/design-workspace-ui";
@@ -101,6 +103,20 @@ import {
   selectLiveVisible,
 } from "./live-workspace-selectors";
 import { forgetWorkspaceVisibility } from "../features/dashboard/workspace-visibility";
+
+const WORKSPACE_FAILURE_FALLBACK = "Refresh the workspace list, then try again.";
+
+/** A restore or unarchive failure in plain words: the engine's remediation or
+ * a known Git failure's next step, with the raw text (which can name ids and
+ * paths) in the log and behind Copy details. */
+function toastWorkspaceFailure(title: string, err: unknown, workspace: Workspace): void {
+  const failure = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: workspace.placement === "cloud" });
+  console.warn(`[workspaces] ${title}: ${failure.detail}`);
+  toast.error(title, {
+    description: failure.summary,
+    action: { label: "Copy details", onClick: () => copyToClipboard(failure.detail) },
+  });
+}
 
 type Dispatch = ReturnType<typeof useWorkspaceDispatch>;
 
@@ -734,10 +750,12 @@ async function runArchive(workspace: Workspace, dispatch: Dispatch): Promise<voi
       settleArchiveLive(workspace, null);
       return;
     }
-    const remediation = isGitErrorShape(err) ? err.remediation : undefined;
+    const plain = plainGitFailure(err, WORKSPACE_FAILURE_FALLBACK, { cloud: workspace.placement === "cloud" });
+    console.warn(`[workspaces] Couldn't archive workspace: ${plain.detail}`);
     settleArchiveLive(workspace, {
       title: "Couldn't archive workspace",
-      description: remediation ?? (err instanceof Error ? err.message : String(err)),
+      description: plain.summary,
+      detail: plain.detail,
       error: err,
     });
   }
@@ -761,7 +779,7 @@ function settleArchived(original: Workspace, archived: Workspace): void {
  * a failure the user still wants archived is reported. */
 function settleArchiveLive(
   workspace: Workspace,
-  failure: { title: string; description: string; error: unknown } | null,
+  failure: { title: string; description: string; detail?: string; error: unknown } | null,
 ): void {
   const flight = archiveFlights.get(workspace.id);
   archiveFlights.delete(workspace.id);
@@ -775,7 +793,13 @@ function settleArchiveLive(
   notifyWorkspacesChanged(workspace.repoSlug);
   if (!failure) return;
   trackGitOp({ op: "workspace_archive", outcome: "error", error: failure.error });
-  if (flight?.desired !== "live") toast.error(failure.title, { description: failure.description });
+  if (flight?.desired !== "live") {
+    const detail = failure.detail;
+    toast.error(failure.title, {
+      description: failure.description,
+      ...(detail ? { action: { label: "Copy details", onClick: () => copyToClipboard(detail) } } : {}),
+    });
+  }
 }
 
 /** Restore a workspace whose archive finished after the user unarchived it.
@@ -844,9 +868,7 @@ async function restoreUndoneArchive(
     archiveFlights.delete(original.id);
     trackGitOp({ op: "workspace_restore", outcome: "error", error: err });
     commitConfirmedArchive(original, archived, flight.dispatch, flight.opts, !!flight.opts?.mergedPullRequest);
-    toast.error(`Couldn't unarchive "${label}"`, {
-      description: err instanceof Error ? err.message : String(err),
-    });
+    toastWorkspaceFailure(`Couldn't unarchive "${label}"`, err, original);
   }
 }
 
@@ -1235,18 +1257,11 @@ export async function restoreWorkspaceWithFeedback(
           outcome: "error",
           error: confirmError,
         });
-        toast.error(`Couldn't restore "${label}"`, {
-          description:
-            confirmError instanceof Error
-              ? confirmError.message
-              : String(confirmError),
-        });
+        toastWorkspaceFailure(`Couldn't restore "${label}"`, confirmError, workspace);
       }
     } else {
       trackGitOp({ op: "workspace_restore", outcome: "error", error: err });
-      toast.error(`Couldn't restore "${label}"`, {
-        description: err instanceof Error ? err.message : String(err),
-      });
+      toastWorkspaceFailure(`Couldn't restore "${label}"`, err, workspace);
     }
   } finally {
     if (!settlementDeferred) {
