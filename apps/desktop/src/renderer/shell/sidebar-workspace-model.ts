@@ -512,6 +512,43 @@ export function visibleRepositoryItems(
   );
 }
 
+export interface SidebarCollapseState {
+  collapsedSections: readonly string[];
+  collapsedGroups: readonly string[];
+  collapsedRepositories: ReadonlySet<string>;
+  activeSelectionKey: string | null;
+}
+
+/** The rows the sidebar actually draws, in painted order, applying the same
+ * collapse rules as AppSidebar: a collapsed section, repository, group or
+ * sub-group keeps only the open workspace. Keyboard numbering follows this. */
+export function sidebarDrawnItems(
+  sections: readonly { id: string | null; entries: readonly SidebarWorkspaceEntry[] }[],
+  collapse: SidebarCollapseState,
+): SidebarWorkspaceItem[] {
+  const { collapsedSections, collapsedGroups, collapsedRepositories, activeSelectionKey } = collapse;
+  const groupRows = (collapseKey: string, items: readonly SidebarWorkspaceItem[],
+    subgroups: readonly SidebarSubgroup[] | undefined, collapsed: boolean): readonly SidebarWorkspaceItem[] =>
+    !subgroups || collapsed
+      ? visibleRepositoryItems(items, collapsed, activeSelectionKey)
+      : subgroups.flatMap(subgroup => visibleRepositoryItems(
+        subgroup.items, collapsedGroups.includes(`${collapseKey}/${subgroup.key}`), activeSelectionKey));
+  return sections.flatMap(section => {
+    if (collapsedSections.includes(section.id ?? "mine")) {
+      return sidebarWorkspaceItems(section.entries).filter(item => sidebarItemSelectionKey(item) === activeSelectionKey);
+    }
+    return section.entries.flatMap(entry => {
+      if (entry.kind === "row") return [entry.item];
+      if (entry.kind === "group")
+        return groupRows(entry.key, entry.items, entry.subgroups, !!entry.concealed || collapsedGroups.includes(entry.key));
+      if (entry.kind === "repository")
+        return groupRows(`${section.id ? `${section.id}:` : ""}repository:${entry.project.id}`, entry.items, entry.subgroups,
+          !!entry.concealed || collapsedRepositories.has(entry.project.id));
+      return [];
+    });
+  });
+}
+
 /** The list scroll offset that brings an item fully into view while moving as
  * little as possible. All geometry shares one (client) coordinate space. An
  * item taller than the viewport aligns its top edge. */
