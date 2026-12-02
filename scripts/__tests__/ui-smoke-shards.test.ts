@@ -40,6 +40,7 @@ const originalOrder = [
   "codex-runtime-ui",
   "shared-default-model",
   "composer-send-failures",
+  "question-card-scroll",
   "permission-hints",
   "conversation-summary",
   "overlay-positioning",

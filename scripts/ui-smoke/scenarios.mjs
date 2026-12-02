@@ -113,6 +113,7 @@ export const scenarioRegistry = [
   fresh("codex-runtime-ui", "codex-runtime-ui", "runCodexRuntimeUiSmoke", 1280, 950),
   fresh("shared-default-model", "shared-default-model", "runSharedDefaultModelSmoke", 1280, 950),
   fresh("composer-send-failures", "composer-send-failures", "runComposerSendFailuresSmoke", 1100, 760),
+  fresh("question-card-scroll", "question-card", "runQuestionCardScrollSmoke", 860, 900),
   fresh("permission-hints", "permission-hints", "runPermissionHintsSmoke"),
   fresh(
     "conversation-summary",

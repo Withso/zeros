@@ -21,6 +21,7 @@ import { DOCK_CARD_CLS } from "./composer-shell";
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -311,6 +312,33 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
   // and Esc dismisses from inside it, while digits and arrows still
   // type/move the caret there. Bound once.
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const optionsRef = useRef<HTMLDivElement | null>(null);
+  const [optionsCut, setOptionsCut] = useState({ top: false, bottom: false });
+  const measureOptionsCut = useCallback(() => {
+    const list = optionsRef.current;
+    if (!list) return;
+    const top = list.scrollTop > 0;
+    const bottom = list.scrollTop + list.clientHeight < list.scrollHeight - 1;
+    setOptionsCut((cut) => (cut.top === top && cut.bottom === bottom ? cut : { top, bottom }));
+  }, []);
+  useLayoutEffect(() => {
+    const list = optionsRef.current;
+    if (!list) return;
+    measureOptionsCut();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureOptionsCut);
+    observer.observe(list);
+    for (const child of list.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [measureOptionsCut, index, q.options.length, qs.otherActive]);
+  // Each question starts at its first option; choosing "Other" (0 or a
+  // click) brings its answer field into view.
+  useEffect(() => {
+    if (optionsRef.current) optionsRef.current.scrollTop = 0;
+  }, [index]);
+  useEffect(() => {
+    if (qs.otherActive) optionsRef.current?.querySelector("[data-question-other]")?.scrollIntoView({ block: "nearest" });
+  }, [qs.otherActive, index]);
   const armedAtRef = useRef(0);
   useEffect(() => {
     armedAtRef.current = performance.now() + KEYBOARD_ARM_MS;
@@ -379,6 +407,7 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         if (opt) {
           e.preventDefault();
           toggleOption(cq, opt.id, cmulti);
+          optionsRef.current?.querySelectorAll("[data-question-option]")[n - 1]?.scrollIntoView({ block: "nearest" });
         }
       }
     };
@@ -393,11 +422,13 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         RESPONSE" line here duplicated it right above the card. */}
 
       {/* The card */}
-      <div className={cn(DOCK_CARD_CLS, "flex w-full min-w-0 flex-col gap-2.5 px-3.5 py-3")}>
-        <div className="flex items-center gap-2">
+      {/* Capped at half the window (at most 36rem): the question and the
+        footer stay put while a long list of options scrolls between them. */}
+      <div data-question-card className={cn(DOCK_CARD_CLS, "flex max-h-[min(36rem,50vh)] w-full min-w-0 flex-col gap-3 px-3.5 py-3")}>
+        <div data-question-header className="flex shrink-0 items-start gap-2">
           {/* Scope/header chip (e.g. COMPONENT SOURCE) intentionally not
-            rendered. */}
-          <div className="text-fg1 min-w-0 flex-1 select-text text-xs leading-4.5 font-medium">
+            rendered. A very long question scrolls within six lines. */}
+          <div className="text-fg1 max-h-30 min-w-0 flex-1 overflow-y-auto overscroll-contain select-text text-xs leading-4.5 font-medium">
             {q.prompt}
           </div>
           {showCountdown ? (
@@ -428,20 +459,36 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
           </IconButton>
         </div>
 
-        {/* Option rows */}
-        <div className="flex flex-col gap-0.5">
+        {/* Option rows: the card's only scroller, full card width so its
+          scrollbar sits at the card's edge. While options are cut off above
+          or below, a hairline marks that edge (an idle overlay scrollbar
+          shows nothing). */}
+        <div
+          ref={optionsRef}
+          data-question-options
+          data-cut-top={optionsCut.top || undefined}
+          data-cut-bottom={optionsCut.bottom || undefined}
+          onScroll={measureOptionsCut}
+          className={cn(
+            "-mx-3.5 flex min-h-0 scroll-py-1 flex-col gap-1 overflow-y-auto overscroll-contain border-y border-transparent px-3.5",
+            optionsCut.top && "border-t-border1",
+            optionsCut.bottom && "border-b-border1",
+          )}
+        >
           {q.options.map((opt, i) => {
             const selected = qs.selected.includes(opt.id);
             return (
               <button
                 key={opt.id}
+                data-question-option={i}
                 type="button"
                 onMouseDown={suppressFocusOnClick}
                 onClick={() => toggleOption(q, opt.id, multi)}
-                // 32px rows (taller with a description) that highlight with
-                // the card surface's own hover.
+                // 34px rows (taller when they wrap or carry a description)
+                // that highlight with the card surface's own hover; 4px
+                // between rows keeps wrapped options apart.
                 className={cn(
-                  "group flex min-h-8 w-full items-start gap-3 rounded-md px-2 py-1.5 text-left transition-colors",
+                  "group flex min-h-8 w-full shrink-0 items-start gap-3 rounded-md px-2 py-2 text-left transition-colors",
                   selected ? "bg-bg1-raised-hover" : "hover:bg-bg1-raised-hover",
                 )}
               >
@@ -479,8 +526,9 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
           {/* Free-text "Other" row */}
           {q.allowOther ? (
             <div
+              data-question-other
               className={cn(
-                "flex min-h-8 flex-col rounded-md px-2 py-1.5 transition-colors",
+                "flex min-h-8 shrink-0 flex-col rounded-md px-2 py-2 transition-colors",
                 qs.otherActive ? "bg-bg1-raised-hover" : "hover:bg-bg1-raised-hover",
               )}
             >
@@ -529,7 +577,7 @@ function StructuredQuestionCard({ request, onRespond }: QuestionCardProps) {
         </div>
 
         {/* Footer: carousel (left) · submit (right) */}
-        <div className="flex items-center justify-between">
+        <div data-question-footer className="flex shrink-0 items-center justify-between">
           {questions.length > 1 ? (
             <div className="text-fg2 -ml-1 flex items-center gap-1">
               <IconButton
