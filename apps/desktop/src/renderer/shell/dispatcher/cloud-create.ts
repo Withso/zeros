@@ -112,8 +112,8 @@ export function useCloudCreate(
     recovery.current!.resume(recoverySurface.current);
   }, [active, sourceOwner]);
   const computerBase = computerSource?.owner === sourceOwner ? computerSource?.base ?? null : null;
-  // cloudCreateRequest sends a pull request's base only without a project.
-  const source = cloudSourceBaseBranch(computerBase, { target: !project });
+  // cloudCreateRequest sends a pull request's base unless a project of several repositories.
+  const source = cloudSourceBaseBranch(computerBase, { target: !project || project.repositories.length === 1 });
   const reason = availability.reason ?? computer.reason ??
     (!computerRepository ? projectsMode ? NO_PROJECT_REASON : ADD_CLOUD_REPOSITORY_REASON : source.reason);
   // Intent to create: the server checks GitHub access to this repository now,

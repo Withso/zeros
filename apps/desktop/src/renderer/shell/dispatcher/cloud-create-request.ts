@@ -6,7 +6,8 @@ import type { createCloudWorkspaceDocument } from "../../platform/cloud-workspac
 
 /** Submit the visible repository, or the visible project whose first repository
  * it is, with a base branch for any other repository chosen on Create. A picked
- * repository source is continued under its own name; a project's starts from it. */
+ * source of one repository (alone or as a project) is continued under its own
+ * name; a project of several repositories starts from it. */
 export function cloudCreateRequest(source: {
   organization: Pick<OrganizationSummary, "id"> | null;
   repository: { owner: string; repo: string } | null;
@@ -25,11 +26,13 @@ export function cloudCreateRequest(source: {
     const branch = source.projectBases?.[entry.repository.toLowerCase()];
     return branch ? [{ repository: entry.repository, baseBranch: branch }] : [];
   }) ?? [];
+  const several = !!source.project && source.project.repositories.length > 1;
   return {
     organizationId: source.organization.id,
     repository: { owner: source.repository.owner, name: source.repository.repo },
-    ...(source.baseBranch && source.project ? { baseBranch: source.baseBranch } : {}),
-    ...(source.baseBranch && !source.project ? { sourceBranch: source.baseBranch, ...(source.targetBranch ? { baseBranch: source.targetBranch } : {}) } : {}),
+    // A project of several repositories gives each a new branch, so its pick is only where they start.
+    ...(source.baseBranch && several ? { baseBranch: source.baseBranch } : {}),
+    ...(source.baseBranch && !several ? { sourceBranch: source.baseBranch, ...(source.targetBranch ? { baseBranch: source.targetBranch } : {}) } : {}),
     ...(source.project ? { projectId: source.project.id } : {}),
     ...(others.length ? { repositories: others } : {}),
     ...(source.project && source.project.repositories.length > 1 ? { severalRepositories: true } : {}),
