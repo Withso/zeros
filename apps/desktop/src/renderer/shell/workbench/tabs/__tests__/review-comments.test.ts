@@ -47,7 +47,7 @@ describe("Comments read state", () => {
   });
 
   it.each(["personal-workspace", "organization-local-workspace", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])(
-    "retains the last settled list during an exact-key refresh for %s",
+    "retains complete comments only while an exact-key refresh is active for %s",
     (workspaceId) => {
       const container = document.createElement("div");
       const root = createRoot(container);
@@ -64,8 +64,8 @@ describe("Comments read state", () => {
       act(() => root.render(createElement(CommentsSection, props([comment("confirmed", "Confirmed comment")], false))));
       expect(container.textContent).toContain("Confirmed comment");
       act(() => root.render(createElement(CommentsSection, props([comment("partial-error", "Incomplete error snapshot")], false, true))));
-      expect(container.textContent).toContain("Confirmed comment");
-      expect(container.textContent).not.toContain("Incomplete error snapshot");
+      expect(container.textContent).toContain("Incomplete error snapshot");
+      expect(container.textContent).not.toContain("Confirmed comment");
       expect(container.textContent).toContain("may be incomplete");
       act(() => root.render(createElement(CommentsSection, props([comment("partial", "Partial refresh comment")], true))));
       expect(container.textContent).toContain("Confirmed comment");
