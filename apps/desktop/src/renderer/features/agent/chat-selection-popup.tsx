@@ -173,12 +173,15 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
       if (materializeSelection && next) {
         const deferred = deferredTurnsIntersectingRange(root, next.range);
         if (deferred.length) {
-          const range = next.range.cloneRange();
           const selection = root.ownerDocument.getSelection();
-          const anchorNode = range.startContainer.nodeType === Node.ELEMENT_NODE
-            ? range.startContainer as Element
-            : range.startContainer.parentElement;
-          const anchorRect = anchorNode?.getBoundingClientRect();
+          const anchorNode = selection?.anchorNode ?? null;
+          const anchorOffset = selection?.anchorOffset ?? 0;
+          const focusNode = selection?.focusNode ?? null;
+          const focusOffset = selection?.focusOffset ?? 0;
+          const anchorElement = anchorNode?.nodeType === Node.ELEMENT_NODE
+            ? anchorNode as Element
+            : anchorNode?.parentElement;
+          const anchorRect = anchorElement?.getBoundingClientRect();
           const rootRect = root.getBoundingClientRect();
           const visibleAnchorTop = anchorRect && anchorRect.bottom >= rootRect.top && anchorRect.top <= rootRect.bottom
             ? anchorRect.top
@@ -189,12 +192,17 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
               turn.dispatchEvent(new Event(TRANSCRIPT_SELECTION_REVEAL_EVENT));
             }
           });
-          if (range.startContainer.isConnected && range.endContainer.isConnected && selection) {
-            selection.removeAllRanges();
-            selection.addRange(range);
+          if (anchorNode?.isConnected && focusNode?.isConnected && selection) {
+            if (typeof selection.setBaseAndExtent === "function") {
+              selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+            } else {
+              selection.removeAllRanges();
+              selection.collapse(anchorNode, anchorOffset);
+              selection.extend(focusNode, focusOffset);
+            }
           }
-          if (visibleAnchorTop !== null && anchorNode?.isConnected) {
-            const delta = anchorNode.getBoundingClientRect().top - visibleAnchorTop;
+          if (visibleAnchorTop !== null && anchorElement?.isConnected) {
+            const delta = anchorElement.getBoundingClientRect().top - visibleAnchorTop;
             if (Math.abs(delta) > 0.5) root.scrollTop = scrollTop + delta;
           }
           next = readChatSelection(root);

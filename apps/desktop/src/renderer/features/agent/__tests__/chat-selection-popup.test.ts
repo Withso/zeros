@@ -37,9 +37,9 @@ beforeAll(async () => {
         window.calls = [];
         window.sendResult = true;
         window.pendingSend = null;
-        const filler = Array.from({ length: 30 }, (_, i) => "Filler paragraph " + i + " keeps the transcript long enough to scroll.");
         function Host({ active, ownsKeyboard, deferredSelection }) {
           const [root, setRoot] = useState(null);
+          const filler = Array.from({ length: deferredSelection ? 60 : 30 }, (_, i) => "Filler paragraph " + i + " keeps the transcript long enough to scroll.");
           // AgentChat focuses its composer from its own effect as the chat
           // becomes active, after its children's effects in the same commit.
           useEffect(() => {
@@ -60,7 +60,7 @@ beforeAll(async () => {
               <div className="select-text" id="thinking">Thinking about the options first</div>
               <textarea id="edit" defaultValue="editing a sent message" />
               {filler.map((text, i) => <Fragment key={i}><p className="select-text" id={"filler-" + i}>{text}</p>
-                {deferredSelection && i === 20 && <TurnContainer
+                {deferredSelection && i === 30 && <TurnContainer
                   turn={{ userPrompt: { id: "deferred-prompt" }, events: [] }}
                   isActive={false} deferContent initialContent={false} surfaceActive={active} scrollRoot={root}
                 >
@@ -281,7 +281,6 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
       }));
       expect(await page.locator("#deferred-output").count()).toBe(0);
       await page.evaluate(() => {
-        const root = document.querySelector("#transcript")!;
         const selection = document.getSelection()!;
         const range = document.createRange();
         const start = document.querySelector("#user")!.firstChild!;
@@ -305,6 +304,50 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
       expect(added).not.toContain("closed thinking");
       expect(added).not.toContain("tool output");
       expect(added).not.toContain("What ");
+    } finally { await page.close(); }
+  });
+
+  it("preserves a backward selection anchor when revealing deferred turns", async () => {
+    const page = await open(true, true);
+    try {
+      const anchorTopBefore = await page.evaluate(() => {
+        const root = document.querySelector("#transcript")!;
+        root.scrollTop = root.scrollHeight;
+        return document.querySelector("#filler-59")!.getBoundingClientRect().top;
+      });
+      expect(await page.locator("#deferred-output").count()).toBe(0);
+      await page.evaluate(() => {
+        const anchor = document.querySelector("#filler-59")!.firstChild!;
+        const focus = document.querySelector("#user")!.firstChild!;
+        const selection = document.getSelection()!;
+        selection.removeAllRanges();
+        selection.collapse(anchor, anchor.textContent!.length);
+        selection.extend(focus, 4);
+      });
+      await expect.poll(() => page.locator("#deferred-output").count()).toBe(1);
+      const anchorTopAfter = await page.locator("#filler-59").evaluate((element) => element.getBoundingClientRect().top);
+      expect(Math.abs(anchorTopAfter - anchorTopBefore)).toBeLessThanOrEqual(1);
+      const afterReveal = await page.evaluate(() => {
+        const selection = document.getSelection()!;
+        return {
+          anchor: selection.anchorNode?.parentElement?.id,
+          focus: selection.focusNode?.parentElement?.id,
+        };
+      });
+      expect(afterReveal).toEqual({ anchor: "filler-59", focus: "user" });
+
+      await page.evaluate(() => {
+        const selection = document.getSelection()!;
+        selection.extend(document.querySelector("#thinking")!.firstChild!, 6);
+      });
+      const afterExtend = await page.evaluate(() => {
+        const selection = document.getSelection()!;
+        return {
+          anchor: selection.anchorNode?.parentElement?.id,
+          focus: selection.focusNode?.parentElement?.id,
+        };
+      });
+      expect(afterExtend).toEqual({ anchor: "filler-59", focus: "thinking" });
     } finally { await page.close(); }
   });
 
