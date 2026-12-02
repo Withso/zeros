@@ -59,6 +59,11 @@ export interface WorkspaceRuntimeOptions {
   open: (target: CloudWorkspaceTarget, options?: { signal: AbortSignal; wake?: boolean; reason?: "interaction"; wakeIntent?: CloudWorkspaceWakeIntent }) => Promise<CloudPeer>;
   /** Account/catalog epoch and generation; never a credential or admission. */
   identity?: (target: CloudWorkspaceTarget) => string;
+  /** The control plane refused a connection because the workspace is not running (its catalog row is stale). */
+  notRunning?: (target: CloudWorkspaceTarget) => void;
+  /** The workspace row's confirmed revision (version and status). A refusal is held only while it is unchanged: a newer
+   * row (stopped, or woken by another Mac) ends the hold. */
+  revision?: (target: CloudWorkspaceTarget) => string | undefined;
   /** Explicit wake ownership follows replacements and in-progress rollbacks.
    * Undefined revokes run access; passive connections remain exact-generation. */
   wakeOwner?: (target: CloudWorkspaceTarget) => WakeOwner | undefined;
@@ -206,6 +211,10 @@ interface OpeningPeer {
   consumers: number;
   owner?: WakeOwner;
 }
+/** How long background reads stop asking for a workspace the control plane said is not running. */
+const NOT_RUNNING_HOLD_MS = 30_000;
+const notRunningRefusal = (error: unknown) =>
+  (error as { status?: unknown } | null)?.status === 409 && (error as { code?: unknown }).code === "cloud_workspace_not_running";
 interface RefusedAdmission {
   target: CloudWorkspaceTarget;
   identity: string;
@@ -217,6 +226,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
   private readonly peers = new Map<string, PeerEntry>();
   private readonly opening = new Map<string, OpeningPeer>();
   private readonly refusedAdmissions = new Map<string, RefusedAdmission>();
+  /** A passive connection refused as not running: background reads reuse the refusal instead of each asking again. */
+  private readonly notRunningHolds = new Map<string, { identity: string; revision: string | undefined; until: number; error: unknown }>();
   private readonly speculative = new Map<string, ReturnType<typeof setTimeout>>();
   private ongoingOpens = 0;
   private peerUseSequence = 0;
@@ -1256,6 +1267,10 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     const refused = this.refusedAdmissions.get(key);
     if (refused?.identity !== identity) this.refusedAdmissions.delete(key);
     else if (!wake) return Promise.reject(refused.error);
+    const hold = this.notRunningHolds.get(key);
+    if (hold && !wake && hold.identity === identity && hold.revision === this.routing.revision?.(target) && Date.now() < hold.until)
+      return Promise.reject(hold.error);
+    if (hold) this.notRunningHolds.delete(key);
     // Keep admission charged through native settlement and hydration, even if a caller cancels.
     const live = [...this.peers.values()].filter(entry => !entry.retired && !entry.opening && entry !== existing);
     const atCapacity = live.length + this.ongoingOpens >= MAX_CLOUD_CONNECTIONS;
@@ -1287,6 +1302,8 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     void history?.catch(() => {});
     let opening: Promise<CloudPeer>;
     let admitted: PeerEntry | undefined;
+    // The row this attempt saw: a refusal is held only if no newer row arrived while it was in flight.
+    const startRevision = this.routing.revision?.(target);
     try {
       opening = this.routing.open(target, { signal: controller.signal, ...(wake ? { wake: true, wakeIntent, ...(reason ? { reason } : {}) } : {}) });
     }
@@ -1298,7 +1315,16 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     }
     const flight = opening
       .catch(error => {
-        if (this.opening.get(key)?.promise === flight) rememberRefusal(error);
+        if (this.opening.get(key)?.promise === flight) {
+          rememberRefusal(error);
+          if (!wake && notRunningRefusal(error) && epoch === this.accountEpoch && !this.closed &&
+              this.routing.revision?.(target) === startRevision) {
+            this.notRunningHolds.delete(key);
+            this.notRunningHolds.set(key, { identity, revision: startRevision, until: Date.now() + NOT_RUNNING_HOLD_MS, error });
+            while (this.notRunningHolds.size > 128) this.notRunningHolds.delete(this.notRunningHolds.keys().next().value!);
+            try { this.routing.notRunning?.(target); } catch { /* the catalog re-read is best effort */ }
+          }
+        }
         throw error;
       })
       .then(async (opened) => {
@@ -1373,6 +1399,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
         if (epoch !== this.accountEpoch)
           throw new Error("Cloud account changed while connecting");
         this.refusedAdmissions.delete(key);
+        this.notRunningHolds.delete(key);
         this.changed(key);
         this.workspaceStatusChanged(key);
         return entry;
@@ -1828,6 +1855,7 @@ export class WorkspaceRuntimeClient extends RuntimeClient {
     for (const [key, entry] of this.peers) this.removePeer(key, entry);
     this.opening.clear();
     this.refusedAdmissions.clear();
+    this.notRunningHolds.clear();
     this.historyWarmups.clear();
     for (const entry of this.historyRetries.values()) clearTimeout(entry.timer);
     this.historyRetries.clear();

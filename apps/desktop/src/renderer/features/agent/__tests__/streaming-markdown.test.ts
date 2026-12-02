@@ -57,3 +57,17 @@ describe("Local streaming markdown", () => {
     expect(lexer.mock.calls.map(([text]) => text)).toEqual([input, `${input} grows`]);
   });
 });
+
+describe("chat line breaks", () => {
+  const html = (segments: { type: string; html?: string }[]) => segments.map(segment => segment.html ?? "").join("");
+  it("keeps an answer's single line breaks in chat, streamed or whole, without touching code or file previews", () => {
+    const answer = "1\n2\n3\n4\n5";
+    expect(html(renderMarkdownSegments(answer, { breaks: true }))).toMatch(/1<br>\s*2<br>\s*3<br>\s*4<br>\s*5/);
+    expect(html(createStreamingMarkdownRenderer({ breaks: true })(answer))).toMatch(/1<br>\s*2<br>\s*3<br>\s*4<br>\s*5/);
+    // A Markdown file preview keeps CommonMark: soft breaks join the paragraph.
+    expect(html(renderMarkdownSegments(answer))).not.toContain("<br>");
+    // Code is verbatim either way.
+    const code = renderMarkdownSegments("```\na\nb\n```", { breaks: true });
+    expect(JSON.stringify(code)).not.toContain("<br>");
+  });
+});
