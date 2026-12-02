@@ -374,3 +374,10 @@ describe("one PR overview read", () => {
       .rejects.toMatchObject({ code: "github_authorization_changed" });
   });
 });
+
+it("reads only the parts a view asks for", async () => {
+  const { service } = fixture();
+  const reply = await service.execute("workspace", "creator", { op: "gh.prOverview", params: { prNumber: 7, parts: ["checks"] } }) as
+    { result: Record<string, unknown> };
+  expect(Object.keys(reply.result).sort()).toEqual(["checks", "pr"]);
+});

@@ -105,7 +105,7 @@ describe("cloud PR transport", () => {
   });
 
   it("lets GitHub validate the default method when the backend lacks merge settings", async () => {
-    f.request.mockResolvedValueOnce({ authority, result: pr });
+    f.request.mockResolvedValueOnce({ authority, result: { pr: { ok: true, value: pr } } }); // the PR read is an overview
     f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
     await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 });
     expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
@@ -116,7 +116,7 @@ describe("cloud PR transport", () => {
   it("uses the remembered method with older cloud backends", async () => {
     vi.stubGlobal("window", { localStorage: { getItem: () => "rebase" } });
     try {
-      f.request.mockResolvedValueOnce({ authority, result: pr });
+      f.request.mockResolvedValueOnce({ authority, result: { pr: { ok: true, value: pr } } }); // the PR read is an overview
       f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
       await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 });
       expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
@@ -127,7 +127,7 @@ describe("cloud PR transport", () => {
     }
   });
   it("prefers the allowed rebase method over a merge commit when squash is disabled", async () => {
-    f.request.mockResolvedValueOnce({ authority, result: { ...pr, canMerge: true, allowedMergeMethods: ["merge", "rebase"] } });
+    f.request.mockResolvedValueOnce({ authority, result: { pr: { ok: true, value: { ...pr, canMerge: true, allowedMergeMethods: ["merge", "rebase"] } } } }); // the PR read is an overview
     f.request.mockResolvedValueOnce({ authority, result: { sha: "c".repeat(40) } });
     await ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 });
     expect(f.request.mock.calls[1]?.[2].body).toMatchObject({
@@ -138,7 +138,7 @@ describe("cloud PR transport", () => {
   });
 
   it("does not send a write when the connected account cannot merge", async () => {
-    f.request.mockResolvedValueOnce({ authority, result: { ...pr, canMerge: false, allowedMergeMethods: ["merge"] } });
+    f.request.mockResolvedValueOnce({ authority, result: { pr: { ok: true, value: { ...pr, canMerge: false, allowedMergeMethods: ["merge"] } } } }); // the PR read is an overview
     await expect(ghPrMergeDefault({ workspaceId: cloudWorkspaceKey(target), prNumber: 7 }))
       .rejects.toThrow(/write access/);
     expect(f.request).toHaveBeenCalledOnce();
@@ -353,5 +353,34 @@ describe("a repository of a workspace of several", () => {
     f.request.mockResolvedValue({ authority: webAuthority, result: found });
     await requestCloudGithubPr(target, "gh.prSync", {}, web);
     expect(f.refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe("PR parts read together", () => {
+  const ok = <T>(value: T) => ({ ok: true, value });
+  it("sends one overview for parts asked for in the same moment, and hands each caller its part", async () => {
+    const { requestCloudGithubPrPart } = await import("../cloud-github-pr");
+    const id = cloudWorkspaceKey(target);
+    f.request.mockResolvedValue({ authority, result: { pr: ok(pr), checks: ok({ checks: [] }) } });
+    const [got, checks] = await Promise.all([requestCloudGithubPrPart(id, "pr", 7), requestCloudGithubPrPart(id, "checks", 7)]);
+    expect(f.request).toHaveBeenCalledOnce();
+    expect(f.request.mock.calls[0]![2].body).toMatchObject({ op: "gh.prOverview", params: { prNumber: 7, parts: ["checks"] } });
+    expect(got).toEqual(pr); expect(checks).toEqual({ checks: [] });
+    // The overview's PR revision prepares a later write, as a separate read did.
+    await expect(requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 })).resolves.toBeDefined();
+  });
+
+  it("fails only the part GitHub could not read, and falls back to separate reads on an older server", async () => {
+    const { requestCloudGithubPrPart } = await import("../cloud-github-pr");
+    const id = cloudWorkspaceKey(target);
+    f.request.mockResolvedValueOnce({ authority, result: { pr: ok(pr), commits: { ok: false, error: { code: "github_unavailable", message: "GitHub could not be reached. Try again." } } } });
+    const [got, commits] = await Promise.allSettled([requestCloudGithubPrPart(id, "pr", 7), requestCloudGithubPrPart(id, "commits", 7)]);
+    expect(got).toMatchObject({ status: "fulfilled" });
+    expect(commits).toMatchObject({ status: "rejected" });
+    f.request.mockReset();
+    f.request.mockRejectedValueOnce(Object.assign(new Error("Invalid cloud pull request action."), { code: "invalid_input", status: 422 }))
+      .mockResolvedValue({ authority, result: pr });
+    await expect(requestCloudGithubPrPart(id, "pr", 7)).resolves.toEqual(pr);
+    expect(f.request.mock.calls.at(-1)![2].body).toMatchObject({ op: "gh.prGet" });
   });
 });

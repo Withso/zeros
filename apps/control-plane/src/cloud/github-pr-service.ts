@@ -255,14 +255,16 @@ export class CloudGithubPrService {
         // One request for what every PR view polls. Each GitHub request is still preceded by an authority check;
         // nothing is released until the final check below, after every response has arrived.
         const composite = api.withDeferredRelease(), number = request.params.prNumber;
+        const wanted = new Set(request.params.parts ?? ["checks", "commits", "reviews"]);
+        const skip = Promise.resolve(undefined);
         const [pr, checks, commits, reviews] = await Promise.all([
           composite.get(canonical, number),
-          settledPart(() => composite.checks(canonical, number)),
-          settledPart(() => composite.commits(canonical, number)),
-          settledPart(() => composite.reviews(canonical, number)),
+          wanted.has("checks") ? settledPart(() => composite.checks(canonical, number)) : skip,
+          wanted.has("commits") ? settledPart(() => composite.commits(canonical, number)) : skip,
+          wanted.has("reviews") ? settledPart(() => composite.reviews(canonical, number)) : skip,
         ]);
         remembered = pr;
-        result = { pr: { ok: true, value: pr }, checks, commits, reviews };
+        result = { pr: { ok: true, value: pr }, ...(checks ? { checks } : {}), ...(commits ? { commits } : {}), ...(reviews ? { reviews } : {}) };
         break;
       }
       case "gh.prCommits":

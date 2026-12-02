@@ -7,6 +7,12 @@ vi.mock("../../cloud-github-pr", async () => {
   return {
     requestCloudGithubPr: cloudGithub.request,
     cloudGithubPrRoute,
+    // Parts are batched into an overview in production (tested in cloud-github-pr.test.ts); here each part is its read.
+    requestCloudGithubPrPart: (id: unknown, part: "pr" | "checks" | "commits" | "reviews", prNumber: number) => {
+      const scope = cloudGithubPrRoute(id);
+      const op = { pr: "gh.prGet", checks: "gh.prChecks", commits: "gh.prCommits", reviews: "gh.prReviews" }[part];
+      return scope ? (cloudGithub.request as (...args: unknown[]) => Promise<unknown>)(scope.target, op, { prNumber }) : null;
+    },
     requestCloudGithubPrFor: (id: unknown, op: string, input: Record<string, unknown> = {}) => {
       const scope = cloudGithubPrRoute(id);
       return scope ? (cloudGithub.request as (...args: unknown[]) => Promise<unknown>)(scope.target, op, input) : null;

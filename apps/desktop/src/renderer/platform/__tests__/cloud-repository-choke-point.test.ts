@@ -41,7 +41,11 @@ const authority = { connectionGeneration: "g1", repositoryId: "44", repository: 
 
 beforeEach(() => {
   clearCloudGithubPr();
-  f.cloud.mockReset().mockImplementation(async () => ({ authority, result: { number: 9, headSha: sha("a"), baseSha: sha("b") } }));
+  // A PR read goes out as an overview whose `pr` part carries the pull request.
+  f.cloud.mockReset().mockImplementation(async (_path: unknown, _schema: unknown, init?: { body?: { op?: string } }) => {
+    const pr = { number: 9, headSha: sha("a"), baseSha: sha("b") };
+    return { authority, result: init?.body?.op === "gh.prOverview" ? { pr: { ok: true, value: pr } } : pr };
+  });
   f.bridge.mockReset().mockImplementation(async () => ({ type: "WORKSPACE_RESPONSE", result: {} }));
   publishCloudRepositoryLayouts(new Map([[root, { repositories: [{ repository: "withso/api", folder: "api" }, { repository: "withso/web", folder: "web" }] }]]));
 });

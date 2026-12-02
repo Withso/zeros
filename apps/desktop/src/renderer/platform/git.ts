@@ -9,7 +9,7 @@ import type {
 import { refreshDetectedOpenApps } from "./open-apps";
 import { getActiveBridge } from "./bridge/active-bridge";
 import { isCloudWorkspace } from "./bridge/cloud-workspace-key";
-import { requestCloudGithubPrFor } from "./cloud-github-pr";
+import { requestCloudGithubPrFor, requestCloudGithubPrPart } from "./cloud-github-pr";
 import { cloudGithubPrScope } from "./cloud-github-pr-scope";
 import { rememberPrMergeAccess } from "./pr-merge-access";
 import {
@@ -2031,7 +2031,7 @@ export async function ghPrGet(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PR> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prGet", args);
+  const cloud = requestCloudGithubPrPart(args.workspaceId, "pr", args.prNumber);
   if (cloud) {
     const scope = cloudGithubPrScope(args.workspaceId);
     const pr = await cloud as PR;
@@ -2193,7 +2193,7 @@ export async function ghPrChecks(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PrChecksResult> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prChecks", args);
+  const cloud = requestCloudGithubPrPart(args.workspaceId, "checks", args.prNumber);
   if (cloud) return cloud as Promise<PrChecksResult>;
   const bridge = requireBridge("read pull-request checks");
   const key = `${args.workspaceId}#${args.prNumber}`;
@@ -2221,7 +2221,7 @@ export async function ghPrCommits(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PrCommitSummary[]> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prCommits", args);
+  const cloud = requestCloudGithubPrPart(args.workspaceId, "commits", args.prNumber);
   if (cloud) return cloud as Promise<PrCommitSummary[]>;
   return bridgeGhPrCommits(requireBridge("read pull-request commits"), args);
 }
@@ -2230,7 +2230,7 @@ export async function ghPrReviews(args: {
   workspaceId: string;
   prNumber: number;
 }): Promise<PrTimelineItem[]> {
-  const cloud = requestCloudGithubPrFor(args.workspaceId, "gh.prReviews", args);
+  const cloud = requestCloudGithubPrPart(args.workspaceId, "reviews", args.prNumber);
   if (cloud) return cloud as Promise<PrTimelineItem[]>;
   return bridgeGhPrReviews(requireBridge("read pull-request reviews"), args);
 }

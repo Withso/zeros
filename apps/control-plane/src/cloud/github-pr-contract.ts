@@ -52,7 +52,6 @@ const expected = CloudGithubPrAuthoritySchema.optional();
 const read = (
   op:
     | "gh.prGet"
-    | "gh.prOverview"
     | "gh.prChecks"
     | "gh.prCommits"
     | "gh.prReviews"
@@ -107,7 +106,19 @@ export const CloudGithubPrRequestSchema = z.discriminatedUnion("op", [
     })
     .strict(),
   read("gh.prGet"),
-  read("gh.prOverview"),
+  // The PR plus the parts a view polls, in one request; the PR is always included.
+  z
+    .object({
+      op: z.literal("gh.prOverview"),
+      params: z
+        .object({
+          prNumber: number,
+          parts: z.array(z.enum(["checks", "commits", "reviews"])).max(3).optional(),
+        })
+        .strict(),
+      expected,
+    })
+    .strict(),
   read("gh.prChecks"),
   read("gh.prCommits"),
   read("gh.prReviews"),

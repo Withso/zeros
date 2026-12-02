@@ -136,6 +136,58 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
   return requestCloudGithubPr(scope.target, op, input, ...(scope.repository ? [scope.repository] : []));
 }
 
+type PrPart = "pr" | "checks" | "commits" | "reviews";
+const PART_OPS: Record<PrPart, string> = { pr: "gh.prGet", checks: "gh.prChecks", commits: "gh.prCommits", reviews: "gh.prReviews" };
+type PartWaiter = { part: PrPart; resolve(value: unknown): void; reject(error: unknown): void };
+const partBatches = new Map<string, PartWaiter[]>();
+/** Control planes that refused the overview (older deployments), by organization, for this session. */
+const overviewUnsupported = new Set<string>();
+
+/** One PR part (details, checks, commits or reviews) for a cloud workspace. Parts asked for in the same moment — the
+ * status bar's details and checks, or Review's four — go out as one `gh.prOverview` request with exactly those parts.
+ * Every call is a fresh read: nothing is kept after it settles. Null when the workspace is not a cloud PR route. */
+export function requestCloudGithubPrPart(workspaceId: string, part: PrPart, prNumber: number): Promise<unknown> | null {
+  let route: CloudGithubPrRoute | null;
+  try { route = cloudGithubPrRoute(workspaceId, PART_OPS[part], { prNumber }); }
+  catch (error) { return Promise.reject(error); }
+  if (!route) return null;
+  if (overviewUnsupported.has(route.target.organizationId))
+    return requestCloudGithubPrFor(workspaceId, PART_OPS[part], { prNumber });
+  const key = JSON.stringify([workspaceId, prNumber]);
+  return new Promise((resolve, reject) => {
+    const waiters = partBatches.get(key);
+    if (waiters) { waiters.push({ part, resolve, reject }); return; }
+    const batch: PartWaiter[] = [{ part, resolve, reject }];
+    partBatches.set(key, batch);
+    setTimeout(() => {
+      if (partBatches.get(key) === batch) partBatches.delete(key);
+      const parts = [...new Set(batch.map(waiter => waiter.part).filter(part => part !== "pr"))].sort();
+      const request = requestCloudGithubPrFor(workspaceId, "gh.prOverview", { prNumber, ...(parts.length ? { parts } : {}) });
+      if (!request) { for (const waiter of batch) waiter.reject(new Error("Pull requests are not available for this cloud workspace.")); return; }
+      request.then(value => {
+        const result = value as Partial<Record<PrPart, { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } }>>;
+        for (const waiter of batch) {
+          const entry = result?.[waiter.part];
+          if (entry?.ok) waiter.resolve(entry.value);
+          else if (entry) waiter.reject(Object.assign(new Error(entry.error.message), { code: errorCodes[entry.error.code] ?? entry.error.code }));
+          else waiter.reject(new Error("GitHub returned an incomplete response. Try again."));
+        }
+      }, error => {
+        if ((error as { code?: unknown } | null)?.code === "invalid_input" && route) {
+          // An older control plane: ask for each part on its own from now on.
+          overviewUnsupported.add(route.target.organizationId);
+          for (const waiter of batch) {
+            const single = requestCloudGithubPrFor(workspaceId, PART_OPS[waiter.part], { prNumber });
+            if (single) single.then(waiter.resolve, waiter.reject); else waiter.reject(error);
+          }
+          return;
+        }
+        for (const waiter of batch) waiter.reject(error);
+      });
+    }, 0);
+  });
+}
+
 /** The last confirmed authority for a workspace id, resolved the same way as its requests. */
 export function cloudGithubPrAuthorityFor(workspaceId: unknown, op = "gh.repoAccess"): CloudGithubPrAuthority | undefined {
   let scope: CloudGithubPrRoute | null;
@@ -305,21 +357,23 @@ export function requestCloudGithubPr(
         : { authority: response.authority, revisions: new Map(), catalog: context };
       if (live && !samePresentation(live.authority, response.authority)) forgetPresentation(key);
       const result = response.result;
+      // An overview carries the PR in its `pr` part; its revision prepares a later write exactly as a PR read does.
+      const observed = op === "gh.prOverview" ? (result as { pr?: { ok?: boolean; value?: unknown } } | null)?.pr?.value : result;
       if (
-        result &&
-        typeof result === "object" &&
-        "headSha" in result &&
-        "baseSha" in result &&
-        typeof result.headSha === "string" &&
-        typeof result.baseSha === "string" &&
-        /^[a-f0-9]{40}$/.test(result.headSha) &&
-        /^[a-f0-9]{40}$/.test(result.baseSha)
+        observed &&
+        typeof observed === "object" &&
+        "headSha" in observed &&
+        "baseSha" in observed &&
+        typeof observed.headSha === "string" &&
+        typeof observed.baseSha === "string" &&
+        /^[a-f0-9]{40}$/.test(observed.headSha) &&
+        /^[a-f0-9]{40}$/.test(observed.baseSha)
       ) {
-        const number = "number" in result ? result.number : params.prNumber;
+        const number = "number" in observed ? observed.number : params.prNumber;
         if (typeof number === "number") {
           snapshot.revisions.set(number, {
-            headSha: result.headSha,
-            baseSha: result.baseSha,
+            headSha: observed.headSha,
+            baseSha: observed.baseSha,
           });
           if (snapshot.revisions.size > 16)
             snapshot.revisions.delete(snapshot.revisions.keys().next().value!);
