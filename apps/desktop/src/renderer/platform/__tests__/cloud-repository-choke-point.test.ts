@@ -29,7 +29,7 @@ vi.mock("../bridge/active-bridge", () => ({
 }));
 import * as git from "../git";
 import * as review from "../github-review";
-import { clearCloudGithubPr } from "../cloud-github-pr";
+import { clearCloudGithubPr, forgetCloudGithubPrSharedReads } from "../cloud-github-pr";
 import { publishCloudRepositoryLayouts } from "../bridge/cloud-repository-routing";
 import { combinedPullRequest, pullRequestTarget } from "../../state/workspace-repositories";
 import { planDiscard } from "../../shell/workbench/tabs/discard-file";
@@ -139,6 +139,7 @@ describe("the routing choke point for a workspace of several repositories", () =
   it.each(Object.keys(routed))("%s on the second repository's key names that repository on every request", async name => {
     // A write needs this repository's own pull request read first.
     await git.ghPrGet({ workspaceId: web, prNumber: 9 }).catch(() => {});
+    forgetCloudGithubPrSharedReads(); // the routed call is a later read, past the views' shared window
     f.cloud.mockClear(); f.bridge.mockClear();
     await routed[name]!(web).catch(() => {});
     const requests = sent();

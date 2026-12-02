@@ -350,3 +350,57 @@ describe("cloud PR service authority", () => {
     ).resolves.toMatchObject({ result: { number: 7 } });
   });
 });
+
+describe("one GitHub read shared by the same person's requests", () => {
+  const checks = { op: "gh.prGet", params: { prNumber: 7 } };
+  const githubCalls = (fetch: ReturnType<typeof fixture>["fetch"]) => fetch.mock.calls.length;
+
+  it("answers the same person's identical read from one GitHub call for 15 s, checking their access on every request", async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, fetch, deps } = fixture();
+      const first = await service.execute("workspace", "creator", checks);
+      const calls = githubCalls(fetch), opens = deps.context.mock.calls.length;
+      expect(await service.execute("workspace", "creator", checks)).toEqual(first);
+      expect(githubCalls(fetch)).toBe(calls);
+      // The second request still opened (read current authority) before it was answered.
+      expect(deps.context.mock.calls.length).toBeGreaterThan(opens);
+      await vi.advanceTimersByTimeAsync(15_000);
+      await service.execute("workspace", "creator", checks);
+      expect(githubCalls(fetch)).toBeGreaterThan(calls);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("refuses a revoked caller even when an answer is shared, and asks GitHub again after a write or a context change", async () => {
+    const { service, fetch, revoke, setContext } = fixture();
+    await service.execute("workspace", "creator", { op: "gh.prGet", params: { prNumber: 7 } });
+    const calls = githubCalls(fetch);
+    setContext({ revision: "boot-1:2" });
+    await service.execute("workspace", "creator", { op: "gh.prGet", params: { prNumber: 7 } });
+    expect(githubCalls(fetch)).toBeGreaterThan(calls);
+    const afterContext = githubCalls(fetch);
+    await service.execute("workspace", "creator", { ...merge, expected: { ...authority, contextRevision: "boot-1:2" } });
+    const afterWrite = githubCalls(fetch);
+    expect(afterWrite).toBeGreaterThan(afterContext);
+    await service.execute("workspace", "creator", { op: "gh.prGet", params: { prNumber: 7 } });
+    expect(githubCalls(fetch)).toBeGreaterThan(afterWrite);
+    revoke();
+    await expect(service.execute("workspace", "creator", { op: "gh.prGet", params: { prNumber: 7 } })).rejects.toMatchObject({ code: "github_authorization_changed" });
+  });
+
+  it("shares a read still in flight, and checks the joining request's access again before answering it", async () => {
+    const { service, fetch, assertCurrent, revoke } = fixture();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const original = fetch.getMockImplementation()!;
+    fetch.mockImplementation(async (url, input) => { await gate; return original(url, input); });
+    const one = service.execute("workspace", "creator", checks);
+    const two = service.execute("workspace", "creator", checks);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    revoke();
+    release();
+    await expect(one).rejects.toBeDefined();
+    await expect(two).rejects.toBeDefined();
+    expect(assertCurrent).toHaveBeenCalled();
+  });
+});

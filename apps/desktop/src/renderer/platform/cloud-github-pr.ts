@@ -23,6 +23,7 @@ import { cloudRepositoryLayout } from "./bridge/cloud-repository-routing";
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
 import { invalidateCloudGithubPrScope } from "./cloud-github-pr-scope";
+import { cloudGithubPrRefVersion } from "./cloud-github-pr-ref-version";
 
 type Revision = { headSha: string; baseSha: string };
 type Snapshot = {
@@ -143,7 +144,22 @@ export function cloudGithubPrAuthorityFor(workspaceId: unknown, op = "gh.repoAcc
   return scope ? cloudGithubPrAuthority(scope.target, scope.repository) : undefined;
 }
 /** `exact`: only this key, not the repositories of a workspace of several under it. */
+/** Reads every PR view polls (status bar, summary, Review). One answer serves them all for a short window, so a Mac
+ * asks once instead of once per view; new commits (a ref hint), a write, an authority change or an account change
+ * ask again at once. The server still checks access on every request it receives. */
+const SHARED_READS = new Set(["gh.prGet", "gh.prChecks", "gh.prCommits", "gh.prReviews"]);
+const SHARED_READ_MS = 15_000;
+const sharedResults = new Map<string, { at: number; key: string; value: unknown }>();
+
+/** A later poll, past the shared window (tests and teardown). */
+export function forgetCloudGithubPrSharedReads(): void { sharedResults.clear(); }
+function forgetSharedResults(key: string, exact = false): void {
+  for (const [id, entry] of sharedResults)
+    if (entry.key === key || (!exact && entry.key.startsWith(`${key}/`))) sharedResults.delete(id);
+}
+
 function forgetPresentation(key: string, exact = false): void {
+  forgetSharedResults(key, exact);
   forgetPrCachesForWorkspace(key);
   forgetReviewCachesForFolders(
     (folder) => folder === key || (!exact && folder.startsWith(`${key}/`)),
@@ -166,6 +182,7 @@ export function clearCloudGithubPr(organizationId?: string): void {
   else {
     epoch++;
     scopeEpochs.clear();
+    sharedResults.clear();
   }
   for (const key of new Set([...snapshots.keys(), ...cloudGithubPrCatalogKeys()])) {
     if (!organizationId || key.startsWith(`cloud://${organizationId}/`)) {
@@ -251,6 +268,12 @@ export function requestCloudGithubPr(
     context,
     parsed.data,
   ]);
+  const sharedKey = SHARED_READS.has(op)
+    ? JSON.stringify([flightKey, cloudGithubPrRefVersion(cloudWorkspaceKey(target)), repository ? cloudGithubPrRefVersion(key) : 0]) : undefined;
+  const shared = sharedKey ? sharedResults.get(sharedKey) : undefined;
+  if (shared && Date.now() - shared.at < SHARED_READ_MS && current()) return Promise.resolve(structuredClone(shared.value));
+  if (shared) sharedResults.delete(sharedKey!);
+  if (write) forgetSharedResults(key);
   const existing = !write && flights.get(flightKey);
   if (existing) return existing;
   if (flights.size >= 256)
@@ -336,6 +359,11 @@ export function requestCloudGithubPr(
             write || prSyncChangesDocument(documentPullRequest(cloudWorkspaceDocument(target), repository), result) ? refreshCloudWorkspace(target) : undefined)
           .catch(() => {});
       if (!current() && !write) throw changed();
+      if (sharedKey) {
+        sharedResults.delete(sharedKey);
+        sharedResults.set(sharedKey, { at: Date.now(), key, value: structuredClone(result) });
+        while (sharedResults.size > 128) sharedResults.delete(sharedResults.keys().next().value!);
+      }
       return result;
     })
     .catch((error) => {

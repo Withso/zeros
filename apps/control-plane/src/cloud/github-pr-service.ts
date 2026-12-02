@@ -72,8 +72,38 @@ export function assertCloudGithubPrContext(expected: CloudGithubPrContext, curre
 
 /** All published PR data uses HTTPS and the creator's selected user credential.
  * Neither reads nor GitHub API writes start a worker or touch its checkout. */
+/** Reads every Mac polls for the same PR (status bar, summary, Review). The same person's identical read shares one
+ * GitHub call for a short window. Each request still opens its own authority and runs its own release check before a
+ * shared answer is returned, so access is checked per request as before; only the GitHub data may be up to this old. */
+const SHARED_READS = new Set(["gh.prGet", "gh.prChecks", "gh.prCommits", "gh.prReviews"]);
+const SHARED_READ_MS = 15_000;
+const SHARED_ENTRIES = 256, SHARED_BYTES = 8 * 1024 * 1024;
+type SharedRead = { at: number; workspaceId: string; bytes: number; value: unknown };
+
 export class CloudGithubPrService {
   constructor(private readonly deps: CloudGithubPrDependencies) {}
+  private readonly sharedReads = new Map<string, SharedRead>();
+  private readonly sharedFlights = new Map<string, { workspaceId: string; promise: Promise<unknown> }>();
+  private sharedBytes = 0;
+  private forgetShared(workspaceId: string): void {
+    for (const [key, entry] of this.sharedReads) if (entry.workspaceId === workspaceId) this.dropShared(key);
+    for (const [key, flight] of this.sharedFlights) if (flight.workspaceId === workspaceId) this.sharedFlights.delete(key);
+  }
+  private dropShared(key: string): void {
+    const entry = this.sharedReads.get(key);
+    if (entry) { this.sharedBytes -= entry.bytes; this.sharedReads.delete(key); }
+  }
+  private rememberShared(key: string, workspaceId: string, value: unknown): void {
+    const bytes = JSON.stringify(value)?.length ?? 0;
+    if (bytes > SHARED_BYTES / 8) return;
+    this.dropShared(key);
+    this.sharedReads.set(key, { at: Date.now(), workspaceId, bytes, value });
+    this.sharedBytes += bytes;
+    for (const oldest of this.sharedReads.keys()) {
+      if (this.sharedReads.size <= SHARED_ENTRIES && this.sharedBytes <= SHARED_BYTES) break;
+      this.dropShared(oldest);
+    }
+  }
 
   async execute(workspaceId: string, userId: string, value: unknown) {
     // A workspace of several repositories names the repository a request is for.
@@ -89,11 +119,12 @@ export class CloudGithubPrService {
         "Invalid cloud pull request action.",
       );
     const request = parsed.data;
-    return CLOUD_GITHUB_PR_WRITES.has(request.op)
-      ? this.deps.mutate(workspaceId, userId, () =>
-          this.run(workspaceId, userId, request, named),
-        named)
-      : this.run(workspaceId, userId, request, named);
+    if (!CLOUD_GITHUB_PR_WRITES.has(request.op)) return this.run(workspaceId, userId, request, named);
+    // A write changes what every shared read would show: forget them before and after it.
+    this.forgetShared(workspaceId);
+    try {
+      return await this.deps.mutate(workspaceId, userId, () => this.run(workspaceId, userId, request, named), named);
+    } finally { this.forgetShared(workspaceId); }
   }
 
   private async run(
@@ -104,6 +135,42 @@ export class CloudGithubPrService {
   ) {
     const open = () => repository ? this.deps.open(workspaceId, userId, { checkout: true }, repository) : this.deps.open(workspaceId, userId);
     const initial = await open();
+    // Keyed by everything this request's own authority read established: the same person, credential generation,
+    // checkout context and repository, and the exact operation.
+    const sharedKey = SHARED_READS.has(request.op) ? JSON.stringify([workspaceId, userId, repository ?? null,
+      initial.access.generation, initial.context.actorUserId ?? initial.context.creatorUserId, initial.context.authorityRevision ?? null,
+      initial.context.revision, initial.context.repositoryId ?? null, initial.context.branch, initial.context.baseBranch,
+      request.op, request.params]) : undefined;
+    if (sharedKey) {
+      const settled = this.sharedReads.get(sharedKey);
+      if (settled && Date.now() - settled.at < SHARED_READ_MS) {
+        // Every shared answer is released only after this request's own authority check, as an unshared read is.
+        await initial.access.assertCurrent();
+        return structuredClone(settled.value);
+      }
+      if (settled) this.dropShared(sharedKey);
+      const flight = this.sharedFlights.get(sharedKey);
+      if (flight) {
+        const value = await flight.promise;
+        // This request's authority was read before the shared data arrived: check it again before answering.
+        await initial.access.assertCurrent();
+        return structuredClone(value);
+      }
+    }
+    const reading = this.read(workspaceId, userId, request, initial, open);
+    if (!sharedKey) return reading;
+    const flight = { workspaceId, promise: reading };
+    this.sharedFlights.set(sharedKey, flight);
+    try {
+      const value = await reading;
+      if (this.sharedFlights.get(sharedKey) === flight) this.rememberShared(sharedKey, workspaceId, value);
+      return value;
+    } finally { if (this.sharedFlights.get(sharedKey) === flight) this.sharedFlights.delete(sharedKey); }
+  }
+
+  private async read(workspaceId: string, userId: string, request: CloudGithubPrRequest,
+    initial: Awaited<ReturnType<CloudGithubPrDependencies["open"]>>,
+    open: () => ReturnType<CloudGithubPrDependencies["open"]>) {
     try {
       return await this.perform(workspaceId, userId, request, initial);
     } catch (error) {

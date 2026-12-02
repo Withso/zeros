@@ -5,7 +5,8 @@ vi.mock("../../features/team/team-store", () => ({ getOrganizationStoreGeneratio
 vi.mock("../../state/cloud-workspace-catalog", () => ({ refreshCloudWorkspace: async () => {} }));
 vi.mock("../../shell/pr/pr-cache-forget", () => ({ forgetPrCachesForWorkspace: f.forget }));
 vi.mock("../../features/code-review/review-cache-forget", () => ({ forgetReviewCachesForFolders: f.forget }));
-import { clearCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrAuthorityFor, requestCloudGithubPr, requestCloudGithubPrFor } from "../cloud-github-pr";
+import { clearCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrAuthorityFor, forgetCloudGithubPrSharedReads, requestCloudGithubPr,
+  requestCloudGithubPrFor } from "../cloud-github-pr";
 import { publishCloudRepositoryLayouts } from "../bridge/cloud-repository-routing";
 import { publishCloudGithubPrCapabilities } from "../cloud-github-pr-capability";
 import { cloudGithubPrScope } from "../cloud-github-pr-scope";
@@ -64,6 +65,7 @@ it("rejects old HEAD responses across A to B to A without clearing the branch pr
   const scope = cloudGithubPrScope(key);
   let release!: (value: unknown) => void;
   f.request.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+  forgetCloudGithubPrSharedReads(); // the next poll, past the views' shared window
   const pending = requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
   await vi.waitFor(() => expect(release).toBeTypeOf("function"));
   publishCloudGithubPrCapabilities([document("c".repeat(40))]);
@@ -80,6 +82,7 @@ it.each(["branch", "connection"] as const)("retires presentation when its %s cha
   if (change === "branch") publishCloudGithubPrCapabilities([document(pr.headSha, "other")]);
   else {
     f.request.mockResolvedValue({ authority: { ...authority, connectionGeneration: "generation-2" }, result: pr });
+    forgetCloudGithubPrSharedReads(); // the next poll, past the views' shared window
     await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
   }
   expect(cloudGithubPrScope(key)).not.toBe(scope);
@@ -133,6 +136,7 @@ describe("a workspace of several repositories: each repository's own authority a
   it("a repository's own connection change retires that repository's mounted state", async () => {
     const [apiScope, webScope] = [cloudGithubPrScope(api), cloudGithubPrScope(web)];
     answer("generation-2");
+    forgetCloudGithubPrSharedReads(); // the next poll, past the views' shared window
     await requestCloudGithubPrFor(web, "gh.prGet", { prNumber: 9 });
     expect(cloudGithubPrScope(web)).not.toBe(webScope);
     expect(cloudGithubPrScope(api)).toBe(apiScope);

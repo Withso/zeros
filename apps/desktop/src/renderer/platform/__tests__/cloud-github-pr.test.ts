@@ -26,6 +26,7 @@ vi.mock("../../state/cloud-workspace-catalog", () => ({
 vi.mock("../../state/cloud-workspace-wake", () => ({ wakeCloudWorkspace: f.wake, canOpenCloudWorkspace: () => true }));
 vi.mock("../../shell/pr/pr-cache-forget", () => ({
   forgetPrCachesForWorkspace: f.forget,
+  registerPrWorkspaceCacheForget: () => {},
 }));
 vi.mock("../../features/code-review/review-cache-forget", () => ({
   forgetReviewCachesForFolders: f.forget,
@@ -353,5 +354,48 @@ describe("a repository of a workspace of several", () => {
     f.request.mockResolvedValue({ authority: webAuthority, result: found });
     await requestCloudGithubPr(target, "gh.prSync", {}, web);
     expect(f.refresh).not.toHaveBeenCalled();
+  });
+});
+
+describe("one PR read serves every view for a short time", () => {
+  it("answers the status bar, summary and Review from one request for 15 s, and asks again after a ref change, a write or the window", async () => {
+    const { invalidateWorkspacePrRefs } = await import("../../shell/pr/pr-ref-version");
+    vi.useFakeTimers();
+    try {
+      const checks = { checks: [], headSha: pr.headSha, baseSha: pr.baseSha };
+      f.request.mockImplementation(async (_path: string, _schema: unknown, init: { body: { op: string } }) =>
+        ({ authority, result: init.body.op === "gh.prChecks" ? checks : pr }));
+      // Three views read the same PR one after another (not at the same moment).
+      await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+      await requestCloudGithubPr(target, "gh.prChecks", { prNumber: 7 });
+      await requestCloudGithubPr(target, "gh.prChecks", { prNumber: 7 });
+      expect(f.request).toHaveBeenCalledTimes(2);
+      // New commits on the branch: read again at once.
+      invalidateWorkspacePrRefs([cloudWorkspaceKey(target)]);
+      await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+      expect(f.request).toHaveBeenCalledTimes(3);
+      // After the window, read again.
+      await vi.advanceTimersByTimeAsync(15_000);
+      await requestCloudGithubPr(target, "gh.prChecks", { prNumber: 7 });
+      expect(f.request).toHaveBeenCalledTimes(4);
+      // A write forgets what was shown.
+      await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+      expect(f.request).toHaveBeenCalledTimes(5);
+      await requestCloudGithubPr(target, "gh.prMarkReady", { prNumber: 7 });
+      await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+      expect(f.request).toHaveBeenCalledTimes(7);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("never keeps a failed read, and never serves another account's result", async () => {
+    f.request.mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue({ authority, result: pr });
+    await expect(requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 })).rejects.toThrow();
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    expect(f.request).toHaveBeenCalledTimes(2);
+    f.generation = 2;
+    await requestCloudGithubPr(target, "gh.prGet", { prNumber: 7 });
+    expect(f.request).toHaveBeenCalledTimes(3);
   });
 });

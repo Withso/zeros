@@ -1,4 +1,5 @@
 import { registerPrWorkspaceCacheForget } from "./pr-cache-forget";
+import { setCloudGithubPrRefVersion } from "../../platform/cloud-github-pr-ref-version";
 
 const versions = new Map<string, number>();
 const turns = new Map<string, number>();
@@ -37,3 +38,5 @@ export function workspacePrTurnVersion(workspaceId: string): number {
 }
 
 registerPrWorkspaceCacheForget(id => { versions.delete(id); turns.delete(id); });
+// A cloud PR answer shared between views ends when its workspace's refs change.
+setCloudGithubPrRefVersion(workspacePrRefVersion);
