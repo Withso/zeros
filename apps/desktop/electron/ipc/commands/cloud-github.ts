@@ -1,12 +1,62 @@
 import { hostedDevGithubReferencesEnabled } from "../../github-auth-runtime";
 import { restoreDevGithubBinding } from "../../github-app-flow";
 import { requestCloudGithub } from "../../cloud-github-client";
+import { CloudPrReadError, createCloudPrReader } from "../../cloud-pr-reader";
+import { NativeCommandError } from "@zeros/protocol/native-error";
 import { controlPlaneFetch } from "../../control-plane-fetch";
-import { refreshGithubAppCredential } from "../../github-app-flow";
+import { onGithubAppCredentialChanged, refreshGithubAppCredential } from "../../github-app-flow";
 import { controlPlaneBaseUrl } from "../../workos-desktop-account";
 import { cloudWorkspaceDesktopCapabilityEnabled } from "../../../src/engine/cloud-workspace-capability";
-import { getValidSessionForMain } from "./auth-session";
+import { getValidSessionForMain, onMainAuthSessionChanged, onMainAuthSessionRetired } from "./auth-session";
 import type { CommandHandler } from "../router";
+
+// Conductor's model: this Mac reads a cloud workspace's PR status from GitHub itself, with the GitHub App credential
+// this Mac already holds for the signed-in person (main process only). One reader per process; it keeps no token.
+let prReader: ReturnType<typeof createCloudPrReader> | undefined;
+function cloudPrReader() {
+  if (prReader) return prReader;
+  const reader = createCloudPrReader({
+    credential: async rejected => {
+      const credential = await refreshGithubAppCredential(rejected !== undefined ? { rejectedAccessToken: rejected } : {});
+      return credential ? { accessToken: credential.accessToken, githubUserId: credential.githubUserId } : null;
+    },
+    session: getValidSessionForMain,
+    controlPlane: async path => {
+      const session = await getValidSessionForMain();
+      if (!session) return null;
+      const response = await controlPlaneFetch(`${controlPlaneBaseUrl().replace(/\/+$/, "")}${path}`, {
+        method: "GET", redirect: "error", signal: AbortSignal.timeout(20_000),
+        // The person's own view, with the full repository layout. A teammate's workspace is not served here, so its
+        // PR status reads through the control plane, whose PR route decides for that viewer.
+        headers: { authorization: `Bearer ${session.accessToken}` },
+      });
+      // A refusal (a teammate's workspace, an older control plane) is an answer: this read goes through Zeros.
+      if (response.status >= 400 && response.status < 500 && response.status !== 429) { await response.body?.cancel(); return null; }
+      if (!response.ok) { await response.body?.cancel(); throw new Error("Control plane unavailable"); }
+      return response.json();
+    },
+    githubFetch: fetch,
+  });
+  // Replies to reads started before a sign-out or account switch are not delivered; a GitHub credential change
+  // (rotation, reconnect, disconnect) restarts them once with the current credential.
+  const clear = () => reader.clear();
+  onMainAuthSessionChanged(clear);
+  onMainAuthSessionRetired(clear);
+  onGithubAppCredentialChanged(() => reader.credentialChanged());
+  return (prReader = reader);
+}
+export const cloudPrStatus: CommandHandler = (args) => {
+  if (!cloudWorkspaceDesktopCapabilityEnabled())
+    throw new Error("Cloud pull requests are unavailable in this build.");
+  // Hosted Dev references read through Zeros.
+  if (hostedDevGithubReferencesEnabled())
+    return Promise.reject(new NativeCommandError("This pull request is read through Zeros.", "MAC_READ_UNAVAILABLE"));
+  // Only fixed codes and copy cross to the renderer (NativeCommandError carries the code over IPC).
+  return cloudPrReader().read(args).catch((error: unknown) => {
+    if (error instanceof CloudPrReadError) throw new NativeCommandError(error.message, error.code);
+    throw new NativeCommandError("GitHub could not be reached. Try again.", "GITHUB_API_ERROR");
+  });
+};
 
 export const ghCloud: CommandHandler = (args) => {
   if (!cloudWorkspaceDesktopCapabilityEnabled())

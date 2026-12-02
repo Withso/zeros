@@ -10,6 +10,7 @@ import { useOrganizationProjects } from "../../state/use-organization-projects";
 
 import { useCloudArchiveLine } from "../../state/cloud-retention";
 import { projectGroupLookup } from "../../state/project-identity";
+import { ArchiveLineText } from "./archive-line";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useWarmWorkspaceHistory } from "../../state/use-warm-workspace-history";
 import {
@@ -111,6 +112,7 @@ import {
   DashboardList,
   DashboardListRow,
   PendingDashboardListRow,
+  type DashboardListMeasurement,
 } from "./dashboard-list";
 import {
   DashboardRepositoryIcon,
@@ -417,7 +419,11 @@ export function DashboardPage() {
   }, [visibleRows]);
   const showRepoChip = preferences.display.repositoryIcon;
   const count = visibleRows.length + pendingRows.length;
-  const renderRow = (row: BoardRow, rowIndex?: number) =>
+  const renderRow = (
+    row: BoardRow,
+    rowIndex?: number,
+    measurement?: DashboardListMeasurement,
+  ) =>
     workspaceIsReadOnly(row.workspace) ? (
       <ArchivedCard
         key={row.workspace.id}
@@ -428,6 +434,7 @@ export function DashboardPage() {
         display={preferences.display}
         ownerName={ownerName(row.workspace)}
         rowIndex={rowIndex}
+        measurement={measurement}
       />
     ) : (
       <DashboardCard
@@ -439,6 +446,7 @@ export function DashboardPage() {
         display={preferences.display}
         ownerName={ownerName(row.workspace)}
         rowIndex={rowIndex}
+        measurement={measurement}
         onOpen={() => openWorkspace(row.workspace)}
         onArchived={revealArchived}
       />
@@ -718,6 +726,7 @@ function ArchivedCard({
   display,
   ownerName,
   rowIndex,
+  measurement,
 }: {
   row: BoardRow;
   showRepoChip: boolean;
@@ -726,10 +735,11 @@ function ArchivedCard({
   display: DashboardDisplay;
   ownerName: string;
   rowIndex?: number;
+  measurement?: DashboardListMeasurement;
 }) {
   const warmHistory = useWarmWorkspaceHistory();
   const w = row.workspace;
-  // Cloud retention: why it was archived, what opening it brings back, and when what goes.
+  // Cloud retention: why it was archived, what unarchiving restores, and when what goes.
   const archiveLine = useCloudArchiveLine(w.path);
   const [restoring, setRestoring] = useState(false);
   const [snapshotToDelete, setSnapshotToDelete] = useState<{
@@ -862,6 +872,7 @@ function ArchivedCard({
         <DashboardListRow
           row={row}
           archiveLine={archiveLine}
+          measurement={measurement}
           aria-rowindex={rowIndex}
           display={display}
           ownerName={ownerName}
@@ -908,7 +919,9 @@ function ArchivedCard({
           </div>
           <div className={CARD_TITLE_CLS}>{row.title}</div>
           <div className="text-fg3 mt-1 text-xs leading-4.5">
-            {w.archivedAt == null ? "Folder missing" : archiveLine ?? "Archived"}
+            {w.archivedAt == null ? "Folder missing" : archiveLine
+              ? <ArchiveLineText line={archiveLine} className="whitespace-normal" />
+              : "Archived"}
           </div>
           <DashboardCardMetadata
             row={row}
@@ -1054,6 +1067,7 @@ function DashboardCard({
   display,
   ownerName,
   rowIndex,
+  measurement,
 }: {
   row: BoardRow;
   showRepoChip: boolean;
@@ -1064,6 +1078,7 @@ function DashboardCard({
   display: DashboardDisplay;
   ownerName: string;
   rowIndex?: number;
+  measurement?: DashboardListMeasurement;
 }) {
   const w = row.workspace;
   const archiveWorkspace = useArchiveWorkspace();
@@ -1196,6 +1211,7 @@ function DashboardCard({
     view === "list" ? (
       <DashboardListRow
         row={row}
+        measurement={measurement}
         aria-rowindex={rowIndex}
         display={display}
         ownerName={ownerName}

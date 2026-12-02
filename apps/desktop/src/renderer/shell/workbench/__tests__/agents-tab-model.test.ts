@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentsChildCloudError, agentsGroupOf, agentsRowPlace, agentsRowStatus, groupAgentsRows } from "../tabs/agents-tab-model";
+import { agentsChildCloudError, agentsGroupOf, agentsParentRoots, agentsRowPlace, agentsRowStatus, groupAgentsRows } from "../tabs/agents-tab-model";
 
 describe("Agents tab groups", () => {
   it("follows the sidebar's Needs you, Working, Idle and Archived", () => {
@@ -71,5 +71,20 @@ describe("a child's cloud error", () => {
     expect(agentsChildCloudError({ separate: false, cloud: false, project: null }, "cloud://o/w2", errors)).toBe(false);
     expect(agentsChildCloudError({ separate: true, cloud: false, project: null }, "cloud://o/w2", errors)).toBe(false);
     expect(agentsChildCloudError({ separate: true, cloud: true, project: null }, "cloud://o/w3", errors)).toBe(false);
+  });
+});
+
+describe("which parents the tab lists", () => {
+  const root = (id: string, children: number) => ({ chat: { id }, children: Array.from({ length: children }, () => ({})) });
+
+  it("lists a parent with child sessions or native subagents, and leaves a lone parent out", () => {
+    const roots = [root("lone", 0), root("parent", 2), root("native", 0), root("both", 1)];
+    const listed = agentsParentRoots(roots, new Set(["native", "both"]));
+    expect(listed.map((node) => node.chat.id)).toEqual(["parent", "native", "both"]);
+  });
+
+  it("keeps the same list when nothing is left out", () => {
+    const roots = [root("a", 1), root("b", 1)];
+    expect(agentsParentRoots(roots, new Set())).toBe(roots);
   });
 });

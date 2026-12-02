@@ -17,7 +17,7 @@ const card = (workspace: ReturnType<typeof cloudV2Document>) => renderToStaticMa
   { workspace, statusLabel: "Failed", resources: null, changing: false, onChange: vi.fn() }));
 
 it("explains idle sleep in Cloud status", () => {
-  expect(card(failed(""))).toContain("Sleeps after 15 minutes without agent activity. Dev servers and terminals stop.");
+  expect(card(failed(""))).toContain("Sleeps after 15 minutes without agent activity. Servers and terminals stop.");
 });
 
 it("warns when the Cloud disk reaches 90 percent used", () => {

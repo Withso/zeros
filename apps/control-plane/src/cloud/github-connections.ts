@@ -369,12 +369,13 @@ export class CloudGithubConnections {
   async status(scope: CloudGithubConnectionScope) {
     const status = await this.store.status(scope);
     let health: CloudGithubConnectionHealth | undefined;
-    let login: string | undefined;
+    let login: string | undefined, githubUserId: string | undefined;
     if (status.selectedMethod) {
       try {
         const access = await this.access(scope);
         if (access.generation !== status.generation) throw changed();
         login = access.identity.login;
+        githubUserId = String(access.identity.id);
         health = "connected";
         if (status.selectedMethod === "github-app") {
           const installations = await access.api.http.json(
@@ -413,6 +414,8 @@ export class CloudGithubConnections {
               [status.selectedMethod]: {
                 ...status.methods[status.selectedMethod],
                 ...(login ? { login } : {}),
+                // The immutable account a Mac's own GitHub read must match (logins can be reused).
+                ...(githubUserId && /^[1-9][0-9]{0,15}$/.test(githubUserId) ? { githubUserId } : {}),
                 health,
               },
             }

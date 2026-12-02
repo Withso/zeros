@@ -104,6 +104,7 @@ const ALLOWED_COMMANDS = new Set<string>([
   "gh_auth_snapshot",
   "gh_app_cancel",
   "gh_cloud",
+  "cloud_pr_status",
   "gh_app_connect",
   "gh_method_select",
   "gh_pat_connect",

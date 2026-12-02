@@ -58,7 +58,8 @@ describe("Re-run failed", () => {
     await act(async () => { rerun = await live!.rerunFailedChecks!(); });
     expect(rerun).toBe(2);
     expect(review.rerunFailedChecks).toHaveBeenCalledWith(
-      { workspaceId, hostOrigin: "github.com", reviewRef: "42" },
+      // The target carries the revision this Review shows, so the write applies to exactly it.
+      { workspaceId, hostOrigin: "github.com", reviewRef: "42", revision: { headSha: HEAD } },
       HEAD,
     );
     expect(vi.mocked(review.getChecks).mock.calls.length).toBe(reads + 1);

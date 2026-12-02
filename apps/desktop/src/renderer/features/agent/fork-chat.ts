@@ -54,5 +54,6 @@ export function buildForkTranscriptAttachment(input: {
     sourceKey: transcriptSourceKey(input.sourceChatId),
     name: transcriptFileName(input.sourceLabel, input.mode ?? "concise"),
     text,
+    ...(input.mode === "handoff" ? { managedHandoff: true } : {}),
   };
 }

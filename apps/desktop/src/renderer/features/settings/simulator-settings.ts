@@ -20,11 +20,11 @@ export type SimulatorBooleanSetting = "enabled" | "show_agent_touches";
 export const SIMULATOR_SETTINGS_ROWS = {
   enabled: {
     label: "Let agents use simulators",
-    hint: "Each chat asks before it uses a device.",
+    hint: "Each chat needs your approval.",
   },
   idle_shutdown: {
     label: "Shut down idle simulators after",
-    hint: "Only simulators Zeros started.",
+    hint: "Only Zeros-started simulators.",
   },
   show_agent_touches: {
     label: "Show agent touches",

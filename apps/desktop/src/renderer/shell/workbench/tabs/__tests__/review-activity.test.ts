@@ -45,6 +45,22 @@ beforeEach(async () => {
 });
 afterEach(() => { unmount(); expect(vi.getTimerCount()).toBe(0); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+describe("Review writes", () => {
+  it("apply to the revision the rendered controls show, not one a background refresh published since", async () => {
+    const id = "cloud://org/clicked", a = "a".repeat(40), b = "b".repeat(40);
+    vi.mocked(provider.getPr).mockResolvedValue({ number: 42, state: "ready", title: "t", headSha: a, baseSha: "c".repeat(40) } as PR);
+    await review.prefetchReviewLiveData(provider, id, 42);
+    const rendered = Fixture(id);
+    unmount();
+    vi.mocked(provider.getPr).mockResolvedValue({ number: 42, state: "ready", title: "t", headSha: b, baseSha: "c".repeat(40) } as PR);
+    await review.prefetchReviewLiveData(provider, id, 42, { force: true });
+    expect(review.peekReviewLiveData(provider, id, 42).pr?.headSha).toBe(b);
+    vi.mocked(provider.merge).mockResolvedValue({ sha: "d".repeat(40) });
+    await rendered.merge("squash");
+    expect(vi.mocked(provider.merge).mock.calls[0]![0].revision).toEqual({ headSha: a, baseSha: "c".repeat(40) });
+  });
+});
+
 describe("Local Review observation activity", () => {
   it.each(["personal-workspace", "organization-workspace", "cloud://org/workspace"])(
     "refreshes %s immediately on a ref hint while retaining its confirmed PR", async id => {

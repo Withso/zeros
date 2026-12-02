@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 
 import type {
@@ -342,6 +343,28 @@ describe("GitHub App desktop controller", () => {
     expect(h.selected()).toBe("gh-cli");
     await expect(h.controller.refresh({ force: true })).resolves.toMatchObject({ accessToken: "app-access-rotated" });
     expect(h.credential()?.refreshBinding).toBe(binding("b"));
+  });
+
+  it("renews only the token GitHub refused: a replacement installed meanwhile is returned, never reported", async () => {
+    const stored = {
+      method: "github-app" as const, accessToken: "app-access-current", refreshToken: "app-refresh", refreshBinding: binding("a"),
+      expiresAtMs: 9_000_000, refreshTokenExpiresAtMs: 30_000_000, ownerSub: "account-one", login: "octocat", ...gitIdentity,
+    };
+    const h = harness({ credential: stored });
+    await expect(h.controller.refresh({ rejectedAccessToken: "app-access-older" })).resolves.toMatchObject({ accessToken: "app-access-current" });
+    expect(h.client.refresh).not.toHaveBeenCalled();
+    await h.controller.refresh({ rejectedAccessToken: "app-access-current" });
+    expect(h.client.refresh).toHaveBeenCalledOnce();
+    expect((h.client.refresh.mock.calls[0] as unknown[])[3]).toBe(createHash("sha256").update("app-access-current").digest("hex"));
+  });
+
+  it("checks the Zeros session and owner before returning a replacement for a refused token", async () => {
+    const h = harness({
+      credential: { method: "github-app", accessToken: "app-access-current", refreshToken: "app-refresh", refreshBinding: binding("a"),
+        expiresAtMs: 9_000_000, refreshTokenExpiresAtMs: 30_000_000, ownerSub: "account-two", login: "octocat", ...gitIdentity },
+    });
+    await expect(h.controller.refresh({ rejectedAccessToken: "app-access-older" })).rejects.toThrow(GithubAppFlowError);
+    expect(h.client.refresh).not.toHaveBeenCalled();
   });
 
   it("persists the pending nonce before opening the browser", async () => {

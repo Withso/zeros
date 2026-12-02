@@ -4,7 +4,14 @@ import {
   type LocalStorageCategory,
   type LocalStorageReport,
 } from "../../../../../shared/local-storage";
-import { formatBytes, sizeDisplay, summarize, totalDisplay, updatedLabel } from "../local-storage-format";
+import {
+  formatBytes,
+  LOCAL_STORAGE_WORKSPACE_HINT,
+  sizeDisplay,
+  summarize,
+  totalDisplay,
+  updatedLabel,
+} from "../local-storage-format";
 
 const category = (patch: Partial<LocalStorageCategory>): LocalStorageCategory => ({
   id: "workspaces",
@@ -24,6 +31,10 @@ const report = (patch: (id: string) => Partial<LocalStorageCategory>, measuring 
 });
 
 describe("Local Storage presentation", () => {
+  it("points workspace removal to the dashboard archive action", () => {
+    expect(LOCAL_STORAGE_WORKSPACE_HINT).toBe("Archive workspaces on the dashboard to remove them from the active list.");
+  });
+
   it.each([
     [0, "0 KB"],
     [1024, "1 KB"],

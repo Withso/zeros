@@ -25,7 +25,7 @@ export async function runMentionsSmoke({ page, check }) {
 
   await typeQuery("rollout");
   await expect(
-    page.getByRole("button", { name: /rollout.jsonl/ }),
+    page.getByRole("option", { name: /rollout.jsonl/ }),
   ).toBeVisible();
   await input.press("Enter");
   await expect(input.locator("[data-mention-pill]")).toHaveText(
@@ -41,7 +41,7 @@ export async function runMentionsSmoke({ page, check }) {
   );
 
   await typeQuery("Screenshot");
-  await page.getByRole("button", { name: /Screenshot at 7.31 AM.png/ }).click();
+  await page.getByRole("option", { name: /Screenshot at 7.31 AM.png/ }).click();
   await expect(input.locator("[data-mention-pill]")).toHaveText(
     "Screenshot at 7.31 AM.png",
   );
@@ -49,7 +49,7 @@ export async function runMentionsSmoke({ page, check }) {
 
   await typeQuery(".empty");
   await expect(
-    page.getByRole("button", { name: /.empty\/.*Folder/ }),
+    page.getByRole("option", { name: /.empty\/.*Folder/ }),
   ).toBeVisible();
   await input.press("Tab");
   await expect(input.locator("[data-mention-pill]")).toHaveText(".empty/");
@@ -64,7 +64,7 @@ export async function runMentionsSmoke({ page, check }) {
     window.mentionHarness.addPath(".context/attachments/new-attachment.txt"),
   );
   await expect(
-    page.getByRole("button", { name: /new-attachment.txt/ }),
+    page.getByRole("option", { name: /new-attachment.txt/ }),
   ).toBeVisible();
   check("new attachments refresh an already-open @ query", true);
 
@@ -74,7 +74,7 @@ export async function runMentionsSmoke({ page, check }) {
   await expect(input).toHaveText("@new-attachment");
   await typeQuery("new-attachment");
   await expect(
-    page.getByRole("button", { name: /new-attachment.txt/ }),
+    page.getByRole("option", { name: /new-attachment.txt/ }),
   ).toBeVisible();
   check("outside clicks dismiss @ without losing the draft or preventing reopening", true);
 
@@ -83,13 +83,13 @@ export async function runMentionsSmoke({ page, check }) {
   await typeQuery("new-attachment");
   await expect(page.getByText("No matches.", { exact: true })).toBeVisible();
   await expect(
-    page.getByRole("button", { name: /new-attachment.txt/ }),
+    page.getByRole("option", { name: /new-attachment.txt/ }),
   ).toHaveCount(0);
   await page.getByRole("button", { name: "Switch workspace" }).click();
   await expect(popup).toHaveCount(0);
   await typeQuery("new-attachment");
   await expect(
-    page.getByRole("button", { name: /new-attachment.txt/ }),
+    page.getByRole("option", { name: /new-attachment.txt/ }),
   ).toBeVisible();
   check("reopened @ results follow A → B → A workspace changes", true);
 
@@ -98,7 +98,7 @@ export async function runMentionsSmoke({ page, check }) {
   await page.evaluate(() => window.mentionHarness.pause());
   await typeQuery("roll");
   await expect(
-    page.getByRole("button", { name: /rollout.jsonl/ }),
+    page.getByRole("option", { name: /rollout.jsonl/ }),
   ).toBeVisible();
   await page.waitForFunction(() => window.mentionHarness.pending() > 0);
   check(
@@ -115,7 +115,7 @@ export async function runMentionsSmoke({ page, check }) {
   );
 
   await typeQuery("");
-  const rollout = page.getByRole("button", { name: /rollout.jsonl/ });
+  const rollout = page.getByRole("option", { name: /rollout.jsonl/ });
   await expect(rollout).toBeVisible();
   await input.press("ArrowDown");
   await expect(rollout).toHaveAttribute("data-selected", "true");
@@ -126,7 +126,7 @@ export async function runMentionsSmoke({ page, check }) {
   await page.waitForFunction(() => window.mentionHarness.pending() > 0);
   await expect(rollout).toHaveAttribute("data-selected", "true");
   await page.evaluate(() => window.mentionHarness.resume());
-  await expect(page.getByRole("button", { name: /^a.ts/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /^a.ts/ })).toBeVisible();
   await expect(rollout).toHaveAttribute("data-selected", "true");
   await input.press("Enter");
   await expect(input.locator("[data-mention-pill]")).toHaveText(

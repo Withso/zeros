@@ -68,6 +68,7 @@ export const scenarioRegistry = [
     780,
   ),
   fresh("code-review", "code-review", "runCodeReviewSmoke", 1180, 900),
+  fresh("review-composer-in-view", "code-review", "runReviewComposerInViewSmoke", 1180, 520),
   fresh("cloud-github", "cloud-github", "runCloudGithubSmoke", 1180, 1000),
   fresh("cloud-github-pr", "cloud-github-pr", "runCloudGithubPrSmoke", 1180, 1000),
   fresh(
@@ -93,6 +94,7 @@ export const scenarioRegistry = [
     780,
   ),
   fresh("cloud-create-failure", "create-composer", "runCloudCreateFailureSmoke", 1100, 780),
+  fresh("create-shortcut-typing", "create-drafts", "runCreateShortcutTypingSmoke", 1280, 800),
   fresh(
     "create-source-tooltip-escape",
     "create-source-focus",
@@ -113,6 +115,7 @@ export const scenarioRegistry = [
   fresh("codex-runtime-ui", "codex-runtime-ui", "runCodexRuntimeUiSmoke", 1280, 950),
   fresh("shared-default-model", "shared-default-model", "runSharedDefaultModelSmoke", 1280, 950),
   fresh("composer-send-failures", "composer-send-failures", "runComposerSendFailuresSmoke", 1100, 760),
+  fresh("question-card-scroll", "question-card", "runQuestionCardScrollSmoke", 860, 900),
   fresh("permission-hints", "permission-hints", "runPermissionHintsSmoke"),
   fresh(
     "conversation-summary",

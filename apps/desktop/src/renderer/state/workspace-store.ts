@@ -60,8 +60,12 @@ import { forgetFreshCloudChat, markFreshCloudChat } from "../features/agent/fres
 import { forgetSideChatSeed, hasLegacySideChatTitle, rememberSideChatIds } from "../features/agent/side-chat-seeds";
 import { localTranscriptCache, cloudTranscriptCache } from "./local-transcript-cache";
 import { retainCloudTranscriptSummaries } from "../features/agent/chat-transcript-summaries-cache";
-import { loadProjects } from "./projects-store";
+import { loadProjects, normalizeProjectRoot } from "./projects-store";
+import { peekLiveWorkspaceUnion } from "./use-projects";
 import { pruneOrganizationDestinations } from "./organization-destination-cache";
+import { getActiveTeamId } from "../features/team/active-team";
+import { getKnownPersonalOrganizationIds } from "../features/team/organization-membership-history";
+import { PERSONAL_ORGANIZATION_ID } from "../features/team/personal-organization";
 import {
   findProjectForFolder,
   folderIsOwnedByProject,
@@ -115,6 +119,7 @@ export type Action =
       selection: BrowserPickerSelection | null;
     }
   | { type: "SET_ACTIVE_PAGE"; page: WorkspacePage }
+  | { type: "RETURN_FROM_SETTINGS" }
   | { type: "SET_WORKSPACE_LIST_FILTER"; filter: WorkspaceListFilter }
   | {
       type: "RECORD_WORKSPACE_ACTIVITY";
@@ -519,6 +524,7 @@ const initialState: WorkspaceState = {
   project: null,
   browserPickerSelection: null,
   activePage: persistedUiState.activePage ?? "workspace",
+  settingsReturn: null,
   workspaceListFilter:
     persistedUiState.workspaceListFilter ?? DEFAULT_WORKSPACE_LIST_FILTER,
   workspaceActivityByFolder: persistedUiState.workspaceActivityByFolder ?? {},
@@ -579,6 +585,35 @@ export function selectLiveFolder(s: WorkspaceState): string | null {
  *  hydrated) still resolves the workspace the user left. */
 export function selectActiveFolder(s: WorkspaceState): string | null {
   return selectLiveFolder(s) || s.lastWorkspaceFolder || null;
+}
+
+function captureSettingsReturn(
+  state: WorkspaceState,
+): NonNullable<WorkspaceState["settingsReturn"]> {
+  const folder = selectActiveFolder(state);
+  const localOwner = folder && !isCloudWorkspace(folder)
+    ? peekLiveWorkspaceUnion()
+      .filter((workspace) =>
+        workspace.placement !== "cloud" &&
+        !isCloudWorkspace(workspace.path) &&
+        folderIsWithinRoot(folder, workspace.path),
+      )
+      .sort((a, b) => normalizeProjectRoot(b.path).length - normalizeProjectRoot(a.path).length)[0]
+    : null;
+  const localOwnerId = localOwner?.organizationId;
+  return {
+    page: state.activePage,
+    chatId: state.activeChatId,
+    folder,
+    repoId: state.activeRepoId,
+    organizationId: folder && isCloudWorkspace(folder)
+      ? getActiveTeamId()
+      : localOwnerId &&
+          localOwnerId !== PERSONAL_ORGANIZATION_ID &&
+          !getKnownPersonalOrganizationIds().includes(localOwnerId)
+        ? localOwnerId
+        : null,
+  };
 }
 
 /** Mirror the live folder into `lastWorkspaceFolder` so a reopen lands on the
@@ -837,9 +872,29 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
     case "SET_BROWSER_PICKER_SELECTION":
       return { ...state, browserPickerSelection: action.selection };
     case "SET_ACTIVE_PAGE":
+      if (action.page === "settings") {
+        const settingsReturn = state.activePage === "settings"
+          ? state.settingsReturn
+          : captureSettingsReturn(state);
+        if (
+          state.activePage === "settings" &&
+          state.lastHomePage === "settings" &&
+          state.pendingWorkspaceValidationFolder === null &&
+          state.settingsReturn === settingsReturn
+        ) {
+          return state;
+        }
+        return {
+          ...state,
+          activePage: "settings",
+          settingsReturn,
+          lastHomePage: "settings",
+          pendingWorkspaceValidationFolder: null,
+        };
+      }
       if (action.page === "workspace") {
-        if (state.activePage === "workspace") return state;
-        return { ...state, activePage: action.page };
+        if (state.activePage === "workspace" && state.settingsReturn === null) return state;
+        return { ...state, activePage: action.page, settingsReturn: null };
       }
       if (action.page === "create") {
         if (
@@ -851,6 +906,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         return {
           ...state,
           activePage: "create",
+          settingsReturn: null,
           pendingWorkspaceValidationFolder: null,
         };
       }
@@ -858,6 +914,7 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         return {
           ...state,
           activePage: "dashboard",
+          settingsReturn: null,
           lastHomePage: "dashboard",
           pendingWorkspaceValidationFolder: null,
         };
@@ -872,9 +929,41 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       return {
         ...state,
         activePage: action.page,
+        settingsReturn: null,
         lastHomePage: action.page as HomePage,
         pendingWorkspaceValidationFolder: null,
       };
+    case "RETURN_FROM_SETTINGS": {
+      if (state.activePage !== "settings") return state;
+      const origin = state.settingsReturn;
+      let page = origin?.page ?? "dashboard";
+      if (page === "repo" && (!origin?.repoId || state.activeRepoId !== origin.repoId))
+        page = "dashboard";
+      if (
+        page === "workspace" &&
+        origin?.organizationId !== null &&
+        origin?.organizationId !== undefined &&
+        origin.organizationId !== getActiveTeamId()
+      ) {
+        page = "dashboard";
+      }
+      if (
+        page === "workspace" &&
+        (!origin?.folder ||
+          state.activeChatId !== origin.chatId ||
+          selectActiveFolder(state) !== origin.folder ||
+          (origin.chatId && !state.chats.some((chat) => chat.id === origin.chatId)))
+      ) {
+        page = "dashboard";
+      }
+      return {
+        ...state,
+        activePage: page,
+        settingsReturn: null,
+        ...(page !== "workspace" && page !== "create" ? { lastHomePage: page } : {}),
+        pendingWorkspaceValidationFolder: null,
+      };
+    }
     case "SET_WORKSPACE_LIST_FILTER": {
       const workspaceListFilter = parseWorkspaceListFilter(action.filter);
       return state.workspaceListFilter === workspaceListFilter
@@ -937,6 +1026,11 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
       return {
         ...state,
         activePage: page,
+        settingsReturn: page === "settings"
+          ? state.activePage === "settings"
+            ? state.settingsReturn
+            : captureSettingsReturn(state)
+          : null,
         lastHomePage: page,
         pendingWorkspaceValidationFolder: null,
       };

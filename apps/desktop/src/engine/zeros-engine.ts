@@ -333,6 +333,7 @@ import {
   repoToplevel,
   snapshotRef,
   snapshotWorkingTree,
+  warmSnapshotIndex,
   treesIdentical,
   resolveTurnCommits,
   turnFileDiffs,
@@ -736,6 +737,23 @@ function isDesignTerritoryTransitionMessage(message: string): boolean {
     message.endsWith(GLOBAL_DESIGN_TERRITORY_TRANSITION_MESSAGE) ||
     message.endsWith(WORKSPACE_DESIGN_TERRITORY_TRANSITION_MESSAGE)
   );
+}
+
+/** How often one folder or repository may be warmed, how many are remembered
+ * (the snapshot cache itself keeps 32), and how long a turn waits for a warm
+ * already running in its repository. */
+const SNAPSHOT_WARM_INTERVAL_MS = 10 * 60_000;
+const SNAPSHOT_WARM_REMEMBERED = 32;
+const SNAPSHOT_WARM_TURN_WAIT_MS = 10_000;
+
+/** Record `key` as warmed at `now` unless it was within the interval. */
+function rememberWarm(times: Map<string, number>, key: string, now: number): boolean {
+  const last = times.get(key);
+  if (last !== undefined && now - last < SNAPSHOT_WARM_INTERVAL_MS) return false;
+  times.delete(key);
+  times.set(key, now);
+  while (times.size > SNAPSHOT_WARM_REMEMBERED) times.delete(times.keys().next().value!);
+  return true;
 }
 
 export class ZerosEngine {
@@ -2987,6 +3005,8 @@ export class ZerosEngine {
 
   /** Stop the engine gracefully. */
   async stop(): Promise<void> {
+    this.snapshotWarmStopped = true;
+    for (const controller of this.snapshotWarmControllers ?? []) controller.abort();
     this.sessionUpdateBatcher?.flush();
     this.slowWorkspaceOperations?.dispose();
     // Streamed transcript rows buffered by a Local engine reach SQLite first.
@@ -3818,10 +3838,68 @@ export class ZerosEngine {
     if (input.chatId) {
       this.sessionChat.set(input.executionId, input.chatId);
       this.conversationExecution.set(input.chatId, input.executionId);
+      this.warmTurnSnapshot(input.chatId);
     }
     if (input.workspaceId) {
       this.sessionWorkspace.set(input.executionId, input.workspaceId);
     }
+  }
+
+  /** When each chat folder last queued a warm, and each repository top was warmed. */
+  private readonly snapshotWarmQueuedAt = new Map<string, number>();
+  private readonly snapshotWarmedAt = new Map<string, number>();
+  /** The warm running for a repository top; a turn there waits for it. */
+  private readonly snapshotWarmInFlight = new Map<string, Promise<void>>();
+  /** Warms run one at a time, so restoring many sessions never fans out Git. */
+  private snapshotWarmQueue: Promise<void> = Promise.resolve();
+  private snapshotWarmStopped = false;
+  private readonly snapshotWarmControllers = new Set<AbortController>();
+
+  /** Every turn waits for a pre-turn snapshot of its worktree. Once a chat's
+   * agent session exists, fill the engine's snapshot cache for that checkout
+   * in the background so the first turn reuses stat data the engine's own Git
+   * recorded instead of hashing every file. Best effort and never awaited:
+   * at most once per repository every ten minutes, skipped while the
+   * workspace is being archived or removed (which also waits for it), after
+   * the engine stops, and where the cache is disabled. */
+  private warmTurnSnapshot(chatId: string): void {
+    const location = getChatLocation(chatId);
+    const folder = location?.folder;
+    if (!folder || this.snapshotWarmStopped) return;
+    const now = Date.now();
+    if (!rememberWarm(this.snapshotWarmQueuedAt, folder, now)) return;
+    const workspaceId = location?.workspaceId ?? resolveWorkspaceIdForFolder(folder);
+    const allowed = () => !this.snapshotWarmStopped && (!workspaceId || this.workspaceAllowsProcessStart(workspaceId));
+    this.snapshotWarmQueue = this.snapshotWarmQueue.then(async () => {
+      if (!allowed()) {
+        this.snapshotWarmQueuedAt.delete(folder);
+        return;
+      }
+      if (!(await isGitWorkTree(folder))) return;
+      const root = (await repoToplevel(folder)) ?? folder;
+      // Re-check with no await before registering: an archive or delete that
+      // began meanwhile must not find a warm it never drained.
+      if (!allowed()) {
+        this.snapshotWarmQueuedAt.delete(folder);
+        return;
+      }
+      if (!rememberWarm(this.snapshotWarmedAt, root, Date.now())) return;
+      // Archive/delete drains starts within seconds; abandon the warm (its Git
+      // is killed) as soon as the workspace blocks starts or the engine stops.
+      const controller = new AbortController();
+      this.snapshotWarmControllers.add(controller);
+      const watch = setInterval(() => { if (!allowed()) controller.abort(); }, 100);
+      const warm = warmSnapshotIndex(root, controller.signal).then(() => undefined, () => undefined).finally(() => {
+        clearInterval(watch);
+        this.snapshotWarmControllers.delete(controller);
+      });
+      this.snapshotWarmInFlight.set(root, warm);
+      try {
+        await this.trackWorkspaceProcessStart(workspaceId, warm);
+      } finally {
+        if (this.snapshotWarmInFlight.get(root) === warm) this.snapshotWarmInFlight.delete(root);
+      }
+    }).catch(() => {});
   }
 
   /** Remove all engine-owned routing for an execution. A provider process exit
@@ -7556,6 +7634,12 @@ export class ZerosEngine {
       const previous = this.latestTurnCheckpoints.get(sessionId);
       let pre: string | null = null;
       if (isGit) {
+        // A warm already hashing this checkout finishes sooner than a fresh
+        // capture would; wait for it (bounded) and reuse its cache.
+        const warming = this.snapshotWarmInFlight.get(root);
+        if (warming) {
+          await Promise.race([warming, new Promise<void>((resolve) => setTimeout(resolve, SNAPSHOT_WARM_TURN_WAIT_MS).unref?.())]);
+        }
         // A task can finish after the first wait while Git is still capturing.
         let refresh: Promise<void> | undefined;
         do {

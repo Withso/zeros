@@ -100,6 +100,16 @@ and lifecycle in `apps/control-plane/src/cloud/` and `apps/cloud-worker/src/`.
 - Treat native, bridge, Git, database, and remote reads as keyed server state.
   Share requests and retain the last confirmed exact-key snapshot during
   revalidation.
+- For a cold content read without a usable same-key snapshot, a quiet,
+  token-based skeleton may reserve final geometry. Expose the busy region
+  accessibly and keep decorative placeholders out of the accessibility tree.
+  Revalidation retains confirmed data; actionable errors and sign-in steps
+  remain explicit. Keep routine copy concise, and never use a loader, fade, or
+  timeout to hide a data waterfall. Avoid repeating the same transient status
+  or empty-state message in adjacent panes; show it once at the owning surface.
+- Give intentional actions immediate, restrained feedback through their
+  existing state. Keep motion brief, purposeful, and reduced-motion-aware; use
+  named durations, avoid layout animation, and never delay an action for effect.
 - Compute All, Uncommitted, Staged, and Unstaged Git views from their own
   comparisons; porcelain status only enriches them. The Changes badge is the
   All Changes total. An `AD` path contributes `0/0/1/1` respectively.
@@ -107,6 +117,8 @@ and lifecycle in `apps/control-plane/src/cloud/` and `apps/cloud-worker/src/`.
   separate explicit actions.
 - Publish route and destination identity atomically. Restore durable selections
   synchronously by semantic owner, then validate, bound, and prune them.
+- Back and Cancel return to the invoking surface, preserving its owner and
+  destination context.
 - Deleting an owner prunes normalized descendant cwd keys without crossing a
   separately registered, more-specific nested owner.
 - Warm likely destinations on pointer or focus intent; click handlers do not

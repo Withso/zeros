@@ -295,7 +295,7 @@ describe("sidebar collapse and geometry", () => {
   it("seats the panel-left toggle after the traffic lights in both states", () => {
     expect(TOGGLE).toContain('import { PanelLeft } from "lucide-react";');
     expect(TOGGLE).toMatch(
-      /export const TRAFFIC_LIGHT_RESERVE_CLS = "h-full w-\[80px\] shrink-0";/,
+      /export const TRAFFIC_LIGHT_RESERVE_CLS = "h-full w-\[var\(--traffic-light-reserve,80px\)\] shrink-0";/,
     );
     // Nudged up 1px onto the traffic lights' ~19px midline in both states.
     expect(TOGGLE).toMatch(/const TOGGLE_CLS =\s*"[^"]*-translate-y-px/);
@@ -342,14 +342,14 @@ describe("sidebar collapse and geometry", () => {
     expect(SHELL).toContain('collapsedControlsVisible && activeHomePageId === "create" ? "mt-10" : ""');
     const DASHBOARD = source("apps/desktop/src/renderer/features/dashboard/dashboard-page.tsx");
     expect(DASHBOARD).toMatch(/sidebarCollapsed && \(\s*<span\s+className=\{COLLAPSED_CONTROLS_RESERVE_CLS\}/);
-    expect(TOGGLE).toContain('export const COLLAPSED_CONTROLS_RESERVE_CLS = "h-full w-29 shrink-0";');
+    expect(TOGGLE).toContain('export const COLLAPSED_CONTROLS_RESERVE_CLS = "h-full w-[calc(var(--traffic-light-reserve,80px)+36px)] shrink-0";');
     expect(SHELL).toContain("windowControlsInset={sidebarCollapsed}");
     // The reserve belongs to the single column header, above all split panes.
     expect(PANE).toMatch(
       /<ConversationWorkspaceHeader\s[\s\S]*?windowControlsInset=\{windowControlsInset\}/,
     );
     expect(WORKSPACE_HEADER).toMatch(
-      /windowControlsInset && <span className="block h-full w-\[108px\] shrink-0"[^>]*data-window-controls-reserve/,
+      /windowControlsInset && <span className="block h-full w-\[calc\(var\(--traffic-light-reserve,80px\)\+28px\)\] shrink-0"[^>]*data-window-controls-reserve/,
     );
     expect(PANE).not.toContain("data-window-controls-reserve");
     expect(WORKSPACE_HEADER.match(/data-window-controls-reserve/g)).toHaveLength(1);

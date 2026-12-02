@@ -20,7 +20,7 @@ export function AgentNoticeText({ message }: { message: string }) {
     /(https?:\/\/[^\s<>"\]]+[^\s<>"\].,;)])/g,
   );
   return (
-    <div className="wrap-anywhere whitespace-pre-wrap">
+    <div className="wrap-anywhere whitespace-pre-wrap select-text">
       {parts.map((part, index) =>
         /^https?:\/\//.test(part) ? (
           <a
@@ -63,7 +63,7 @@ export function AgentNotice({
         className,
       )}
     >
-      {heading && <div className="font-medium">{heading}</div>}
+      {heading && <div className="font-medium select-text">{heading}</div>}
       <AgentNoticeText message={message} />
       {children}
     </div>

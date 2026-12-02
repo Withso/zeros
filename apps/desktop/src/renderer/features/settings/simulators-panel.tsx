@@ -86,10 +86,10 @@ function OrganizationSimulatorsPanel({ organizationId, surfaceActive }: { organi
   )
     return <LocalSimulatorsPanel surfaceActive={surfaceActive} />;
   return (
-    <SettingsGroup title="Simulators">
+    <SettingsGroup>
       <SettingsRow
         label="Unavailable in cloud workspaces"
-        hint="Simulators run on this Mac, so only Local workspaces offer them."
+        hint="Use a Local workspace to access this Mac's simulators."
       />
     </SettingsGroup>
   );
@@ -212,7 +212,7 @@ function LocalSimulatorsPanel({ surfaceActive }: { surfaceActive: boolean }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <SettingsGroup title="Simulators">
+      <SettingsGroup>
         {platforms.map((platform) => (
           <SetupRow
             key={platform}

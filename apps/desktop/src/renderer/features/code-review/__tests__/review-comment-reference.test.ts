@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  githubPullRequestRepository,
   parseReviewCommentReference,
   reviewCommentDocument,
   reviewCommentFileName,
@@ -154,6 +155,27 @@ describe("review comment references", () => {
     ], 42);
     expect(reviewCommentDocument(note!)).toMatch(/^# Private workspace note by /);
     expect(reviewCommentDocument(result!)).toMatch(/^# GitHub check result for PR #42 by /);
+  });
+
+  it("names the pull request's repository so a multi-repository agent looks in the right one", () => {
+    const [thread1, note, result] = threadCommentItems([
+      thread(),
+      thread({ id: "note", source: "workspace" }),
+      thread({ id: "result", source: "check" }),
+    ], 42);
+    expect(reviewCommentDocument(thread1!, "acme/api")).toContain("# GitHub PR acme/api#42 thread comment by ");
+    expect(reviewCommentDocument(result!, "acme/api")).toMatch(/^# GitHub check result for PR acme\/api#42 by /);
+    expect(reviewCommentDocument(note!, "acme/api")).toMatch(/^# Private workspace note by /);
+    expect(reviewCommentDocument(thread1!, null)).toContain("# GitHub PR #42 thread comment by ");
+  });
+
+  it("reads the base repository from a pull request URL", () => {
+    expect(githubPullRequestRepository("https://github.com/acme/api/pull/42")).toBe("acme/api");
+    expect(githubPullRequestRepository("https://github.com/acme/api.js/pull/42#discussion_r1")).toBe("acme/api.js");
+    expect(githubPullRequestRepository("https://github.example.com/acme/api/pull/42")).toBe("acme/api");
+    expect(githubPullRequestRepository("https://github.com/acme/api/issues/42")).toBeNull();
+    expect(githubPullRequestRepository(null)).toBeNull();
+    expect(githubPullRequestRepository("not a url")).toBeNull();
   });
 
   it("leaves outdated line comments to Activity", () => {

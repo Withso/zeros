@@ -3,7 +3,7 @@ const f = vi.hoisted(() => ({ request: vi.fn(), forget: vi.fn() }));
 vi.mock("../cloud-workspaces", () => ({ cloudAccountRequest: f.request }));
 vi.mock("../../features/team/team-store", () => ({ getOrganizationStoreGeneration: () => 1 }));
 vi.mock("../../state/cloud-workspace-catalog", () => ({ refreshCloudWorkspace: async () => {} }));
-vi.mock("../../shell/pr/pr-cache-forget", () => ({ forgetPrCachesForWorkspace: f.forget }));
+vi.mock("../../shell/pr/pr-cache-forget", () => ({ forgetPrCachesForWorkspace: f.forget, registerPrWorkspaceCacheForget: vi.fn() }));
 vi.mock("../../features/code-review/review-cache-forget", () => ({ forgetReviewCachesForFolders: f.forget }));
 import { clearCloudGithubPr, cloudGithubPrAuthority, cloudGithubPrAuthorityFor, requestCloudGithubPr, requestCloudGithubPrFor } from "../cloud-github-pr";
 import { publishCloudRepositoryLayouts } from "../bridge/cloud-repository-routing";

@@ -545,3 +545,33 @@ if (
     await browser.close();
   }
 }
+
+/** Typing a long comment on the last line of a diff keeps the box's buttons
+ * in view: the review's own scroller follows the growing box. */
+export async function runReviewComposerInViewSmoke({ page, check, harnessBase }) {
+  await page.setViewportSize({ width: 1180, height: 520 });
+  await page.goto(`${harnessBase}/harness-code-review.html`);
+  await expect(page.getByTestId("code-review-harness")).toBeVisible();
+  const numbers = page.locator("[data-gutter] [data-column-number]");
+  await expect(numbers.first()).toBeVisible();
+  // The diff is virtualized: scroll its own scroller to the end, then use the
+  // last line number it renders.
+  await numbers.first().hover();
+  for (let i = 0; i < 6; i++) {
+    await page.mouse.wheel(0, 4_000);
+    await page.waitForTimeout(150);
+  }
+  // The final number is the file's empty trailing line; comment on the one before.
+  const lastLine = Number(await numbers.last().getAttribute("data-column-number")) - 1;
+  await page.locator(`[data-gutter] [data-column-number="${lastLine}"]`).first().click();
+  const composer = page.locator("[data-review-composer]");
+  const input = composer.locator("textarea");
+  await expect(input).toBeFocused();
+  const submit = composer.getByRole("button", { name: "Comment", exact: true });
+  for (let i = 1; i <= 9; i++) {
+    await input.pressSequentially(`Line ${i} of a long review comment`);
+    await input.press("Shift+Enter");
+    await expect(submit).toBeInViewport({ ratio: 1 });
+  }
+  check("a growing review comment on the last line keeps its buttons in view", true);
+}

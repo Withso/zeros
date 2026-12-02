@@ -742,7 +742,9 @@ export function useComposerEditor(
     extensions,
     content: opts.initialContent?.json ?? "",
     editorProps: {
-      attributes: { class: EDITOR_CLASS, "aria-label": "Message" },
+      // A multi-line textbox that offers the @ / # / slash suggestion lists;
+      // the suggestion popup wires aria-controls/aria-activedescendant.
+      attributes: { class: EDITOR_CLASS, "aria-label": "Message", role: "textbox", "aria-multiline": "true", "aria-autocomplete": "list" },
       handleDOMEvents: {
         compositionstart: () => { ime.onCompositionStart(); return false; },
         compositionend: () => { ime.onCompositionEnd(); return false; },
@@ -755,6 +757,10 @@ export function useComposerEditor(
         if (pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current)) return true;
         const payload = classifyComposerPaste(event.clipboardData);
         if (!payload) {
+          // A paste is its own undo step: never merged with the typing just
+          // before it, nor with the typing that follows.
+          view.dispatch(closeHistory(view.state.tr));
+          queueMicrotask(() => { if (!view.isDestroyed) view.dispatch(closeHistory(view.state.tr)); });
           const links = localLinksRef.current;
           const text = event.clipboardData?.getData("text/plain");
           const slice = text ? localLinkPasteSlice(text, view.state.schema, links.enabled ? links.scheme : undefined, true) : null;
@@ -995,6 +1001,7 @@ export function useComposerEditor(
       label?: string;
       preview?: ComposerAttachmentPreview;
       reference?: unknown;
+      managedHandoff?: boolean;
     }, options?: { focus?: boolean; atEnd?: boolean }): AttachmentValidation | null => {
       const ed = editorRef.current;
       // isDestroyed too: the ref is never nulled, and a read landing after unmount
@@ -1009,6 +1016,7 @@ export function useComposerEditor(
         ...attachment,
         sourceKey: input.sourceKey,
         preview: input.preview,
+        ...(input.managedHandoff ? { managedHandoff: true } : {}),
       });
       const content = [
         {

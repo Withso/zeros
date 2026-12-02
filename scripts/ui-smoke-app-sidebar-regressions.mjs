@@ -433,11 +433,68 @@ export async function checkSidebarResourceDiagnostics({
   // is listed by role, with Mac pressure and other Zeros apps beside it.
   for (const name of ["Engine", "Agent supervisor", "Codex", "pnpm typecheck", "tsc"])
     await expect(details.getByText(name, { exact: true })).toBeVisible();
-  await expect(details).toContainText("Mac: Memory pressure Warning");
-  await expect(details).toContainText("Swap 6.0 of 7.0 GB");
+  const memoryMetric = details.getByRole("group", { name: "Memory usage" });
+  await details.focus();
+  for (let index = 0; index < 30; index += 1) {
+    if (await memoryMetric.evaluate((node) => node === document.activeElement)) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(memoryMetric).toBeFocused();
+  const memoryTooltip = page.getByRole("tooltip").filter({ hasText: "physical footprint" });
+  await expect(memoryTooltip).toBeVisible();
+  await expect(memoryTooltip).toContainText("total physical memory");
+  const trendChart = details.getByRole("group", {
+    name: "CPU and memory share trend",
+  });
+  await expect(details.getByText("Share of this Mac", { exact: true })).toBeVisible();
+  await details.focus();
+  for (let index = 0; index < 30; index += 1) {
+    if (await trendChart.evaluate((node) => node === document.activeElement)) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(trendChart).toBeFocused();
+  const trendTooltip = page
+    .getByRole("tooltip")
+    .filter({ hasText: "total Mac CPU capacity" });
+  await expect(trendTooltip).toBeVisible();
+  await expect(trendTooltip).toContainText("total physical memory");
+  await expect(trendTooltip).toContainText("100% per logical core");
+  await expect(trendTooltip).toContainText("fixed at 0–100%");
+  await expect(trendTooltip).toContainText("spans five minutes");
+  await expect(trendChart.getByText("5m ago", { exact: true })).toBeVisible();
+  await expect(trendChart.getByText("now", { exact: true })).toBeVisible();
+  const plot = trendChart.locator('svg[role="img"]');
+  const plotBox = await plot.boundingBox();
+  expect(plotBox).not.toBeNull();
+  for (const [label, fraction] of [
+    ["100%", 0],
+    ["50%", 0.5],
+    ["0%", 1],
+  ]) {
+    const labelBox = await trendChart.getByText(label, { exact: true }).boundingBox();
+    expect(labelBox).not.toBeNull();
+    const labelCenter = labelBox.y + labelBox.height / 2;
+    const gridY = plotBox.y + plotBox.height * fraction;
+    expect(Math.abs(labelCenter - gridY)).toBeLessThanOrEqual(1);
+  }
+  const macStatus = details.getByRole("group", { name: /^Mac status:/ });
+  await expect(macStatus).toContainText("Memory Warning");
+  await expect(macStatus).toContainText("Swap 6.0 of 7.0 GB");
+  await expect(macStatus).toHaveAttribute("tabindex", "0");
+  await details.focus();
+  for (let index = 0; index < 30; index += 1) {
+    if (await macStatus.evaluate((node) => node === document.activeElement)) break;
+    await page.keyboard.press("Tab");
+  }
+  await expect(macStatus).toBeFocused();
+  const macTooltip = page
+    .getByRole("tooltip")
+    .filter({ hasText: "Memory pressure: Warning" });
+  await expect(macTooltip).toBeVisible();
+  await expect(macTooltip).toContainText("Load: 17.5 / 8 cores");
+  await expect(macTooltip).toContainText("Swap: 6.0 of 7.0 GB");
   await expect(details).toContainText("Other Zeros apps on this Mac");
   await expect(details).toContainText("Zeros Alpha");
-  await expect(details).toContainText("memory = physical footprint");
   // The open inspector asks main to keep the footprint read fresh.
   const snapshotRequests = await page.evaluate(() =>
     window.appSidebarRequests.filter((request) => request.op === "process_metrics_snapshot"),
@@ -470,7 +527,13 @@ export async function checkSidebarResourceDiagnostics({
   await expect(details.getByRole("row", { name: /^tsc\./ }).getByRole("gridcell").nth(1)).toHaveText("—");
   await expect(details.getByRole("row", { name: /^App\./ }).getByRole("gridcell").nth(1)).toHaveText("—");
   await expect(details.getByRole("row", { name: /^Engine\./ }).getByRole("gridcell").nth(1)).toHaveText("18.0%");
-  await expect(details).toContainText(/CPU —\s*Memory/);
+  await expect(details.getByRole("group", { name: "CPU usage" })).toHaveAttribute(
+    "aria-busy",
+    "true",
+  );
+  await expect(details.getByRole("group", { name: "Memory usage" })).toContainText(
+    "6.10 GB",
+  );
   await page.keyboard.press("Escape");
   check("Resources keeps new-process CPU unknown in its row and app total while retaining measured processes", true);
 }

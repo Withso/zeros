@@ -21,6 +21,7 @@ import {
 } from "./bridge/cloud-workspace-key";
 import { cloudRepositoryLayout } from "./bridge/cloud-repository-routing";
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
+import { workspacePrRefVersion } from "../shell/pr/pr-ref-version";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
 import { invalidateCloudGithubPrScope } from "./cloud-github-pr-scope";
 
@@ -136,6 +137,67 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
   return requestCloudGithubPr(scope.target, op, input, ...(scope.repository ? [scope.repository] : []));
 }
 
+const stampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) => JSON.stringify([getOrganizationStoreGeneration(), epoch,
+  scopeEpochs.get(target.organizationId) ?? 0, cloudGithubPrCatalogContext(target, repositoryKey)?.version ?? null]);
+/** The cloud connection generation this renderer last confirmed, per organization (any Settings or status read). */
+const connectionGenerations = new Map<string, string>();
+export function noteCloudGithubConnectionGeneration(organizationId: string, generation: string): void {
+  // Kept for every organization this account confirmed (bounded by its memberships, cleared with the account):
+  // losing one would let main reuse a selection this window saw change.
+  connectionGenerations.set(organizationId, generation);
+}
+/** The two change markers main keys its evidence by: the account and confirmed connection generation (per
+ * organization), and the checkout's lifetime (per workspace repository: its catalog version, which a new branch or
+ * head advances, and its acknowledged ref version, which a worker's ref notice advances first). */
+/** This renderer's own lifetime: a reopened window is a new one, so main re-checks the connection on its first read
+ * rather than reuse a selection the previous window may have seen change (Conductor's fresh command per window). */
+const rendererInstance = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : String(Math.random());
+/** The ref version a PR surface and its native read share: a worker's ref notice names the workspace, so a
+ * repository of several takes the workspace's version along with its own. */
+export function cloudPrRefVersion(workspaceId: string): number {
+  let scope: CloudGithubPrRoute | null = null;
+  try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", {}); } catch { /* not routable as a PR scope */ }
+  const own = workspacePrRefVersion(workspaceId);
+  return scope ? Math.max(own, workspacePrRefVersion(cloudWorkspaceKey(scope.target)),
+    scope.repository ? workspacePrRefVersion(scope.repository.key) : 0) : own;
+}
+export function cloudPrChangeMarkers(workspaceId: string, prNumber: number):
+  { connection: string; checkout: string; workspace: string; generation?: string } | null {
+  let scope: CloudGithubPrRoute | null;
+  try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
+  if (!scope) return null;
+  const version = cloudGithubPrCatalogContext(scope.target, scope.repository?.key)?.version;
+  const organizationId = scope.target.organizationId, generation = connectionGenerations.get(organizationId);
+  const root = cloudWorkspaceKey(scope.target);
+  const own = Math.max(workspacePrRefVersion(workspaceId), scope.repository ? workspacePrRefVersion(scope.repository.key) : 0);
+  return version === undefined ? null : {
+    connection: JSON.stringify([rendererInstance, getOrganizationStoreGeneration(), epoch, scopeEpochs.get(organizationId) ?? 0,
+      generation ?? null]),
+    // This repository's own lifetime (its catalog version and its own ref notices).
+    checkout: `${version}:${own}`,
+    // The workspace's ref notices, shared by its repositories: one document re-read covers them all.
+    workspace: String(workspacePrRefVersion(root)),
+    ...(generation ? { generation } : {}) };
+}
+/** The account, connection generation and exact catalog lifetime (repository and branch pin) a Mac read of this PR
+ * starts in; null for a PR that is not a cloud workspace's. A reply or refusal under another one is not used. */
+export function cloudPrDisplayStamp(workspaceId: string, prNumber: number): string | null {
+  let scope: CloudGithubPrRoute | null;
+  try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
+  return scope ? stampFor(scope.target, scope.repository?.key) : null;
+}
+const sha = (value: unknown): value is string => typeof value === "string" && /^[a-f0-9]{40}$/.test(value);
+/** The revision the clicked view shows: its PR's head and base, or the head and base an action names (Re-run, a
+ * line comment on a diff). Every supplied head must agree, as must every supplied base. */
+function clickedRevision(revision: unknown, params: Record<string, unknown>): Partial<Revision> | "conflict" | null {
+  const view = revision && typeof revision === "object" ? revision as { headSha?: unknown; baseSha?: unknown } : {};
+  const heads = [view.headSha, params.headSha, params.commitSha].filter(value => value !== undefined);
+  const bases = [view.baseSha, params.baseSha].filter(value => value !== undefined);
+  if (!heads.length || !heads.every(sha) || !bases.every(sha)) return null;
+  if (new Set(heads).size > 1 || new Set(bases).size > 1) return "conflict";
+  return { headSha: heads[0] as string, ...(bases.length ? { baseSha: bases[0] as string } : {}) };
+}
+
 /** The last confirmed authority for a workspace id, resolved the same way as its requests. */
 export function cloudGithubPrAuthorityFor(workspaceId: unknown, op = "gh.repoAccess"): CloudGithubPrAuthority | undefined {
   let scope: CloudGithubPrRoute | null;
@@ -166,6 +228,7 @@ export function clearCloudGithubPr(organizationId?: string): void {
   else {
     epoch++;
     scopeEpochs.clear();
+    connectionGenerations.clear();
   }
   for (const key of new Set([...snapshots.keys(), ...cloudGithubPrCatalogKeys()])) {
     if (!organizationId || key.startsWith(`cloud://${organizationId}/`)) {
@@ -189,6 +252,9 @@ export function requestCloudGithubPr(
   op: string,
   input: Record<string, unknown>,
   repository?: CloudGithubPrRepository,
+  /** `prepared`: a write whose preconditions were just checked against a fresh server read.
+   * `fresh`: a read that must start now rather than join one already in flight. */
+  mode: "prepared" | "fresh" | null = null,
 ): Promise<unknown> {
   if (!CLOUD_GITHUB_PR_OPERATIONS.has(op) || !cloudGithubPrAvailable(target))
     return Promise.reject(
@@ -208,7 +274,8 @@ export function requestCloudGithubPr(
     context === cloudGithubPrCatalogContext(target, repository?.key);
   const captured = snapshots.get(key),
     write = CLOUD_GITHUB_PR_WRITES.has(op);
-  const { workspaceId: _workspaceId, repository: _repository, ...params } = input;
+  // `revision`: the head and base the clicked view shows (writes only); it is never sent as is.
+  const { workspaceId: _workspaceId, repository: _repository, revision: viewRevision, ...params } = input;
   // A caller's remote is only a Local hint; cloud uses the server-pinned repository.
   if (op === "gh.prList") {
     delete params.owner;
@@ -216,6 +283,17 @@ export function requestCloudGithubPr(
     delete params.originUrl;
   }
   if (write) {
+    // A write carrying the revision its view shows (every PR surface sends one; this Mac may have read it from GitHub
+    // itself) applies to exactly that revision, after a fresh server read confirms it is still current. Neither
+    // another view's revision nor a cached server revision substitutes for it.
+    if (mode !== "prepared" && typeof params.prNumber === "number") {
+      const clicked = clickedRevision(viewRevision, params);
+      if (clicked === "conflict") return Promise.reject(prChanged());
+      if (clicked) {
+        const { revision: _revision, commitSha: _commitSha, headSha: _headSha, baseSha: _baseSha, ...rest } = input;
+        return prepareFromView(target, op, rest, repository, params.prNumber, clicked);
+      }
+    }
     if (!captured || captured.catalog !== context)
       return Promise.reject(
         new Error("Refresh GitHub status before applying this action."),
@@ -251,7 +329,7 @@ export function requestCloudGithubPr(
     context,
     parsed.data,
   ]);
-  const existing = !write && flights.get(flightKey);
+  const existing = !write && mode !== "fresh" && flights.get(flightKey);
   if (existing) return existing;
   if (flights.size >= 256)
     return Promise.reject(new Error("GitHub is busy. Try again shortly."));
@@ -382,8 +460,19 @@ export function requestCloudGithubPr(
     .finally(() => {
       if (flights.get(flightKey) === pending) flights.delete(flightKey);
     });
-  if (!write) flights.set(flightKey, pending);
+  if (!write && mode !== "fresh") flights.set(flightKey, pending);
   return pending;
+}
+
+const prChanged = () => Object.assign(new Error("The pull request changed. Refresh before applying this action."), { code: "PR_CHANGED" });
+function prepareFromView(target: CloudWorkspaceTarget, op: string, input: Record<string, unknown>,
+  repository: CloudGithubPrRepository | undefined, prNumber: number, clicked: Partial<Revision>): Promise<unknown> {
+  return requestCloudGithubPr(target, "gh.prGet", { prNumber }, repository, "fresh").then(value => {
+    const pr = value as { headSha?: unknown; baseSha?: unknown } | null;
+    // A mismatch needs the view to show the new revision first.
+    if (pr?.headSha !== clicked.headSha || (clicked.baseSha !== undefined && pr?.baseSha !== clicked.baseSha)) throw prChanged();
+    return requestCloudGithubPr(target, op, { ...input, headSha: clicked.headSha, baseSha: clicked.baseSha ?? pr?.baseSha }, repository, "prepared");
+  });
 }
 
 /** Treat an unknown catalog or result as needing revalidation. */

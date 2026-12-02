@@ -124,6 +124,24 @@ const EMPTY_SNAPSHOT: ReviewSnapshot = {
   stale: false,
 };
 
+export function reviewStatusPending(
+  snapshot: Pick<ReviewSnapshot, "checks" | "timeline" | "resourceErrors">,
+): boolean {
+  return (
+    (snapshot.checks === null && !snapshot.resourceErrors.checks) ||
+    (snapshot.timeline === null && !snapshot.resourceErrors.timeline)
+  );
+}
+
+export function reviewStatusUnavailable(
+  snapshot: Pick<ReviewSnapshot, "checks" | "timeline" | "resourceErrors">,
+): boolean {
+  return (
+    !reviewStatusPending(snapshot) &&
+    (snapshot.checks === null || snapshot.timeline === null)
+  );
+}
+
 interface Entry {
   snap: ReviewSnapshot;
   listeners: Set<() => void>;
@@ -280,6 +298,11 @@ function patchAuthoritative(key: string, p: Partial<ReviewSnapshot>): void {
   const e = entryFor(key);
   e.generation += 1;
   patch(key, p);
+}
+
+/** A write's target carries the revision this Review shows, so it applies to exactly what was clicked. */
+function shownTarget(target: ReviewTarget, pr: PR | null): ReviewTarget {
+  return pr?.headSha ? { ...target, revision: { headSha: pr.headSha, ...(pr.baseSha ? { baseSha: pr.baseSha } : {}) } } : target;
 }
 
 /** Defensive compatibility for an older engine that returned an empty PR
@@ -637,6 +660,10 @@ export function useReviewLiveData(args: {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
   }, [pollChecks, provider, key]);
 
+  // Writes apply to the revision this render shows: the controls a person clicks were drawn from it, even when a
+  // background refresh has already published a newer snapshot to the store.
+  const shownPr = snap.pr;
+
   const postComment = useCallback(
     async (body: string, as?: { login: string; avatarUrl: string | null } | null) => {
       const e = entryFor(key);
@@ -656,7 +683,7 @@ export function useReviewLiveData(args: {
         timeline: [...(e.snap.timeline ?? []), optimistic],
       });
       try {
-        const posted = await provider.addComment(target, body);
+        const posted = await provider.addComment(shownTarget(target, shownPr), body);
         if (!currentReviewEntry(provider, target, key, e)) return;
         await refreshTimelineOnly(provider, target, key, {
           id: posted.id,
@@ -673,25 +700,25 @@ export function useReviewLiveData(args: {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
-    [provider, key],
+    [provider, key, shownPr],
   );
 
   const merge = useCallback(
     async (method: ReviewMergeMethod) => {
       const entry = entryFor(key);
       if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before merging.");
-      await provider.merge(target, method);
+      await provider.merge(shownTarget(target, shownPr), method);
       if (currentReviewEntry(provider, target, key, entry)) await refresh();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
-    [provider, key, refresh],
+    [provider, key, refresh, shownPr],
   );
 
   const markReady = useCallback(
     async () => {
       const entry = entryFor(key);
       if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before continuing.");
-      const pr = await provider.markReady(target);
+      const pr = await provider.markReady(shownTarget(target, shownPr));
       if (!currentReviewEntry(provider, target, key, entry)) return;
       if (livePr(pr)) patchAuthoritative(key, {
         pr: preservePrMergeCapabilities(pr, entry.snap.pr),
@@ -699,20 +726,20 @@ export function useReviewLiveData(args: {
       void refresh();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
-    [provider, key, refresh],
+    [provider, key, refresh, shownPr],
   );
 
   const writeBody = useCallback(
     async (body: string) => {
       const entry = entryFor(key);
       if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before continuing.");
-      const pr = await provider.updateBody!(target, body);
+      const pr = await provider.updateBody!(shownTarget(target, shownPr), body);
       if (!currentReviewEntry(provider, target, key, entry)) return;
       if (livePr(pr)) patchAuthoritative(key, { pr });
       void refresh();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
-    [provider, key, refresh],
+    [provider, key, refresh, shownPr],
   );
 
   const rerunFailed = useCallback(
@@ -721,9 +748,9 @@ export function useReviewLiveData(args: {
       if (!currentReviewEntry(provider, target, key, entry)) throw new Error("Your GitHub connection changed. Refresh before continuing.");
       // The head the reader saw: a push since then refuses rather than
       // restarting runs of commits the checks list no longer shows.
-      const headSha = entry.snap.pr?.headSha;
+      const headSha = shownPr?.headSha;
       if (!headSha) throw new Error("Refresh the pull request before re-running its checks.");
-      const { rerun } = await provider.rerunFailedChecks!(target, headSha);
+      const { rerun } = await provider.rerunFailedChecks!(shownTarget(target, shownPr), headSha);
       if (currentReviewEntry(provider, target, key, entry)) {
         void refreshChecksOnly(provider, target, key);
         // GitHub queues the restarted runs a moment after it accepts them; a
@@ -735,7 +762,7 @@ export function useReviewLiveData(args: {
       return rerun;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- target is derived from key
-    [provider, key],
+    [provider, key, shownPr],
   );
 
   return {
