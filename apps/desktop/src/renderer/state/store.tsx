@@ -191,6 +191,14 @@ export type WorkspaceState = {
   browserPickerSelection: BrowserPickerSelection | null;
 
   activePage: WorkspacePage;
+  /** In-memory route and identity to restore when Back closes Settings; not persisted. */
+  settingsReturn: {
+    page: WorkspacePage;
+    chatId: string | null;
+    folder: string | null;
+    repoId: string | null;
+    organizationId: string | null;
+  } | null;
 
   /** Persisted sidebar grouping (Repository / Status / None), retaining the
    * grouped/ungrouped values. Older builds also stored Active and `repo:<id>`. */

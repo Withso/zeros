@@ -206,6 +206,15 @@ afterEach(() => {
 });
 
 describe("unified Settings rail", () => {
+  it("returns Back to the page that opened Settings", () => {
+    render();
+    const back = [...container.querySelectorAll<HTMLButtonElement>("button")]
+      .find((button) => button.textContent?.trim() === "Back");
+    expect(back).toBeDefined();
+    act(() => back!.click());
+    expect(state.dispatch).toHaveBeenCalledWith({ type: "RETURN_FROM_SETTINGS" });
+  });
+
   it.each([null, ORGANIZATION])("confirms before clearing saved Mac terminal history under %o", async (owner) => {
     state.organization = owner;
     state.saved.set(`${owner ? ORGANIZATION_OWNER : "local"}:section`, "user:general");

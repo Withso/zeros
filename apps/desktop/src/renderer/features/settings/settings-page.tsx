@@ -726,7 +726,7 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   );
 
   const handleBack = () => {
-    dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+    dispatch({ type: "RETURN_FROM_SETTINGS" });
   };
   // Escape mirrors the visible back control: a GitHub provider page returns
   // to its section's directory first, as its own back button does.
