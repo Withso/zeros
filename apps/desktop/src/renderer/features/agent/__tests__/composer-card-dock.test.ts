@@ -84,8 +84,9 @@ describe("AgentChat wiring", () => {
 
   it("hands the keyboard to a blocking card in both focus paths", () => {
     const owns = AGENT_CHAT.match(/composerOwnsFocus\(\{[\s\S]*?\}\)/g) ?? [];
-    // Acquisition, the deferred acquisition recheck, and the click guardian.
-    expect(owns).toHaveLength(3);
+    // Acquisition, the deferred acquisition recheck, the click guardian, and
+    // the model picker handing the keyboard back after a pick or Escape.
+    expect(owns).toHaveLength(4);
     for (const call of owns) expect(call).toMatch(/cardHoldsKeyboard/);
   });
 
