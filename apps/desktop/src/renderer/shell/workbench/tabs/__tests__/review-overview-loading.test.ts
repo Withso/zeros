@@ -1,0 +1,126 @@
+// @vitest-environment jsdom
+
+import { createElement } from "react";
+import { renderToString } from "react-dom/server";
+import { expect, it } from "vitest";
+import type { PR } from "../../../../platform/git";
+import type { ReviewProvider } from "../../../pr/review-provider";
+import { GitStatusCard } from "../../../pr/git-status-card";
+import { ReviewCommentsSkeleton } from "../review-comments";
+import { PrStatusCard, ReviewOverviewLoading } from "../review-overview";
+import type { PrStatusView } from "../review-model";
+
+it("reserves the Review Overview status, comments, and details footprint on cold load", () => {
+  const html = renderToString(createElement(ReviewOverviewLoading, {
+    comments: createElement(ReviewCommentsSkeleton),
+  }));
+  expect(html).toContain('data-review-overview-loading=""');
+  expect(html).toContain('data-review-pr-status="loading"');
+  expect(html).toContain('data-review-comments-skeleton=""');
+  expect(html).not.toContain("Reading the branch…");
+  expect(html).not.toContain("Counting…");
+});
+
+it("reserves the PR verdict card while checks and reviews are pending", () => {
+  const view: PrStatusView = {
+    title: "Ready to merge",
+    detail: null,
+    tone: "success",
+    action: "merge",
+    blockers: [],
+    done: "53 checks passed",
+  };
+  const html = renderToString(createElement(PrStatusCard, {
+    view,
+    loading: true,
+    provider: {} as unknown as ReviewProvider,
+    pr: {} as unknown as PR,
+    islandKind: null,
+    agentWorking: false,
+    acting: null,
+    busy: false,
+    commitCount: null,
+    baseBranch: "main",
+    onMerge: () => {},
+    onMarkReady: () => {},
+    onAddToChat: () => {},
+  }));
+  expect(html).toContain('data-review-pr-status="loading"');
+  expect(html).not.toContain("Ready to merge");
+  expect(html).not.toContain("53 checks passed");
+});
+
+it("replaces the branch loading sentence with a shaped skeleton", () => {
+  const html = renderToString(createElement(GitStatusCard, {
+    state: null,
+    checklist: { uncommitted: null, ahead: null, behind: null, conflicts: null, behindBase: null, baseBranch: "main" },
+    actionState: () => ({ running: false, disabled: true, reason: null }),
+    onAction: () => {},
+  }));
+  expect(html).toContain("data-review-git-status-skeleton");
+  expect(html).not.toContain("Reading the branch…");
+});
+
+it("keeps the status header footprint stable for zero-check and late-summary states", () => {
+  const baseProps = {
+    provider: {} as unknown as ReviewProvider,
+    pr: {} as unknown as PR,
+    islandKind: null,
+    agentWorking: false,
+    acting: null,
+    busy: false,
+    commitCount: null,
+    baseBranch: "main",
+    onMerge: () => {},
+    onMarkReady: () => {},
+    onAddToChat: () => {},
+  };
+  const noChecks: PrStatusView = {
+    title: "Merged",
+    detail: null,
+    tone: "merged",
+    action: null,
+    blockers: [],
+    done: null,
+  };
+  const skeleton = renderToString(createElement(PrStatusCard, { ...baseProps, view: noChecks, loading: true }));
+  const ready = renderToString(createElement(PrStatusCard, {
+    ...baseProps,
+    view: { ...noChecks, title: "Ready to merge", tone: "success", done: "53 checks passed" },
+  }));
+  const headerClass = (html: string) => html.match(/data-review-pr-status-header="" class="([^"]+)"/)?.[1];
+  expect(headerClass(skeleton)).toContain("min-h-13");
+  expect(headerClass(skeleton)).toContain("py-2");
+  expect(headerClass(ready)).toBe(headerClass(skeleton));
+  expect(skeleton).not.toContain('data-review-pr-action-skeleton=""');
+  expect(ready).toContain('data-review-pr-status-summary=""');
+  expect(ready).toContain("53 checks passed");
+});
+
+it("does not show a healthy verdict after required reads fail", () => {
+  const html = renderToString(createElement(PrStatusCard, {
+    view: {
+      title: "Ready to merge",
+      detail: null,
+      tone: "success",
+      action: "merge",
+      blockers: [],
+      done: null,
+    },
+    loading: false,
+    unavailable: true,
+    provider: {} as unknown as ReviewProvider,
+    pr: {} as unknown as PR,
+    islandKind: null,
+    agentWorking: false,
+    acting: null,
+    busy: false,
+    commitCount: null,
+    baseBranch: "main",
+    onMerge: () => {},
+    onMarkReady: () => {},
+    onAddToChat: () => {},
+  }));
+  expect(html).toContain('data-review-pr-status="unavailable"');
+  expect(html).not.toContain("Ready to merge");
+});

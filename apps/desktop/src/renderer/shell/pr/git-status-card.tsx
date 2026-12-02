@@ -69,9 +69,11 @@ export function GitStatusCard({
     <div data-review-git-status={state?.kind ?? "loading"} className={STATUS_CARD} aria-busy={!state || undefined}>
       <div className="flex min-h-13 min-w-0 items-center gap-2.5 py-2.5 pr-2.5 pl-3.5">
         <tone.icon aria-hidden className={cn("size-4 shrink-0", tone.className)} />
-        <span className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">
-          {state?.label ?? "Reading the branch…"}
-        </span>
+        {state ? (
+          <span className="text-fg1 min-w-0 flex-1 truncate text-xs font-medium">{state.label}</span>
+        ) : (
+          <span aria-hidden data-review-git-status-skeleton="" className="bg-bg2 h-3.5 w-36 max-w-full flex-1 rounded-sm" />
+        )}
         {(state?.actions ?? []).map((action) => {
           const { running, disabled, reason } = actionState(action);
           const button = (

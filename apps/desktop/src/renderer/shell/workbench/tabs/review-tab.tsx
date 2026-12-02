@@ -43,6 +43,8 @@ import {
 import {
   humanGitError,
   reviewReadFailure,
+  reviewStatusPending,
+  reviewStatusUnavailable,
   useReviewLiveData,
 } from "./review-data";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
@@ -56,11 +58,12 @@ import {
   timelineCommentItems,
   type ReviewCommentItem,
 } from "@/renderer/features/code-review/review-comment-reference";
-import { CommentsSection } from "./review-comments";
+import { CommentsSection, ReviewCommentsSkeleton } from "./review-comments";
 import { reviewRepositoryLabel } from "./review-repository-label";
 import { ErrorCallout } from "./review-shared-components";
 import {
   PrStatusCard,
+  ReviewOverviewLoading,
   ReviewHeader,
   ReviewKnownHeader,
   ReviewOverviewLayout,
@@ -561,6 +564,8 @@ export function ReviewView({
         : null,
     [snap.pr, branch, snap.checks, snap.timeline],
   );
+  const statusLoading = reviewStatusPending(snap);
+  const statusUnavailable = reviewStatusUnavailable(snap);
   // Comments: the PR conversation, GitHub line comments, workspace comments
   // and code-scanning findings (the GitHub review source joins the last).
   const codeReview = useCodeReview({
@@ -573,8 +578,8 @@ export function ReviewView({
   // Unknown is not empty: Comments says it is reading, or that a read failed.
   const commentsLoading =
     (snap.timeline === null && !snap.resourceErrors.timeline) ||
-    (!!githubReview.source?.loading && !githubReview.snapshot) ||
-    (codeReview.loading && codeReview.threads.length === 0);
+    !!githubReview.source?.loading ||
+    codeReview.loading;
   // Any source it couldn't fully read (a failed read, a refused GitHub
   // connection, annotations that didn't load, a truncated review). The
   // workbench banner owns the failure and its Retry; Comments only says so.
@@ -582,7 +587,9 @@ export function ReviewView({
     !!snap.resourceErrors.timeline ||
     !!githubReview.error ||
     !!githubReview.notice ||
-    !!codeReview.error;
+    !!codeReview.error ||
+    !!codeReview.partial ||
+    (provider.family === "github" && !!inlineSnapshot && !threadsComplete);
   // Overview's comment sources fail into the same banner as the PR's other
   // reads, with a Retry that reloads them; the header refresh doesn't.
   const commentSourceError = useReviewGithubFailure(
@@ -728,6 +735,8 @@ export function ReviewView({
             prStatus={
               <PrStatusCard
                 view={statusView}
+                loading={statusLoading}
+                unavailable={statusUnavailable}
                 provider={provider}
                 pr={pr}
                 islandKind={islandKind}
@@ -749,6 +758,7 @@ export function ReviewView({
                 owner={workspaceId}
                 prNumber={prNumber}
                 cwd={cwd}
+                snapshotKey={JSON.stringify([provider.family, provider.hostOrigin, provider.cacheKey, workspaceId, repoSlug, cwd, prNumber])}
                 onAddToChat={addCommentsToChat}
               />
             }
@@ -893,7 +903,9 @@ function ReviewPendingShell({
         checksCount={null}
         checks={summarizeChecks(null)}
       />
-      <div className="min-h-0 flex-1" />
+      <div className="min-h-0 flex-1">
+        {sub === "overview" ? <ReviewOverviewLoading comments={<ReviewCommentsSkeleton />} /> : null}
+      </div>
     </div>
   );
 }

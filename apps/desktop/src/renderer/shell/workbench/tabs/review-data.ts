@@ -124,6 +124,24 @@ const EMPTY_SNAPSHOT: ReviewSnapshot = {
   stale: false,
 };
 
+export function reviewStatusPending(
+  snapshot: Pick<ReviewSnapshot, "checks" | "timeline" | "resourceErrors">,
+): boolean {
+  return (
+    (snapshot.checks === null && !snapshot.resourceErrors.checks) ||
+    (snapshot.timeline === null && !snapshot.resourceErrors.timeline)
+  );
+}
+
+export function reviewStatusUnavailable(
+  snapshot: Pick<ReviewSnapshot, "checks" | "timeline" | "resourceErrors">,
+): boolean {
+  return (
+    !reviewStatusPending(snapshot) &&
+    (snapshot.checks === null || snapshot.timeline === null)
+  );
+}
+
 interface Entry {
   snap: ReviewSnapshot;
   listeners: Set<() => void>;

@@ -325,7 +325,7 @@ export function ReviewSubnav({
 /** Overview's card (git-status-card.tsx owns it); rows divide with border1. */
 export const REVIEW_CARD = STATUS_CARD;
 const ROW = "border-border1 flex min-h-11 min-w-0 items-center gap-2.5 py-1.5 pr-2.5 pl-3.5 [&+&]:border-t";
-const ROW_HEAD = "min-h-13 py-2.5";
+const ROW_HEAD = "min-h-13 py-2";
 
 /** Description, Activity, Checks and Commits sit in Overview's inset. */
 export const SUBTAB_FRAME = "flex min-w-0 flex-col gap-5 px-5 pt-5 pb-7";
@@ -377,6 +377,8 @@ const BLOCKER_ICON: Record<string, { icon: typeof CircleX; className: string }> 
  * quiet outline when it can't; the island's state decides which. */
 export function PrStatusCard({
   view,
+  loading = false,
+  unavailable = false,
   provider,
   pr,
   islandKind,
@@ -390,6 +392,8 @@ export function PrStatusCard({
   onAddToChat,
 }: {
   view: PrStatusView;
+  loading?: boolean;
+  unavailable?: boolean;
   provider: ReviewProvider;
   pr: PR;
   islandKind: string | null;
@@ -403,14 +407,17 @@ export function PrStatusCard({
   onMarkReady: () => void;
   onAddToChat: (text: string) => void;
 }) {
+  if (loading) return <PrStatusLoadingCard action={view.action !== null} />;
+  if (unavailable) return <PrStatusUnavailableCard />;
+  const summary = [view.detail, view.done].filter(Boolean).join(" · ");
   const Verdict = VERDICT_ICON[view.tone];
   return (
     <div data-review-pr-status="" className={REVIEW_CARD}>
-      <div className={cn(ROW, ROW_HEAD)}>
+      <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
         <Verdict.icon aria-hidden className={cn("size-4 shrink-0", Verdict.className)} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-fg1 truncate text-xs font-medium">{view.title}</span>
-          {view.detail ? <span className="text-fg3 text-3xxs leading-4">{view.detail}</span> : null}
+          {summary ? <span data-review-pr-status-summary="" title={summary} className="text-fg3 min-w-0 truncate text-3xxs leading-4">{summary}</span> : null}
         </div>
         {view.action === "merge" ? (
           <MergeAction
@@ -452,12 +459,56 @@ export function PrStatusCard({
           </div>
         );
       })}
-      {view.done ? (
-        <div className={cn(ROW, "min-h-9 py-2")}>
-          <CircleCheck aria-hidden className="text-fg3 mx-px size-3.5 shrink-0" />
-          <span className="text-fg3 text-3xxs min-w-0 flex-1 leading-4">{view.done}</span>
+    </div>
+  );
+}
+
+function PrStatusUnavailableCard() {
+  return (
+    <div data-review-pr-status="unavailable" className={REVIEW_CARD}>
+      <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
+        <CircleX aria-hidden className="text-fg3 size-4 shrink-0" />
+        <span className="text-fg3 min-w-0 flex-1 truncate text-xs">Status unavailable</span>
+      </div>
+    </div>
+  );
+}
+
+function PrStatusLoadingCard({ action }: { action: boolean }) {
+  return (
+    <div data-review-pr-status="loading" aria-busy="true" className={REVIEW_CARD}>
+      <div data-review-pr-status-header="" className={cn(ROW, ROW_HEAD)}>
+        <span aria-hidden className="bg-bg2 size-4 shrink-0 rounded-full" />
+        <div aria-hidden className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="bg-bg2 h-3.5 w-32 max-w-full rounded-sm" />
+          <span className="bg-bg2 h-3.5 w-24 max-w-full rounded-sm" />
         </div>
-      ) : null}
+        {action ? <span aria-hidden data-review-pr-action-skeleton="" className="bg-bg2 h-7 w-24 shrink-0 rounded-md" /> : null}
+      </div>
+    </div>
+  );
+}
+
+export function ReviewOverviewLoading({ comments }: { comments: React.ReactNode }) {
+  return (
+    <div data-review-overview-loading="" aria-busy="true">
+      <ReviewOverviewLayout
+        gitStatus={
+          <div data-review-git-status="loading" className={cn(REVIEW_CARD, "flex min-h-13 items-center gap-2.5 px-3.5")}>
+            <span aria-hidden className="bg-bg2 size-4 shrink-0 rounded-full" />
+            <span aria-hidden className="bg-bg2 h-3.5 w-36 max-w-full flex-1 rounded-sm" />
+            <span aria-hidden className="bg-bg2 size-7 shrink-0 rounded-md" />
+          </div>
+        }
+        prStatus={<PrStatusLoadingCard action={false} />}
+        comments={<ReviewSection title="Comments">{comments}</ReviewSection>}
+        rail={
+          <ReviewSection title="Changes">
+            <span aria-hidden data-review-details-skeleton="" className="bg-bg2 block h-3.5 w-24 rounded-sm" />
+            <span aria-hidden className="bg-bg2 block h-7 w-24 rounded-md" />
+          </ReviewSection>
+        }
+      />
     </div>
   );
 }
@@ -700,7 +751,7 @@ export function ReviewRail({
             <DiffStat additions={changes.additions} deletions={changes.deletions} />
           </span>
         ) : (
-          <span className="text-fg3 text-xs">Counting…</span>
+          <span aria-hidden data-review-details-skeleton="" className="bg-bg2 block h-3.5 w-24 rounded-sm" />
         )}
         <Button variant="ghost" size="compact" className="text-fg2 -ml-1.5 w-fit" onClick={onOpenChanges}>
           Open changes
