@@ -5,6 +5,8 @@
 // shape is the change type and whose color is the lifecycle. Discard is the
 // only write control; commit, push and pull are agent-driven.
 
+import { copyToClipboard } from "../../../shared/lib/clipboard";
+import { plainGitFailure } from "../../../platform/plain-git-failure";
 import { FileItemContextMenu } from "../file-item-menu";
 import { upsertProject } from "../../../state/projects-store";
 import { notifyProjectsChanged } from "../../../state/use-projects";
@@ -98,6 +100,14 @@ import {
 } from "./changes-snapshot-cache";
 import { Stack } from "@/renderer/shared/ui/layout/stack";
 import { IconButton } from "@/renderer/shared/ui/primitives/icon-button";
+
+/** A Git failure for this tab's banner: one sentence with a next step. The raw
+ * text (paths, ids, Git's own words) goes to the log. */
+function gitFailureSummary(err: unknown, fallback: string): string {
+  const failure = plainGitFailure(err, fallback);
+  console.warn(`[changes] ${failure.detail}`);
+  return failure.summary;
+}
 
 export type ViewMode = "flat" | "tree";
 /** One header-less file list per scope (no groups). `changes` = the uncommitted
@@ -430,7 +440,7 @@ export function NotAGitRepo({
       notifyProjectsChanged();
       onInitialized(); // bumps refreshKey → re-inspect clears this state
     } catch (e) {
-      setError(isGitErrorShape(e) ? e.message : String(e));
+      setError(gitFailureSummary(e, "Couldn't set up Git in this folder. Try again."));
       setBusy(false);
     }
   }, [repoRoot, busy, onInitialized]);
@@ -810,7 +820,7 @@ export function useChangesModel({
             setCommitRequest({
               key: commitKey,
               loading: false,
-              error: isGitErrorShape(error) ? error.message : String(error),
+              error: gitFailureSummary(error, "Couldn't load this workspace's commits. Refresh to try again."),
             });
         });
     };
@@ -859,7 +869,7 @@ export function useChangesModel({
             setTurnRequest({
               key: workspaceId,
               loading: false,
-              error: isGitErrorShape(error) ? error.message : String(error),
+              error: gitFailureSummary(error, "Couldn't load this chat's turns. Refresh to try again."),
             });
         });
     };
@@ -1058,7 +1068,7 @@ export function useChangesModel({
       ) {
         return;
       }
-      setError(isGitErrorShape(e) ? e.message : String(e));
+      setError(gitFailureSummary(e, "Couldn't read this workspace's changes. Refresh to try again."));
       // Keep the complete prior list behind the error. Clearing it here makes
       // a transient bridge/git failure look like rows disappeared one by one.
     } finally {
@@ -1149,10 +1159,12 @@ export function useChangesModel({
           );
           onChanged(folder);
         } catch (e) {
-          const message = isGitErrorShape(e) ? e.message : String(e);
-          setError(message);
+          const failure = plainGitFailure(e, "Refresh the changes, then try again.");
+          console.warn(`[changes] discard failed: ${failure.detail}`);
+          setError(failure.summary);
           toast.error(`Couldn't discard ${pathBaseName(file.path)}`, {
-            description: message,
+            description: failure.summary,
+            action: { label: "Copy details", onClick: () => copyToClipboard(failure.detail) },
           });
           // Staged-new discard is unstage → clean. If clean fails, the index
           // still changed; refresh the authoritative generation on failures as
