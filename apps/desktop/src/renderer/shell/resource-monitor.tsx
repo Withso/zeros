@@ -167,7 +167,7 @@ const ResourceSortButton = memo(function ResourceSortButton({
       type="button"
       variant="ghost"
       className={
-        align === "start" ? "w-full justify-start" : "w-full justify-end"
+        align === "start" ? "w-full justify-start" : "ml-auto justify-end"
       }
       aria-label={`Sort by ${label}${active ? `, ${direction === "asc" ? "ascending" : "descending"}` : ""}`}
       aria-pressed={active}
@@ -328,7 +328,11 @@ const ResourceMetricCell = memo(function ResourceMetricCell({
               height="20"
               role="img"
               aria-label={`${label} trend, ${trend.sampleCount} samples, scale ${scaleLabel}`}
-              className="text-fg2 shrink-0 overflow-visible"
+              className={
+                metric === "cpu"
+                  ? "text-accent-text shrink-0 overflow-visible"
+                  : "text-violet-text shrink-0 overflow-visible"
+              }
             >
               <path
                 d={trend.path}
