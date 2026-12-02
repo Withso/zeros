@@ -226,7 +226,8 @@ export function threadCommentItems(
 ): ReviewCommentItem[] {
   return threads.flatMap((thread) => {
     const [first, ...rest] = thread.comments;
-    if (!first) return [];
+    // GitHub says the code changed under an outdated comment; Activity keeps it.
+    if (!first || thread.outdated) return [];
     const anchor = thread.anchor;
     const located = anchor.side !== "file";
     return [

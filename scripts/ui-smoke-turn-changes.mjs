@@ -93,7 +93,7 @@ export async function runTurnChangesSmoke({ page, check }) {
         const state = window.__turnChanges.state();
         return { tab: state.tabs.find(tab => tab.id === state.activeId), filter: window.__turnChanges.filter() };
       });
-      expect(fileSelection.tab).toMatchObject({ type: "changes", filePath: "docs/paris.md", changesPresentation: "single", diffHistory: { kind: "turn-range", from: { turnId: "opening" }, to: { turnId: "opening" } } });
+      expect(fileSelection.tab).toMatchObject({ type: "changes", filePath: "docs/paris.md", diffHistory: { kind: "turn-range", from: { turnId: "opening" }, to: { turnId: "opening" } } });
       expect(fileSelection.filter.scope).toEqual(selected.filter.scope);
       await expect(page.locator('[data-review-fixture] [contenteditable="true"]')).toHaveCount(0);
       await page.getByRole("button", { name: "Switch turn" }).click();
@@ -153,7 +153,7 @@ export async function runTurnChangesSmoke({ page, check }) {
         const state = window.__turnChanges.state();
         return { tab: state.tabs.find(tab => tab.id === state.activeId), filter: window.__turnChanges.filter() };
       });
-      expect(historicalFile.tab).toMatchObject({ type: "changes", filePath: "docs/cairo.md", changesPresentation: "single" });
+      expect(historicalFile.tab).toMatchObject({ type: "changes", filePath: "docs/cairo.md" });
       expect(historicalFile.filter.scope).toMatchObject({ kind: "turn-range", from: { turnId: "opening" }, to: { turnId: "opening" } });
       await page.getByRole("button", { name: "Switch workspace", exact: true }).click();
       await expect(toggle).toHaveAttribute("aria-expanded", "false");

@@ -26,8 +26,6 @@ import {
   Copy,
   Check,
   CircleAlert,
-  File,
-  Files,
   ChevronsDownUp,
   ChevronsUpDown,
 } from "lucide-react";
@@ -64,19 +62,16 @@ import { useCodeReview } from "@/renderer/features/code-review/use-code-review";
 import { useInlineReview } from "@/renderer/features/code-review/use-inline-review";
 import {
   reviewAnnotationVersion,
-  reviewThreadsOutside,
-  reviewUnplacedThreads,
   type ReviewAnnotationPayload,
 } from "@/renderer/features/code-review/review-annotations";
 import { retainReviewCodeViewItem } from "@/renderer/features/code-review/review-code-view-items";
-import { ReviewUnplacedThreads } from "@/renderer/features/code-review/review-annotation-view";
 import { ReviewFeedback } from "@/renderer/features/code-review/review-feedback";
 import {
   labelReviewGutter,
   REVIEW_GUTTER_CSS,
 } from "@/renderer/features/code-review/review-pierre-options";
 import type { CodeReviewExternalSource } from "@/renderer/features/code-review/review-thread-model";
-import { reviewContentRevision } from "@/renderer/features/code-review/review-anchors";
+import { reviewContentRevision, reviewThreadPlacement } from "@/renderer/features/code-review/review-anchors";
 import { ConflictNavigator } from "@/renderer/features/code-review/conflict-navigator";
 import {
   cloudTargetForValue,
@@ -105,12 +100,12 @@ interface Props {
   files: ChangedFile[];
   selected: string | null;
   selectionRequest: number;
+  /** A file another surface asked Changes to open; it outranks restored scroll. */
+  requestedFile?: string;
   workspaceId: string;
   cwd: string;
   ownerKey: string;
   refreshKey: number;
-  presentation: "all" | "single";
-  onPresentationChange: (mode: "all" | "single") => void;
   queryForFile: (file: ChangedFile) => WorkspaceFileDiffQuery;
   toolbarContainer: HTMLElement | null;
   reviewExternal?: CodeReviewExternalSource;
@@ -177,25 +172,18 @@ export function ChangesDiffViewer({
   files,
   selected,
   selectionRequest,
+  requestedFile,
   workspaceId,
   cwd,
   ownerKey,
   refreshKey,
-  presentation,
-  onPresentationChange,
   queryForFile,
   toolbarContainer,
   reviewExternal,
   reviewPrRevision,
 }: Props) {
   const view = useRef<CodeViewHandle<ChangesAnnotationPayload, undefined>>(null);
-  const shown = useMemo(
-    () =>
-      presentation === "single"
-        ? files.filter((file) => file.path === selected)
-        : files,
-    [files, presentation, selected],
-  );
+  const shown = files;
   const shownPaths = useMemo(() => shown.map((file) => file.path), [shown]);
   const review = useCodeReview({
     cwd,
@@ -230,7 +218,8 @@ export function ChangesDiffViewer({
   const theme = useCodeTheme();
   const diffStyle = useDiffStyle();
   const viewedVersion = useViewedVersion();
-  const scrollKey = JSON.stringify([ownerKey, presentation]);
+  // "all" keeps the key every saved position was recorded under.
+  const scrollKey = JSON.stringify([ownerKey, "all"]);
   const restoringPosition = useRef(savedScrollOffset(scrollKey) !== undefined);
   const lastNavigation = useRef<{ selected: string; request: number } | null>(
     null,
@@ -446,17 +435,6 @@ export function ChangesDiffViewer({
     for (const path of retainedReviewItems.keys())
       if (!paths.has(path)) retainedReviewItems.delete(path);
   }, [shown, retainedReviewItems]);
-  const unplacedThreads = useMemo(
-    () =>
-      items.flatMap((item) =>
-        item.type === "diff"
-          ? reviewUnplacedThreads(snapshotFor(item.id)!, review.threads)
-          : review.threads
-              .filter((thread) => thread.anchor.path === item.id)
-              .map((thread) => ({ thread, state: "unavailable" as const })),
-      ).concat(reviewThreadsOutside(files.map((file) => file.path), review.threads)),
-    [items, files, review.threads, snapshotFor],
-  );
   const loadDiffFiles = useCallback(
     async (fileDiff: FileDiffMetadata) => {
       const file = byPath.get(fileDiff.name);
@@ -518,7 +496,7 @@ export function ChangesDiffViewer({
     lastNavigation.current = { selected, request: selectionRequest };
     // Reactivating a retained surface is not navigation. On remount, let keyed
     // scroll memory restore the reader; consume only new file/open intents.
-    if (!previous && restoringPosition.current) return;
+    if (!previous && restoringPosition.current && requestedFile !== selected) return;
     setFolds((old) => {
       const isCollapsed = old.all !== old.exceptions.has(selected);
       if (!isCollapsed) return old;
@@ -528,7 +506,7 @@ export function ChangesDiffViewer({
       return { ...old, exceptions };
     });
     view.current?.scrollTo({ type: "item", id: selected, align: "start" });
-  }, [active, selected, selectionRequest, scroller, byPath]);
+  }, [active, selected, selectionRequest, requestedFile, scroller, byPath]);
   // A comment pill or the Overview list asked for a line: once its file is
   // a renderable diff here (seeded from the patch or hydrated), unfold it and
   // bring the line (and its thread) up.
@@ -549,7 +527,13 @@ export function ChangesDiffViewer({
     });
     // Consuming re-renders this effect, so the scroll must not be cancelled
     // by its cleanup; it waits a frame for the unfolded item to lay out.
-    const target = reveal;
+    // A discussion whose code moved is revealed where it is drawn now.
+    const thread = reveal.threadKey
+      ? review.threads.find((entry) => `${entry.source}:${entry.id}` === reveal.threadKey)
+      : undefined;
+    const snapshot = thread ? snapshotFor(reveal.path) : undefined;
+    const placed = thread && snapshot ? reviewThreadPlacement(thread, snapshot).lineNumber : 0;
+    const target = placed > 0 ? { ...reveal, line: placed } : reveal;
     const owner = ownerKey;
     requestAnimationFrame(() => {
       // A retained viewer hidden or re-owned before the frame stays inert.
@@ -564,7 +548,7 @@ export function ChangesDiffViewer({
       });
       scroller.dataset.reviewRevealed = `${target.path}:${target.line}`;
     });
-  }, [reveal, scroller, items, workspaceId, ownerKey]);
+  }, [reveal, scroller, items, workspaceId, ownerKey, review.threads, snapshotFor]);
   const allCollapsed =
     files.length > 0 && files.every((file) => collapsed(file.path));
   const renderHeader = useCallback(
@@ -673,34 +657,6 @@ export function ChangesDiffViewer({
                 )}
               </IconButton>
             </Tooltip>
-            <Tooltip
-              label={
-                presentation === "all"
-                  ? "Single file"
-                  : "All files"
-              }
-            >
-              <IconButton
-                size="standard"
-                label={
-                  presentation === "all"
-                    ? "Show one file at a time"
-                    : "Show all file diffs"
-                }
-                aria-pressed={presentation === "all"}
-                onClick={() =>
-                  onPresentationChange(
-                    presentation === "all" ? "single" : "all",
-                  )
-                }
-              >
-                {presentation === "all" ? (
-                  <Files className="size-3.5" />
-                ) : (
-                  <File className="size-3.5" />
-                )}
-              </IconButton>
-            </Tooltip>
           </div>,
           toolbarContainer,
         )}
@@ -733,23 +689,11 @@ export function ChangesDiffViewer({
                   {inlineReview.issue}
                 </p>
               )}
-              <ReviewUnplacedThreads
-                entries={unplacedThreads}
-                review={review}
-                active={active}
-                showPath
-              />
               <ReviewFeedback review={review} />
             </>
           )}
           className="absolute inset-0 min-h-0 overflow-x-hidden overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         />
-        {/* An empty comparison has no rows for the footer to follow. */}
-        {!items.length && unplacedThreads.length > 0 && (
-          <div className="absolute inset-0 min-h-0 overflow-y-auto">
-            <ReviewUnplacedThreads entries={unplacedThreads} review={review} active={active} showPath />
-          </div>
-        )}
       </div>
     </>
   );

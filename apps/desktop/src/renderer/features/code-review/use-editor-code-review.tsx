@@ -32,10 +32,8 @@ import {
 } from "./review-anchors";
 import {
   reviewSelectionKey,
-  reviewUnplacedThreads,
   type ReviewAnnotationPayload,
 } from "./review-annotations";
-import { ReviewUnplacedThreads } from "./review-annotation-view";
 import { ReviewFeedback } from "./review-feedback";
 import { editorReviewLineRange } from "./review-editor-selection";
 import { useInlineReview } from "./use-inline-review";
@@ -281,10 +279,6 @@ export function useEditorCodeReview({
     [path, content],
   );
   const annotations = inline.annotationsForFile(path, snapshot);
-  const unplaced = useMemo(
-    () => reviewUnplacedThreads(snapshot, review.threads),
-    [snapshot, review.threads],
-  );
   const hosts = useMemo(
     () => new Map<string, HTMLElement>(),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- DOM portal hosts must be replaced when the semantic owner or file changes
@@ -488,7 +482,6 @@ export function useEditorCodeReview({
       ),
   );
   const hasFooter = !!(
-    unplaced.length ||
     review.error ||
     review.notice ||
     review.loading ||
@@ -503,14 +496,7 @@ export function useEditorCodeReview({
     slots.push({ id: "footer", line: 0, host });
     portals.push(
       createPortal(
-        <>
-          <ReviewUnplacedThreads
-            entries={unplaced}
-            review={review}
-            active={active}
-          />
-          <ReviewFeedback review={review} />
-        </>,
+        <ReviewFeedback review={review} />,
         host,
         "footer",
       ),

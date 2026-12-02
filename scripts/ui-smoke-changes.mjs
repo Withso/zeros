@@ -459,38 +459,8 @@ try {
     page.getByRole("button", { name: "Expand all diffs" }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Expand all diffs" }).click();
-  await page.getByRole("button", { name: "Show one file at a time" }).click();
-  await expect(page.getByTestId("changes-diff-header")).toHaveCount(1);
-  const singleHeader = page.getByTestId("changes-diff-header");
-  await expectFinalHeaderReachable(singleHeader);
-  await expectPositionRetained();
-  await page
-    .locator('[data-separator="line-info"] [data-expand-button]:visible')
-    .last()
-    .click();
-  await expectFinalHeaderReachable(singleHeader);
-  await expect(page.getByText("line 260", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Split diff" }).click();
-  await expectFinalHeaderReachable(singleHeader);
-  await page.getByRole("button", { name: "Unified diff" }).click();
-  await packageRow.focus();
-  await page.keyboard.press("Enter");
-  await expect(singleHeader).toContainText("package.json");
-  await expectFinalHeaderReachable(singleHeader);
-  await diffScroller.focus();
-  await page.keyboard.press("Home");
-  await expect
-    .poll(() => diffScroller.evaluate((node) => node.scrollTop))
-    .toBe(0);
-  await page.keyboard.press("End");
-  await expect
-    .poll(() =>
-      diffScroller.evaluate(
-        (node) => node.scrollHeight - node.clientHeight - node.scrollTop,
-      ),
-    )
-    .toBeLessThanOrEqual(1);
-  await expectFinalHeaderReachable(singleHeader);
+  // Changes always shows every file's diff; choosing a row scrolls to it.
+  await expect(page.getByRole("button", { name: "Show one file at a time" })).toHaveCount(0);
   await fileRows.filter({ has: page.getByText("changes-surface.tsx", { exact: true }) }).focus();
   await page.keyboard.press("Space");
   await expect(
@@ -504,10 +474,11 @@ try {
     page.locator("[data-line]").filter({ hasText: "Workspace metadata" }),
   ).toBeVisible();
   await expect(page.getByText("Loading diff…", { exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Show all file diffs" }).click();
+  // Selecting a file never hides the others: they are still drawn above it.
+  await diffScroller.evaluate((node) => { node.scrollTop = 0; });
   await expect
-    .poll(() => page.getByTestId("changes-diff-header").count())
-    .toBeGreaterThan(1);
+    .poll(() => page.getByTestId("changes-diff-header").filter({ hasNotText: "changes-surface.tsx" }).count())
+    .toBeGreaterThan(0);
   await page
     .getByRole("button", { name: "Changes scope: Branch", exact: true })
     .click();

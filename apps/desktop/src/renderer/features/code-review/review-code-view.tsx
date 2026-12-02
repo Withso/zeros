@@ -18,14 +18,12 @@ import {
 } from "./review-anchors";
 import {
   reviewAnnotationVersion,
-  reviewUnplacedThreads,
   type ReviewAnnotationPayload,
 } from "./review-annotations";
 import {
   retainReviewCodeViewItem,
   reviewCodeViewVersion,
 } from "./review-code-view-items";
-import { ReviewUnplacedThreads } from "./review-annotation-view";
 import { ReviewFeedback } from "./review-feedback";
 import { syncConflictRowsStyle } from "./merge-conflict-pierre";
 import { labelReviewGutter, REVIEW_GUTTER_CSS } from "./review-pierre-options";
@@ -211,10 +209,6 @@ function ReviewedCodeView({
       },
     };
   }, [diffStyle, theme, snapshot.kind, inline.options, conflictRows]);
-  const unplaced = useMemo(
-    () => reviewUnplacedThreads(snapshot, review.threads),
-    [snapshot, review.threads],
-  );
   return (
     <div
       data-reviewed-code-view
@@ -240,11 +234,6 @@ function ReviewedCodeView({
                 {inline.issue}
               </p>
             )}
-            <ReviewUnplacedThreads
-              entries={unplaced}
-              review={review}
-              active={active}
-            />
             <ReviewFeedback review={review} />
           </>
         )}
@@ -329,10 +318,6 @@ function ReviewedPatch({
       },
     };
   }, [active, diffStyle, theme, select, snapshot.path]);
-  const unplaced = useMemo(
-    () => reviewUnplacedThreads(snapshot, review.threads),
-    [snapshot, review.threads],
-  );
   return (
     <div
       tabIndex={active ? 0 : -1}
@@ -351,11 +336,6 @@ function ReviewedPatch({
           {inline.issue}
         </p>
       )}
-      <ReviewUnplacedThreads
-        entries={unplaced}
-        review={review}
-        active={active}
-      />
     </div>
   );
 }
