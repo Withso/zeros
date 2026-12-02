@@ -132,12 +132,14 @@ export function buildFixCheckPrompt(args: {
  *  instructions under. */
 export function buildReviewCommentContext(args: {
   prNumber: number;
+  /** `owner/repo`, when known, so the agent looks in the right repository. */
+  repository?: string | null;
   author: string;
   /** Review verdict (APPROVED / CHANGES_REQUESTED / …) or "" for comments. */
   state?: string;
   body: string;
 }): string {
-  const { prNumber, author, state, body } = args;
+  const { prNumber, repository, author, state, body } = args;
   const verdict =
     state && state !== "COMMENTED"
       ? ` (${state.replace(/_/g, " ").toLowerCase()})`
@@ -146,5 +148,5 @@ export function buildReviewCommentContext(args: {
     .split("\n")
     .map((l) => `> ${l}`)
     .join("\n");
-  return `PR #${prNumber} — @${author}${verdict}:\n${quoted}\n\n`;
+  return `PR ${repository ?? ""}#${prNumber} — @${author}${verdict}:\n${quoted}\n\n`;
 }

@@ -48,6 +48,7 @@ import {
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
 import { activityCount, composerChatFor, derivePrStatusView, reviewCommentViewer, summarizeChecks } from "./review-model";
 import {
+  githubPullRequestRepository,
   reviewCommentDocument,
   reviewCommentFileName,
   reviewCommentSourceKey,
@@ -276,6 +277,8 @@ export function ReviewView({
         toast.info("Open a chat to add comments to it.");
         return;
       }
+      // The PR URL names the base repository, so fork PRs read correctly.
+      const repository = githubPullRequestRepository(snap.pr?.url || prUrl);
       appendCounter += 1;
       dispatch({
         type: "ENQUEUE_COMPOSER_APPEND",
@@ -287,13 +290,13 @@ export function ReviewView({
           attachments: items.map((item) => ({
             sourceKey: reviewCommentSourceKey(workspaceId, item.reference),
             name: reviewCommentFileName(item.reference),
-            text: reviewCommentDocument(item),
+            text: reviewCommentDocument(item, repository ?? githubPullRequestRepository(item.reference.url)),
             reference: item.reference,
           })),
         },
       });
     },
-    [dispatch, prNumber, activeChatId, chats, workspaceId],
+    [dispatch, prNumber, activeChatId, chats, workspaceId, snap.pr?.url, prUrl],
   );
 
   // ── published PR diff (Changes) — parent-owned so the sub-nav count and the
