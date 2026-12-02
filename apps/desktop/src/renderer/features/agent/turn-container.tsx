@@ -53,7 +53,8 @@ import { editSeedSource } from "./edit-seed";
 import { withoutAutomaticDesignFrames } from "./design-frame-attachment";
 import { isPristineEditDraft } from "./edit-draft-content";
 import { registerLiveEditDraft } from "./edit-live-drafts";
-import { turnKey, type Turn } from "./turn-grouping";
+import type { Turn } from "./turn-grouping";
+import { TRANSCRIPT_SELECTION_REVEAL_EVENT } from "./chat-selection";
 import { LocalLinkPill } from "./local-links/pill";
 import { PromptFold } from "./prompt-fold";
 import { PILL_GROUND } from "./composer-editor/pill-views";
@@ -96,12 +97,22 @@ export const TurnContainer = memo(function TurnContainer({
   useEffect(() => {
     if (showContent) { setRevealed(true); return; }
     if (!surfaceActive) return;
-    if (typeof IntersectionObserver === "undefined") { setRevealed(true); return; }
+    const node = element.current;
+    if (!node) return;
+    const revealSelection = () => setRevealed(true);
+    node.addEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+    if (typeof IntersectionObserver === "undefined") {
+      setRevealed(true);
+      return () => node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+    }
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) setRevealed(true);
     }, { root: scrollRoot, rootMargin: "300px 0px" });
-    if (element.current) observer.observe(element.current);
-    return () => observer.disconnect();
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      node.removeEventListener(TRANSCRIPT_SELECTION_REVEAL_EVENT, revealSelection);
+    };
   }, [showContent, surfaceActive, scrollRoot]);
   // `zeros-agent-turn` and `zeros-agent-turn-active` stay as hooks for DOM
   // selectors; styling lives in the utilities.
@@ -124,7 +135,6 @@ export const TurnContainer = memo(function TurnContainer({
       // Keep the existing intrinsic-size geometry while rich content is deferred.
       style={showContent ? undefined : { contentVisibility: "hidden" }}
       data-transcript-deferred={showContent ? undefined : ""}
-      data-transcript-turn-key={turnKey(turn)}
       data-checkpoint-id={turn.userPrompt?.id}
       // Pane-host reparenting snapshots this content-visibility boundary's
       // live block size before detach. Chromium otherwise forgets the `auto`

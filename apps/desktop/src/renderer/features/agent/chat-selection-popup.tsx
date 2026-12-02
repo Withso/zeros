@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import { MessageSquarePlus, Reply } from "lucide-react";
 import {
   Button,
@@ -16,13 +17,14 @@ import type { AttachmentValidation } from "./agent-attachments";
 import {
   CHAT_REPLY_SOURCE,
   CHAT_SELECTION_SOURCE,
+  deferredTurnsIntersectingRange,
   chatAttachmentName,
   placePopup,
   POPUP_EDGE,
   previewText,
   rangeStillSelects,
   readChatSelection,
-  type DeferredTurnTextResolver,
+  TRANSCRIPT_SELECTION_REVEAL_EVENT,
   type ChatSelection,
   type Placement,
 } from "./chat-selection";
@@ -118,13 +120,12 @@ export interface ChatSelectionPopupProps {
   /** Send now. The reply stays open, busy, until this settles, and stays
    *  open with its text when it resolves false (the send was refused). */
   onSendReply: (quote: string, reply: string) => boolean | Promise<boolean>;
-  resolveDeferredTurnText?: DeferredTurnTextResolver;
 }
 
 /** "Add to chat ⌘L · Reply" over text selected anywhere in the transcript:
  *  user and agent messages, thinking, tool output and between them. Reply
  *  turns the same popup into a field under a two-line quote of the text. */
-export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddSelection, onAddReply, onSendReply, resolveDeferredTurnText }: ChatSelectionPopupProps) {
+export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddSelection, onAddReply, onSendReply }: ChatSelectionPopupProps) {
   const [selection, setSelection] = useState<ChatSelection | null>(null);
   // Hidden by Esc, an outside click or an action until the selection changes.
   const [dismissed, setDismissed] = useState<ChatSelection | null>(null);
@@ -137,8 +138,8 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
   const content = useRef<HTMLDivElement | null>(null);
   const field = useRef<HTMLTextAreaElement | null>(null);
   const placement = useRef<Placement["side"] | null>(null);
-  const latest = useRef({ shown, reply, root, draft, sending, onAddSelection, onAddReply, onSendReply, resolveDeferredTurnText });
-  latest.current = { shown, reply, root, draft, sending, onAddSelection, onAddReply, onSendReply, resolveDeferredTurnText };
+  const latest = useRef({ shown, reply, root, draft, sending, onAddSelection, onAddReply, onSendReply });
+  latest.current = { shown, reply, root, draft, sending, onAddSelection, onAddReply, onSendReply };
 
   useReplyHighlight(active ? reply?.range ?? null : null);
 
@@ -164,14 +165,47 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
     if (!active || !root) return;
     let frame = 0;
     let pointerDown = false;
+    let materializeSelection = false;
     const read = () => {
       frame = 0;
       if (pointerDown || latest.current.reply) return;
-      const next = readChatSelection(root, latest.current.resolveDeferredTurnText);
+      let next = readChatSelection(root);
+      if (materializeSelection && next) {
+        const deferred = deferredTurnsIntersectingRange(root, next.range);
+        if (deferred.length) {
+          const range = next.range.cloneRange();
+          const selection = root.ownerDocument.getSelection();
+          const anchorNode = range.startContainer.nodeType === Node.ELEMENT_NODE
+            ? range.startContainer as Element
+            : range.startContainer.parentElement;
+          const anchorRect = anchorNode?.getBoundingClientRect();
+          const rootRect = root.getBoundingClientRect();
+          const visibleAnchorTop = anchorRect && anchorRect.bottom >= rootRect.top && anchorRect.top <= rootRect.bottom
+            ? anchorRect.top
+            : null;
+          const scrollTop = root.scrollTop;
+          flushSync(() => {
+            for (const turn of deferred) {
+              turn.dispatchEvent(new Event(TRANSCRIPT_SELECTION_REVEAL_EVENT));
+            }
+          });
+          if (range.startContainer.isConnected && range.endContainer.isConnected && selection) {
+            selection.removeAllRanges();
+            selection.addRange(range);
+          }
+          if (visibleAnchorTop !== null && anchorNode?.isConnected) {
+            const delta = anchorNode.getBoundingClientRect().top - visibleAnchorTop;
+            if (Math.abs(delta) > 0.5) root.scrollTop = scrollTop + delta;
+          }
+          next = readChatSelection(root);
+        }
+      }
+      materializeSelection = false;
       if (!next) setDismissed(null);
       setSelection((current) => (sameSelection(current, next) ? current : next));
     };
-    const schedule = () => {
+    const schedule = (materialize = false) => {
+      materializeSelection ||= materialize;
       if (!frame) frame = requestAnimationFrame(read);
     };
     readSoon.current = schedule;
@@ -181,24 +215,27 @@ export function ChatSelectionPopup({ root, active, ownsKeyboard = active, onAddS
       setSelection(null);
       setDismissed(null);
     };
-    const up = () => {
+    const finishPointer = (materialize: boolean) => {
       if (!pointerDown) return;
       pointerDown = false;
-      schedule();
+      schedule(materialize);
     };
+    const up = () => finishPointer(true);
+    const selectionChanged = () => schedule(true);
+    const cancelled = () => finishPointer(false);
     const doc = root.ownerDocument;
-    doc.addEventListener("selectionchange", schedule);
+    doc.addEventListener("selectionchange", selectionChanged);
     root.addEventListener("pointerdown", down, true);
     doc.addEventListener("pointerup", up, true);
-    doc.addEventListener("pointercancel", up, true);
+    doc.addEventListener("pointercancel", cancelled, true);
     schedule();
     return () => {
       if (frame) cancelAnimationFrame(frame);
       readSoon.current = () => {};
-      doc.removeEventListener("selectionchange", schedule);
+      doc.removeEventListener("selectionchange", selectionChanged);
       root.removeEventListener("pointerdown", down, true);
       doc.removeEventListener("pointerup", up, true);
-      doc.removeEventListener("pointercancel", up, true);
+      doc.removeEventListener("pointercancel", cancelled, true);
     };
   }, [active, root]);
   useEffect(() => {

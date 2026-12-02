@@ -30,9 +30,10 @@ beforeAll(async () => {
       resolveDir: agentDir,
       loader: "tsx",
       contents: `
-        import { useEffect, useState } from "react";
+        import { Fragment, useEffect, useState } from "react";
         import { createRoot } from "react-dom/client";
         import { ChatSelectionPopup } from "./chat-selection-popup";
+        import { TurnContainer } from "./turn-container";
         window.calls = [];
         window.sendResult = true;
         window.pendingSend = null;
@@ -57,9 +58,17 @@ beforeAll(async () => {
                 <pre id="code"><code>{"const a = 1;\\n  return a;"}</code></pre>
               </div>
               <div className="select-text" id="thinking">Thinking about the options first</div>
-              {deferredSelection && <div id="deferred" data-transcript-deferred="" data-transcript-turn-key="turn-hidden" />}
               <textarea id="edit" defaultValue="editing a sent message" />
-              {filler.map((text, i) => <p className="select-text" key={i} id={"filler-" + i}>{text}</p>)}
+              {filler.map((text, i) => <Fragment key={i}><p className="select-text" id={"filler-" + i}>{text}</p>
+                {deferredSelection && i === 20 && <TurnContainer
+                  turn={{ userPrompt: { id: "deferred-prompt" }, events: [] }}
+                  isActive={false} deferContent initialContent={false} surfaceActive={active} scrollRoot={root}
+                >
+                  <div id="deferred-output" data-quiet-notice="quiet diagnostic" data-closed-thinking="closed thinking" data-closed-tool="tool output">
+                    <p>Visible final answer</p>
+                  </div>
+                </TurnContainer>}
+              </Fragment>)}
             </div>
             <div id="composer" className="select-text" contentEditable suppressContentEditableWarning>composer draft</div>
             <ChatSelectionPopup root={root} active={active} ownsKeyboard={ownsKeyboard ?? active}
@@ -69,8 +78,7 @@ beforeAll(async () => {
                 window.calls.push(["send", quote, reply]);
                 if (!window.deferSend) return window.sendResult;
                 return new Promise((resolve) => { window.pendingSend = resolve; });
-              }}
-              resolveDeferredTurnText={(key) => key === "turn-hidden" && deferredSelection ? "Deferred answer from an offscreen turn" : null} />
+              }} />
           </div>
             {/* Another chat retained in the same pane. */}
             <div id="other-chat" data-zeros-root=""><textarea id="other-composer" aria-label="Other composer" /></div>
@@ -87,12 +95,12 @@ beforeAll(async () => {
     jsx: "automatic",
     alias: { "@": path.resolve("apps/desktop/src") },
     define: { "process.env.NODE_ENV": '"production"', "import.meta.env": "{}" },
-    loader: { ".css": "empty" },
+    loader: { ".css": "empty", ".svg": "text" },
     plugins: [{
       name: "boundaries",
       setup(builder) {
         builder.onResolve({ filter: /primitives\/elements$/ }, (args) => ({ path: args.path, namespace: "fixture" }));
-        builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: "export const toast = { error() {}, info() {}, warning() {} };" }));
+      builder.onLoad({ filter: /.*/, namespace: "fixture" }, () => ({ contents: "export const toast = { error() {}, info() {}, warning() {} }; export const PromptInput = () => null; export const PromptInputBody = () => null; export const PromptInputToolbar = () => null; export const PromptInputTools = () => null; export const PromptInputSubmit = () => null;" }));
       },
     }],
     logLevel: "error",
@@ -267,20 +275,36 @@ describe("chat selection popup", { timeout: 15_000 }, () => {
   it("adds selected text from deferred transcript turns", async () => {
     const page = await open(true, true);
     try {
+      const before = await page.evaluate(() => ({
+        anchorTop: document.querySelector("#user")!.getBoundingClientRect().top,
+        scrollTop: document.querySelector("#transcript")!.scrollTop,
+      }));
+      expect(await page.locator("#deferred-output").count()).toBe(0);
       await page.evaluate(() => {
         const root = document.querySelector("#transcript")!;
         const selection = document.getSelection()!;
         const range = document.createRange();
         const start = document.querySelector("#user")!.firstChild!;
-        const end = document.querySelector("#filler-29")!.firstChild!;
-        range.setStart(start, 0);
-        range.setEnd(end, end.textContent!.length);
+        range.setStart(start, 4);
         selection.removeAllRanges();
         selection.addRange(range);
+        const composer = document.querySelector("#composer")!.firstChild!;
+        selection.extend(composer, composer.textContent!.length);
       });
       await expect.poll(() => actions(page).isVisible()).toBe(true);
+      expect(await page.locator("#deferred-output").count()).toBe(1);
+      const after = await page.evaluate(() => ({
+        anchorTop: document.querySelector("#user")!.getBoundingClientRect().top,
+        scrollTop: document.querySelector("#transcript")!.scrollTop,
+      }));
+      expect(Math.abs(after.anchorTop - before.anchorTop)).toBeLessThanOrEqual(1);
       await page.keyboard.press("ControlOrMeta+l");
-      expect((await calls(page))[0]?.[1]).toContain("Deferred answer from an offscreen turn");
+      const added = (await calls(page))[0]?.[1] ?? "";
+      expect(added).toContain("Visible final answer");
+      expect(added).not.toContain("quiet diagnostic");
+      expect(added).not.toContain("closed thinking");
+      expect(added).not.toContain("tool output");
+      expect(added).not.toContain("What ");
     } finally { await page.close(); }
   });
 
