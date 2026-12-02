@@ -1,10 +1,9 @@
 # Playbook: performance and new runtime modules
 
-Use this for a performance change or a feature that adds canvas surfaces,
-background jobs, caches, native processes, media, or another rendering backend.
-Keep the existing Local/cloud capability boundary; Design is Local-only today.
-Personal and organization-owned Local must both work, including A → B → A.
-Numbers refer to `agents/zstack/principles.md`; 9 and 16 apply throughout.
+Use for performance changes or features adding surfaces, jobs, caches, native
+processes, media or renderers. Preserve Personal/org-Local and cloud boundaries
+(A → B → A); Design is Local-only. For Local transcript measures, use
+`agents/skills/zeros-ui.md`. Apply principles 9 and 16.
 
 1. Name the user-visible workload and resource budget before implementing.
    Separate opening, direct manipulation, source/agent updates, explicit
@@ -74,18 +73,6 @@ Presentation comes from paired Chromium PipelineReporter and EventLatency
 records for the app renderer within workload markers; rAF counts and synthetic
 non-damaging inputs are not frames. The last recorded results and open budgets
 are in `agents/zstack/records/design-performance-measurements.md`.
-
-### Local chat and transcript workloads
-
-For Local startup or transcript work, generate a schema-valid synthetic fixture
-at a representative large size. Measure cold app launch, first usable view of
-the long transcript, reopening it after a full app restart, and an in-session
-warm open separately. Record comparable timings and peak/settled memory across
-runs, and verify existing cache/retention bounds and hydration tests; a
-warm-cache screenshot or skeleton is not evidence of faster loading. Never copy
-private user transcripts into fixtures, logs, screenshots, recordings, or
-commits. If the repo has no runner for a requested measure, report that gap as
-unverified rather than inventing a threshold or adding noisy timing assertions.
 
 ## Mac computer use
 

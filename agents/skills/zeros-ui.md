@@ -83,8 +83,14 @@ Use the current shared primitives, token sources, and the checked-in frames in
    90% opacity. Use shared run/activity feedback for active work. A genuine
    cold content read with no usable same-key snapshot may use a quiet, static
    skeleton made from semantic surface tokens and sized to final geometry;
-   expose the busy region accessibly and hide decorative skeleton shapes from
-   assistive technology. During revalidation retain confirmed same-key data;
+   reserve media and async-content space, match fallback-font metrics, and use
+   tabular numerals for changing values. For layout shifts, follow the linked
+   Fix Layout Shift reference: inspect slow, cache-disabled loads at desktop and
+   mobile widths, exercise primary flows, and record moved elements. Fix causes
+   with reserved geometry and content-sized skeletons, then compare before and
+   after. Use the reference, not its external installer. Expose the busy region
+   accessibly and hide decorative skeleton shapes from assistive technology.
+   During revalidation retain confirmed same-key data;
    do not skeletonize empty, error, or auth states. Keep actionable errors and
    sign-in/recovery steps explicit, and never use a loader to hide a waterfall.
    The Island Z weave is for app startup only. One choice in a menu is a
@@ -108,6 +114,12 @@ Use the current shared primitives, token sources, and the checked-in frames in
 10. **Local and cloud.** Verify the affected owners and placements with the
     zeros-workspaces skill. If a visual decision changes, update its owning
     primitive or token and add a check; do not duplicate the decision in prose.
+11. **Measure Local transcript work.** Use a schema-valid large synthetic
+    fixture; separately measure cold launch, first usable view, restart reopen,
+    warm open, and peak/settled memory. Check cache/retention bounds and
+    hydration. Never use private transcripts. Screenshots or skeletons prove
+    neither speed nor memory; without a runner, report unverified rather than
+    inventing thresholds or timing assertions.
 
 Related aiforui.dev sources:
 - [Animation Performance](https://aiforui.dev/skills/animation-performance): compositor-friendly properties.
