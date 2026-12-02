@@ -14,12 +14,37 @@ import { reviewStatusPending, reviewStatusUnavailable } from "../review-data";
 it("reserves the Review Overview status, comments, and details footprint on cold load", () => {
   const html = renderToString(createElement(ReviewOverviewLoading, {
     comments: createElement(ReviewCommentsSkeleton),
+    baseBranch: "main",
   }));
   expect(html).toContain('data-review-overview-loading=""');
   expect(html).toContain('data-review-pr-status="loading"');
   expect(html).toContain('data-review-comments-skeleton=""');
   expect(html).not.toContain("Reading the branch…");
   expect(html).not.toContain("Counting…");
+});
+
+it("uses the same Git status card and inner row for the cold skeleton", () => {
+  const overview = renderToString(createElement(ReviewOverviewLoading, {
+    comments: createElement(ReviewCommentsSkeleton),
+    baseBranch: "main",
+  }));
+  const gitStatus = renderToString(createElement(GitStatusCard, {
+    state: null,
+    checklist: { uncommitted: null, ahead: null, behind: null, conflicts: null, behindBase: null, baseBranch: "main" },
+    actionState: () => ({ running: false, disabled: false, reason: null }),
+    onAction: () => {},
+  }));
+  const geometry = (html: string) => {
+    const cardStart = html.indexOf('data-review-git-status="loading"');
+    const cardEnd = html.indexOf(">", cardStart);
+    const cardClass = html.slice(cardStart, cardEnd).match(/class="([^"]+)"/)?.[1] ?? null;
+    const skeletonStart = html.indexOf('data-review-git-status-skeleton=""', cardStart);
+    const rowStart = skeletonStart < 0 ? -1 : html.lastIndexOf("<div", skeletonStart);
+    const rowEnd = rowStart < 0 ? -1 : html.indexOf(">", rowStart);
+    const rowClass = rowStart < 0 ? null : html.slice(rowStart, rowEnd).match(/class="([^"]+)"/)?.[1] ?? null;
+    return { cardClass, rowClass };
+  };
+  expect(geometry(overview)).toEqual(geometry(gitStatus));
 });
 
 it("matches the loaded age line height and preserves the full title in the reserved header", () => {
@@ -122,8 +147,8 @@ it("keeps a draft Ready action available while merge status reads are unknown", 
     onMarkReady: () => {},
     onAddToChat: () => {},
   };
-  const pending = { checks: null, timeline: null, resourceErrors: { checks: null, timeline: null } };
-  const failed = { checks: null, timeline: null, resourceErrors: { checks: new Error(), timeline: new Error() } };
+  const pending = { checks: null, timeline: null, resourceErrors: { checks: null, commits: null, timeline: null } };
+  const failed = { checks: null, timeline: null, resourceErrors: { checks: new Error(), commits: null, timeline: new Error() } };
   expect(view.action).toBe("ready");
   const pendingHtml = renderToString(createElement(PrStatusCard, { ...baseProps, loading: reviewStatusPending(pending) }));
   const unavailableHtml = renderToString(createElement(PrStatusCard, { ...baseProps, unavailable: reviewStatusUnavailable(failed) }));

@@ -899,7 +899,7 @@ function ReviewPendingShell({
         checks={summarizeChecks(null)}
       />
       <div className="min-h-0 flex-1">
-        {sub === "overview" ? <ReviewOverviewLoading comments={<ReviewCommentsSkeleton />} /> : null}
+        {sub === "overview" ? <ReviewOverviewLoading comments={<ReviewCommentsSkeleton />} baseBranch={baseBranch} /> : null}
       </div>
     </div>
   );

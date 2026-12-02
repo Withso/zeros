@@ -53,7 +53,7 @@ import {
 import { SplitButton } from "@/renderer/shared/ui/primitives/split-button";
 import { toast } from "@/renderer/shared/ui/primitives/elements";
 import { cn } from "@/renderer/shared/ui/cn";
-import { STATUS_CARD } from "../../pr/git-status-card";
+import { GitStatusCard, STATUS_CARD } from "../../pr/git-status-card";
 import { prMergeDisabledReason } from "../../pr/pr-status";
 import type { WorkspaceGitActionClaim } from "../../pr/workspace-git-action-claims";
 import type { ReviewMergeMethod, ReviewProvider } from "../../pr/review-provider";
@@ -541,16 +541,17 @@ function PrStatusLoadingCard({ action }: { action: boolean }) {
   );
 }
 
-export function ReviewOverviewLoading({ comments }: { comments: React.ReactNode }) {
+export function ReviewOverviewLoading({ comments, baseBranch }: { comments: React.ReactNode; baseBranch: string }) {
   return (
     <div data-review-overview-loading="" aria-busy="true">
       <ReviewOverviewLayout
         gitStatus={
-          <div data-review-git-status="loading" className={cn(REVIEW_CARD, "flex min-h-13 items-center gap-2.5 px-3.5")}>
-            <span aria-hidden className="bg-bg2 size-4 shrink-0 rounded-full" />
-            <span aria-hidden className="bg-bg2 h-3.5 w-36 max-w-full flex-1 rounded-sm" />
-            <span aria-hidden className="bg-bg2 size-7 shrink-0 rounded-md" />
-          </div>
+          <GitStatusCard
+            state={null}
+            checklist={{ uncommitted: null, ahead: null, behind: null, conflicts: null, behindBase: null, baseBranch }}
+            actionState={() => ({ running: false, disabled: false, reason: null })}
+            onAction={() => {}}
+          />
         }
         prStatus={<PrStatusLoadingCard action={false} />}
         comments={<ReviewSection title="Comments">{comments}</ReviewSection>}
