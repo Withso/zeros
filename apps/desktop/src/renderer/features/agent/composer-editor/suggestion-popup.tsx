@@ -73,6 +73,7 @@ export function ComposerSuggestionPopup({
       <MentionPicker
         items={state.items as MentionItem[]}
         status={state.status}
+        query={state.query}
         highlightIndex={state.selectedIndex}
         onHover={onHover}
         onPick={(item) => store.chooseItem(item)}
