@@ -6,7 +6,7 @@
 
 // --- IMPORTS ---
 
-import React, {
+import {
   memo,
   useCallback,
   useEffect,
@@ -27,6 +27,7 @@ import {
   Layers3,
   SquareTerminal,
 } from "lucide-react";
+import { RunStream } from "../shared/ui/loading";
 
 import {
   processDiagnosticsReport,
@@ -49,12 +50,15 @@ import {
   PopoverTrigger,
 } from "../shared/ui/primitives/popover";
 import { ScrollArea } from "../shared/ui/primitives/scroll-area";
+import { SkeletonLine } from "../shared/ui/primitives/skeleton";
 import { Separator } from "../shared/ui/primitives/separator";
 import { Tooltip } from "../shared/ui/primitives/tooltip";
 import { toast } from "../shared/ui/primitives/elements";
 import { copyToClipboardWithFallback } from "../shared/lib/clipboard";
 import { documentIsForeground, observeForeground } from "../shared/lib/element-activity";
 import {
+  appendResourceTrendSample,
+  buildResourceTrend,
   buildOtherAppNodes,
   buildResourceView,
   collectResourceNodeIds,
@@ -65,6 +69,9 @@ import {
   resolveResourceScope,
   selectResourceSnapshot,
   systemSummaryParts,
+  type ResourceTrend,
+  type ResourceTrendMetric,
+  type ResourceTrendSample,
   type ResourceSortDirection,
   type ResourceSortKey,
   type ResourceViewNode,
@@ -266,6 +273,88 @@ const ResourceProcessRow = memo(function ResourceProcessRow({
   );
 });
 
+const ResourceMetricCell = memo(function ResourceMetricCell({
+  label,
+  metric,
+  value,
+  trend,
+  memorySource,
+}: {
+  label: string;
+  metric: ResourceTrendMetric;
+  value: string | null;
+  trend: ResourceTrend;
+  memorySource: ProcessMetricsSnapshot["memorySource"] | null;
+}) {
+  const scaleLabel =
+    metric === "cpu"
+      ? `0–${formatCpuPercent(trend.scaleMax)}`
+      : `0–${formatResourceMemory(trend.scaleMax)}`;
+  const memoryDescription =
+    memorySource == null
+      ? "memory source is unavailable"
+      : memorySource === "footprint"
+        ? "memory uses physical footprint"
+        : "memory uses resident working set";
+  const details =
+    metric === "cpu"
+      ? `${trend.sampleCount} recent samples · scale ${scaleLabel}; 100% equals one logical core.`
+      : `${trend.sampleCount} recent samples · scale ${scaleLabel}; ${memoryDescription}.`;
+
+  return (
+    <Tooltip label={details} side="bottom">
+      <div
+        role="group"
+        tabIndex={0}
+        aria-label={`${label} usage`}
+        aria-busy={!value || !trend.path}
+        className="h-12 min-w-0 focus-visible:outline-1 focus-visible:outline-accent"
+      >
+        <div className="flex h-5 items-center justify-between gap-2">
+          <span className="text-fg3 text-xs">{label}</span>
+          {value ? (
+            <span className="text-fg1 text-sm font-medium tabular-nums">
+              {value}
+            </span>
+          ) : (
+            <SkeletonLine className="w-10" />
+          )}
+        </div>
+        <div className="mt-1 flex h-6 min-w-0 items-center justify-between gap-2">
+          {trend.path ? (
+            <svg
+              viewBox="0 0 72 20"
+              width="72"
+              height="20"
+              role="img"
+              aria-label={`${label} trend, ${trend.sampleCount} samples, scale ${scaleLabel}`}
+              className="text-fg2 shrink-0 overflow-visible"
+            >
+              <path
+                d={trend.path}
+                fill="none"
+                stroke="currentColor"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth="1.5"
+              />
+            </svg>
+          ) : (
+            <SkeletonLine className="w-20" />
+          )}
+          {trend.path ? (
+            <span className="text-fg3 shrink-0 text-3xxs tabular-nums">
+              {scaleLabel}
+            </span>
+          ) : (
+            <SkeletonLine className="w-14" />
+          )}
+        </div>
+      </div>
+    </Tooltip>
+  );
+});
+
 // --- ROOT COMPONENT ---
 
 export const ResourceMonitor = memo(function ResourceMonitor() {
@@ -279,6 +368,8 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
   }, [enabled]);
   // Last confirmed app-global process snapshot; retained through refresh errors.
   const [snapshot, setSnapshot] = useState<ProcessMetricsSnapshot | null>(null);
+  const [trendSamples, setTrendSamples] =
+    useState<readonly ResourceTrendSample[]>([]);
   // Latest polling error; it never clears the retained confirmed snapshot.
   const [sampleError, setSampleError] = useState<string | null>(null);
   // App-global display scope; include terminal processes by default.
@@ -463,6 +554,7 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
         if (next.totals.excludingTerminals) {
           lastTerminalSnapshot.current = next;
         }
+        setTrendSamples((current) => appendResourceTrendSample(current, next));
         setSnapshot(next);
         failedSamples = 0;
         setSampleError(null);
@@ -570,7 +662,44 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
         : [],
     [displaySnapshot],
   );
-  const memoryIsFootprint = displaySnapshot?.memorySource === "footprint";
+  const visibleSystemParts = useMemo(() => {
+    const priority = { critical: 0, warning: 1, default: 2 };
+    return systemParts
+      .filter(
+        (part) =>
+          part.id === "pressure" || part.id === "free" || part.tone !== "default",
+      )
+      .sort((a, b) => priority[a.tone] - priority[b.tone])
+      .slice(0, 3);
+  }, [systemParts]);
+  const systemDetails = systemParts
+    .map((part) => (part.label ? `${part.label}: ${part.value}` : part.value))
+    .join(" · ");
+  const trendSamplesForDisplay = useMemo(
+    () =>
+      displaySnapshot
+        ? trendSamples.filter(
+            (sample) => sample.sampledAt <= displaySnapshot.sampledAt,
+          )
+        : [],
+    [displaySnapshot, trendSamples],
+  );
+  const cpuTrend = useMemo(
+    () => buildResourceTrend(trendSamplesForDisplay, "cpu", includesTerminal),
+    [includesTerminal, trendSamplesForDisplay],
+  );
+  const memoryTrend = useMemo(
+    () =>
+      buildResourceTrend(trendSamplesForDisplay, "memory", includesTerminal),
+    [includesTerminal, trendSamplesForDisplay],
+  );
+  const cpuValue =
+    totals &&
+    displaySnapshot?.cpuReady &&
+    view.every((node) => node.cpuSampled !== false)
+      ? formatCpuPercent(totals.cpuPercent)
+      : null;
+  const memoryValue = totals ? formatResourceMemory(totals.memoryBytes) : null;
 
   // Bound disclosure state to the current live identities. Stable IDs retain
   // collapse choices; exited/reused processes cannot accumulate forever. The
@@ -688,7 +817,7 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
     : "—";
   const triggerLabel = snapshot
     ? `${summaryMemory} ${snapshot.memorySource === "footprint" ? "memory" : "resident memory"}, including terminal processes`
-    : "Collecting app resource usage";
+    : "App resource usage";
 
   return (
     <div className="flex h-full shrink-0 items-center">
@@ -717,53 +846,15 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
           size="lg"
           padding="none"
         >
-          <div className="flex items-start justify-between gap-4 p-4 pb-3">
-            <div className="min-w-0">
+          <div className="flex items-center justify-between gap-4 p-4 pb-3">
+            <div className="flex min-w-0 items-center gap-2">
               <div className="text-fg2 text-xs font-medium">Resources</div>
-              {totals ? (
-                <div className="text-fg2 mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm">
-                  <span>
-                    CPU{" "}
-                    <strong className="text-fg1 font-medium tabular-nums">
-                      {displaySnapshot?.cpuReady
-                        ? formatCpuPercent(totals.cpuPercent, view.every((node) => node.cpuSampled !== false))
-                        : "Sampling…"}
-                    </strong>
-                  </span>
-                  <span>
-                    Memory{" "}
-                    <strong className="text-fg1 font-medium tabular-nums">
-                      {formatResourceMemory(totals.memoryBytes)}
-                    </strong>
-                  </span>
-                  <span className="text-fg3 text-xs">
-                    {totals.processCount} processes
-                  </span>
-                </div>
-              ) : (
-                <div className="text-fg2 mt-1 text-sm" role="status">
-                  {sampleError
-                    ? "Resource sampling is unavailable. Retrying automatically."
-                    : "Collecting the first resource sample…"}
-                </div>
-              )}
-              {systemParts.length > 0 && (
-                <p className="text-fg3 mt-1 text-xs">
-                  Mac:{" "}
-                  {systemParts.map((part, index) => (
-                    <React.Fragment key={part.id}>
-                      {index > 0 && " · "}
-                      <span className="whitespace-nowrap">
-                        {part.label && `${part.label} `}
-                        <span
-                          className={`tabular-nums ${SYSTEM_TONE_CLASS[part.tone]}`}
-                        >
-                          {part.value}
-                        </span>
-                      </span>
-                    </React.Fragment>
-                  ))}
-                </p>
+              {!displaySnapshot && (
+                <RunStream
+                  size={12}
+                  className="text-fg3"
+                  label="Loading resource metrics"
+                />
               )}
             </div>
             <Inline gap={1} align="center" className="shrink-0">
@@ -844,35 +935,123 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
             </Inline>
           </div>
 
-          {totals && displaySnapshot && (
-            <div className="text-fg2 grid grid-cols-2 gap-4 px-4 pb-3 text-xs">
-              <div className="min-w-0">
-                <span>CPU peak </span>
-                <strong className="text-fg1 font-medium tabular-nums">
-                  {formatCpuPercent(totals.peakCpuPercent)}
-                </strong>
-                <span className="text-fg3">
-                  {" "}
-                  · {formatPeakTime(totals.peakCpuAt)}
-                </span>
+          <div className="grid grid-cols-2 gap-4 px-4">
+            <ResourceMetricCell
+              label="CPU"
+              metric="cpu"
+              value={cpuValue}
+              trend={cpuTrend}
+              memorySource={displaySnapshot?.memorySource ?? null}
+            />
+            <ResourceMetricCell
+              label="Memory"
+              metric="memory"
+              value={memoryValue}
+              trend={memoryTrend}
+              memorySource={displaySnapshot?.memorySource ?? null}
+            />
+          </div>
+
+          <div
+            className="text-fg3 mt-2 flex h-5 items-center justify-between gap-3 px-4 text-3xxs"
+            aria-busy={!totals}
+          >
+            {totals ? (
+              <span className="text-fg2 shrink-0 tabular-nums">
+                {totals.processCount} processes
+              </span>
+            ) : (
+              <SkeletonLine className="w-20" />
+            )}
+            {totals && displaySnapshot ? (
+              <div className="flex min-w-0 items-center gap-3">
+                <Tooltip
+                  label={`CPU peak ${totals.peakCpuAt == null ? "—" : formatCpuPercent(totals.peakCpuPercent)} at ${formatPeakTime(totals.peakCpuAt)} since monitoring started`}
+                  side="bottom"
+                >
+                  <span
+                    tabIndex={0}
+                    className="whitespace-nowrap focus-visible:outline-1 focus-visible:outline-accent"
+                  >
+                    CPU peak{" "}
+                    <strong className="text-fg2 font-medium tabular-nums">
+                      {totals.peakCpuAt == null
+                        ? "—"
+                        : formatCpuPercent(totals.peakCpuPercent)}
+                    </strong>
+                  </span>
+                </Tooltip>
+                <Tooltip
+                  label={`Memory peak ${totals.peakMemoryAt == null ? "—" : formatResourceMemory(totals.peakMemoryBytes)} at ${formatPeakTime(totals.peakMemoryAt)} since monitoring started`}
+                  side="bottom"
+                >
+                  <span
+                    tabIndex={0}
+                    className="whitespace-nowrap focus-visible:outline-1 focus-visible:outline-accent"
+                  >
+                    Memory peak{" "}
+                    <strong className="text-fg2 font-medium tabular-nums">
+                      {totals.peakMemoryAt == null
+                        ? "—"
+                        : formatResourceMemory(totals.peakMemoryBytes)}
+                    </strong>
+                  </span>
+                </Tooltip>
               </div>
-              <div className="min-w-0 text-right">
-                <span>Memory peak </span>
-                <strong className="text-fg1 font-medium tabular-nums">
-                  {formatResourceMemory(totals.peakMemoryBytes)}
-                </strong>
-                <span className="text-fg3">
-                  {" "}
-                  · {formatPeakTime(totals.peakMemoryAt)}
-                </span>
+            ) : (
+              <div className="flex items-center gap-3" aria-hidden="true">
+                <SkeletonLine className="w-24" />
+                <SkeletonLine className="w-28" />
               </div>
-            </div>
-          )}
+            )}
+          </div>
+
+          <div className="text-fg3 mt-2 flex h-5 min-w-0 items-center gap-2 overflow-hidden px-4 text-3xxs">
+            <span className="shrink-0">Mac</span>
+            <span aria-hidden="true">·</span>
+            <Tooltip
+              label={systemDetails || "Mac system details unavailable"}
+              side="bottom"
+            >
+              <span
+                role="group"
+                tabIndex={0}
+                aria-label={`Mac status: ${systemDetails || "unavailable"}`}
+                className="text-fg2 block min-w-0 truncate focus-visible:outline-1 focus-visible:outline-accent"
+              >
+                {visibleSystemParts.length > 0
+                  ? visibleSystemParts.map((part, index) => (
+                      <span key={part.id} className="whitespace-nowrap">
+                        {index > 0 && " · "}
+                        {part.label &&
+                          `${part.id === "pressure" ? "Memory" : part.label} `}
+                        <span className={SYSTEM_TONE_CLASS[part.tone]}>
+                          {part.value}
+                        </span>
+                      </span>
+                    ))
+                  : "—"}
+              </span>
+            </Tooltip>
+          </div>
+
+          <div className="sr-only" role="status">
+            {displaySnapshot
+              ? sampleError
+                ? "Resource refresh delayed."
+                : ""
+              : sampleError
+                ? "Resource sample unavailable; retrying."
+                : "Collecting resource sample."}
+          </div>
 
           <Separator />
 
-          {totals && displaySnapshot ? (
-            <div role="treegrid" aria-label="App resource processes">
+          <div
+            role="treegrid"
+            aria-label="App resource processes"
+            aria-busy={!totals || !displaySnapshot}
+          >
               <div
                 role="row"
                 className="grid grid-cols-[minmax(0,1fr)_5.5rem_6.5rem] items-center gap-1 px-2 py-1"
@@ -910,79 +1089,87 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
               </div>
               <ScrollArea className="max-h-[min(28rem,calc(100vh-13rem))] min-h-28">
                 <div className="pb-2">
-                  {renderedRows.map(({ node, depth }) => (
-                    <ResourceProcessRow
-                      key={node.id}
-                      node={node}
-                      depth={depth}
-                      collapsed={collapsedIds.has(node.id)}
-                      cpuReady={displaySnapshot.cpuReady}
-                      onToggle={handleToggle}
-                    />
-                  ))}
-                  {rowsOmitted && (
-                    <div role="row">
-                      <div
-                        role="gridcell"
-                        className="text-fg3 px-4 py-2 text-xs"
-                      >
-                        More than {MAX_RENDERED_PROCESS_ROWS} rows — sort,
-                        stack, or collapse branches to narrow the view.
-                      </div>
-                    </div>
-                  )}
-                  {otherAppNodes.length > 0 && (
+                  {displaySnapshot && totals ? (
                     <>
-                      <div role="row">
-                        <div
-                          role="gridcell"
-                          className="text-fg3 px-4 pt-2 pb-1 text-xs"
-                        >
-                          Other Zeros apps on this Mac
-                        </div>
-                      </div>
-                      {otherAppNodes.map((node) => (
+                      {renderedRows.map(({ node, depth }) => (
                         <ResourceProcessRow
                           key={node.id}
                           node={node}
-                          depth={0}
-                          collapsed={false}
+                          depth={depth}
+                          collapsed={collapsedIds.has(node.id)}
                           cpuReady={displaySnapshot.cpuReady}
                           onToggle={handleToggle}
                         />
                       ))}
+                      {rowsOmitted && (
+                        <div role="row">
+                          <div
+                            role="gridcell"
+                            className="text-fg3 px-4 py-2 text-xs"
+                          >
+                            More than {MAX_RENDERED_PROCESS_ROWS} rows — sort,
+                            stack, or collapse branches to narrow the view.
+                          </div>
+                        </div>
+                      )}
+                      {otherAppNodes.length > 0 && (
+                        <>
+                          <div role="row">
+                            <div
+                              role="gridcell"
+                              className="text-fg3 px-4 pt-2 pb-1 text-xs"
+                            >
+                              Other Zeros apps on this Mac
+                            </div>
+                          </div>
+                          {otherAppNodes.map((node) => (
+                            <ResourceProcessRow
+                              key={node.id}
+                              node={node}
+                              depth={0}
+                              collapsed={false}
+                              cpuReady={displaySnapshot.cpuReady}
+                              onToggle={handleToggle}
+                            />
+                          ))}
+                        </>
+                      )}
                     </>
+                  ) : (
+                    <div className="space-y-0" aria-hidden="true">
+                      {Array.from({ length: 3 }, (_, index) => (
+                        <div
+                          key={index}
+                          className="grid min-h-7 grid-cols-[minmax(0,1fr)_5.5rem_6.5rem] items-center gap-1 px-2"
+                        >
+                          <SkeletonLine className="w-24" />
+                          <SkeletonLine className="ml-auto w-10" />
+                          <SkeletonLine className="ml-auto w-12" />
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
               </ScrollArea>
-            </div>
-          ) : (
-            <div className="text-fg2 p-4 text-sm" role="status">
-              Resource rows will appear after the first confirmed sample.
-            </div>
-          )}
+          </div>
 
           <Separator />
-          <div className="text-fg3 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2 text-xs">
+          <div
+            className="text-fg3 flex h-8 items-center justify-between gap-4 px-4 py-2 text-3xxs"
+            aria-busy={!displaySnapshot}
+          >
             {displaySnapshot ? (
-              <span>
+              <span className="truncate tabular-nums">
                 Sampled {formatSampleAge(displaySnapshot.sampledAt)} · scan{" "}
                 {Math.round(displaySnapshot.scanDurationMs)} ms
                 {sampleError ? " · refresh delayed" : ""}
                 {!currentTerminalFilterAvailable && snapshot
-                  ? " · terminal refresh pending"
+                  ? " · terminal filter pending"
                   : ""}
               </span>
             ) : (
-              <span>Waiting for a confirmed sample</span>
+              <SkeletonLine className="w-36" />
             )}
-            <span>
-              100% CPU = one core ·{" "}
-              {memoryIsFootprint
-                ? "memory = physical footprint, as in Activity Monitor"
-                : "memory = resident working set"}{" "}
-              · sampled peaks are since monitoring started
-            </span>
           </div>
         </PopoverContent>
       </Popover>

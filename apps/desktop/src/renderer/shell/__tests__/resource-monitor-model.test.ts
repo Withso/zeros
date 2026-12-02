@@ -5,6 +5,9 @@ import type {
   ProcessResourceTotals,
 } from "../../platform/process-metrics";
 import {
+  appendResourceTrendSample,
+  buildResourceTrend,
+  MAX_RESOURCE_TREND_SAMPLES,
   buildOtherAppNodes,
   buildResourceView,
   collectResourceNodeIds,
@@ -15,6 +18,7 @@ import {
   resolveResourceScope,
   selectResourceSnapshot,
   systemSummaryParts,
+  type ResourceTrendSample,
 } from "../resource-monitor-model";
 
 function metric(
@@ -139,6 +143,109 @@ function snapshot(
     processes,
   };
 }
+
+function trendSnapshot(
+  sampledAt: number,
+  cpuPercent: number,
+  memoryBytes: number,
+  excludingTerminals: ProcessResourceTotals | null = null,
+  cpuReady = true,
+  processMetrics: ProcessResourceMetric[] = processes,
+) {
+  const base = snapshot(sampledAt, excludingTerminals);
+  return {
+    ...base,
+    cpuReady,
+    processes: processMetrics,
+    totals: {
+      all: { ...allTotals, cpuPercent, memoryBytes },
+      excludingTerminals,
+    },
+  };
+}
+
+describe("resource monitor trend history", () => {
+  it("keeps only bounded metric samples and ignores stale timestamps", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    for (let index = 0; index < MAX_RESOURCE_TREND_SAMPLES + 3; index += 1) {
+      history = appendResourceTrendSample(
+        history,
+        trendSnapshot(index * 1_000, index, index * 1_024),
+      );
+    }
+
+    expect(history).toHaveLength(MAX_RESOURCE_TREND_SAMPLES);
+    expect(history[0].sampledAt).toBe(3_000);
+    expect(history[0]).not.toHaveProperty("processes");
+    expect(
+      appendResourceTrendSample(history, trendSnapshot(25_000, 1, 1)),
+    ).toBe(history);
+    expect(
+      appendResourceTrendSample(history, trendSnapshot(26_000, 77, 88)).at(-1)
+        ?.all.cpuPercent,
+    ).toBe(77);
+  });
+
+  it("plots real sample times with truthful CPU and memory scales", () => {
+    let history: readonly ResourceTrendSample[] = [];
+    for (const [sampledAt, cpuPercent, memoryBytes] of [
+      [1_000, 50, 512 * 1_024 ** 2],
+      [2_000, 100, 1_024 ** 3],
+      [6_000, 150, 1.5 * 1_024 ** 3],
+    ]) {
+      history = appendResourceTrendSample(
+        history,
+        trendSnapshot(sampledAt, cpuPercent, memoryBytes),
+      );
+    }
+
+    const cpu = buildResourceTrend(history, "cpu", true);
+    const memory = buildResourceTrend(history, "memory", true);
+
+    expect(cpu.scaleMax).toBe(200);
+    expect(cpu.sampleCount).toBe(3);
+    expect(cpu.path).toContain("L14.40");
+    expect(memory.scaleMax).toBe(2 * 1_024 ** 3);
+    expect(memory.sampleCount).toBe(3);
+    expect(memory.path).toContain("L14.40");
+  });
+
+  it("leaves gaps where terminal-excluded samples are unavailable", () => {
+    const exact: ProcessResourceTotals = { ...allTotals, cpuPercent: 25 };
+    let history: readonly ResourceTrendSample[] = [];
+    for (const sampledAt of [1_000, 2_000, 3_000, 4_000, 5_000]) {
+      history = appendResourceTrendSample(
+        history,
+        trendSnapshot(
+          sampledAt,
+          sampledAt,
+          1_024,
+          sampledAt === 3_000 ? null : exact,
+        ),
+      );
+    }
+
+    const trend = buildResourceTrend(history, "cpu", false);
+
+    expect(trend.sampleCount).toBe(4);
+    expect(trend.path.match(/M/g)).toHaveLength(2);
+  });
+
+  it("does not graph CPU until every process in the chosen scope is sampled", () => {
+    const terminalPending = processes.map((process) =>
+      process.id === "terminal" ? { ...process, cpuSampled: false } : process,
+    );
+    const sample = appendResourceTrendSample(
+      [],
+      trendSnapshot(1_000, 75, 1_610, allTotals, true, terminalPending),
+    )[0];
+
+    expect(sample.all.cpuReady).toBe(false);
+    expect(sample.excludingTerminals?.cpuReady).toBe(true);
+    expect(buildResourceTrend([sample], "cpu", true).sampleCount).toBe(0);
+    expect(buildResourceTrend([sample], "cpu", false).sampleCount).toBe(1);
+  });
+});
 
 describe("resource monitor view model", () => {
   it("preserves unknown CPU coverage through stacks and the exact visible scope", () => {

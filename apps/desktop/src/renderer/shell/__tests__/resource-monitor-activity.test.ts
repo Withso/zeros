@@ -68,14 +68,27 @@ const snapshot = (sampledAt: number): ProcessMetricsSnapshot => ({
   systemMemoryBytes: 1000, terminalRootsKnown: true, memorySource: "resident", footprintAgeMs: null,
   system: null, otherApps: [], totals: { all: totals, excludingTerminals: totals }, processes: [],
 });
-function render(open: boolean) {
+function render(open: boolean, commitEffects = true) {
   hooks.states[0] = open;
   hooks.stateIndex = hooks.refIndex = hooks.callbackIndex = hooks.effectIndex = 0;
   const result = ResourceMonitor({});
   const pending = hooks.pending.splice(0);
+  if (!commitEffects) return result;
   for (const { index } of pending) hooks.effects[index]?.cleanup?.();
   for (const { index, run, deps } of pending) hooks.effects[index] = { deps, cleanup: run() || undefined };
   return result;
+}
+function findElements(value: unknown): Array<{ type: unknown; props: Record<string, unknown> }> {
+  if (Array.isArray(value)) return value.flatMap(findElements);
+  if (value === null || typeof value !== "object" || !("type" in value) || !("props" in value)) return [];
+  const element = value as { type: unknown; props: Record<string, unknown> };
+  return [element, ...findElements(element.props.children)];
+}
+function elementText(value: unknown): string {
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(elementText).join("");
+  if (value === null || typeof value !== "object" || !("props" in value)) return "";
+  return elementText((value as { props: Record<string, unknown> }).props.children);
 }
 function foreground(visible: boolean, focus = true) {
   page.visibilityState = visible ? "visible" : "hidden"; focused = focus;
@@ -234,5 +247,35 @@ describe("resource monitor activity", () => {
     hooks.ready = false; render(true); await vi.advanceTimersByTimeAsync(60_000);
     expect(native.snapshot).not.toHaveBeenCalled(); expect(native.census).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps peak timestamp tooltips keyboard reachable", () => {
+    const peaked = snapshot(1);
+    const peakTotals = {
+      ...totals,
+      peakCpuPercent: 75,
+      peakCpuAt: 1_000,
+      peakMemoryBytes: 200,
+      peakMemoryAt: 1_000,
+    };
+    hooks.states[1] = {
+      ...peaked,
+      totals: { all: peakTotals, excludingTerminals: peakTotals },
+    };
+
+    const peakTargets = findElements(render(true, false)).filter(
+      (element) =>
+        element.type === "span" &&
+        element.props.tabIndex === 0 &&
+        typeof element.props.className === "string" &&
+        element.props.className.includes("focus-visible:outline"),
+    );
+
+    expect(peakTargets.map((element) => elementText(element))).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("CPU peak"),
+        expect.stringContaining("Memory peak"),
+      ]),
+    );
   });
 });
