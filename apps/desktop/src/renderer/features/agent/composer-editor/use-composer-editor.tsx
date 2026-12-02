@@ -755,6 +755,10 @@ export function useComposerEditor(
         if (pasteComposerClipboard(view, event, optsRef.current.cwd, attachmentMapRef.current)) return true;
         const payload = classifyComposerPaste(event.clipboardData);
         if (!payload) {
+          // A paste is its own undo step: never merged with the typing just
+          // before it, nor with the typing that follows.
+          view.dispatch(closeHistory(view.state.tr));
+          queueMicrotask(() => { if (!view.isDestroyed) view.dispatch(closeHistory(view.state.tr)); });
           const links = localLinksRef.current;
           const text = event.clipboardData?.getData("text/plain");
           const slice = text ? localLinkPasteSlice(text, view.state.schema, links.enabled ? links.scheme : undefined, true) : null;
