@@ -273,8 +273,9 @@ the current primitives, token sources, and contrast policy.
   concurrency or lifecycle requirement, an external platform, provider,
   protocol or browser quirk, or the concrete constraint behind a deliberate
   surprise. State the reason once where the decision is made. When editing
-  code, fix or remove stale and narrative comments attached to it. Omit
-  restated names or types, dividers, ticket history and commented-out code.
+  code, fix or remove stale and narrative comments attached to it. Do not narrate what the code does.
+  Omit restated names or types, dividers, history or ticket narratives (the PR records them),
+  and commented-out code.
   Preserve the `zstack-comments` keep-list, including functional comments,
   directives, generated and vendored files, legal notices, contracts and
   invariants. Use `node scripts/zstack/comments.mjs verify` for cleanup-only diffs.
