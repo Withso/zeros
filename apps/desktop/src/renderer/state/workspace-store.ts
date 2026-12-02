@@ -60,7 +60,8 @@ import { forgetFreshCloudChat, markFreshCloudChat } from "../features/agent/fres
 import { forgetSideChatSeed, hasLegacySideChatTitle, rememberSideChatIds } from "../features/agent/side-chat-seeds";
 import { localTranscriptCache, cloudTranscriptCache } from "./local-transcript-cache";
 import { retainCloudTranscriptSummaries } from "../features/agent/chat-transcript-summaries-cache";
-import { loadProjects } from "./projects-store";
+import { loadProjects, normalizeProjectRoot } from "./projects-store";
+import { peekLiveWorkspaceUnion } from "./use-projects";
 import { pruneOrganizationDestinations } from "./organization-destination-cache";
 import { getActiveTeamId } from "../features/team/active-team";
 import {
@@ -588,12 +589,23 @@ function captureSettingsReturn(
   state: WorkspaceState,
 ): NonNullable<WorkspaceState["settingsReturn"]> {
   const folder = selectActiveFolder(state);
+  const localOwner = folder && !isCloudWorkspace(folder)
+    ? peekLiveWorkspaceUnion()
+      .filter((workspace) =>
+        workspace.placement !== "cloud" &&
+        !isCloudWorkspace(workspace.path) &&
+        folderIsWithinRoot(folder, workspace.path),
+      )
+      .sort((a, b) => normalizeProjectRoot(b.path).length - normalizeProjectRoot(a.path).length)[0]
+    : null;
   return {
     page: state.activePage,
     chatId: state.activeChatId,
     folder,
     repoId: state.activeRepoId,
-    organizationId: folder && isCloudWorkspace(folder) ? getActiveTeamId() : null,
+    organizationId: folder && isCloudWorkspace(folder)
+      ? getActiveTeamId()
+      : localOwner?.organizationId ?? null,
   };
 }
 
@@ -922,8 +934,8 @@ function reducer(state: WorkspaceState, action: Action): WorkspaceState {
         page = "dashboard";
       if (
         page === "workspace" &&
-        origin?.folder &&
-        isCloudWorkspace(origin.folder) &&
+        origin?.organizationId !== null &&
+        origin?.organizationId !== undefined &&
         origin.organizationId !== getActiveTeamId()
       ) {
         page = "dashboard";

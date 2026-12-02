@@ -124,6 +124,16 @@ it("remembers Local Personal, organization-local and cloud destinations independ
   }
 });
 
+it("does not restore an organization-local workspace after switching organizations in Settings", async () => {
+  const m = await setup();
+  m.open(orgA, "/team/team-work", "team-chat");
+  m.dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  m.selection.setActiveOrganizationSelection(orgB, false);
+  m.dispatch({ type: "RETURN_FROM_SETTINGS" });
+
+  expect(m.state()).toEqual({ page: "dashboard", folder: "/team/team-work", chatId: "team-chat" });
+});
+
 it("restores persisted organization destinations after module and store reload", async () => {
   let m = await setup();
   m.open(orgA, folderA, chatA);
