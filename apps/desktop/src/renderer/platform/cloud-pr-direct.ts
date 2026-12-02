@@ -55,8 +55,8 @@ export function canReadCloudPrDirect(workspaceId: string, prNumber: number): boo
   if (!isElectron()) return false;
   let body: ReturnType<typeof request>;
   try { body = request(workspaceId, prNumber); } catch { return false; }
-  const stamp = body && cloudPrDisplayStamp(workspaceId, prNumber);
-  return !!stamp && (declined.get(JSON.stringify([stamp, workspaceId, body])) ?? 0) <= Date.now();
+  const lifetime = body && lifetimeOf(workspaceId, prNumber);
+  return !!lifetime && (declined.get(JSON.stringify([lifetime.key, workspaceId, body])) ?? 0) <= Date.now();
 }
 
 /** Conductor's PR status cadence for a PR this Mac reads itself: 5 s while the window is visible and focused, 1 s
