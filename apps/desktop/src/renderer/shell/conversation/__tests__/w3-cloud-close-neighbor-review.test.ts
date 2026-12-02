@@ -9,6 +9,7 @@ import { openSession } from "../../../state/open-session";
 import { buildSessionTree } from "../../../state/session-tree";
 import type { ChatThread } from "../../../state/store";
 import { isCloudWorkspace } from "../../../platform/bridge/cloud-workspace-key";
+import { previousPaneChat, recordPaneChat, resetPaneChatHistoryForTests } from "../pane-chat-history";
 
 // Pair the real tab-close callback with the real reducer/navigation epoch.
 // Hold only the session-close acknowledgement so sibling edits can interleave.
@@ -36,6 +37,7 @@ beforeEach(() => {
     removeItem: (key: string) => { values.delete(key); },
   });
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState());
+  resetPaneChatHistoryForTests();
 });
 afterEach(() => {
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState());
@@ -70,7 +72,7 @@ function harness(folder = cloud, activity = { running: false, queuedCount: 0 }, 
     chatsByPane: new Map([["pane", chats]]), visibleChats: chats, getLiveChatDraft: () => null,
     ptyKill: vi.fn(), closeSession, dispatch, spawnDefaultChatForWorkspace: spawn,
     sessions: { getCloseActivity: () => activity, closeSession }, setPendingChatClose, toast: { error: vi.fn() }, activeWorkspacePath: folder, setPaneActiveChat: vi.fn(),
-    resolvePaneActiveChatId: () => a.id, layout: {},
+    resolvePaneActiveChatId: () => a.id, layout: {}, previousPaneChat,
   });
   vm.runInContext(code, context);
   return { a, b, c, dispatch, spawn, confirm, closeSession, setPendingChatClose,
@@ -83,6 +85,12 @@ describe("cloud close selects the pane neighbor at once, like Local", () => {
     const h = harness(folder); h.close();
     expect(h.state().chats.find(row => row.id === h.a.id)?.archived).toBe(true);
     expect(h.state().activeChatId).toBe(h.b.id);
+  });
+
+  it.each([cloud, "/personal/project", "/organization/project"])("returns to the chat viewed before the closing one at %s", folder => {
+    for (const id of ["survivor-c", "closing-a"]) recordPaneChat(folder, "pane", id);
+    const h = harness(folder); h.close();
+    expect(h.state().activeChatId).toBe(h.c.id);
   });
 
   it("keeps a newer explicit selection made after an instant cloud close", () => {
