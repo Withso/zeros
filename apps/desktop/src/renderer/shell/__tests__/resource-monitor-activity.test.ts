@@ -249,6 +249,21 @@ describe("resource monitor activity", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("right-aligns numeric sort buttons at their grid-cell owner", () => {
+    const numericHeaders = findElements(render(true, false)).filter((element) => {
+      if (element.props.role !== "columnheader") return false;
+      const sortButton = element.props.children as
+        | { props?: { sortKey?: string } }
+        | undefined;
+      return sortButton?.props?.sortKey === "cpu" || sortButton?.props?.sortKey === "memory";
+    });
+
+    expect(numericHeaders.map((element) => element.props.className)).toEqual([
+      "flex justify-end",
+      "flex justify-end",
+    ]);
+  });
+
   it("keeps peak timestamp tooltips keyboard reachable", () => {
     const peaked = snapshot(1);
     const peakTotals = {

@@ -166,9 +166,7 @@ const ResourceSortButton = memo(function ResourceSortButton({
     <Button
       type="button"
       variant="ghost"
-      className={
-        align === "start" ? "w-full justify-start" : "ml-auto justify-end"
-      }
+      className={align === "start" ? "w-full justify-start" : undefined}
       aria-label={`Sort by ${label}${active ? `, ${direction === "asc" ? "ascending" : "descending"}` : ""}`}
       aria-pressed={active}
       onClick={() => onSelect(sortKey)}
@@ -1070,7 +1068,7 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
                     onSelect={handleSort}
                   />
                 </div>
-                <div role="columnheader">
+                <div role="columnheader" className="flex justify-end">
                   <ResourceSortButton
                     sortKey="cpu"
                     label="CPU"
@@ -1080,7 +1078,7 @@ export const ResourceMonitor = memo(function ResourceMonitor() {
                     onSelect={handleSort}
                   />
                 </div>
-                <div role="columnheader">
+                <div role="columnheader" className="flex justify-end">
                   <ResourceSortButton
                     sortKey="memory"
                     label="Memory"
