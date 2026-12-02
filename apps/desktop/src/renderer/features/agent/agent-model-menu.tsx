@@ -171,6 +171,7 @@ export function AgentModelMenu({
   onOpenChange,
   triggerTooltip = "Model",
   redirectCrossAgent = false,
+  onCloseFocus,
   footer,
   children,
 }: {
@@ -198,6 +199,9 @@ export function AgentModelMenu({
   /** When true (a started cloud chat), picking a model under a DIFFERENT
    *  agent opens a new chat tab instead of switching in place. */
   redirectCrossAgent?: boolean;
+  /** Called when the menu closes by a pick or Escape, so the host can put the
+   *  caret back in its composer. A click elsewhere keeps that click's focus. */
+  onCloseFocus?: () => void;
   footer?: React.ReactNode;
   /** The trigger element (rendered via PopoverTrigger asChild). */
   children: React.ReactNode;
@@ -396,6 +400,7 @@ export function AgentModelMenu({
     onConfigure(configuration);
   };
 
+  const returnFocusOnCloseRef = useRef(false);
   const pick = (row: Row) => {
     if (row.unavailable) return;
     setEditingModelKey(null);
@@ -405,6 +410,7 @@ export function AgentModelMenu({
       agentName: agentTitle(row.agent, row.family),
       model: row.model.value,
     });
+    returnFocusOnCloseRef.current = true;
     onOpenChange(false);
   };
 
@@ -463,6 +469,7 @@ export function AgentModelMenu({
     <Popover
       open={open}
       onOpenChange={(nextOpen) => {
+        if (nextOpen) returnFocusOnCloseRef.current = false;
         if (!nextOpen) {
           cancelCatalogClose();
           setEditingModelKey(null);
@@ -492,9 +499,15 @@ export function AgentModelMenu({
             ?.querySelector<HTMLInputElement>("[cmdk-input]")
             ?.focus();
         }}
-        // Skip close-time focus restore so keyboard flow resumes in the
-        // composer without painting an unrelated ring on the trigger pill.
-        onCloseAutoFocus={(e) => e.preventDefault()}
+        onEscapeKeyDown={() => { returnFocusOnCloseRef.current = true; }}
+        // Never restore focus to the trigger pill (an unrelated ring). After a
+        // pick or Escape the keyboard goes back to the composer instead.
+        onCloseAutoFocus={(e) => {
+          e.preventDefault();
+          if (!returnFocusOnCloseRef.current) return;
+          returnFocusOnCloseRef.current = false;
+          onCloseFocus?.();
+        }}
       >
         {/* Active-model configuration stays inline. The Model section below is
             collapsed until search or selected-row hover/focus asks for more. */}
