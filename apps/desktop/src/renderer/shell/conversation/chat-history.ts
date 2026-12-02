@@ -24,5 +24,7 @@ export function chatHistoryActivityAt(
   chat: { id: string; updatedAt: number },
   summaries: readonly { chatId: string; lastMessageAt: number }[],
 ): number {
-  return summaries.find((row) => row.chatId === chat.id)?.lastMessageAt ?? chat.updatedAt;
+  // 0 means the summary has no visible message time.
+  const at = summaries.find((row) => row.chatId === chat.id)?.lastMessageAt;
+  return at !== undefined && Number.isFinite(at) && at > 0 ? at : chat.updatedAt;
 }

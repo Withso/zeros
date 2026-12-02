@@ -12,7 +12,7 @@ import { isCloudWorkspaceCatalogOnlyRow } from "../state/cloud-workspace-catalog
  * identical catalog snapshot is not activity, and this never reads a VM. */
 export function sidebarWorkspaceActivity(
   workspaces: readonly Workspace[],
-  chats: readonly Pick<ChatThread, "folder" | "updatedAt" | "archived">[],
+  chats: readonly (Pick<ChatThread, "folder" | "updatedAt"> & Partial<Pick<ChatThread, "archived" | "title" | "createdAt">>)[],
   activityByFolder: Readonly<Record<string, number>>,
 ): ReadonlyMap<string, number> {
   const result = new Map<string, number>();
@@ -33,10 +33,16 @@ export function sidebarWorkspaceActivity(
   };
   for (const [folder, at] of Object.entries(activityByFolder))
     include(folder, at);
-  // Closing a chat stamps updatedAt so the close wins sync; that is not work
-  // in the workspace, so closed chats do not count.
-  for (const chat of chats) if (!chat.archived) include(chat.folder, chat.updatedAt);
+  // Closing a chat stamps updatedAt so the close wins sync, and closing the
+  // last tab spawns an untouched Untitled chat; neither is work in the
+  // workspace. A person's own sends record activity separately.
+  for (const chat of chats) if (!chat.archived && !untouchedPlaceholder(chat)) include(chat.folder, chat.updatedAt);
   return result;
+}
+
+function untouchedPlaceholder(chat: { title?: string; createdAt?: number; updatedAt: number }): boolean {
+  return (!chat.title || chat.title === "Untitled") && chat.createdAt !== undefined &&
+    chat.updatedAt - chat.createdAt < 1_000;
 }
 
 /** Metadata has no universal updatedAt wire field. Record a change only after

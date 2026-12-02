@@ -146,4 +146,17 @@ describe("closing a chat is not workspace activity", () => {
     expect(values.get("a")).toBe(100);
     expect(values.get("b")).toBe(500);
   });
+
+  it("ignores the untouched Untitled chat spawned when the last tab closes", () => {
+    const values = sidebarWorkspaceActivity(
+      [workspace("a", "/repo/a")],
+      [
+        { folder: "/repo/a", updatedAt: 9_000, archived: true },
+        { folder: "/repo/a", title: "Untitled", createdAt: 9_001, updatedAt: 9_001, archived: false },
+        { folder: "/repo/a", title: "Fix login", createdAt: 50, updatedAt: 100, archived: true },
+      ],
+      { "/repo/a": 200 },
+    );
+    expect(values.get("a")).toBe(200);
+  });
 });
