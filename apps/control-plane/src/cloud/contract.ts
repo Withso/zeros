@@ -114,6 +114,8 @@ export const CloudV2HistoryFrameSchema = z.object({
     chatEditAcks: z.array(CloudV2ChatEditAckSchema).max(128).optional(),
   }).strict();
 
+/** live-waiting-v1: chats whose running turn waits for a person, sent whole. */
+export const CloudV2WaitingChatsSchema = z.array(z.string().min(1).max(256)).max(128);
 export const CloudV2WorkerFrameSchema = z.discriminatedUnion("t", [
   z.object({
     t: z.literal("hello"),
@@ -127,7 +129,7 @@ export const CloudV2WorkerFrameSchema = z.discriminatedUnion("t", [
   /** Idle means no running agent turn or recent terminal activity. */
   z.object({ t: z.literal("idle"), idle: z.boolean() }).strict(),
   /** Negotiated worker-push-v1 only; the socket supplies workspace authority. */
-  z.object({ t: z.literal("activity"), id: z.string().uuid(), idle: z.boolean() }).strict(),
+  z.object({ t: z.literal("activity"), id: z.string().uuid(), idle: z.boolean(), waiting: CloudV2WaitingChatsSchema.optional() }).strict(),
   z.object({ t: z.literal("request"), id: z.string().uuid(), kind: z.literal("github-token"), purpose: z.enum(["git", "gh"]).optional(), failedTokenSha256: z.string().length(64).regex(/^[a-f0-9]{64}$/).optional(),
     /** workspace-repositories-v1: which of the workspace's repositories the token is for; the first without one. */
     repository: z.string().regex(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/).optional() }).strict(),
@@ -193,6 +195,8 @@ export const CloudV2ControlFrameSchema = z.discriminatedUnion("t", [
     messageAuthority: z.literal(1).optional(),
     runtimeUpdate: z.literal(1).optional(),
     pushSignals: z.literal(1).optional(),
+    /** live-waiting-v1: activity reports may name the chats whose turn waits for a person. */
+    liveWaiting: z.literal(1).optional(),
     localCommands: z.literal(1).optional(),
     localCommandReason: z.literal(1).optional(),
     notifyUser: z.literal(1).optional(),
@@ -297,6 +301,9 @@ export const CloudV2WorkerHistoryBatchSchema = z.object({ bootId: z.string().uui
   .refine(value => value.frames.length > 0 || (value.events?.length ?? 0) > 0, "A batch carries frames or events");
 /** turn-events-v1: what Conductor's worker sends as session notifications, here in the history batch. */
 export const TURN_EVENTS_FEATURE = "turn-events-v1";
+/** live-waiting-v1 (config.liveWaiting): an activity report may carry `waiting`, the complete set of chats whose running
+ * turn waits for a person. Absent means no information; an empty set clears. */
+export const LIVE_WAITING_FEATURE = "live-waiting-v1";
 export const CloudV2TurnEventSchema = z.discriminatedUnion("t", [
   z.object({ t: z.literal("outcome"), outcome: CloudV2PromptOutcomeSchema }).strict(),
   z.object({ t: z.literal("retired"), contextId: z.uuid(), retired: z.lazy(() => CloudV2RetiredRequestSchema) }).strict(),
@@ -309,7 +316,7 @@ export const CloudV2TurnEventResultSchema = z.union([
 ]);
 export const CloudV2WorkerHistoryBatchReplySchema = z.object({ sequence: z.number().int().nonnegative(),
   events: z.array(CloudV2TurnEventResultSchema).max(CLOUD_V2_MAX_TURN_EVENTS).optional() }).strict();
-export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean() }).strict();
+export const CloudV2WorkerActivitySchema = z.object({ idle: z.boolean(), waiting: CloudV2WaitingChatsSchema.optional() }).strict();
 export const CloudV2WorkerActivityReplySchema = z.object({
   loginRevision: z.string().regex(/^(0|[1-9][0-9]{0,19})$/),
   state: z.enum(["creating", "starting", "running", "stopping", "stopped", "failed", "deleting", "deleted"]),

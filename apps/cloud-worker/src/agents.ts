@@ -204,6 +204,10 @@ export class Agents {
   private initialized(agentId: CloudV2Agent): InitializeResponse {
     return { ...initialized(agentId), _meta: creatorModelMetadata(agentId, this.config) ?? this.models.metadata(agentId === "codex") };
   }
+  /** live-waiting-v1: chats whose running turn waits for a person (a permission, a blocking question, or input). */
+  waitingChats(): string[] {
+    return [...this.chats.values()].filter(route => !route.closed && !!route.active && this.waitingForInput(route)).map(route => route.chatId);
+  }
   get busy(): boolean {
     return [...this.routes.values()].some(route =>
       route.workflowRunning || (this.waitingForInput(route) ? this.hasIndependentWork(route) : !!route.active || this.hasBackground(route)));

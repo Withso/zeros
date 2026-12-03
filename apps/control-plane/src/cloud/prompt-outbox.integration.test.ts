@@ -161,7 +161,12 @@ suite("durable cloud prompt delivery", () => {
     const dispatchId = randomUUID();
     const begin = { userMessageId: input.userMessageId, deliveryId: first.deliveryId, dispatchId };
     expect(await (await worker("begin", begin)).json()).toMatchObject({ dispatch: true, state: "dispatching" });
+    // live-v1: the turn's start is the first begin, kept across a replayed one.
+    const begun = async () => (await pool.query("SELECT begun_at FROM cloud_v2_prompt_outbox WHERE user_message_id=$1", [input.userMessageId])).rows[0]?.begun_at;
+    const firstBegun = await begun();
+    expect(firstBegun).toBeInstanceOf(Date);
     expect(await (await worker("begin", begin)).json()).toMatchObject({ dispatch: true });
+    expect(await begun()).toEqual(firstBegun);
     expect((await worker("begin", { ...begin, dispatchId: randomUUID() })).status).toBe(409);
     boot = randomUUID(); await store.acceptWorkerHello(token, boot);
     expect((await pull()).prompts).toEqual([]);

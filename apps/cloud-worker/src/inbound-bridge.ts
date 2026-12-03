@@ -149,7 +149,7 @@ export class InboundBridge {
     });
   }
 
-  async activity(idle: boolean): Promise<ActivityReply | null> {
+  async activity(idle: boolean, waiting?: readonly string[]): Promise<ActivityReply | null> {
     const connection = [...this.connections].find(peer => peer.push && peer.socket.readyState === WebSocket.OPEN);
     if (!connection || connection.activity) return null;
     const id = randomUUID();
@@ -163,7 +163,7 @@ export class InboundBridge {
       const timer = setTimeout(() => resolve(null), 2_000);
       timer.unref();
       connection.activity = { id, finish };
-      void this.write(connection.socket, { t: "activity", id, idle }).then(sent => { if (!sent) finish(null); });
+      void this.write(connection.socket, { t: "activity", id, idle, ...(waiting ? { waiting: [...waiting] } : {}) }).then(sent => { if (!sent) finish(null); });
     });
   }
 

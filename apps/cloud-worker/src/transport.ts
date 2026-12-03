@@ -27,6 +27,11 @@ export interface Transport {
   setPushSignals?(on: boolean): void;
   /** turn-events-v1 (with historyBatch): prompt outcomes and context retirements ride in history batches. */
   setTurnEvents?(on: boolean): void;
+  /** live-waiting-v1 (config.liveWaiting): activity reports may carry the waiting set. */
+  setLiveWaiting?(on: boolean): void;
+  /** The chats whose running turn waits for a person, whole. Reported once per change; `report: false` lets the idle
+   * frame that follows carry it. */
+  setWaiting?(chats: readonly string[], report?: boolean): void;
   /** Durable explicit work has its own typed/idempotent HTTPS channel. */
   promptRequest?: PromptRequest;
   mcpAuthorization?: McpAuthorizationRequest;

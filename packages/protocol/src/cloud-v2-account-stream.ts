@@ -14,6 +14,8 @@ export const ACCOUNT_STREAM_WORKSPACES_PER_CONNECTION = 512;
 /** delta-v1: content for watched chats, offered in `ready.features`. Send `watch` only after it is advertised. */
 export const ACCOUNT_STREAM_DELTA_FEATURE = "delta-v1";
 export const ACCOUNT_STREAM_WATCHES_PER_CONNECTION = 2;
+/** live-v1: each chat's turn state, offered in `ready.features`. Keep the highest `revision` applied per chat. */
+export const ACCOUNT_STREAM_LIVE_FEATURE = "live-v1";
 
 const uuid = z.string().uuid();
 const requestId = z.string().min(1).max(64);
@@ -30,9 +32,16 @@ export const AccountStreamClientFrameSchema = z.discriminatedUnion("type", [
 ]);
 export type AccountStreamClientFrame = z.infer<typeof AccountStreamClientFrameSchema>;
 
-/** `queueRevision` is null where the person may read the chat's history but not its prompt receipts. */
+/** live-v1: the chat's own live revision, its state, and the turn behind it. Identifiers, agent and model only. */
+export const ACCOUNT_STREAM_LIVE_STATES = ["idle", "queued", "working", "waiting", "stopping", "failed"] as const;
+const LiveSchema = z.object({ revision: revision.min(1), state: z.enum(ACCOUNT_STREAM_LIVE_STATES),
+  turn: z.object({ startedAt: revision.optional(), agentId: z.string().min(1).max(64).optional(), model: z.string().max(256).optional(),
+    userId: uuid.optional(), reason: z.enum(["failed", "interrupted", "start_failed"]).optional() }).optional() });
+export type AccountStreamLive = z.infer<typeof LiveSchema>;
+/** `queueRevision` is null where the person may read the chat's history but not its prompt receipts. `live` (live-v1):
+ * named for a chat that is not idle; absent means idle. A notice may follow from before the answer; later ones follow it. */
 export const AccountStreamChatRevisionSchema = z.object({ chatId: z.string().min(1).max(256), revision,
-  queueRevision: revision.nullable() });
+  queueRevision: revision.nullable(), live: LiveSchema.optional() });
 export type AccountStreamChatRevision = z.infer<typeof AccountStreamChatRevisionSchema>;
 
 // The relay's receipt frame with its unknown keys dropped. The revision-only form refuses the full form's fields, so a
@@ -75,9 +84,11 @@ export const AccountStreamServerFrameSchema = z.discriminatedUnion("type", [
   /** In place of the `messages` notice for a watched chat, never both: each change arrives as exactly one frame.
    * `organizationId`: the workspace's organization the server admitted this stream under when it sent the frame. */
   z.object({ type: z.literal("delta"), workspaceId: uuid, chatId, organizationId: uuid, delta: DeltaSchema }),
+  /** live-v1: a chat's turn state changed; drop it where the chat's stored live revision is not lower. */
+  z.object({ type: z.literal("live"), workspaceId: uuid, chatId, ...LiveSchema.shape }),
 ]);
 export type AccountStreamServerFrame = z.infer<typeof AccountStreamServerFrameSchema>;
-const KNOWN = new Set(["ready", "subscribed", "unsubscribed", "state", "messages", "receipt", "removed", "watched", "unwatched", "delta"]);
+const KNOWN = new Set(["ready", "subscribed", "unsubscribed", "state", "messages", "receipt", "removed", "watched", "unwatched", "delta", "live"]);
 
 /** `ignored`: a frame type this client does not know. `invalid`: a known type that does not parse, or not JSON. */
 export function parseAccountStreamServerFrame(text: string):

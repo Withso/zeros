@@ -685,6 +685,18 @@ export const PROVIDER_STOP_BRAKE_PER_10_MINUTES = 20;
 /** Our own activity this long after Boat's stop time contradicts it. */
 export const PROVIDER_STOP_ACTIVITY_MARGIN_MS = 10_000;
 
+/** live-waiting-v1: `waiting` is the boot's complete set, so each running turn of that boot in this workspace takes its
+ * membership; only rows whose value changes are written. `proof` gates the write (the relay's boot proof). */
+function markWaiting(waiting: readonly string[], proof: SqlFragment, workspaceId: string, bootId: string): SqlFragment {
+  const chats = waiting.length ? sql`ARRAY[${SqlFragment.list(waiting.map(chatId =>
+    sql`convert_from(decode(${SqlFragment.text(Buffer.from(chatId, "utf8").toString("hex"), /^[0-9a-f]+$/)},'hex'),'UTF8') COLLATE "default"`))}]::text[]`
+    : sql`ARRAY[]::text[]`;
+  return sql`UPDATE cloud_v2_prompt_outbox p SET awaiting_input=(p.chat_id=ANY(${chats}))
+    WHERE p.workspace_id=${SqlFragment.uuid(workspaceId)} AND p.worker_boot_id=${SqlFragment.uuid(bootId)}
+      AND p.state IN ('dispatching','accepted') AND p.awaiting_input IS DISTINCT FROM (p.chat_id=ANY(${chats}))
+      AND EXISTS (${proof}) RETURNING 1`;
+}
+
 export class CloudV2Store {
   readonly prompts: CloudV2PromptOutbox;
   readonly api: CloudApiReads;
@@ -1507,9 +1519,16 @@ export class CloudV2Store {
     });
   }
 
-  async relayActivity(binding: CloudV2WorkerBinding, idle: boolean): Promise<(CloudV2WorkerSession & { promptsPending: boolean }) | null> {
+  async relayActivity(binding: CloudV2WorkerBinding, idle: boolean, waiting?: readonly string[]): Promise<(CloudV2WorkerSession & { promptsPending: boolean }) | null> {
     type ActivityRow = Row & { execution_mode: "legacy" | "prepared" | "active"; access_epoch: string; login_revision: string; prompts_pending: boolean };
-    const { rows } = idle ? await withSystemStatement<ActivityRow>(this.pool, sql`
+    // live-waiting-v1: on the idle path the set rides in the same statement, under the same boot proof.
+    const marked = waiting ? sql`WITH marked AS (${markWaiting(waiting, sql`
+      SELECT 1 FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(binding.workspaceId)}
+        AND worker_boot_id=${SqlFragment.uuid(binding.bootId)}
+        AND access_epoch=${SqlFragment.text(binding.accessEpoch, /^(0|[1-9][0-9]{0,18})$/)}::bigint
+        AND worker_token_hash=decode(${SqlFragment.text(binding.workerTokenHash, /^[0-9a-f]{64}$/)},'hex')
+        AND state NOT IN ('deleting','deleted') AND ${CLOUD_V2_LIVE_ACCESS_SQL}`, binding.workspaceId, binding.bootId)}) ` : sql``;
+    const { rows } = idle ? await withSystemStatement<ActivityRow>(this.pool, sql`${marked}
       SELECT ${WORKSPACE_COLUMNS_SQL}, execution_mode, access_epoch::text, login_revision::text, ${PENDING_WORKER_PROMPTS_SQL} AS prompts_pending
       FROM cloud_v2_workspaces w WHERE w.id=${SqlFragment.uuid(binding.workspaceId)}
         AND worker_boot_id=${SqlFragment.uuid(binding.bootId)}
@@ -1519,13 +1538,15 @@ export class CloudV2Store {
       : await withSystemTx(this.pool, async tx => {
         // Membership and boot are read in a fresh statement after the row lock.
         await tx.query("SELECT id FROM cloud_v2_workspaces WHERE id=$1 FOR UPDATE", [binding.workspaceId]);
-        return tx.query<ActivityRow>(`UPDATE cloud_v2_workspaces w SET active_at=CASE
+        const updated = await tx.query<ActivityRow>(`UPDATE cloud_v2_workspaces w SET active_at=CASE
           WHEN state='running'
           THEN clock_timestamp() ELSE active_at END
           WHERE id=$1 AND worker_boot_id=$2 AND access_epoch=$3::bigint AND worker_token_hash=decode($4,'hex')
             AND state NOT IN ('deleting','deleted') AND ${LIVE_ACCESS}
           RETURNING ${COLUMNS}, execution_mode, access_epoch::text, login_revision::text, ${PENDING_WORKER_PROMPTS_SQL.text} AS prompts_pending`,
         [binding.workspaceId, binding.bootId, binding.accessEpoch, binding.workerTokenHash]);
+        if (updated.rows[0] && waiting) await tx.query(markWaiting(waiting, sql`SELECT 1`, binding.workspaceId, binding.bootId).text);
+        return updated;
       });
     const row = rows[0];
     return row ? { ...workspace(row), executionMode: row.execution_mode, accessEpoch: row.access_epoch, loginRevision: row.login_revision, promptsPending: row.prompts_pending } : null;
@@ -1655,10 +1676,11 @@ export class CloudV2Store {
 
   /** A worker's activity report: its session read and the active mark in one transaction. The login refresh stays a
    * separate serializable transaction after this one commits (an outage must never undo the active mark). */
-  async workerActivity(token: string, bootId: string, idle: boolean): Promise<CloudV2WorkerSession | null> {
+  async workerActivity(token: string, bootId: string, idle: boolean, waiting?: readonly string[]): Promise<CloudV2WorkerSession | null> {
     return withSystemTx(this.pool, async tx => {
       const session = await this.workerSessionIn(tx, token, bootId);
       if (session && !idle) await markActiveIn(tx, session.id);
+      if (session && waiting) await tx.query(markWaiting(waiting, sql`SELECT 1`, session.id, bootId).text);
       return session;
     });
   }

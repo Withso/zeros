@@ -127,7 +127,7 @@ const stableJson = (value: unknown): string => Array.isArray(value) ? `[${value.
 function configurationSections(config: WorkerConfig): Map<string, string> {
   // Transport flags applied directly (messageAuthority is one-way; historyBatch only picks the history route): a
   // configuration differing only in them, as the relay's and HTTP's may, is not a change that reconfigures agents.
-  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, ...rest } = config;
+  const { agents: { codex, ...agents }, workspace, messageAuthority: _authority, historyBatch: _batch, turnEvents: _events, liveWaiting: _waiting, ...rest } = config;
   const digest = (value: unknown) => createHash("sha256").update(stableJson(value)).digest("hex");
   const sections = new Map<string, string>();
   for (const [key, value] of Object.entries(rest)) sections.set(key, digest(value));
@@ -747,6 +747,8 @@ export class CloudWorker {
     const sections = configurationSections(config), disconnects = this.disconnects;
     // Only a configuration applied in full on this connection is a baseline.
     const changed = this.scope && !this.stopping && this.appliedSections ? changedSections(this.appliedSections, sections) : undefined;
+    // A transport flag, applied even when nothing else changed (the flag may turn on under a running worker).
+    this.options.transport.setLiveWaiting?.(config.liveWaiting === 1);
     // Repeating checkout, MCP and review setup would hold every waiting open.
     if (changed?.length === 0) { this.agents!.configure(config); return; }
     if (changed) this.options.onReconfigure?.(changed);
@@ -1550,8 +1552,9 @@ export class CloudWorker {
         // New work may have arrived while persistence was draining.
         if (!this.online || this.busy) return;
       }
+      this.options.transport.setWaiting?.(this.agents.waitingChats(), false);
       this.idle = idle; await this.send({ t: "idle", idle });
-    }
+    } else this.options.transport.setWaiting?.(this.agents.waitingChats());
   }
 }
 

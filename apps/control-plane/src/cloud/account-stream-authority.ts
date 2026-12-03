@@ -2,7 +2,7 @@ import type pg from "pg";
 import type { AuthedUser } from "../auth.js";
 import { withSystemTx, type Tx } from "../db.js";
 import { SECURITY_STREAM_AUTHORITY, securityStreamParameters } from "../security-events.js";
-import type { AccountStreamChatRevision } from "./account-stream-contract.js";
+import type { AccountStreamChatRevision, AccountStreamLive } from "./account-stream-contract.js";
 import type { AccountStreamAuthority, AccountStreamGrant, AccountStreamRead } from "./account-stream.js";
 import { HttpError } from "../authz.js";
 import type { CloudTeamAuthority } from "./team-sharing/authority.js";
@@ -20,9 +20,10 @@ const RECEIPTS = cloudV2PromptAccessSql("$2");
 
 /** One transaction per read: the socket's session, then each workspace by the route that would answer it. */
 export class AccountStreamStore implements AccountStreamAuthority {
-  /** `receipts` follows the prompt outbox flag: without it no receipt route answers, so no receipt standing is granted. */
+  /** `receipts` follows the prompt outbox flag: without it no receipt route answers, so no receipt standing is granted.
+   * `live` (live-v1): the baseline also names each receipts chat's stored live state, in the same statement. */
   constructor(private readonly pool: pg.Pool, private readonly team: Pick<CloudTeamAuthority, "snapshots">,
-    private readonly options: { receipts: boolean }) {}
+    private readonly options: { receipts: boolean; live?: boolean }) {}
 
   read(user: AuthedUser, workspaceIds: readonly string[], baseline?: { chats: number }): Promise<AccountStreamRead> {
     return withSystemTx(this.pool, async tx => {
@@ -41,7 +42,7 @@ export class AccountStreamStore implements AccountStreamAuthority {
         }
       }
       if (!baseline) return { session: true, workspaces };
-      return { session: true, workspaces, chats: await chats(tx, workspaces, baseline.chats) };
+      return { session: true, workspaces, chats: await chats(tx, workspaces, baseline.chats, this.options.live === true) };
     }, { consistentRead: true });
   }
 
@@ -62,19 +63,40 @@ export class AccountStreamStore implements AccountStreamAuthority {
   }
 }
 
-/** Each admitted workspace's chats in id order, until `limit`; the workspace it reaches, and every later one, get null. */
-async function chats(tx: Tx, workspaces: Map<string, AccountStreamGrant>, limit: number) {
+/** Each admitted workspace's chats in id order, until `limit`; the workspace it reaches, and every later one, get null.
+ * live-v1 reads the state the trigger stored (0288, at commit, from `cloud_v2_chat_live_state`), for chats not idle: an
+ * idle entry per chat would grow the answer at the chat cap by more than half. */
+async function chats(tx: Tx, workspaces: Map<string, AccountStreamGrant>, limit: number, live: boolean) {
   const ids = [...workspaces.keys()].sort();
   const history = ids.filter(id => workspaces.get(id)!.history), receipts = ids.filter(id => workspaces.get(id)!.receipts);
-  const rows = (await tx.query<{ workspace_id: string; chat_id: string; revision: string | null; queue: string | null }>(
-    `SELECT workspace_id::text,chat_id,max(revision)::text AS revision,max(queue)::text AS queue FROM (
+  const rows = (await tx.query<{ workspace_id: string; chat_id: string; revision: string | null; queue: string | null;
+    live?: string | null; live_state?: AccountStreamLive["state"] | null; live_turn?: string | null }>(live
+    ? `SELECT workspace_id::text,chat_id,max(revision)::text AS revision,max(queue)::text AS queue,max(live)::text AS live,
+         max(live_state) AS live_state,max(live_turn) AS live_turn FROM (
+         SELECT workspace_id,chat_id,revision,NULL::bigint AS queue,NULL::bigint AS live,NULL::text AS live_state,NULL::text AS live_turn
+           FROM cloud_v2_history_cache WHERE workspace_id=ANY($1::uuid[])
+         UNION ALL SELECT workspace_id,chat_id,NULL,revision,NULL,NULL,NULL FROM cloud_v2_prompt_cache WHERE workspace_id=ANY($2::uuid[])
+         UNION ALL SELECT workspace_id,chat_id,NULL,NULL,revision,state,turn::text FROM cloud_v2_chat_live
+           WHERE workspace_id=ANY($2::uuid[]) AND state<>'idle') c
+       GROUP BY workspace_id,chat_id ORDER BY workspace_id,chat_id LIMIT $3`
+    : `SELECT workspace_id::text,chat_id,max(revision)::text AS revision,max(queue)::text AS queue FROM (
        SELECT workspace_id,chat_id,revision,NULL::bigint AS queue FROM cloud_v2_history_cache WHERE workspace_id=ANY($1::uuid[])
        UNION ALL SELECT workspace_id,chat_id,NULL,revision FROM cloud_v2_prompt_cache WHERE workspace_id=ANY($2::uuid[])) c
      GROUP BY workspace_id,chat_id ORDER BY workspace_id,chat_id LIMIT $3`, [history, receipts, limit + 1])).rows;
   const result = new Map<string, AccountStreamChatRevision[] | null>(ids.map(id => [id, []]));
   const cut = rows.length > limit ? rows[limit]!.workspace_id : null;
-  for (const row of rows.slice(0, limit)) result.get(row.workspace_id)?.push({ chatId: row.chat_id, revision: Number(row.revision ?? 0),
-    queueRevision: workspaces.get(row.workspace_id)!.receipts ? Number(row.queue ?? 0) : null });
+  for (const row of rows.slice(0, limit)) {
+    const grant = workspaces.get(row.workspace_id)!;
+    result.get(row.workspace_id)?.push({ chatId: row.chat_id, revision: Number(row.revision ?? 0),
+      queueRevision: grant.receipts ? Number(row.queue ?? 0) : null,
+      ...(row.live && row.live_state ? { live: liveState(Number(row.live), row.live_state, row.live_turn ?? null, grant.senders === true) } : {}) });
+  }
   if (cut) for (const id of ids) if (id >= cut) result.set(id, null);
   return result;
+}
+
+function liveState(revision: number, state: AccountStreamLive["state"], text: string | null, senders: boolean): AccountStreamLive {
+  const turn = text ? JSON.parse(text) as NonNullable<AccountStreamLive["turn"]> : undefined;
+  if (turn && !senders) delete turn.userId;
+  return { revision, state, ...(turn ? { turn } : {}) };
 }

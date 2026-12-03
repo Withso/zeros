@@ -3,12 +3,13 @@ import type { Duplex } from "node:stream";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import { z } from "zod";
 import type { AuthedUser } from "../auth.js";
-import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL,
+import { ACCOUNT_STREAM_DELTA_FEATURE, ACCOUNT_STREAM_LIVE_FEATURE, ACCOUNT_STREAM_DELTA_LIMITS, ACCOUNT_STREAM_LIMITS, ACCOUNT_STREAM_PATH, ACCOUNT_STREAM_PROTOCOL,
   AccountStreamClientFrameSchema, type AccountStreamChatRevision, type AccountStreamClientFrame, type AccountStreamDelta,
   type AccountStreamServerFrame } from "./account-stream-contract.js";
 import { authorizationHint } from "./execution/authorization-cache.js";
 import { CLOUD_V2_HISTORY_CHANNEL } from "./history-notices.js";
 import { CLOUD_V2_PROMPT_RECEIPTS_CHANNEL, parsePromptReceiptNotice } from "./prompt-receipts.js";
+import { CLOUD_V2_LIVE_CHANNEL, parseLiveNotice } from "./chat-live.js";
 
 /** What the history read (`history`) and the prompt receipt read (`receipts`) answer for one person and workspace. */
 export type AccountStreamGrant = { organizationId: string; history: boolean; receipts: boolean;
@@ -43,6 +44,8 @@ export type AccountStreamDeps = {
    * the frame limit. It reads no access: the stream's proofs do. */
   delta?: { read(workspaceId: string, chatId: string, fromRevision: number, senders: boolean): Promise<AccountStreamDelta | "too_large" | null> };
   deltaLimits?: Partial<typeof ACCOUNT_STREAM_DELTA_LIMITS>;
+  /** live-v1, while its flag is on: the replica also LISTENs on CLOUD_V2_LIVE_CHANNEL. */
+  live?: boolean;
 };
 
 /** The relay's legacy authority window (relay.ts LEGACY_AUTHORITY_WINDOW_MS). */
@@ -61,7 +64,7 @@ const UPGRADES_IN_FLIGHT = 64;
 const WAKE_LOG_LIMIT = 4_096;
 const HistoryNoticeSchema = z.object({ workspaceId: z.string().uuid(), chatId: z.string().min(1).max(256),
   revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER) }).strict();
-type Notice = Extract<AccountStreamServerFrame, { type: "messages" | "receipt" }>;
+type Notice = Extract<AccountStreamServerFrame, { type: "messages" | "receipt" | "live" }>;
 type AckEntry = { workspaceId: string; history: boolean; receipts: boolean; chats: AccountStreamChatRevision[] | null };
 
 /** An authority read: when it started, and the wake count then. `at` is -Infinity once a wake names it. */
@@ -169,7 +172,13 @@ export class AccountStream {
       return;
     }
     if (!payload || payload.length > 8_000) return;
-    if (channel === CLOUD_V2_PROMPT_RECEIPTS_CHANNEL) {
+    if (channel === CLOUD_V2_LIVE_CHANNEL) {
+      if (!this.deps.live) return;
+      const parsed = parseLiveNotice(payload);
+      // The transition is for push; a client reads the state.
+      if (parsed && this.followers.has(parsed.workspaceId)) this.deliver({ type: "live", workspaceId: parsed.workspaceId, chatId: parsed.chatId,
+        revision: parsed.revision, state: parsed.state, ...(parsed.turn ? { turn: parsed.turn } : {}) });
+    } else if (channel === CLOUD_V2_PROMPT_RECEIPTS_CHANNEL) {
       const parsed = parsePromptReceiptNotice(payload, id => this.followers.has(id));
       if (parsed) this.deliver({ type: "receipt", workspaceId: parsed.workspaceId, frame: parsed.frame });
     } else if (channel === CLOUD_V2_HISTORY_CHANNEL) {
@@ -313,7 +322,8 @@ export class AccountStream {
       stream.requests = stream.requests.then(() => this.request(stream, frame)).catch(() => ws.close(1011, "stream_unavailable"));
     });
     this.send(stream, { type: "ready", state: this.healthy ? "live" : "paused", limits: this.limits,
-      ...(this.deps.delta ? { features: [ACCOUNT_STREAM_DELTA_FEATURE] } : {}) });
+      ...(this.deps.delta || this.deps.live ? { features: [...(this.deps.delta ? [ACCOUNT_STREAM_DELTA_FEATURE] : []),
+        ...(this.deps.live ? [ACCOUNT_STREAM_LIVE_FEATURE] : [])] } : {}) });
   }
 
   private async request(stream: Stream, frame: AccountStreamClientFrame): Promise<void> {
@@ -484,7 +494,12 @@ export class AccountStream {
   private release(stream: Stream, notice: Notice): "sent" | "dropped" | "hold" {
     const standing = stream.person.workspaces.get(notice.workspaceId);
     if (!standing || !this.fresh(stream.session) || !this.fresh(standing)) return "hold";
-    if (!(notice.type === "receipt" ? standing.receipts : standing.history)) return "dropped";
+    if (!(notice.type === "messages" ? standing.history : standing.receipts)) return "dropped";
+    if (notice.type === "live" && notice.turn?.userId && standing.senders !== true) {
+      const { userId: _userId, ...turn } = notice.turn;
+      if (this.send(stream, { ...notice, turn })) this.census.notices++;
+      return "sent";
+    }
     if (notice.type === "messages") {
       const watch = stream.watches.get(watchKey(notice.workspaceId, notice.chatId));
       // A delta this watcher was sent already covers the change.
@@ -719,7 +734,7 @@ export class AccountStream {
       // What it missed is lost either way; while the LISTEN session is down, completeness cannot be promised yet.
       if (this.healthy) this.resync(stream);
       else { stream.generation++; stream.queue = []; this.send(stream, { type: "state", state: "paused" }); }
-      if (frame.type === "messages" || frame.type === "receipt" || frame.type === "delta" || frame.type === "state") return false;
+      if (frame.type === "messages" || frame.type === "receipt" || frame.type === "live" || frame.type === "delta" || frame.type === "state") return false;
     }
     if (ws.bufferedAmount > this.limits.bufferedBytes) { stream.behind = true; return false; }
     ws.send(text ?? JSON.stringify(frame), error => { if (error) ws.terminate(); });
