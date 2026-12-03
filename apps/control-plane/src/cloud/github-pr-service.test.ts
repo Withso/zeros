@@ -294,12 +294,11 @@ describe("cloud PR service authority", () => {
         params: { ...merge.params, baseSha: "d".repeat(40) },
       }),
     ).rejects.toMatchObject({ code: "github_pr_changed" });
-    await expect(
-      service.execute("workspace", "creator", {
-        op: "gh.prSync",
-        params: { url: "https://github.com/another/project/pull/7" },
-      }),
-    ).rejects.toMatchObject({ code: "github_pr_identity_changed" });
+    // An older client's URL is accepted and never selects: the control plane's own lookup does (#7, the open PR on
+    // this head), even when the URL names the closed #6 on the same head or another repository's PR.
+    for (const url of ["https://github.com/example/project/pull/6", "https://github.com/another/project/pull/7"])
+      await expect(service.execute("workspace", "creator", { op: "gh.prSync", params: { url } }))
+        .resolves.toMatchObject({ result: { number: 7 } });
     expect(fetch.mock.calls.some(([, input]) => input?.method === "PUT")).toBe(
       false,
     );
