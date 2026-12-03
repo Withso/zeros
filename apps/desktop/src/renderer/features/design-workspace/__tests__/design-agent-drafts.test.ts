@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../../platform/bridge/active-bridge", () => ({
   getActiveBridge: () => null,
   onActiveBridgeChange: () => () => {},
+  onActiveBridgeConnected: () => () => {},
 }));
 
 import {

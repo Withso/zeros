@@ -388,6 +388,7 @@ describe("derivePrStatusView", () => {
     expect(view.blockers.map((b) => b.title)).toEqual(["test (ubuntu-latest) failed", "priya requested changes"]);
     expect(view.blockers[0].chatText).toContain("`test (ubuntu-latest)` is failing on PR #7");
     expect(view.blockers[1].chatText).toContain("> Please add a test");
+    expect(view.blockers[1].chatText).toContain("PR o/r#7 — @priya (changes requested):");
     expect(view.done).toBe("5 checks passed · 1 running · Approved by sam");
   });
 

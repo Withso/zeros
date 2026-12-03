@@ -46,6 +46,7 @@ export interface DesignWorkspaceViewState {
   selectedNodeIds: string[];
   selectedTargets: readonly DesignSelectionTarget[];
   selectionEvent?: number;
+  focusSelectionEvent?: number;
   ownerRevision?: number;
   /** Runtime-only count of explicit user page navigation during this app run. */
   pageNavigationEvent?: number;
@@ -306,7 +307,7 @@ function pruneViews(
 function writeViews(views: Record<string, DesignWorkspaceViewState>): void {
   if (typeof window === "undefined") return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(views, (key, value) => key === "selectionEvent" || key === "ownerRevision" || key === "directoryRevision" || key === "pageNavigationEvent" ? undefined : value));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(views, (key, value) => key === "focusSelectionEvent" || key === "selectionEvent" || key === "ownerRevision" || key === "directoryRevision" || key === "pageNavigationEvent" ? undefined : value));
   } catch {
     // Navigation persistence is best-effort in private/quota-limited storage.
   }
@@ -356,7 +357,8 @@ interface DesignWorkspaceUiStore {
     nodeIds?: readonly string[],
     options?: { frameSelected?: boolean; owner?: DesignPageOwner; additive?: boolean; toggle?: boolean; explicit?: boolean },
   ): void;
-  setSelectedTargets(workspaceId: string, targets: readonly DesignSelectionTarget[], options?: { owner?: DesignPageOwner; activeFrame?: string | null; explicit?: boolean }): void;
+  consumeSelectionFocus(workspaceId: string, event: number): void;
+  setSelectedTargets(workspaceId: string, targets: readonly DesignSelectionTarget[], options?: { owner?: DesignPageOwner; activeFrame?: string | null; explicit?: boolean; focusCanvas?: boolean }): void;
   setPanels(
     workspaceId: string,
     panels: Partial<Pick<DesignWorkspaceViewState, "layersVisible" | "layersDrawerOpen" | "inspectorVisible">>,
@@ -386,6 +388,7 @@ function updateWorkspaceView(
     updatedAt: Date.now(),
     byPage: undefined,
   });
+  next.focusSelectionEvent = patch.focusSelectionEvent ?? previous.focusSelectionEvent;
   next.selectionEvent = patch.selectionEvent ?? previous.selectionEvent;
   next.pageNavigationEvent = patch.pageNavigationEvent ?? previous.pageNavigationEvent;
   next.directoryRevision = previous.directoryId !== next.directoryId
@@ -500,11 +503,20 @@ export const useDesignWorkspaceUiStore = create<DesignWorkspaceUiStore>(
       });
     },
 
+    consumeSelectionFocus(workspaceId, event) {
+      set(state => {
+        const view = state.byWorkspace[workspaceId];
+        if (view?.focusSelectionEvent !== event) return state;
+        return { byWorkspace: { ...state.byWorkspace, [workspaceId]: { ...view, focusSelectionEvent: undefined } } };
+      });
+    },
+
     setSelectedTargets(workspaceId, targets, options) {
       if (options?.owner && (options.owner.workspaceId !== workspaceId || !isCurrentDesignPageOwner(options.owner))) return;
       set(state => ({ byWorkspace: updateWorkspaceView(state.byWorkspace, workspaceId, {
         ...designSelectionPatch(targets, options?.activeFrame ?? state.byWorkspace[workspaceId]?.selectedFrame ?? null),
         selectionEvent: options?.explicit === false ? state.byWorkspace[workspaceId]?.selectionEvent : ++nextSelectionEvent,
+        ...(options?.focusCanvas ? { focusSelectionEvent: nextSelectionEvent } : {}),
       }) }));
     },
 

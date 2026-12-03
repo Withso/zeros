@@ -30,6 +30,9 @@ window.__ZEROS_NATIVE__ = {
         provider: "workos",
       } as T;
     if (command === "shell_open_url") return null as T;
+    // This fixture exercises the control-plane PR path: main declines, as it does without a Mac GitHub App.
+    if (command === "cloud_pr_status")
+      throw new Error("NativeCommandError(MAC_READ_UNAVAILABLE): This pull request is read through Zeros.");
     throw new Error(`Unexpected cloud PR native command: ${command}`);
   },
 };

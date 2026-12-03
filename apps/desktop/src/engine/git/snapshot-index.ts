@@ -265,6 +265,8 @@ async function context(
 
 export interface SnapshotIndexCache {
   reused: boolean;
+  /** False when this checkout's settings or size keep the cache disabled. */
+  cacheable: boolean;
   tree?: string;
   validate(): Promise<void>;
   publish(tree: string): Promise<void>;
@@ -280,6 +282,7 @@ export async function prepareSnapshotIndex(
 ): Promise<SnapshotIndexCache> {
   const cold: SnapshotIndexCache = {
     reused: false,
+    cacheable: false,
     validate: async () => {},
     publish: async () => {},
   };
@@ -310,6 +313,7 @@ export async function prepareSnapshotIndex(
     let verified = before;
     return {
       reused,
+      cacheable: true,
       ...(reused &&
       previous.keepsHeadPaths &&
       previous.treeSignature === before.treeSignature &&

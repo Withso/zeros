@@ -175,7 +175,7 @@ describe("Android setup row", () => {
         "android",
         0,
       ).action,
-    ).toBeNull();
+    ).toEqual({ kind: "get-android-studio", label: "Get Android Studio" });
   });
 
   it("says what's ready once there's a device", () => {

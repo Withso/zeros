@@ -1,3 +1,4 @@
+import { designSkillPackage } from "../../../design/design-skill";
 import { CODEX_FAST_CATALOG_UNAVAILABLE, codexFastTier, type CodexFastTier } from "@zeros/protocol/codex-service-tiers";
 import { distinctProviderLog } from "@zeros/protocol/provider-notice-policy";
 import { redactLogSecrets } from "@zeros/protocol/scrub";
@@ -365,6 +366,7 @@ export interface CodexSession {
   /** Admission options a Local connection change reboots this thread with. */
   readonly boot: {
     mcpServers?: McpServerRegistration[];
+    designSkill?: boolean;
     systemInstruction?: string;
   };
   /** A connection change that arrived during a turn; applied at the next one. */
@@ -1154,6 +1156,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -1164,6 +1167,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       env: opts.env,
       cliBinary: opts.cliBinary,
       mcpServers: opts.mcpServers,
+      designSkill: opts.designSkill,
       systemInstruction: opts.systemInstruction,
       territory: opts.territory,
       executionBoundary: opts.executionBoundary,
@@ -1205,6 +1209,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -1229,6 +1234,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
       env: opts.env,
       cliBinary: opts.cliBinary,
       mcpServers: opts.mcpServers,
+      designSkill: opts.designSkill,
       systemInstruction: opts.systemInstruction,
       territory: opts.territory,
       executionBoundary: opts.executionBoundary,
@@ -1269,6 +1275,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     env?: Record<string, string>;
     cliBinary?: string;
     mcpServers?: McpServerRegistration[];
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -2459,6 +2466,7 @@ export class CodexAppServerAdapter implements AgentAdapter {
     mcpServers?: McpServerRegistration[];
     /** Zeros' first-turn instruction body → `developerInstructions` on
      *  thread/start AND thread/resume (see `nativeSystemInstruction`). */
+    designSkill?: boolean;
     systemInstruction?: string;
     territory?: AgentFilesystemTerritory;
     executionBoundary?: PreparedBoundary;
@@ -2571,6 +2579,13 @@ export class CodexAppServerAdapter implements AgentAdapter {
     );
     let accountAppBridgeEnabled = false;
     try {
+      const plugin = opts.designSkill && designSkillPackage();
+      if (plugin) {
+        // A runtime belongs to this execution. Older user-selected CLIs may
+        // lack extraRoots; the developer brief still provides the contract.
+        await runtime.requestTyped("skills/extraRoots/set", { extraRoots: [path.join(plugin, "skills")] })
+          .catch(() => undefined);
+      }
       const nativeMcp = await readNativeMcpSurface(runtime, opts.cwd, {
         codexHome: opts.env?.CODEX_HOME,
         includePlugins: !cloudExtensions,
@@ -2821,7 +2836,8 @@ export class CodexAppServerAdapter implements AgentAdapter {
       cliBinary: opts.cliBinary,
       boot: {
         mcpServers: opts.mcpServers,
-          systemInstruction: opts.systemInstruction,
+        designSkill: opts.designSkill,
+        systemInstruction: opts.systemInstruction,
       },
       territory: opts.territory,
       executionBoundary: opts.executionBoundary,

@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import * as gitCommands from "../git-exec";
-import { snapshotWorkingTree } from "../turns-git";
+import { snapshotWorkingTree, warmSnapshotIndex } from "../turns-git";
 
 const exec = promisify(execFile);
 
@@ -65,6 +65,45 @@ describe("snapshot index reuse", () => {
     // git add read/hash the whole checkout. Assert actual Git metadata, not a
     // wall-clock threshold that varies with CI load.
     expect(cachedSize).toBe(Buffer.byteLength("committed\n"));
+  });
+
+  // VL-A2: the first turn after the engine starts used to hash the whole
+  // checkout while the user waited. Warming fills the engine's own cache first.
+  it("warms the cache ahead of the first turn without writing a commit or ref", async () => {
+    expect(await warmSnapshotIndex(root)).toBe(true);
+    expect(await git("for-each-ref", "refs/zeros")).toBe("");
+    let reused: boolean | undefined;
+    const snapshot = await snapshotWorkingTree(root, "refs/zeros/test/first", {
+      onTiming: (timings) => { reused = timings.reusedIndex; },
+    });
+    expect(reused).toBe(true);
+    expect(await contents(snapshot, "kept.txt")).toBe("committed\n");
+  });
+
+  it("abandons a warm whose signal is aborted and leaves nothing to reuse", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    expect(await warmSnapshotIndex(root, controller.signal)).toBe(false);
+    let reused: boolean | undefined;
+    await snapshotWorkingTree(root, "refs/zeros/test/after-abort", { onTiming: (timings) => { reused = timings.reusedIndex; } });
+    expect(reused).toBe(false);
+  });
+
+  it("does not warm where the cache is disabled", async () => {
+    await git("config", "core.sparseCheckout", "true");
+    expect(await warmSnapshotIndex(root)).toBe(false);
+    expect(await capture("sparse")).toBeTruthy();
+  });
+
+  it("still captures edits made between warming and the turn", async () => {
+    await warmSnapshotIndex(root);
+    await writeFile(path.join(root, "kept.txt"), "edited after warming\n");
+    await rm(path.join(root, "removed.txt"));
+    await writeFile(path.join(root, "added.txt"), "new\n");
+    const snapshot = await capture("after-warm");
+    expect(await contents(snapshot, "kept.txt")).toBe("edited after warming\n");
+    expect(await contents(snapshot, "added.txt")).toBe("new\n");
+    await expect(git("cat-file", "-e", `${snapshot}:removed.txt`)).rejects.toThrow();
   });
 
   it("captures fresh edits, deletion, rename, and untracked files without touching staging", async () => {

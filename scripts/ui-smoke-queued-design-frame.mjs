@@ -15,15 +15,22 @@ export async function runQueuedDesignFrameSmoke({ page, check }) {
   await composer.press("Enter");
   const edit = page.getByRole("button", { name: "Edit", exact: true });
   await edit.click();
-  await expect(composer).toContainText("design-frame.html.md");
-  await expect(composer).toContainText("design-frame.html.png");
-  await composer.evaluate((editor) => {
-    const text = editor.querySelector("p").firstChild;
-    const selection = window.getSelection();
-    selection.setBaseAndExtent(text, 0, text, text.length);
-  });
-  await page.keyboard.insertText("Edited follow-up");
-  await expect(composer).toContainText("Edited follow-up");
+  await expect(composer).toHaveText("Draft held during send preparation");
+  const pill = page.locator("[data-composer-design-pill]");
+  await expect(pill).toHaveText("Frame");
+  const pillBox = await pill.boundingBox();
+  const editorBox = await composer.boundingBox();
+  expect(pillBox.width, "short frame pill fits its label").toBeLessThan(editorBox.width / 2);
+  const remove = pill.getByRole("button", { name: "Remove Frame", exact: true });
+  const jump = pill.getByRole("button", { name: "Show Frame in Design", exact: true });
+  await remove.hover();
+  await expect(remove.locator(".lucide-x")).toHaveCSS("opacity", "1");
+  const removeBox = await remove.boundingBox();
+  const jumpBox = await jump.boundingBox();
+  expect(removeBox.x + removeBox.width).toBeLessThanOrEqual(jumpBox.x);
+  check("The frame pill fits its label and exposes separate remove and jump targets", true);
+  await composer.fill("Edited follow-up");
+  await expect(composer).toHaveText("Edited follow-up");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("Edited follow-up", { exact: true })).toBeVisible();
   expect(await prompts()).toHaveLength(1);
@@ -31,7 +38,7 @@ export async function runQueuedDesignFrameSmoke({ page, check }) {
   await expect.poll(prompts).toHaveLength(2);
   const [, submitted] = await prompts();
   expect(submitted.prompt[0].text).toContain("Edited follow-up");
-  expect(submitted.prompt.some(block => block.text?.includes("design-frame.html.md"))).toBe(true);
-  expect(submitted.prompt.some(block => block.text?.includes("design-frame.html.png"))).toBe(true);
-  check("Editing a queued follow-up preserves the attached Design source and screenshot", true);
+  expect(submitted.prompt.filter(block => block.text?.includes("design-frame.html.md"))).toHaveLength(1);
+  expect(submitted.prompt.some(block => block.text?.includes("design-frame.html.png"))).toBe(false);
+  check("Saving the edited follow-up attaches the selected frame once without a manual chip", true);
 }

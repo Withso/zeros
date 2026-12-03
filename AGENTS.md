@@ -7,6 +7,7 @@ These instructions apply to the entire repository. Read and follow
 
 - Verify behavior in current source, schemas, configuration and tests. Use the
   agent skills for workflow, not as a substitute for tracing the code.
+  Comments are claims to verify against code, not evidence.
 - Trace imports, call sites, persistence keys, IPC names, environment names,
   deep links, and packaging paths before moving or renaming anything.
 - Preserve runtime behavior and serialized compatibility unless a migration is
@@ -26,10 +27,16 @@ These instructions apply to the entire repository. Read and follow
 - A Zeros `meta/design.toml` registers a Design directory; legacy root
   `design.toml` remains readable. Local Code and Design use the same normal
   provider Read/Write/Edit/patch/shell tools and permissions.
-  The Design tag means edit Design source by default; a frame attached in Code
-  context means implement application code from that reference. Explicit user
-  instructions take precedence; mixed work needs no mode switch. Read `rules.md`,
+  Follow the user's request. Design work belongs in the active Design directory
+  and page. Send attaches the current canvas selection only while that workspace's
+  Design tab is active and visible. Attached frames default to Design source edits
+  unless the user asks for application code. Read `rules.md`,
   preserve stable frame IDs, and re-read changed files before editing.
+- Compatibility contracts retain `chats.composer_mode`,
+  `chats.composer_mode_revision`, and `chats.setComposerMode` for older clients.
+  Stored mode values are inert for prompt intent and tool access. Legacy draft
+  frame pins remain readable. Every new send derives its context from the visible
+  Local Design selection.
 - Frames contain HTML, CSS, supported local assets and CSS keyframes/transitions.
   Authored JavaScript, event handlers, framework runtimes and TSX do not execute.
   Components may declare options and a declarative template layer that Zeros
@@ -93,6 +100,16 @@ and lifecycle in `apps/control-plane/src/cloud/` and `apps/cloud-worker/src/`.
 - Treat native, bridge, Git, database, and remote reads as keyed server state.
   Share requests and retain the last confirmed exact-key snapshot during
   revalidation.
+- For a cold content read without a usable same-key snapshot, a quiet,
+  token-based skeleton may reserve final geometry. Expose the busy region
+  accessibly and keep decorative placeholders out of the accessibility tree.
+  Revalidation retains confirmed data; actionable errors and sign-in steps
+  remain explicit. Keep routine copy concise, and never use a loader, fade, or
+  timeout to hide a data waterfall. Avoid repeating the same transient status
+  or empty-state message in adjacent panes; show it once at the owning surface.
+- Give intentional actions immediate, restrained feedback through their
+  existing state. Keep motion brief, purposeful, and reduced-motion-aware; use
+  named durations, avoid layout animation, and never delay an action for effect.
 - Compute All, Uncommitted, Staged, and Unstaged Git views from their own
   comparisons; porcelain status only enriches them. The Changes badge is the
   All Changes total. An `AD` path contributes `0/0/1/1` respectively.
@@ -100,6 +117,8 @@ and lifecycle in `apps/control-plane/src/cloud/` and `apps/cloud-worker/src/`.
   separate explicit actions.
 - Publish route and destination identity atomically. Restore durable selections
   synchronously by semantic owner, then validate, bound, and prune them.
+- Back and Cancel return to the invoking surface, preserving its owner and
+  destination context.
 - Deleting an owner prunes normalized descendant cwd keys without crossing a
   separately registered, more-specific nested owner.
 - Warm likely destinations on pointer or focus intent; click handlers do not

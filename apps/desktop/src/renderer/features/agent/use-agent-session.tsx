@@ -339,7 +339,7 @@ export interface AgentSessionControls {
    *  (adapters advertising `agentCapabilities.steering`) or flushes it
    *  immediately when the chat is idle. Resolves false when refused —
    *  the message stays queued. */
-  steerQueued?(messageId: string): Promise<boolean>;
+  steerQueued?(messageId: string, prepareAttachments?: (payload: import("./refresh-prompt-attachments").PromptAttachments) => Promise<import("./refresh-prompt-attachments").PromptAttachments>): Promise<boolean>;
   /** Park the send queue while a queued message is being edited, so a turn
    *  settling mid-edit can't flush the edit target out from under the user. */
   holdQueue?(): void;

@@ -15,6 +15,9 @@ const toasts = vi.hoisted(() => ({ warning: vi.fn(), error: vi.fn() }));
 const app = vi.hoisted(() => ({ shellOpenUrl: vi.fn<(url: string) => Promise<void>>() }));
 const hub = vi.hoisted(() => ({
   devices: [] as Array<{ id: string; name: string }>,
+  bootErrors: new Map<string, string>(),
+  setSimulatorBootError: vi.fn<(deviceId: string, error: string) => void>(),
+  clearSimulatorBootError: vi.fn<(deviceId: string) => void>(),
   loadSimulatorHub: vi.fn<() => Promise<void>>(),
 }));
 
@@ -22,8 +25,15 @@ vi.mock("../simulator-api", () => api);
 vi.mock("../../../shared/ui/primitives/elements", () => ({ toast: toasts }));
 vi.mock("../../../platform/app", () => app);
 vi.mock("../simulator-hub-store", () => ({
+  clearSimulatorBootError: hub.clearSimulatorBootError,
   loadSimulatorHub: hub.loadSimulatorHub,
-  simulatorHubState: () => ({ snapshot: { devices: hub.devices }, error: null, loading: false }),
+  setSimulatorBootError: hub.setSimulatorBootError,
+  simulatorHubState: () => ({
+    snapshot: { devices: hub.devices },
+    bootErrors: hub.bootErrors,
+    error: null,
+    loading: false,
+  }),
   simulatorDevice: (snapshot: { devices: typeof hub.devices } | null, id: string | undefined) =>
     snapshot?.devices.find((device) => device.id === id) ?? null,
 }));
@@ -37,7 +47,8 @@ import {
 } from "../simulator-actions";
 import { ANDROID_STUDIO_URL, XCODE_APP_STORE_URL } from "../simulator-setup-model";
 
-const PHONE = { id: "FBF8387E-9B7A-4F2A-9ACE-6BDF338E0108", name: "iPhone 17" };
+const PHONE = { id: "FBF8387E-9B7A-4F2A-9ACE-6BDF338E0108", name: "iPhone 17", platform: "ios" as const };
+const PIXEL = { id: "Pixel_10_API_37", name: "Pixel 10", platform: "android" as const };
 
 beforeEach(() => {
   for (const mock of [...Object.values(api), ...Object.values(toasts), app.shellOpenUrl]) {
@@ -54,6 +65,13 @@ beforeEach(() => {
   app.shellOpenUrl.mockResolvedValue(undefined);
   hub.loadSimulatorHub.mockReset();
   hub.loadSimulatorHub.mockResolvedValue(undefined);
+  hub.bootErrors.clear();
+  hub.setSimulatorBootError.mockReset().mockImplementation((deviceId, error) => {
+    hub.bootErrors.set(deviceId, error);
+  });
+  hub.clearSimulatorBootError.mockReset().mockImplementation((deviceId) => {
+    hub.bootErrors.delete(deviceId);
+  });
   hub.devices = [];
 });
 
@@ -74,6 +92,27 @@ describe("simulator tab actions", () => {
     await bootSimulatorFromTab(PHONE);
     expect(toasts.warning).not.toHaveBeenCalled();
     expect(api.bootSimulator).toHaveBeenCalledWith(PHONE.id);
+  });
+
+  it("retains an Android startup failure after the device shuts down", async () => {
+    const message = "the emulator did not start in time";
+    api.bootSimulator.mockRejectedValueOnce(new Error(message));
+
+    await bootSimulatorFromTab(PIXEL);
+
+    expect(hub.setSimulatorBootError).toHaveBeenCalledWith(PIXEL.id, message);
+    expect(hub.bootErrors.get(PIXEL.id)).toBe(message);
+  });
+
+  it("does not show or retain an error when an Android boot is cancelled", async () => {
+    hub.bootErrors.set(PIXEL.id, "a previous startup failure");
+    api.bootSimulator.mockResolvedValueOnce("cancelled");
+
+    await bootSimulatorFromTab(PIXEL);
+
+    expect(hub.clearSimulatorBootError).toHaveBeenCalledWith(PIXEL.id);
+    expect(hub.bootErrors.has(PIXEL.id)).toBe(false);
+    expect(toasts.error).not.toHaveBeenCalled();
   });
 
   it("shows DeviceHub's own words when a boot or shutdown fails", async () => {

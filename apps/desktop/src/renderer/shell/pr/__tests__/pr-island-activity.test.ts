@@ -54,7 +54,7 @@ function mount(path = "/personal/project", id = "personal-workspace", rawKind = 
   const setLive = vi.fn();
   const context = {
     ...refreshRules, useDocumentActive, documentIsForeground, isCloudWorkspace, parseCloudScopedId,
-    document, window, Date, Promise, cloudPrReads, reconciledCloudPrReads, workspacePrRefVersion,
+    document, window, Date, Promise, cloudPrReads, reconciledCloudPrReads, workspacePrRefVersion, cloudPrRefVersion: workspacePrRefVersion,
     useCloudGithubPrDocument: () => ({ status: options.cloudStatus ?? "ready" }),
     useCloudGithubPrScope: () => cloudScope, cloudGithubPrScope: () => cloudScope,
     workspace: { id, path, repoRoot: path, prState: options.prState ?? "ready", repoSlug: "repo", prNumber: 42 },

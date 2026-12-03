@@ -7809,7 +7809,7 @@ describe("Claude host instruction freshness", () => {
     const scripted = makeScriptedQuery([[initMsg("native-prompt"), resultOk("native-prompt")], [initMsg("native-prompt"), resultOk("native-prompt")]], { keepAliveAfterResult: true });
     const adapter = new ClaudeSdkAdapter(makeCtx([], []), { queryFn: scripted.queryFn });
     try {
-      const { session } = await adapter.newSession({ cwd: "/tmp", systemInstruction: "Current workspace instructions A" });
+      const { session } = await adapter.newSession({ cwd: "/tmp", designSkill: true, systemInstruction: "Current workspace instructions A" });
       await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("A")] });
       await adapter.loadSession({ sessionId: session.sessionId, cwd: "/tmp", systemInstruction, providerBinding: { version: 1, kind: "native", providerId: "claude", resumeId: "native-prompt" } });
       await adapter.prompt({ sessionId: session.sessionId, prompt: [textBlock("B")] });
@@ -7817,6 +7817,8 @@ describe("Claude host instruction freshness", () => {
         { type: "preset", preset: "claude_code", snapshot: false, append: "Current workspace instructions A" },
         { type: "preset", preset: "claude_code", snapshot: false, ...(systemInstruction ? { append: systemInstruction } : {}) },
       ]);
+      expect(scripted.captured[0].plugins).toEqual([{ type: "local", path: expect.stringMatching(/zeros-design-skill$/) }]);
+      expect(scripted.captured[1].plugins).toBeUndefined();
       expect(scripted.captured[1].resume).toBe("native-prompt");
     } finally { await adapter.dispose(); }
   });

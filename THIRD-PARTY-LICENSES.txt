@@ -492,16 +492,16 @@ PACKAGE INVENTORY (688 resolved package/version records)
   Source: https://github.com/fontsource/font-files
   License documents: cc27b0f56350
 
-@hono/node-server@2.1.3
+@hono/node-server@2.1.11
   License: MIT
-  Surfaces: root pnpm workspace
+  Surfaces: control plane
   Author: Yusuke Wada <yusuke@kamawada.com> (https://github.com/yusukebe)
   Source: https://github.com/honojs/node-server
   License documents: 6895190430d8
 
-@hono/node-server@2.1.5
+@hono/node-server@2.1.6
   License: MIT
-  Surfaces: control plane
+  Surfaces: root pnpm workspace
   Author: Yusuke Wada <yusuke@kamawada.com> (https://github.com/yusukebe)
   Source: https://github.com/honojs/node-server
   License documents: 6895190430d8
@@ -2624,14 +2624,14 @@ hastscript@9.0.1
   Source: https://github.com/syntax-tree/hastscript
   License documents: dd1081884a92
 
-hono@4.13.11
+hono@4.13.16
   License: MIT
   Surfaces: root pnpm workspace
   Author: Yusuke Wada <yusuke@kamawada.com> (https://github.com/yusukebe)
   Source: https://github.com/honojs/hono
   License documents: a6ab98e5c77b
 
-hono@4.13.13
+hono@4.13.23
   License: MIT
   Surfaces: control plane
   Author: Yusuke Wada <yusuke@kamawada.com> (https://github.com/yusukebe)
@@ -14148,8 +14148,8 @@ matches this package.
 ================================================================================
 DOCUMENT 6895190430d8
 SHA-256: 6895190430d809c4c57a7582ecc2f99acbc2ea39a5dfad20262a41d5b3e91733
-Applies to: @hono/node-server@2.1.3, @hono/node-server@2.1.5
-Source labels: @hono/node-server@2.1.3 — LICENSE; @hono/node-server@2.1.5 — LICENSE
+Applies to: @hono/node-server@2.1.11, @hono/node-server@2.1.6
+Source labels: @hono/node-server@2.1.11 — LICENSE; @hono/node-server@2.1.6 — LICENSE
 ================================================================================
 
 MIT License
@@ -18605,8 +18605,8 @@ SOFTWARE.
 ================================================================================
 DOCUMENT a6ab98e5c77b
 SHA-256: a6ab98e5c77b9070c443eaff2ff81034a6f8cc05a7524d5098eb0f24defa0115
-Applies to: hono@4.13.11, hono@4.13.13
-Source labels: hono@4.13.11 — LICENSE; hono@4.13.13 — LICENSE
+Applies to: hono@4.13.16, hono@4.13.23
+Source labels: hono@4.13.16 — LICENSE; hono@4.13.23 — LICENSE
 ================================================================================
 
 MIT License

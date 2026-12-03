@@ -1,3 +1,4 @@
+import { resetCloudPrDirect } from "../platform/cloud-pr-direct";
 import type { WorkspaceAddress } from "@zeros/protocol/local-orchestration";
 import { clearChatSenders } from "../platform/chat-senders";
 import type { Workspace, WorkspaceRepository } from "../platform/git";
@@ -560,6 +561,7 @@ export function refreshCloudWorkspaceTitleSoon(target: CloudWorkspaceTarget): vo
 }
 
 export function clearCloudWorkspaceCatalog(): void {
+  resetCloudPrDirect();
   // Another account's attributions never carry over.
   clearChatSenders();
   for (const { timer } of titleReads.values()) clearTimeout(timer);

@@ -1,10 +1,9 @@
 # Playbook: performance and new runtime modules
 
-Use this for a performance change or a feature that adds canvas surfaces,
-background jobs, caches, native processes, media, or another rendering backend.
-Keep the existing Local/cloud capability boundary; Design is Local-only today.
-Personal and organization-owned Local must both work, including A → B → A.
-Numbers refer to `agents/zstack/principles.md`; 9 and 16 apply throughout.
+Use for performance changes or features adding surfaces, jobs, caches, native
+processes, media or renderers. Preserve Personal/org-Local and cloud boundaries
+(A → B → A); Design is Local-only. For Local transcript measures, use
+`agents/skills/zeros-ui.md`. Apply principles 9 and 16.
 
 1. Name the user-visible workload and resource budget before implementing.
    Separate opening, direct manipulation, source/agent updates, explicit

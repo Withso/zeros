@@ -19,7 +19,7 @@ vi.mock("../cloud-github-pr-capability", () => ({
   onCloudGithubPrContextChange: () => () => {},
 }));
 vi.mock("../../state/cloud-workspace-catalog", () => ({ refreshCloudWorkspace: vi.fn(async () => {}), cloudWorkspaceDocument: () => undefined }));
-vi.mock("../../shell/pr/pr-cache-forget", () => ({ forgetPrCachesForWorkspace: vi.fn() }));
+vi.mock("../../shell/pr/pr-cache-forget", () => ({ forgetPrCachesForWorkspace: vi.fn(), registerPrWorkspaceCacheForget: vi.fn() }));
 vi.mock("../../features/code-review/review-cache-forget", () => ({ forgetReviewCachesForFolders: vi.fn() }));
 vi.mock("../bridge/active-bridge", () => ({
   getActiveBridge: () => ({

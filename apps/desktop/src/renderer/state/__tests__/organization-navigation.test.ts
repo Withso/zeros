@@ -21,14 +21,15 @@ vi.mock("../use-projects", async original => ({
 }));
 
 const personal = "local-personal";
+const legacyPersonal = "legacy-personal";
 const orgA = "11111111-1111-4111-8111-111111111111", orgB = "33333333-3333-4333-8333-333333333333";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
 const targetA = { organizationId: orgA, workspaceId }, targetB = { organizationId: orgB, workspaceId };
 const folderA = cloudWorkspaceKey(targetA), folderB = cloudWorkspaceKey(targetB);
 const chatA = cloudScopedId(targetA, "chat"), chatB = cloudScopedId(targetB, "chat");
 const user = { sub: "account-a", email: "a@example.test", name: null, provider: "workos" as const };
-const organizations: OrganizationSummary[] = [personal, orgA, orgB].map(id => ({
-  id, name: id, slug: id, logo: null, isPersonal: id === personal, role: "owner", defaultTeamId: null,
+const organizations: OrganizationSummary[] = [personal, legacyPersonal, orgA, orgB].map(id => ({
+  id, name: id, slug: id, logo: null, isPersonal: id === personal || id === legacyPersonal, role: "owner", defaultTeamId: null,
   workspaceCapabilities: { local: true, cloud: id !== personal }, teamCapabilities: { multiple: false, canCreate: false },
 }));
 const me = { user: { id: user.sub, email: user.email, displayName: null, staffRole: null }, organizations, teams: organizations };
@@ -122,6 +123,26 @@ it("remembers Local Personal, organization-local and cloud destinations independ
     m.switchTo(org);
     expect(m.state()).toEqual({ page: "workspace", folder, chatId });
   }
+});
+
+it("does not restore an organization-local workspace after switching organizations in Settings", async () => {
+  const m = await setup();
+  m.open(orgA, "/team/team-work", "team-chat");
+  m.dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  m.selection.setActiveOrganizationSelection(orgB, false);
+  m.dispatch({ type: "RETURN_FROM_SETTINGS" });
+
+  expect(m.state()).toEqual({ page: "dashboard", folder: "/team/team-work", chatId: "team-chat" });
+});
+
+it("returns from Settings to a legacy Personal Local workspace without changing organizations", async () => {
+  const m = await setup();
+  io.rows = io.rows.map(row => row.id === "local" ? { ...row, organizationId: legacyPersonal } : row) as Workspace[];
+  m.open(personal, "/repo/local-work", "local-chat");
+  m.dispatch({ type: "SET_ACTIVE_PAGE", page: "settings" });
+  m.dispatch({ type: "RETURN_FROM_SETTINGS" });
+
+  expect(m.state()).toEqual({ page: "workspace", folder: "/repo/local-work", chatId: "local-chat" });
 });
 
 it("restores persisted organization destinations after module and store reload", async () => {

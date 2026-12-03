@@ -239,7 +239,7 @@ export function WorkbenchTabStrip({
           scope={scope}
         />
       </div>
-      <div className="min-w-0 flex-1" aria-hidden="true" />
+      <div className="min-w-0 flex-1 self-stretch" aria-hidden="true" data-tauri-drag-region />
     </div>
   );
 }

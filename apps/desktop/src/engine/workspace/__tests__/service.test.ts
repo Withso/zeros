@@ -424,10 +424,37 @@ describe("WorkspaceService", () => {
       expect(fs.readFileSync(result.absolutePath, "utf8")).toBe(
         "full-resolution-image",
       );
-      // Zeros writes no ignore rules; the repository decides what Git sees.
+      // Ordinary attachments remain governed by the repository's ignore rules.
       expect(fs.existsSync(path.join(dir, ".context/.gitignore"))).toBe(false);
     },
   );
+
+  it("keeps managed handoffs out of local Git changes without hiding ordinary attachments", async () => {
+    execFileSync("git", ["init", "--quiet"], { cwd: dir });
+    const handoff = (await svc.handle("attachment.write", {
+      workspaceId: LOCAL_MAIN_WORKSPACE_ID,
+      attachmentId: "managed-handoff",
+      base64: Buffer.from("managed test attachment").toString("base64"),
+      mimeType: "text/plain",
+      filename: "untitled-chat.handoff.txt",
+      managedHandoff: true,
+    })) as { relativePath: string };
+    const ordinary = (await svc.handle("attachment.write", {
+      workspaceId: LOCAL_MAIN_WORKSPACE_ID,
+      attachmentId: "ordinary-attachment",
+      base64: Buffer.from("ordinary test attachment").toString("base64"),
+      mimeType: "text/plain",
+      filename: "notes.txt",
+    })) as { relativePath: string };
+
+    const status = execFileSync(
+      "git",
+      ["status", "--short", "--untracked-files=all"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    expect(status).not.toContain(handoff.relativePath);
+    expect(status).toContain(ordinary.relativePath);
+  });
 
   it("rejects an oversized attachment from a paired remote client before writing", async () => {
     execFileSync("git", ["config", "user.email", "t@t"], { cwd: dir });
@@ -4437,7 +4464,7 @@ describe("WorkspaceService", () => {
     expect(show("hello.txt")).toBe("hi there");
     expect(show(`${directory}/${frame.file}`)).toContain("Shared changes");
     expect(show(`${directory}/meta/design.toml`)).toContain("canvas.json");
-    expect(show(`${directory}/rules.md`)).toContain("# Zeros Design");
+    expect(show(`${directory}/rules.md`)).toContain("# Design rules");
     expect(fs.readFileSync(path.join(dir, "hello.txt"), "utf8")).toBe("newer unstaged code\n");
     expect(execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: dir, encoding: "utf8" })).toBe("");
   });

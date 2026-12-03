@@ -64,7 +64,8 @@ describe("Keep in a cloud workspace's menu", () => {
 describe("an archived cloud workspace's line in the lists", () => {
   it("comes from the document, and is absent for a workspace that isn't archived or a server without retention", () => {
     h.doc = doc({ status: "archived", retention: { keep: false, archiveReason: "inactive", restores: "all" } });
-    expect(cloudArchiveLineFor(folder)).toBe("Archived after 30 days without activity. Unarchiving it restores everything.");
+    expect(cloudArchiveLineFor(folder)).toBe("Inactive for 30 days · Unarchive restores everything");
+    expect(cloudArchiveLineFor("/Users/me/local-folder")).toBeNull();
     h.doc = doc();
     expect(cloudArchiveLineFor(folder)).toBeNull();
     h.doc = doc({ status: "archived", retention: undefined });

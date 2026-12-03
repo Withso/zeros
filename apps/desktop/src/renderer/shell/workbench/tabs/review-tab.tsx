@@ -43,11 +43,14 @@ import {
 import {
   humanGitError,
   reviewReadFailure,
+  reviewStatusPending,
+  reviewStatusUnavailable,
   useReviewLiveData,
 } from "./review-data";
 import { useReviewGithubFailure } from "../../pr/review-github-failure";
 import { activityCount, composerChatFor, derivePrStatusView, reviewCommentViewer, summarizeChecks } from "./review-model";
 import {
+  githubPullRequestRepository,
   reviewCommentDocument,
   reviewCommentFileName,
   reviewCommentSourceKey,
@@ -56,11 +59,13 @@ import {
   timelineCommentItems,
   type ReviewCommentItem,
 } from "@/renderer/features/code-review/review-comment-reference";
-import { CommentsSection } from "./review-comments";
+import { CommentsSection, ReviewCommentsSkeleton } from "./review-comments";
 import { reviewRepositoryLabel } from "./review-repository-label";
 import { ErrorCallout } from "./review-shared-components";
 import {
   PrStatusCard,
+  ReviewHeaderLoading,
+  ReviewOverviewLoading,
   ReviewHeader,
   ReviewKnownHeader,
   ReviewOverviewLayout,
@@ -276,6 +281,8 @@ export function ReviewView({
         toast.info("Open a chat to add comments to it.");
         return;
       }
+      // The PR URL names the base repository, so fork PRs read correctly.
+      const repository = githubPullRequestRepository(snap.pr?.url || prUrl);
       appendCounter += 1;
       dispatch({
         type: "ENQUEUE_COMPOSER_APPEND",
@@ -287,13 +294,13 @@ export function ReviewView({
           attachments: items.map((item) => ({
             sourceKey: reviewCommentSourceKey(workspaceId, item.reference),
             name: reviewCommentFileName(item.reference),
-            text: reviewCommentDocument(item),
+            text: reviewCommentDocument(item, repository ?? githubPullRequestRepository(item.reference.url)),
             reference: item.reference,
           })),
         },
       });
     },
-    [dispatch, prNumber, activeChatId, chats, workspaceId],
+    [dispatch, prNumber, activeChatId, chats, workspaceId, snap.pr?.url, prUrl],
   );
 
   // ── published PR diff (Changes) — parent-owned so the sub-nav count and the
@@ -561,6 +568,8 @@ export function ReviewView({
         : null,
     [snap.pr, branch, snap.checks, snap.timeline],
   );
+  const statusLoading = reviewStatusPending(snap);
+  const statusUnavailable = reviewStatusUnavailable(snap);
   // Comments: the PR conversation, GitHub line comments, workspace comments
   // and code-scanning findings (the GitHub review source joins the last).
   const codeReview = useCodeReview({
@@ -573,8 +582,8 @@ export function ReviewView({
   // Unknown is not empty: Comments says it is reading, or that a read failed.
   const commentsLoading =
     (snap.timeline === null && !snap.resourceErrors.timeline) ||
-    (!!githubReview.source?.loading && !githubReview.snapshot) ||
-    (codeReview.loading && codeReview.threads.length === 0);
+    !!githubReview.source?.loading ||
+    codeReview.loading;
   // Any source it couldn't fully read (a failed read, a refused GitHub
   // connection, annotations that didn't load, a truncated review). The
   // workbench banner owns the failure and its Retry; Comments only says so.
@@ -582,7 +591,9 @@ export function ReviewView({
     !!snap.resourceErrors.timeline ||
     !!githubReview.error ||
     !!githubReview.notice ||
-    !!codeReview.error;
+    !!codeReview.error ||
+    !!codeReview.partial ||
+    (provider.family === "github" && !!inlineSnapshot && !threadsComplete);
   // Overview's comment sources fail into the same banner as the PR's other
   // reads, with a Retry that reloads them; the header refresh doesn't.
   const commentSourceError = useReviewGithubFailure(
@@ -728,6 +739,8 @@ export function ReviewView({
             prStatus={
               <PrStatusCard
                 view={statusView}
+                loading={statusLoading}
+                unavailable={statusUnavailable}
                 provider={provider}
                 pr={pr}
                 islandKind={islandKind}
@@ -749,9 +762,11 @@ export function ReviewView({
                 owner={workspaceId}
                 prNumber={prNumber}
                 cwd={cwd}
+                snapshotKey={JSON.stringify([provider.family, provider.hostOrigin, provider.cacheKey, workspaceId, repoSlug, cwd, prNumber])}
                 onAddToChat={addCommentsToChat}
               />
             }
+            detailsLoading={changeCounts === null}
             rail={
               <ReviewRail
                 pr={pr}
@@ -873,18 +888,12 @@ function ReviewPendingShell({
 }) {
   return (
     <div className="flex h-full min-h-0 flex-col" aria-busy="true">
-      <header className="flex shrink-0 flex-col px-5 pt-4 pb-3.5">
-        <div className="flex min-h-7 items-center">
-          <span className="bg-bg2 h-6 w-16 rounded-full" />
-        </div>
-        <p className="text-fg3 m-0 mt-3 text-xs tabular-nums">
-          {repoSlug ? `${repoSlug} · ` : ""}#{prNumber}
-        </p>
-        <span className="bg-bg2 mt-1.5 h-5 w-2/3 rounded-md" />
-        <p className="text-fg3 m-0 mt-4 truncate text-3xxs leading-4">
-          {baseBranch} ← {branch}
-        </p>
-      </header>
+      <ReviewHeaderLoading
+        prNumber={prNumber}
+        repoSlug={repoSlug}
+        baseBranch={baseBranch}
+        branch={branch}
+      />
       <ReviewSubnav
         sub={sub}
         onSubChange={onSubChange}
@@ -893,7 +902,9 @@ function ReviewPendingShell({
         checksCount={null}
         checks={summarizeChecks(null)}
       />
-      <div className="min-h-0 flex-1" />
+      <div className="min-h-0 flex-1">
+        {sub === "overview" ? <ReviewOverviewLoading comments={<ReviewCommentsSkeleton />} baseBranch={baseBranch} /> : null}
+      </div>
     </div>
   );
 }

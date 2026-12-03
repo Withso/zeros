@@ -95,6 +95,7 @@ export function SidebarWorkspaceHoverCard({
       text: buildActionPrompt("commit-and-push", {
         baseBranch: workspace.baseBranch,
         publish: status?.pushBranch && status.pushRemote ? { remote: status.pushRemote, branch: status.pushBranch } : null,
+        fork: status?.forkSource ?? null,
       })!,
       displayText: bubble.label,
       autoAction: bubble.autoAction,

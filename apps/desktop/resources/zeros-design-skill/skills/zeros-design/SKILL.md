@@ -7,63 +7,46 @@ compatibility: Zeros desktop on macOS, in Local Personal and organization-owned 
 
 # Zeros Design
 
-A Zeros Design directory is a folder of static HTML/CSS mockups ("frames") committed with the repository. The Design tab renders the frames on a canvas, and people and agents edit the same files. There is no separate copy, export or publish step: saving a file updates the canvas.
+The Zeros Design tab is a canvas over a folder of HTML and CSS files in this repository. People and agents edit the same files: saving a file updates the canvas, and nothing is copied, exported or committed on its own. How a design should look comes from the project, from its design system, its own skills and the folder's `rules.md`. This file explains the medium those designs live in.
 
-This file is the core contract. The reference pages beside it, under `reference/`, hold the details; the table below names the one to read first for each task. The directory's own `rules.md` adds project-specific guidance; read it too.
+## The folder and its pages
 
-## Know your context
+`meta/design.toml` registers a Design folder; Zeros writes it when someone creates the folder in the Design tab. `meta/canvas.json` is the canvas itself: its pages, and for each frame a stable ID, its source file, title, position and size, together with notes, link cards, themes and style sources. Every page has a folder that holds its frames. Something is on the canvas only when `canvas.json` lists it, so a frame is an HTML file plus its record in one page's `frames`.
 
-Zeros injects the facts for the current conversation. Read them before acting:
+## Frames
 
-- **Composer mode.** `Design` means the user wants Design source edited by default. `Code` means an attached frame is a reference for implementing application code; edit Design source only when the user asks.
-- **Active Design directory** (path relative to the workspace) and its registration ID.
-- **Pages** (`id`, `title`, `folder`) and the page the user is viewing. Add new frames to that page unless the user says otherwise.
-- **Native verification command** and a URL for `design list|styles|validate|capture|preview` (see `reference/verify.md`).
-- **Authoring method.** Local Personal and organization-owned local workspaces use the normal Read/Write/Edit/patch/shell tools. Cloud v2 has no Design authoring, preview or capture; do not route a cloud request to a Local workspace.
+A frame is an artboard: one HTML file rendered at its canvas size. HTML and CSS render, including classes, custom properties, `@keyframes`, transitions, inline SVG and local images and fonts. Scripts, event handlers, JSX/TSX, iframes and network requests do not run. Frame IDs and layer `data-oid` values are identities that selection, comments and people's edits attach to, so they survive changes to the markup.
 
-Provider permissions and Plan mode still apply. Saving never stages or commits; Git is a separate, explicit action.
+## Styles
 
-## Authoring contract
+Style lives in three places, and the Style panel shows each one differently.
 
-Every frame in a directory follows these rules, so people and agents share one vocabulary. `design validate` warns when a frame breaks rule 1, 3, 4 or 8, or when a component changes other than through its controls; the warnings never fail validation or block a save.
+- **Tokens** are the custom properties in `tokens.css` or a style source; themes give them other values (`[data-zd-theme="dark"]`). A value written as `var(--token)` appears as that token in the panel and follows the theme. A literal that equals a token appears as a plain value.
+- **Shared classes** in the folder's stylesheets or a style source are the style library. The panel lists them under "Styled by", and changing one changes every frame that uses it. A class defined inside one frame is not part of the library, so the panel cannot attribute it and the checks report it.
+- **A layer's own `style` attribute** holds one-off values. It is also where people's Style panel edits land, so the values in it are often a person's work.
 
-1. **Classes are global or a component's.** A global class lives in a Design stylesheet the frames link (`styles.css`, `tokens.css`) or a style source; a component's class lives in its main frame's `<style>` and is used only inside that component and its instances. Other frames define no classes of their own, and no class gets a second name: cards are `.card` in every frame, not `.tile` in the next.
-2. **States on the same markup.** Set a state with an attribute or a state class, never a second copy: `<button class="btn is-active" data-state="open">`. A component's hover, pressed, focus and disabled looks are its state variants (`<zd-variant name="hover" zd-state="hover">` with `:hover` rules in its main; `reference/states.md`).
-3. **Tokens, not their values.** Write `var(--name)` wherever a token holds the value: `color: var(--fg2)`, not the hex it resolves to.
-4. **Inline style for one-offs.** Inline declarations are for single values and for people's Style panel edits; anything used on several elements is a class: `.row { display: flex; gap: var(--space-2); }`.
-5. **`data-oid` only where needed.** Keep existing values; add stable ones only where selection must survive a restructure. A main frame's `data-oid` values name the layers its controls bind, so keep them stable. Existing `components/` files use `data-zid`.
-6. **Name meaningful layers.** `<section data-name="Pricing table">` (up to 80 characters).
-7. **Mark captured markup.** Markup captured or pasted from a site or an app carries `data-zd-captured` on its root, optionally naming its source (`<main data-zd-captured="zeros renderer">`); its classes are not this directory's vocabulary. A title such as `"Settings — captured"` tells people. The contract warnings skip marked markup, so mark only markup that really came from elsewhere, never the directory's own frames.
-8. **Three repeats make a component.** Markup repeated three or more times becomes a main frame: a frame whose `meta/canvas.json` record adds `"component": "card"`, with options for the values that change and slots for content, placed as `<zd-card heading="Plans"><p slot="body">Body</p></zd-card>` (`reference/format.md`, Components). Never add `components/<name>.html`; Zeros evaluates the template itself, so a component still holds no JavaScript. Anything an instance should change is a control: declare it and read it in the main (`{{ name }}`, `data-zd-if`, an attribute, or `var(--zd-name)` in its CSS). Never write `zd-style-<part>` or a visual style on an instance; its own `style` holds only its place and size.
+## Components
 
-## Workflow
+A component is a main frame whose canvas record names it (`"component": "card"`). The main's `<template data-zd-options>` declares options, which the inspector shows as Controls; Zeros evaluates the template itself (`{{ name }}`, `data-zd-if`, `data-zd-for`, `var(--zd-name)`), so a component is still HTML and CSS. Other frames place instances such as `<zd-card heading="Plans">`. An instance follows its main: people change only its controls, slots, size and position, so whatever should differ between instances is an option. Variants are named sets of option values, states such as hover or disabled are variants with `zd-state`, and slots take an instance's children. Markup that repeats across frames is what components are for.
 
-1. **Read** the directory's `rules.md`, `meta/canvas.json` (pages, frames, themes, style sources) and the frames the request names. Re-read a file right before you edit it.
-2. **Write** ordinary HTML and CSS with your normal tools, following the authoring contract: the directory's classes, the application's utilities and tokens (`var(--…)`), components for repeats, `@keyframes` and transitions. Save sources before the `meta/canvas.json` records that reference them.
-3. **Register** each new frame in `frames` and in exactly one page's `frames` array.
-4. **Verify** with the native command from your context, in proportion to the change.
-5. **Report** what you made, what you assumed, and anything you did not verify.
+## Layers
 
-## Which page to read first
+The Layers panel shows each frame's element tree, named by `data-name`. Markup captured from a real site or app carries `data-zd-captured` on its root, so its classes are not read as this project's vocabulary.
 
-| Task | Read first | Then |
-| --- | --- | --- |
-| Create or edit frames, pages, components or assets | [`reference/format.md`](reference/format.md) | [`reference/craft.md`](reference/craft.md) |
-| Recreate a reference image or an existing design | [`reference/craft.md`](reference/craft.md) | [`reference/verify.md`](reference/verify.md) |
-| Tokens, themes, fonts, style sources, syncing the application's styles, or tidying changes made by hand | [`reference/styling.md`](reference/styling.md) | [`reference/verify.md`](reference/verify.md) |
-| Show every state or variant of a component or screen | [`reference/states.md`](reference/states.md) | [`reference/format.md`](reference/format.md) |
-| Read a frame a person has edited, or predict how markup appears in the inspector | [`reference/editor.md`](reference/editor.md) | [`reference/styling.md`](reference/styling.md) |
-| Check one frame or many generated frames | [`reference/verify.md`](reference/verify.md) | |
-| Implement application code from a frame | [`reference/implement.md`](reference/implement.md) | [`reference/styling.md`](reference/styling.md) |
+## People, Git and checks
 
-## At a glance
+People may be editing the canvas while an agent works, and their edits write to the same files. Changes show in the Changes tab, and saving never stages or commits. A Git conflict pauses the canvas until the files are resolved.
 
-- Frames render HTML and CSS (classes, custom properties, `@keyframes`, transitions), inline SVG, and raster images and fonts from the Design directory or a style source. Scripts, inline event handlers, JSX/TSX, iframes and network requests do not run. The full table is in `reference/format.md`.
-- A directory holds up to 64 pages of up to 1,000 frames each; 12 frames stay live on the canvas and the rest show a still image (`reference/format.md`, Limits).
-- Inspector edits land in the same files, mostly as declarations in the edited element's `style` attribute (`reference/editor.md`).
+Each turn Zeros names the active folder, the page open in the Design tab and a verification command. A message sent from the Design tab carries the selected frames or layers. `design validate` runs the authoring checks: classes defined in a frame, literals that match a token, repeated inline styles and repeated markup. After a frame renders, the canvas also reports contrast, overflow and spacing. `design capture` renders a PNG and `design preview` serves the frame over HTTP.
 
-## Git, conflicts and concurrency
+## References for specific details
 
-- Code and Design share one checkout, branch and index. Commit Design files with the code they belong to when the user asks for a commit.
-- A Git conflict pauses the canvas until the source is resolved; repair files with normal tools and keep every ID.
-- Another person or agent may be editing. Re-read before each edit, change only what the task needs, and never overwrite concurrent work.
+| Topic | Page |
+| --- | --- |
+| Page and frame records, assets, components, options, slots, limits | [`reference/format.md`](reference/format.md) |
+| Layout, type, recreating a reference | [`reference/craft.md`](reference/craft.md) |
+| Tokens, themes, fonts, style sources, tidying hand edits | [`reference/styling.md`](reference/styling.md) |
+| States and variants | [`reference/states.md`](reference/states.md) |
+| What the inspector writes and how markup appears in it | [`reference/editor.md`](reference/editor.md) |
+| Checks, captures and preview | [`reference/verify.md`](reference/verify.md) |
+| Implementing application code from a frame | [`reference/implement.md`](reference/implement.md) |

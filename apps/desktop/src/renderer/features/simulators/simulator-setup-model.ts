@@ -90,7 +90,7 @@ function androidSetupRow(
         tone: "warning",
         message: "No Android simulators yet",
         detail: "Add one in Android Studio's Device Manager.",
-        action: studio ? OPEN_ANDROID_STUDIO : null,
+        action: studio ? OPEN_ANDROID_STUDIO : GET_ANDROID_STUDIO,
         checkAgain: true,
       };
     }

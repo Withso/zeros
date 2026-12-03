@@ -45,6 +45,7 @@ function reconstructAttachment(
     name: string;
     mimeType: string;
     kind: "image" | "text" | "file";
+    designFrame?: AgentTextMessageAttachment["designFrame"];
     thumbnailUri?: string;
     diskPath?: string;
     attachmentId?: string;
@@ -66,6 +67,7 @@ function reconstructAttachment(
     data,
     text: seg.kind === "text" ? "" : undefined,
     size: seg.size ?? (data ? approxBytes(data) : 0),
+    ...(seg.designFrame ? { designFrame: seg.designFrame } : {}),
     ...(seg.delivery ? { delivery: seg.delivery } : {}),
     validation: { ok: true },
     ...(seg.diskPath ? { diskPath: seg.diskPath } : {}),
@@ -93,6 +95,7 @@ export function messageToEditorContent(opts: {
               mimeType: a.mimeType,
               kind: a.kind,
               thumbnailUri: a.thumbnailUri,
+              designFrame: a.designFrame,
               diskPath: a.diskPath,
               attachmentId: a.attachmentId,
               delivery: a.delivery,

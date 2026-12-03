@@ -36,6 +36,7 @@ import "./settings-page.css";
 import { useRetainedViewKeys } from "../../shell/use-retained-view-keys";
 import { useScrollMemoryRef } from "../../shell/scroll-memory";
 import { useInstantViewSwitch } from "../../shared/ui/use-instant-view-switch";
+import { useSettingsEscape } from "./settings-escape";
 import {
   Palette,
   Settings,
@@ -725,8 +726,19 @@ function ScopedSettingsPage({ owner }: { owner: string }) {
   );
 
   const handleBack = () => {
-    dispatch({ type: "SET_ACTIVE_PAGE", page: "dashboard" });
+    dispatch({ type: "RETURN_FROM_SETTINGS" });
   };
+  // Escape mirrors the visible back control: a GitHub provider page returns
+  // to its section's directory first, as its own back button does.
+  useSettingsEscape(pageActive, () => {
+    const section = activeSection?.id;
+    if (unified && selection.scope === "user" && (section === "integrations" || section === "org-github") &&
+      providerDirectory !== section) {
+      showProviderDirectory(section);
+      return;
+    }
+    handleBack();
+  });
 
   const renderSectionNav = (section: SectionDef) => (
     <SectionNavButton

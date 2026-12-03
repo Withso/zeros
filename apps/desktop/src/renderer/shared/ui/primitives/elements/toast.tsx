@@ -127,11 +127,11 @@ export function ToastCard({
         />
       )}
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <div className="text-fg1 text-xs leading-4.5 font-medium break-words">
+        <div className="text-fg1 text-xs leading-4.5 font-medium break-words select-text">
           {message}
         </div>
         {description && (
-          <div className="text-fg2 text-3xxs leading-4 break-words">
+          <div className="text-fg2 text-3xxs leading-4 break-words select-text">
             {description}
           </div>
         )}

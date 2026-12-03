@@ -426,6 +426,7 @@ type ContextAttachmentWriteArgs = AttachmentTransferOptions & {
   base64: string;
   mimeType: string;
   filename: string;
+  managedHandoff?: boolean;
 };
 
 /** Capture both transport and destination for the WHOLE import, including
