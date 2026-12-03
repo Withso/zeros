@@ -8,7 +8,7 @@
 // it cannot show exactly as the cloud connection would; `readCloudPr` then reads through the control plane.
 
 import { isElectron, nativeInvoke } from "./runtime";
-import { cloudGithubPrRoute, cloudPrChangeMarkers, cloudPrDisplayStamp, onCloudGithubPrWrite } from "./cloud-github-pr";
+import { cloudGithubPrRoute, cloudPrBaseStamp, cloudPrChangeMarkers, cloudPrDisplayStamp, onCloudGithubPrWrite } from "./cloud-github-pr";
 import { cloudGithubPrPin } from "./cloud-github-pr-capability";
 import { cloudWorkspaceKey } from "./bridge/cloud-workspace-key";
 import { documentIsForeground } from "../shared/lib/element-activity";
@@ -32,7 +32,12 @@ const declinedByMain = (error: unknown) => (error as { code?: unknown } | null)?
  * change markers (confirmed connection generation, checkout and ref lifetime). */
 const lifetimeOf = (workspaceId: string, prNumber: number) => {
   const stamp = cloudPrDisplayStamp(workspaceId, prNumber), markers = stamp ? cloudPrChangeMarkers(workspaceId, prNumber) : null;
-  return stamp && markers ? { markers, key: JSON.stringify([stamp, markers]) } : null;
+  if (!stamp || !markers) return null;
+  // `base`: the same without the refusal/write generation. A declined PR stays declined across refusals (so a
+  // persistent denial does not re-ask main on every server refusal), and an automatic retry stays within it.
+  const { presentation: _presentation, ...markersWithoutPresentation } = markers;
+  return { markers, key: JSON.stringify([stamp, markers]),
+    base: JSON.stringify([cloudPrBaseStamp(workspaceId, prNumber), markersWithoutPresentation]) };
 };
 
 /** Sign-out or account switch: forget what main declined and the reads in flight. */
@@ -59,7 +64,7 @@ export function canReadCloudPrDirect(workspaceId: string, prNumber: number): boo
   let body: ReturnType<typeof request>;
   try { body = request(workspaceId, prNumber); } catch { return false; }
   const lifetime = body && lifetimeOf(workspaceId, prNumber);
-  return !!lifetime && (declined.get(JSON.stringify([lifetime.key, workspaceId, body])) ?? 0) <= Date.now();
+  return !!lifetime && (declined.get(JSON.stringify([lifetime.base, workspaceId, body])) ?? 0) <= Date.now();
 }
 
 /** Conductor's PR status cadence for a PR this Mac reads itself (Conductor 0.102.2's scheduler and quota gate):
@@ -84,8 +89,8 @@ export function cloudPrLiveCadenceMs(workspaceId: string, prNumber: number | nul
  * ordinary file changes never add GitHub queries between the scheduler's ticks. */
 export function cloudPrReadWindowMs(cadenceMs: number, at = Date.now()): number {
   const next = Math.ceil((at + 1) / cadenceMs) * cadenceMs;
-  // A read settling within a second of a tick also answers that tick, so no burst lands just before it.
-  return next - at < 1_000 ? next + cadenceMs - at - 100 : next - at - 100;
+  // A read settling just before a tick (within a second, or half the cadence) also answers that tick.
+  return next - at < Math.min(1_000, cadenceMs / 2) ? next + cadenceMs - at - 100 : next - at - 100;
 }
 
 // No settled answer is reused: like Conductor's fresh command per poll, every read reaches main, which applies the
@@ -111,9 +116,9 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
   const lifetime = lifetimeOf(workspaceId, prNumber);
   if (!lifetime) return null;
   const invoke = { ...body, hint: lifetime.markers };
-  const key = JSON.stringify([lifetime.key, workspaceId, body]);
+  const key = JSON.stringify([lifetime.key, workspaceId, body]), declineKey = JSON.stringify([lifetime.base, workspaceId, body]);
   const current = () => lifetimeOf(workspaceId, prNumber)?.key === lifetime.key;
-  if ((declined.get(key) ?? 0) > Date.now()) return null;
+  if ((declined.get(declineKey) ?? 0) > Date.now()) return null;
   watchWrites();
   return new Promise((resolve, reject) => {
     const joined = batches.get(key);
@@ -139,7 +144,7 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
       // is remembered for the current lifetime.
       if (!current()) { for (const waiter of batch.waiters) waiter.reject(changed()); return; }
       if (declinedByMain(error)) {
-        declined.set(key, Date.now() + DECLINED_MS);
+        declined.set(declineKey, Date.now() + DECLINED_MS);
         while (declined.size > 256) declined.delete(declined.keys().next().value!);
       }
       for (const waiter of batch.waiters) waiter.reject(error);
@@ -151,13 +156,15 @@ export function readCloudPrDirect(workspaceId: string, part: Part, prNumber: num
  * under the account, connection generation and catalog pin lifetime it started in, checked as the fallback starts. */
 export function readCloudPr<T>(workspaceId: string, part: "pr" | "checks", prNumber: number,
   server: () => Promise<T> | null, retried = false): Promise<T> | null {
-  const lifetime = lifetimeOf(workspaceId, prNumber)?.key ?? null;
+  const started = lifetimeOf(workspaceId, prNumber), lifetime = started?.key ?? null;
   const direct = (part === "pr" ? readCloudPrDirect(workspaceId, "pr", prNumber)
     : readCloudPrDirect(workspaceId, "checks", prNumber)) as Promise<T> | null;
   if (!direct) return server();
   return direct.catch(error => {
     // Superseded by a change made while it was in flight: read once more under the new lifetime.
-    if (superseded(error) && !retried) return readCloudPr(workspaceId, part, prNumber, server, true) ?? Promise.reject(error);
+    // Only a refusal or write within the same account, connection and checkout: anything else is the caller's change.
+    if (superseded(error) && !retried && started && lifetimeOf(workspaceId, prNumber)?.base === started.base)
+      return readCloudPr(workspaceId, part, prNumber, server, true) ?? Promise.reject(error);
     if (!declinedByMain(error)) throw error;
     if ((lifetimeOf(workspaceId, prNumber)?.key ?? null) !== lifetime) throw changed();
     return server() ?? Promise.reject(error);

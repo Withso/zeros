@@ -45,6 +45,8 @@ export const CloudPrStatusRequestSchema = z.object({
   hint: z.object({ connection: z.string().min(1).max(320), checkout: z.string().min(1).max(64),
     /** The workspace's own ref notices, shared by its repositories. */
     workspace: z.string().min(1).max(32).optional(),
+    /** The PR's refusal/write generation: fences shared GitHub work only. */
+    presentation: z.string().min(1).max(32).optional(),
     /** The cloud connection generation the renderer last confirmed (Settings or status read). */
     generation: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict().optional(),
 }).strict();
@@ -361,7 +363,7 @@ export function createCloudPrReader(deps: CloudPrReaderDeps) {
     return { read: { ...pin, prNumber: request.prNumber, githubUserId },
       // The connection lifetime a shared GitHub request must belong to: a read from before a switch never serves after.
       lifetime: [account.value?.generation ?? null, request.hint?.connection ?? null, request.hint?.checkout ?? null,
-        request.hint?.workspace ?? null],
+        request.hint?.workspace ?? null, request.hint?.presentation ?? null],
       // Current while the account evidence is the same entry and this repository's pin is unchanged (a sibling
       // repository's re-read of the same workspace document leaves it current).
       // A sibling repository's pending re-read of the document is awaited, then this repository's pin compared.

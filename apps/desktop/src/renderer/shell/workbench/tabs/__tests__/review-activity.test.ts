@@ -68,6 +68,16 @@ describe("Review of a PR this Mac reads itself", () => {
   });
 });
 
+describe("Review after a confirmed access refusal", () => {
+  it("does not reload at once on mount, so a persistent denial costs one request per interval", async () => {
+    const { noteCloudPrRefusal } = await import("../../../../platform/cloud-pr-refusals");
+    noteCloudPrRefusal("cloud://org/refused");
+    Fixture("cloud://org/refused");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(provider.getPr).not.toHaveBeenCalled();
+  });
+});
+
 describe("Review writes", () => {
   it("apply to the revision the rendered controls show, not one a background refresh published since", async () => {
     const id = "cloud://org/clicked", a = "a".repeat(40), b = "b".repeat(40);

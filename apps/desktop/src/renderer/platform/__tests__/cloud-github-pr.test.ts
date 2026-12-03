@@ -476,17 +476,21 @@ describe("change markers main keys Mac reads by", () => {
 });
 
 describe("a refusal or a write retires Mac reads in flight", () => {
-  it("advances the PR's stamp and checkout marker on a confirmed access refusal and on a successful write", async () => {
+  it("advances the PR's stamp and presentation marker on a confirmed refusal (SSO included) and on a successful write", async () => {
     const { cloudPrChangeMarkers, cloudPrDisplayStamp } = await import("../cloud-github-pr");
+    const { cloudPrRecentlyRefused } = await import("../cloud-pr-refusals");
     const id = cloudWorkspaceKey(target);
-    const before = { stamp: cloudPrDisplayStamp(id, 7), checkout: cloudPrChangeMarkers(id, 7)!.checkout };
-    f.request.mockRejectedValueOnce(Object.assign(new Error("denied"), { code: "github_cloud_access_denied" }));
+    const before = { stamp: cloudPrDisplayStamp(id, 7), markers: cloudPrChangeMarkers(id, 7)! };
+    f.request.mockRejectedValueOnce(Object.assign(new Error("SSO"), { code: "github_sso_required" }));
     await requestCloudGithubPr(target, "gh.prCommits", { prNumber: 7 }).catch(() => {});
-    const refused = { stamp: cloudPrDisplayStamp(id, 7), checkout: cloudPrChangeMarkers(id, 7)!.checkout };
+    const refused = { stamp: cloudPrDisplayStamp(id, 7), markers: cloudPrChangeMarkers(id, 7)! };
     expect(refused.stamp).not.toBe(before.stamp);
-    expect(refused.checkout).not.toBe(before.checkout);
+    expect(refused.markers.presentation).not.toBe(before.markers.presentation);
+    // Not an evidence change: main re-reads no workspace document for it.
+    expect(refused.markers.checkout).toBe(before.markers.checkout);
+    expect(cloudPrRecentlyRefused(id)).toBe(true);
     f.request.mockResolvedValueOnce({ authority, result: pr }).mockResolvedValueOnce({ authority, result: pr });
     await requestCloudGithubPr(target, "gh.prUpdate", { prNumber: 7, body: "b", revision: { headSha: pr.headSha, baseSha: pr.baseSha } });
-    expect(cloudPrChangeMarkers(id, 7)!.checkout).not.toBe(refused.checkout);
+    expect(cloudPrChangeMarkers(id, 7)!.presentation).not.toBe(refused.markers.presentation);
   });
 });

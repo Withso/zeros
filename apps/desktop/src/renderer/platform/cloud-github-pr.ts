@@ -22,6 +22,7 @@ import {
 import { cloudRepositoryLayout } from "./bridge/cloud-repository-routing";
 import { forgetPrCachesForWorkspace } from "../shell/pr/pr-cache-forget";
 import { workspacePrRefVersion } from "../shell/pr/pr-ref-version";
+import { noteCloudPrRefusal } from "./cloud-pr-refusals";
 import { forgetReviewCachesForFolders } from "../features/code-review/review-cache-forget";
 import { invalidateCloudGithubPrScope } from "./cloud-github-pr-scope";
 
@@ -140,17 +141,31 @@ export function requestCloudGithubPrFor(workspaceId: unknown, op: string, input:
 /** Per PR route key: advanced by a confirmed access refusal or a successful write. A Mac read from before either is
  * never joined or delivered afterwards, in the renderer or in main (Conductor's retry issues a fresh command). */
 const presentations = new Map<string, number>();
-let presentationCounter = 0;
-function retirePresentation(key: string): void {
+let presentationCounter = 0, presentationFloor = 0;
+function retirePresentation(key: string, refused = false): void {
   presentations.delete(key);
   presentations.set(key, ++presentationCounter);
-  while (presentations.size > 256) presentations.delete(presentations.keys().next().value!);
+  // Never back to an older value: an evicted route takes the floor, which only rises.
+  while (presentations.size > 256) {
+    const [evictedKey, evicted] = presentations.entries().next().value!;
+    presentations.delete(evictedKey);
+    presentationFloor = Math.max(presentationFloor, evicted);
+  }
+  if (refused) noteCloudPrRefusal(key);
 }
 const presentationOf = (target: CloudWorkspaceTarget, repositoryKey?: string) =>
-  presentations.get(repositoryKey ?? cloudWorkspaceKey(target)) ?? 0;
-const stampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) => JSON.stringify([getOrganizationStoreGeneration(), epoch,
-  scopeEpochs.get(target.organizationId) ?? 0, cloudGithubPrCatalogContext(target, repositoryKey)?.version ?? null,
-  presentationOf(target, repositoryKey)]);
+  Math.max(presentationFloor, presentations.get(repositoryKey ?? cloudWorkspaceKey(target)) ?? 0);
+/** The account, connection scope and catalog pin lifetime, without the refusal/write generation. */
+const baseStampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) => JSON.stringify([getOrganizationStoreGeneration(), epoch,
+  scopeEpochs.get(target.organizationId) ?? 0, cloudGithubPrCatalogContext(target, repositoryKey)?.version ?? null]);
+const stampFor = (target: CloudWorkspaceTarget, repositoryKey?: string) =>
+  JSON.stringify([baseStampFor(target, repositoryKey), presentationOf(target, repositoryKey)]);
+/** The stamp without the refusal/write generation: what a declined read and an automatic retry are keyed by. */
+export function cloudPrBaseStamp(workspaceId: string, prNumber: number): string | null {
+  let scope: CloudGithubPrRoute | null;
+  try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
+  return scope ? baseStampFor(scope.target, scope.repository?.key) : null;
+}
 /** The cloud connection generation this renderer last confirmed, per organization (any Settings or status read). */
 const connectionGenerations = new Map<string, string>();
 export function noteCloudGithubConnectionGeneration(organizationId: string, generation: string): void {
@@ -174,7 +189,7 @@ export function cloudPrRefVersion(workspaceId: string): number {
     scope.repository ? workspacePrRefVersion(scope.repository.key) : 0) : own;
 }
 export function cloudPrChangeMarkers(workspaceId: string, prNumber: number):
-  { connection: string; checkout: string; workspace: string; generation?: string } | null {
+  { connection: string; checkout: string; workspace: string; presentation: string; generation?: string } | null {
   let scope: CloudGithubPrRoute | null;
   try { scope = cloudGithubPrRoute(workspaceId, "gh.prGet", { prNumber }); } catch { return null; }
   if (!scope) return null;
@@ -186,7 +201,9 @@ export function cloudPrChangeMarkers(workspaceId: string, prNumber: number):
     connection: JSON.stringify([rendererInstance, getOrganizationStoreGeneration(), epoch, scopeEpochs.get(organizationId) ?? 0,
       generation ?? null]),
     // This repository's own lifetime (its catalog version and its own ref notices).
-    checkout: `${version}:${own}:${presentationOf(scope.target, scope.repository?.key)}`,
+    checkout: `${version}:${own}`,
+    // Fences main's shared GitHub work only (no evidence re-read): a read from before a refusal or write is not joined.
+    presentation: String(presentationOf(scope.target, scope.repository?.key)),
     // The workspace's ref notices, shared by its repositories: one document re-read covers them all.
     workspace: String(workspacePrRefVersion(root)),
     ...(generation ? { generation } : {}) };
@@ -448,11 +465,14 @@ export function requestCloudGithubPr(
           "github_connection_required",
           "github_repository_unavailable",
           "github_cloud_access_denied",
+          "github_sso_required",
+          "github_installation_required",
+          "github_installation_suspended",
           "not_found",
         ].includes(String(error.code))
       ) {
         snapshots.delete(key);
-        retirePresentation(key);
+        retirePresentation(key, true);
         forgetPresentation(key);
       }
       if (

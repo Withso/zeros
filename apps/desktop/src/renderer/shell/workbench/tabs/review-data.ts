@@ -47,7 +47,8 @@ import {
   shouldPollPrStatus,
 } from "../../pr/pr-status-refresh";
 import { registerPrWorkspaceCacheForget } from "../../pr/pr-cache-forget";
-import { workspacePrRefVersion } from "../../pr/pr-ref-version";
+import { cloudPrRefVersion } from "../../../platform/cloud-github-pr";
+import { cloudPrRecentlyRefused } from "../../../platform/cloud-pr-refusals";
 import { isCloudWorkspace, parseCloudScopedId } from "../../../platform/bridge/cloud-workspace-key";
 import { cloudGithubPrScope, useCloudGithubPrScope } from "../../../platform/cloud-github-pr-scope";
 import { documentIsForeground, observeForeground, pollAtCadence, pollWhileForeground } from "../../../shared/lib/element-activity";
@@ -321,7 +322,7 @@ async function refreshFull(
   const e = entryFor(key);
   if (e.inflightFull) return e.inflightFull;
   const generation = e.generation;
-  e.refsVersion = workspacePrRefVersion(target.workspaceId);
+  e.refsVersion = cloudPrRefVersion(target.workspaceId);
   e.inflightFull = (async () => {
     let superseded = false;
     let stopAfterAuth = false;
@@ -514,7 +515,7 @@ export function prefetchReviewLiveData(
     if (entry.inflightFull) return entry.inflightFull;
     if (
       entry.snap.loadedAt > 0 &&
-      entry.refsVersion === workspacePrRefVersion(workspaceId) &&
+      entry.refsVersion === cloudPrRefVersion(workspaceId) &&
       !entry.snap.stale &&
       Date.now() - entry.snap.loadedAt <= FULL_POLL_MS
     ) {
@@ -555,7 +556,7 @@ export function useReviewLiveData(args: {
   const scope = useCloudGithubPrScope(workspaceId);
   const key = reviewCacheKey(provider, workspaceId, prNumber, scope);
   const target = targetForReview(provider, workspaceId, prNumber);
-  const refsVersion = workspacePrRefVersion(workspaceId);
+  const refsVersion = cloudPrRefVersion(workspaceId);
 
   const read = () => entryFor(key).snap;
   const snap = useSyncExternalStore(
@@ -584,8 +585,11 @@ export function useReviewLiveData(args: {
   useEffect(() => {
     if (!initialActive || !documentIsForeground()) return;
     const e = entryFor(key);
+    // Just refused (its presentation was cleared): the next poll asks again, not this mount, so a persistent denial
+    // costs one request per interval.
+    if (cloudPrRecentlyRefused(workspaceId)) return;
     if (e.snap.loadedAt === 0 && !e.inflightFull) void refresh();
-  }, [key, refresh, initialActive]);
+  }, [key, refresh, initialActive, workspaceId]);
 
   // Event bus: engine git/gh writes + agent turn-end. Active → refresh, at
   // most once per REVIEW_REFRESH_KEY_MIN_INTERVAL_MS with a trailing read;
@@ -666,6 +670,8 @@ export function useReviewLiveData(args: {
       // A visibility/focus pair observes the same boundary. It must not
       // invalidate the first read and force an unnecessary successor.
       if (entry.inflightFull) return;
+      // Just refused: the next interval asks again.
+      if (cloudPrRecentlyRefused(target.workspaceId)) return;
       const snapshot = entry.snap;
       if (shouldRefreshReviewSnapshot(effectivePrPollState(snapshot.pr), "resume") &&
           shouldRefreshReviewOnResume(snapshot)) void refresh();

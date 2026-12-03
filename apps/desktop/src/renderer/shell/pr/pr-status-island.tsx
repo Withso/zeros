@@ -344,6 +344,9 @@ export function PrStatusIsland({
   // The GitHub cadence lane's tick: it reads only GitHub, in its own effect, so it never cancels or replaces the
   // workspace's Git read (Conductor schedules PR status apart from workspace changes).
   const [githubTickAt, setGithubTickAt] = useState(0);
+  // This surface's current activity, read when a tick's reply arrives (a retained surface may have been left).
+  const activeRef = useRef(active);
+  activeRef.current = active && observing;
   // The dataKey active on the previous effect run. Hidden retained surfaces
   // clear it, so every false→true reveal is an activation even though their
   // semantic dataKey and component instance remain unchanged.
@@ -529,7 +532,7 @@ export function PrStatusIsland({
       rememberIslandData(dataKey, next);
       setLive({ key: dataKey, data: next });
       // A result arriving after the window hid starts no reconciliation (its surface is inert).
-      if (p.status === "fulfilled" && documentIsForeground()) reconcilePrRow(p, workspace, prNumber, false);
+      if (p.status === "fulfilled" && documentIsForeground() && activeRef.current) reconcilePrRow(p, workspace, prNumber, false);
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a tick is the only trigger; the rest is read at tick time

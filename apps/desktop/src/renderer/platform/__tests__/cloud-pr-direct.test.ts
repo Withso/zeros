@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const f = vi.hoisted(() => ({ invoke: vi.fn(), route: vi.fn(), pin: vi.fn(), stamp: "s1" as string | null,
   /** Replaces the stamp from the Nth lookup on, to change the lifetime between two steps of one read. */
-  changeAt: Infinity, lookups: 0, generation: "a".repeat(64), writeListeners: [] as Array<() => void> }));
+  changeAt: Infinity, lookups: 0, generation: "a".repeat(64), writeListeners: [] as Array<() => void>,
+  base: undefined as string | undefined, presentation: "0" }));
 vi.mock("../runtime", () => ({ nativeInvoke: f.invoke, isElectron: () => true }));
 vi.mock("../cloud-github-pr", () => ({ cloudGithubPrRoute: f.route,
   cloudPrDisplayStamp: () => ++f.lookups >= f.changeAt ? "changed" : f.stamp,
-  cloudPrChangeMarkers: () => ({ connection: f.stamp ?? "none", checkout: "1", generation: f.generation }),
+  cloudPrBaseStamp: () => f.base ?? f.stamp,
+  cloudPrChangeMarkers: () => ({ connection: f.base ?? f.stamp ?? "none", checkout: "1", presentation: f.presentation, generation: f.generation }),
   onCloudGithubPrWrite: (listener: () => void) => { f.writeListeners.push(listener); return () => {}; } }));
 vi.mock("../cloud-github-pr-capability", () => ({ cloudGithubPrPin: f.pin }));
 import { cloudPrLiveCadenceMs, readCloudPr, readCloudPrDirect, resetCloudPrDirect } from "../cloud-pr-direct";
@@ -22,7 +24,7 @@ beforeEach(() => {
   f.invoke.mockReset(); f.route.mockReset(); f.pin.mockReset();
   f.route.mockReturnValue({ target });
   f.pin.mockReturnValue(pinned);
-  f.stamp = "s1"; f.changeAt = Infinity; f.lookups = 0; f.generation = "a".repeat(64);
+  f.stamp = "s1"; f.changeAt = Infinity; f.lookups = 0; f.generation = "a".repeat(64); f.base = undefined; f.presentation = "0";
 });
 
 describe("cloud PR status read on this Mac", () => {
@@ -32,7 +34,7 @@ describe("cloud PR status read on this Mac", () => {
     expect(got).toEqual(pr); expect(checked).toEqual(checks);
     expect(f.invoke).toHaveBeenCalledOnce();
     expect(f.invoke).toHaveBeenCalledWith("cloud_pr_status", { ...target, prNumber: 7,
-      expected: { repositoryId: "4242", branch: "feature" }, hint: { connection: "s1", checkout: "1", generation: "a".repeat(64) } });
+      expected: { repositoryId: "4242", branch: "feature" }, hint: { connection: "s1", checkout: "1", presentation: "0", generation: "a".repeat(64) } });
   });
 
   it("names the repository folder of a workspace of several", async () => {
@@ -122,9 +124,10 @@ describe("a refusal made under an earlier confirmed generation", () => {
     f.generation = "b".repeat(64);
     f.invoke.mockResolvedValue({ pr, checks });
     fail(declined());
-    // The superseded read is read once more under the new lifetime, on this Mac: no server read, nothing remembered.
-    await expect(late).resolves.toEqual(pr);
+    // A connection change is the caller's: no automatic retry under it, no server read, nothing remembered.
+    await expect(late).rejects.toThrow(/changed/);
     expect(server).not.toHaveBeenCalled();
+    await expect(readCloudPrDirect(id, "pr", 7)).resolves.toEqual(pr);
   });
 });
 
@@ -207,5 +210,26 @@ describe("Conductor's cadence and budget (cadence review)", () => {
     // Within a second of a tick, the window also covers that tick.
     expect(cloudPrReadWindowMs(5_000, 14_950)).toBe(4_950);
     expect(cloudPrReadWindowMs(5_000, 15_000)).toBe(4_900);
+  });
+});
+
+describe("refusal and write generations (cadence review 4)", () => {
+  it("retries a read superseded by a refusal or write once, within the same account and connection", async () => {
+    let fail!: (error: unknown) => void;
+    f.invoke.mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }));
+    const server = vi.fn(async () => pr);
+    const late = readCloudPr(id, "pr", 7, server);
+    f.presentation = "1"; f.stamp = "s1-after-refusal"; f.base = "s1";
+    f.invoke.mockResolvedValue({ pr, checks });
+    fail(declined());
+    await expect(late).resolves.toEqual(pr);
+    expect(server).not.toHaveBeenCalled();
+  });
+
+  it("keeps a declined PR declined across refusals, so a persistent denial does not re-ask main each time", async () => {
+    f.invoke.mockRejectedValueOnce(declined());
+    await readCloudPrDirect(id, "pr", 7)!.catch(() => {});
+    f.presentation = "1"; f.stamp = "s1-after-refusal"; f.base = "s1";
+    expect(readCloudPrDirect(id, "pr", 7)).toBeNull();
   });
 });

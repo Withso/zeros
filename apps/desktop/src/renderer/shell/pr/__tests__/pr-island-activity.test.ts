@@ -60,7 +60,7 @@ function mount(path = "/personal/project", id = "personal-workspace", rawKind = 
     useCloudGithubPrScope: () => cloudScope, cloudGithubPrScope: () => cloudScope,
     workspace: { id, path, repoRoot: path, prState: options.prState ?? "ready", repoSlug: "repo", prNumber: 42 },
     active: true, localDesktop: true, prNumber: 42, dataKey: `${id}#42`, refreshKey: options.refreshKey ?? 1, forceRefreshAt: options.forceRefreshAt ?? 0,
-    activationKeyRef: { current: null }, lastRequestAtRef: { current: 0 }, githubTickAt: options.githubTickAt ?? 0, setGithubTickAt: vi.fn(), cloudPrReadWindowMs: (ms: number) => ms - 100, lastKnownData: cache,
+    activationKeyRef: { current: null }, lastRequestAtRef: { current: 0 }, githubTickAt: options.githubTickAt ?? 0, setGithubTickAt: vi.fn(), activeRef: { current: true }, cloudPrReadWindowMs: (ms: number) => ms - 100, lastKnownData: cache,
     reconcileAttempts: new Map(), CLOUD_PR_SERVER_FRESH_MS: 30_000, RECONCILE_RETRY_MS: 60_000,
     statusForGeneration: reads[0], changeCountsForGeneration: reads[1], ghPrGet: reads[2], ghPrChecks: reads[3],
     ghPrSync: options.sync ?? vi.fn(async () => null), notifyWorkspacesChanged: vi.fn(), setLive, setForceRefreshAt: vi.fn(),
