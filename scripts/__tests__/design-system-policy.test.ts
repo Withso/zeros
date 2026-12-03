@@ -10,6 +10,7 @@ import {
   findCssSelectionEdges,
   tally,
 } from "../design-system/ui-policy.mjs";
+import { extractClassContexts } from "../design-system/class-candidates.mjs";
 
 let root = "";
 
@@ -43,6 +44,21 @@ describe("baseUtility", () => {
     expect(baseUtility("[&_svg]:size-3.5")).toBe("size-3.5");
     expect(baseUtility("md:!p-0")).toBe("p-0");
     expect(baseUtility("max-h-[calc(100%_-_8px)]")).toBe("max-h-[calc(100%_-_8px)]");
+  });
+});
+
+describe("class context extraction", () => {
+  it("retains conditional provenance through property lookups", () => {
+    const file = write(
+      "apps/desktop/src/renderer/features/conditional-class-context.tsx",
+      `export const A = ({ visible }) => {
+        const classes = visible ? { position: "absolute" } : {};
+        return <div className={cn("bg-gradient-to-r", classes.position)} />;
+      };`,
+    );
+    const { groups } = extractClassContexts({ files: [file], root });
+    const group = [...groups.values()].find(({ tokens }) => tokens.has("bg-gradient-to-r"));
+    expect([...group?.conditionalTokens ?? []]).toContain("absolute");
   });
 });
 
@@ -243,9 +259,14 @@ describe("class rules", () => {
     expect(findings).toEqual(cases.map(() => []));
     const conditionalGeometry = findingsFor(
       "apps/desktop/src/renderer/features/gradient-conditional-geometry.tsx",
-      `export const A = ({ visible }) => <div className={cn("pointer-events-none inset-y-0 right-0 w-6 bg-gradient-to-r to-transparent", visible && "absolute")} />;`,
+      `export const A = ({ visible }) => <div className={cn("bg-gradient-to-r", visible && "absolute")} />;`,
     );
     expect(keys(conditionalGeometry)).toEqual([]);
+    const conditionalPath = findingsFor(
+      "apps/desktop/src/renderer/features/gradient-conditional-path.tsx",
+      `const classes = { position: visible ? "absolute" : "" }; export const A = ({ visible }) => <div className={cn("bg-gradient-to-r", classes.position)} />;`,
+    );
+    expect(keys(conditionalPath)).toEqual([]);
   });
 
   it("leaves gradient variants outside the static pane-edge subset", () => {

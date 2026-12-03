@@ -405,8 +405,10 @@ export function extractClassContexts({ files, root, read }) {
     } else if (ts.isArrayLiteralExpression(node) && step.any) {
       for (const element of node.elements) applyPath(unit, element, rest, depth + 1);
     } else if (ts.isConditionalExpression(node)) {
-      applyPath(unit, node.whenTrue, path, depth + 1);
-      applyPath(unit, node.whenFalse, path, depth + 1);
+      visitConditionally(() => {
+        applyPath(unit, node.whenTrue, path, depth + 1);
+        applyPath(unit, node.whenFalse, path, depth + 1);
+      });
     } else if (ts.isIdentifier(node)) {
       visitPath(unit, node, path, depth + 1);
     } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
