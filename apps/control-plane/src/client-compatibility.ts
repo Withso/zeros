@@ -1,7 +1,7 @@
 import type { MiddlewareHandler } from "hono";
 
 type ReleaseChannel = "alpha" | "production";
-type DesktopVersion = { core: number[]; prerelease: string[] };
+export type ClientVersion = { value: string; core: number[]; prerelease: string[] };
 type Release = { version: string; publishedAt: string; sourceSha: string };
 type ReleaseLedger = {
   version: 1;
@@ -12,19 +12,20 @@ export type ClientUpgradeRequired = {
   code: "client_upgrade_required";
   message: string;
   minimumVersion: string;
-  latestVersion: string;
+  latestVersion?: string;
 };
 
 const CACHE_MS = 5 * 60 * 1000;
 const FAILURE_CACHE_MS = 30_000;
 const FETCH_TIMEOUT_MS = 3_000;
+const UPGRADE_MESSAGE = "This version of Zeros is no longer supported. Update Zeros to continue.";
 // Mirrors scripts/release/release-ledger.ts, which retains the whole support
 // window by date (release-ledger-limits.test.ts keeps the two in step).
 export const MAX_LEDGER_BYTES = 512 * 1024;
 export const MAX_LEDGER_RELEASES = 2000;
 export const SUPPORT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
-function parseVersion(value: string): DesktopVersion | null {
+function parseVersion(value: string): ClientVersion | null {
   if (value.length > 128) return null;
   const match =
     /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*))?(?:\+[\da-zA-Z-]+(?:\.[\da-zA-Z-]+)*)?$/.exec(
@@ -38,10 +39,18 @@ function parseVersion(value: string): DesktopVersion | null {
     prerelease.some((part) => /^0\d+$/.test(part))
   )
     return null;
-  return { core, prerelease };
+  return { value, core, prerelease };
 }
 
-function compareVersions(left: DesktopVersion, right: DesktopVersion): number {
+export function validateIosMinimumVersion(value: string | undefined): ClientVersion | null {
+  const text = value?.trim();
+  if (!text) return null;
+  const version = parseVersion(text);
+  if (!version) throw new Error("Invalid environment: IOS_MINIMUM_VERSION must be a semantic version");
+  return version;
+}
+
+function compareVersions(left: ClientVersion, right: ClientVersion): number {
   for (let index = 0; index < 3; index += 1) {
     if (left.core[index] !== right.core[index])
       return left.core[index]! - right.core[index]!;
@@ -109,7 +118,7 @@ function parseLedger(value: unknown, channel: ReleaseChannel): ReleaseLedger {
   )
     throw new Error("invalid ledger");
   const releases: Release[] = [];
-  let previousVersion: DesktopVersion | null = null;
+  let previousVersion: ClientVersion | null = null;
   let previousDate = -Infinity;
   for (const value of raw.releases) {
     if (!value || typeof value !== "object") throw new Error("invalid release");
@@ -143,7 +152,7 @@ function parseLedger(value: unknown, channel: ReleaseChannel): ReleaseLedger {
     if (new Date(date).toISOString() !== canonicalDate)
       throw new Error("invalid release date");
     releases.push({
-      version: rawRelease.version as string,
+      version: version.value,
       publishedAt,
       sourceSha,
     });
@@ -188,6 +197,7 @@ async function readLedger(
 type CompatibilityOptions = {
   deploymentChannel?: ReleaseChannel | "development";
   ledgerUrl?: string | null;
+  iosMinimumVersion?: ClientVersion | null;
   fetch?: typeof fetch;
   now?: () => number;
   warn?: (message: string) => void;
@@ -261,11 +271,18 @@ export class ClientCompatibility {
     header: string | undefined,
   ): Promise<ClientUpgradeRequired | null> {
     if (!header || header.length > 160) return null;
-    const match = /^desktop\/(alpha|production)\/([^/]+)$/.exec(header);
+    const match = /^(desktop|ios)\/(alpha|production)\/([^/]+)$/.exec(header);
     if (!match) return null;
-    const version = parseVersion(match[2]!);
+    const channel = match[2] as ReleaseChannel;
+    const version = parseVersion(match[3]!);
     if (!version) return null;
-    const ledger = await this.ledger(match[1] as ReleaseChannel);
+    if (match[1] === "ios") {
+      const minimum = this.options.iosMinimumVersion;
+      if (!minimum || channel !== this.options.deploymentChannel || compareVersions(version, minimum) >= 0)
+        return null;
+      return { code: "client_upgrade_required", message: UPGRADE_MESSAGE, minimumVersion: minimum.value };
+    }
+    const ledger = await this.ledger(channel);
     if (!ledger) return null;
     const latest = ledger.releases[ledger.releases.length - 1]!;
     if (compareVersions(version, parseVersion(latest.version)!) >= 0)
@@ -284,8 +301,7 @@ export class ClientCompatibility {
     )!;
     return {
       code: "client_upgrade_required",
-      message:
-        "This version of Zeros is no longer supported. Update Zeros to continue.",
+      message: UPGRADE_MESSAGE,
       minimumVersion: minimum.version,
       latestVersion: latest.version,
     };
