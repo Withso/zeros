@@ -13,12 +13,14 @@ interface Pending { chat?: ChatRow; deleted?: true; replace?: true; revision: nu
  * (Conductor's split). The row a turn streams into (the chat's last row) is held: it goes when the next row starts,
  * with an edit that carries rows, at turn end or a flush (Stop), 5 s after its last fold, or as progress at most every
  * 10 s for readers of the server copy (read-only teammates, other devices, API, search). An edit with no rows while the
- * turn runs (outbox accept/report) keeps holding. Sends are single-flight; whole items a stream completes gather for two
- * seconds, the approved ceiling of one ingest write per two seconds per running chat. Reconnect takes a current snapshot
- * instead of buffering offline streams. */
+ * turn runs (outbox accept/report) keeps holding. Sends are single-flight; whole items a running turn completes gather
+ * for six seconds (two outside a turn): one ingest write per six seconds per streaming chat, while a turn's start, end,
+ * Stop, deletions and replacements still go at once. Reconnect takes a current snapshot instead of buffering offline
+ * streams. */
 export const HELD_QUIET_MS = 5_000;
 export const HELD_PROGRESS_MS = 10_000;
 export const SETTLED_GATHER_MS = 2_000;
+export const STREAMING_GATHER_MS = 6_000;
 /** history-batch-v1: like Conductor's ~80% of 1 MiB per notification request; a single larger frame still goes alone. */
 export const HISTORY_BATCH_TARGET_BYTES = 800 * 1024;
 export class HistoryMirror {
@@ -226,7 +228,8 @@ export class HistoryMirror {
     if (change.deleted) this.knownChats.delete(chatId); else if (change.chat) this.knownChats.add(chatId);
     const chatOnly = known && !!change.chat && !rows.length && !change.deleted && !change.replace;
     const boundary = !chatOnly && !!(change.flush || change.chat || change.deleted || change.replace);
-    const pending: Pending = this.pending.get(chatId) ?? { rows: new Map(), revision: this.store.historyRevision(chatId), due: boundary ? 0 : Date.now() + SETTLED_GATHER_MS };
+    const gather = this.store.running(chatId) ? STREAMING_GATHER_MS : SETTLED_GATHER_MS;
+    const pending: Pending = this.pending.get(chatId) ?? { rows: new Map(), revision: this.store.historyRevision(chatId), due: boundary ? 0 : Date.now() + gather };
     if (boundary) pending.due = 0;
     if (change.deleted) { pending.deleted = true; pending.chat = undefined; pending.rows.clear(); }
     else {

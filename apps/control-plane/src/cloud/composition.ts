@@ -636,6 +636,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     environmentReport: (token, bootId, value) => environments.report(token, bootId, value),
     environmentReload: {
       read: (workspace, known) => environments.reload(workspace, known),
+      readWith: (session, admit, known) => environments.reloadWith(session, admit, known),
       wait: (id, ms, signal) => environmentSignals.wait(id, ms, signal),
     },
     repositoryEnvironmentReport: (token, bootId, repository, value) => environments.reportRepository(token, bootId, repository, value),

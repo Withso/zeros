@@ -5,7 +5,7 @@ import { setImmediate as tick } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { applyUpdate } from "@zeros/protocol/agent-messages";
 import { SessionStore } from "../session-store";
-import { HistoryMirror } from "../history-mirror";
+import { HistoryMirror, STREAMING_GATHER_MS } from "../history-mirror";
 import { FakeRelay, WORKSPACE_KEY } from "../../__tests__/worker-fixtures";
 
 vi.mock("node:fs/promises", async importOriginal => {
@@ -144,7 +144,7 @@ it("R3: a burst of completed tool items gathers into one write", async () => {
       await store.fold("chat", { sessionId: "exec", update: { sessionUpdate: "tool_call", toolCallId: `tool-${i}`, title: "Read", status: "pending" } } as never);
       await vi.advanceTimersByTimeAsync(50);
     }
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(STREAMING_GATHER_MS);
     // Nine whole items (the tenth is still the streaming tail) in at most two frames, never one per item.
     const frames = relay.frames.flatMap(frame => frame.t === "history" && frame.messages ? [frame.messages] : []);
     expect(frames.length).toBeLessThanOrEqual(2);

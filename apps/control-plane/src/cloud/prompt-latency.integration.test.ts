@@ -151,8 +151,10 @@ database("durable prompt request cost", () => {
       const queries = f.costs.map(cost => ({ route: cost.route, queries: cost.queriesStarted, transactions: cost.transactions, statements: cost.sqlStatements }));
       console.info("Idle HTTPS fallback cost", queries);
       expect(queries).toMatchObject([
-        { route: "/v2/cloud/worker/prompts/pull", queries: 14, transactions: 4 },
-        { route: "/v2/cloud/worker/activity", queries: 1, transactions: 1 },
+        // The woken poll's second session read is the first statement of its pull transaction.
+        { route: "/v2/cloud/worker/prompts/pull", queries: 14, transactions: 3 },
+        // One transaction: the session read, the active mark and (active mode) the login refresh share it.
+        { route: "/v2/cloud/worker/activity", queries: 3, transactions: 1 },
       ]);
       expect(f.fetcher).not.toHaveBeenCalled();
     } finally { spy.mockRestore(); signals.wakeAll(); }

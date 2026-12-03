@@ -349,8 +349,10 @@ export class CloudV2PromptOutbox {
       return { chatId, epoch };
   }
 
-  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits: "new" | "due" }): Promise<CloudV2PromptPullReply> {
+  /** `session` runs first in the pull's own transaction (the route's worker-session read, folded in). */
+  async pull(token: string, bootId: string, held?: string[], options?: { chatEdits: "new" | "due" }, session?: (tx: Tx) => Promise<void>): Promise<CloudV2PromptPullReply> {
     return withSystemTx(this.pool, async tx => {
+      await session?.(tx);
       const workspace = await this.worker(tx, token, bootId), id = workspace.id;
       if (workspace.state !== "running") return { prompts: [], stops: [] };
       if (workspace.handoff || workspace.recoveryHeld) return { prompts: [], stops: [] };
