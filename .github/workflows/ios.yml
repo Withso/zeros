@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   simulator:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     defaults:
       run:
@@ -23,19 +23,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: brew install xcodegen
+      - name: Select Xcode 26.6
+        run: |
+          developer=/Applications/Xcode_26.6.app/Contents/Developer
+          [[ -d "$developer" ]] || { echo "::error::Missing Xcode 26.6 at $developer"; exit 1; }
+          sudo xcode-select -s "$developer"
+          xcodebuild -version
+      - name: Install XcodeGen 2.49.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --location --silent --show-error --output xcodegen.zip \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          echo 'ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - run: swift test
       - run: xcodegen generate
-      - name: Test the alpha app and build the production identity
+      - name: Test Alpha and build both release channels
         run: |
           device=$(xcrun simctl list devices available -j | jq -er '
-            [.devices | to_entries[] | select(.key | contains(".iOS-")) |
-             .value[] | select(.name | startswith("iPhone"))][0].udid')
-          destination="platform=iOS Simulator,id=$device"
-          xcodebuild build -project ZerosApp.xcodeproj -scheme Zeros -configuration Debug -destination "$destination" -derivedDataPath DerivedData
-          ditto -c -k --keepParent DerivedData/Build/Products/Debug-iphonesimulator/Zeros.app ZerosAlpha-Simulator.zip
-          xcodebuild test -project ZerosApp.xcodeproj -scheme Zeros -destination "$destination" -derivedDataPath DerivedData -parallel-testing-enabled NO
-          xcodebuild build -project ZerosApp.xcodeproj -scheme Zeros -configuration Release -destination "$destination" -derivedDataPath DerivedData
+            [.devices["com.apple.CoreSimulator.SimRuntime.iOS-26-5"][]? | select(.name == "iPhone 17")]
+            | if length == 1 then .[0].udid else error("Expected one available iPhone 17 on iOS 26.5") end')
+          settings=(-project ZerosApp.xcodeproj -destination "platform=iOS Simulator,id=$device" -derivedDataPath DerivedData)
+          xcodebuild test "${settings[@]}" -scheme "Zeros Alpha" -parallel-testing-enabled NO
+          xcodebuild build "${settings[@]}" -scheme "Zeros Alpha" -configuration Release-Alpha
+          ditto -c -k --keepParent DerivedData/Build/Products/Release-Alpha-iphonesimulator/Zeros.app ZerosAlpha-Simulator.zip
+          xcodebuild build "${settings[@]}" -scheme Zeros -configuration Release-Production
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ZerosAlpha-Simulator

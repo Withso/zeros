@@ -1,6 +1,7 @@
 import XCTest
 
 final class LaunchTests: XCTestCase {
+    @MainActor
     func testAlphaLaunchShowsItsOwnIdentity() {
         let app = XCUIApplication()
         app.launch()

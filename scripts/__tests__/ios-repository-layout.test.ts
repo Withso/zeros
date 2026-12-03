@@ -47,7 +47,7 @@ it("keeps native iOS sources and existing app builds independent in both directi
     if (!info || (!info.isSymbolicLink() && !buildInput.test(file))) continue;
     const input = info.isSymbolicLink() ? readlinkSync(file) : read(file);
     const forbidden = ios
-      ? /(?:apps|\.\.)\/(?:desktop|control-plane)\b/
+      ? /(?:apps|\.\.)\/(?:desktop|control-plane|cloud-worker)\b|\bpackages\//
       : /(?:apps|\.\.)\/ios\b|\bZerosCore\b/;
     if (forbidden.test(input)) violations.push(file);
   }
