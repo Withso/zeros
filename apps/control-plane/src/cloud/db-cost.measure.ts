@@ -169,6 +169,8 @@ suite("database cost measurement", () => {
         ambient = `streams.${count}.catalog-notice`;
         await notice(); await delay(2_000);
         results[`streams.${count}.catalog-notice`] = summary(`streams.${count}.catalog-notice`);
+        // None of these people is in the organization whose catalog changed: no stream runs a transaction for it.
+        expect(entries.filter(entry => entry.scenario === `streams.${count}.catalog-notice` && entry.kind !== "stmt" && entry.site.includes("security-events")).length).toBe(0);
         if (process.env.DB_COST_STREAM_IDLE) {
           ambient = `streams.${count}.idle-minute`;
           await delay(61_000);

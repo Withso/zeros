@@ -12,6 +12,8 @@ import { CloudWorkerScheduler } from "./worker-scheduler.js";
 const EVENT_PAGE_SIZE = 100;
 const HEARTBEAT_MS = 60_000;
 const TOKEN_END_MARGIN_MS = 2_000, TOKEN_END_SKEW_MS = 10_000;
+/** The app clock passed the provider session's end but the database still found it live: check again this soon. */
+const SESSION_END_RECHECK_MS = 1_000;
 const MAX_CURSOR = Number.MAX_SAFE_INTEGER;
 const activePublications=new WeakMap<pg.Pool,Promise<number>>();
 
@@ -234,11 +236,22 @@ export async function listSecurityEvents(
   pool: pg.Pool,
   user: AuthedUser,
   after: number,
-  options: { publish?: boolean; onAuthority?: (live:boolean)=>void } = {},
+  options: { publish?: boolean; onAuthority?: (live:boolean)=>void;
+    /** The stream's wake scope, read in the same snapshot: the person's organizations and the provider session's end. */
+    onScope?: (scope: { organizations: readonly string[]; sessionEndsAt: number | null }) => void } = {},
 ): Promise<SecurityEventWire[]> {
   if (options.publish !== false) await publishPendingSecurityEvents(pool);
   return withSystemTx(pool, async (tx) => {
-    const live=await securityStreamAuthority(tx,user);
+    let live: boolean;
+    if (options.onScope) {
+      const row = (await tx.query<{ live: boolean; organizations: string[]; session_ends_at: Date | null }>(`SELECT ${SECURITY_STREAM_AUTHORITY} AS live,
+        coalesce((SELECT array_agg(om.org_id::text) FROM organization_members om WHERE om.user_id=$1),'{}') AS organizations,
+        (SELECT session.provider_session_expires_at FROM auth_sessions session
+          WHERE session.provider='workos' AND session.provider_session_id=$5 AND session.user_id=$1) AS session_ends_at`,
+      securityStreamParameters(user))).rows[0];
+      live = row?.live === true;
+      options.onScope({ organizations: row?.organizations ?? [], sessionEndsAt: row?.session_ends_at?.getTime() ?? null });
+    } else live = await securityStreamAuthority(tx,user);
     options.onAuthority?.(live);
     const events = await tx.query<{
       sequence: string | number;
@@ -306,21 +319,30 @@ export async function listSecurityEvents(
 }
 
 type Wake = () => void;
+/** Catalog payload `<sequence>:<organization>` (0285). Anything else, the older `<sequence>` included, is unscoped. */
+const CATALOG_SCOPE = /^\d{1,19}:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+/** Organizations whose last scoped wake is remembered; past this, the map resets and counts as a wake for everyone. */
+const MAX_SCOPED_ORGANIZATIONS = 4_096;
 
 /** One dedicated Postgres LISTEN connection per control-plane process. The
- * notification is only a wake-up; every subscriber replays durable rows. */
+ * notification is only a wake-up; every subscriber replays durable rows.
+ * A catalog notice that names its organization wakes only subscribers scoped
+ * to it (and unscoped ones); every other notice and a disconnect wake all. */
 export class PostgresSecurityEventBroker {
   private readonly listener: PostgresNotificationSubscription;
-  private readonly subscribers = new Set<Wake>();
+  private readonly subscribers = new Map<Wake, ReadonlySet<string> | undefined>();
   private readonly authoritySubscribers = new Set<Wake>();
   private stopped = false;
   private wakeRevision = 0;
+  /** The revision of the last wake for everyone, and of each organization's last scoped wake. */
+  private everyoneAt = 0;
+  private readonly organizationAt = new Map<string, number>();
 
   constructor(pool: pg.Pool) {
     this.listener = postgresNotificationSubscription(pool, {
       channels: ["zeros_security_event", "zeros_cloud_v2_catalog"],
       reconnect: false,
-      onNotification: notice => this.wakeSubscribers(notice.channel !== "zeros_cloud_v2_catalog"),
+      onNotification: notice => notice.channel === "zeros_cloud_v2_catalog" ? this.catalog(notice.payload) : this.wakeSubscribers(),
       onDisconnect: () => this.wakeSubscribers(),
     });
   }
@@ -329,10 +351,14 @@ export class PostgresSecurityEventBroker {
     if (!this.stopped) await this.listener.start();
   }
 
-  subscribe(wake: Wake, scope: "all" | "authority" = "all"): () => void {
-    const subscribers = scope === "authority" ? this.authoritySubscribers : this.subscribers;
-    subscribers.add(wake);
-    return () => subscribers.delete(wake);
+  /** `organizations` scopes an "all" subscriber to catalog notices of those organizations. */
+  subscribe(wake: Wake, scope: "all" | "authority" = "all", organizations?: ReadonlySet<string>): () => void {
+    if (scope === "authority") {
+      this.authoritySubscribers.add(wake);
+      return () => this.authoritySubscribers.delete(wake);
+    }
+    this.subscribers.set(wake, organizations);
+    return () => this.subscribers.delete(wake);
   }
 
   healthy(): boolean {
@@ -343,9 +369,34 @@ export class PostgresSecurityEventBroker {
     return this.wakeRevision;
   }
 
+  /** Whether a wake since `revision` reached a subscriber with this scope (unscoped: any wake). */
+  wokeSince(revision: number, organizations?: ReadonlySet<string>): boolean {
+    if (!organizations) return this.wakeRevision !== revision;
+    if (this.everyoneAt > revision) return true;
+    for (const organization of organizations) if ((this.organizationAt.get(organization) ?? 0) > revision) return true;
+    return false;
+  }
+
+  private catalog(payload: string | undefined): void {
+    const organization = CATALOG_SCOPE.exec(payload ?? "")?.[1];
+    if (!organization) { this.wakeSubscribers(false); return; }
+    this.wakeRevision += 1;
+    if (this.organizationAt.size >= MAX_SCOPED_ORGANIZATIONS && !this.organizationAt.has(organization)) {
+      this.organizationAt.clear();
+      this.everyoneAt = this.wakeRevision;
+    }
+    this.organizationAt.set(organization, this.wakeRevision);
+    this.wake([...this.subscribers].filter(([, scope]) => !scope || scope.has(organization)).map(([wake]) => wake));
+  }
+
   private wakeSubscribers(authority = true): void {
     this.wakeRevision += 1;
-    for (const wake of [...this.subscribers, ...(authority ? this.authoritySubscribers : [])]) {
+    this.everyoneAt = this.wakeRevision;
+    this.wake([...this.subscribers.keys(), ...(authority ? this.authoritySubscribers : [])]);
+  }
+
+  private wake(wakes: readonly Wake[]): void {
+    for (const wake of wakes) {
       try {
         wake();
       } catch {
@@ -367,6 +418,7 @@ export function waitForSecurityEventWake(
   signal: AbortSignal,
   beforeReplay: number,
   maxWaitMs = HEARTBEAT_MS,
+  organizations?: ReadonlySet<string>,
 ): Promise<void> {
   return new Promise((resolve) => {
     let done = false;
@@ -378,10 +430,10 @@ export function waitForSecurityEventWake(
       signal.removeEventListener("abort", finish);
       resolve();
     };
-    const unsubscribe = broker.subscribe(finish);
+    const unsubscribe = broker.subscribe(finish, "all", organizations);
     const timer = setTimeout(finish, Math.max(0, Math.min(HEARTBEAT_MS, maxWaitMs)));
     signal.addEventListener("abort", finish, { once: true });
-    if (signal.aborted || broker.revision() !== beforeReplay) finish();
+    if (signal.aborted || broker.wokeSince(beforeReplay, organizations)) finish();
   });
 }
 
@@ -417,8 +469,9 @@ export function createSecurityEventRoutes(
           const beforeReplay = broker.revision();
           const published = await publishPendingSecurityEvents(pool);
           if (ended()) break;
-          let authorityLive=true;
-          const events = await listSecurityEvents(pool, user, after, { publish: false,onAuthority:live=>{authorityLive=live;} });
+          let authorityLive=true, organizations: ReadonlySet<string> | undefined, sessionEnd = Number.POSITIVE_INFINITY;
+          const events = await listSecurityEvents(pool, user, after, { publish: false,onAuthority:live=>{authorityLive=live;},
+            onScope: scope => { organizations = new Set(scope.organizations); sessionEnd = scope.sessionEndsAt ?? Number.POSITIVE_INFINITY; } });
           if (ended() || (!authorityLive && Date.now() >= tokenEnd-TOKEN_END_SKEW_MS)) break;
           for (const event of events) {
             if (ended()) break;
@@ -432,7 +485,10 @@ export function createSecurityEventRoutes(
           }
           if (events.length === EVENT_PAGE_SIZE || published === 1000) continue;
           if (!broker.healthy()) break;
-          await waitForSecurityEventWake(broker, signal, beforeReplay, tokenEnd-TOKEN_END_MARGIN_MS-Date.now());
+          // Catalog notices of other organizations do not wake this stream, so it waits at most until the provider
+          // session ends; a shortened session, joining or leaving an organization wake it through the authority channel.
+          const now = Date.now(), sessionWait = sessionEnd > now ? sessionEnd - now : SESSION_END_RECHECK_MS;
+          await waitForSecurityEventWake(broker, signal, beforeReplay, Math.min(tokenEnd-TOKEN_END_MARGIN_MS-now, sessionWait), organizations);
           if (!ended()) await stream.writeSSE({ event: "heartbeat", data: "{}" });
         }
       } finally { controller.abort(); }
