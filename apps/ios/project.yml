@@ -2,7 +2,7 @@ name: ZerosApp
 options:
   defaultConfig: Debug-Alpha
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "26.0"
 configs:
   Debug-Alpha: debug
   Release-Alpha: release
