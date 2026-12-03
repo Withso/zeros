@@ -16,6 +16,7 @@ import type {
 } from "./use-agent-session";
 import { MessageHoverActions } from "./message-hover-actions";
 import { autoActionIcon } from "./auto-action";
+import { transcriptPaintBenchmarkEnabled } from "./transcript-benchmark-metadata";
 import { cn } from "@/renderer/shared/ui/cn";
 import { Tooltip } from "@/renderer/shared/ui/primitives";
 import type { ComposerAttachment } from "./composer-attachments";
@@ -171,7 +172,9 @@ export const TurnContainer = memo(function TurnContainer({
       style={showContent ? undefined : { contentVisibility: "hidden" }}
       data-transcript-deferred={showContent ? undefined : ""}
       data-checkpoint-id={turn.userPrompt?.id}
-      data-transcript-content-id={showContent ? turn.userPrompt?.id : undefined}
+      data-transcript-content-id={
+        transcriptPaintBenchmarkEnabled && showContent ? turn.userPrompt?.id : undefined
+      }
       // Pane-host reparenting snapshots this content-visibility boundary's
       // live block size before detach. Chromium otherwise forgets the `auto`
       // remembered size and paints one frame of 240px fallback geometry.
