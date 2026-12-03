@@ -121,6 +121,40 @@ final class LaunchTests: XCTestCase {
     }
 
     @MainActor
+    func testMaximumTypeHeaderKeepsAllThreeActionsOnscreen() {
+        let app = fixtureApp()
+        app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        app.buttons["workspace-44444444-4444-4444-8444-444444444444"].tap()
+        app.buttons["Planning session"].tap()
+        let title = app.buttons["session-switcher"]
+        let menu = app.buttons["Workspace menu"]
+        let back = app.buttons["Back"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        for button in [back, title, menu] {
+            XCTAssertTrue(button.isHittable && app.frame.contains(button.frame), button.label)
+            XCTAssertGreaterThanOrEqual(min(button.frame.width, button.frame.height), 44)
+        }
+        XCTAssertTrue(app.links["Markdown reference"].exists || app.staticTexts["Markdown reference"].exists)
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.name = "Transcript header at maximum text size"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        menu.tap()
+        let status = app.buttons["Workspace status"]
+        let menuItems = app.collectionViews.containing(.button, identifier: "Long session").firstMatch
+        for _ in 0..<3 where !status.exists || !status.isHittable { menuItems.swipeUp() }
+        status.tap()
+        XCTAssertTrue(app.navigationBars["Workspace status"].exists)
+        app.buttons["Done"].tap()
+        title.tap()
+        app.buttons["session-choice-chat-2"].tap()
+        XCTAssertTrue(app.staticTexts["Notebook entry 503"].waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(app.navigationBars["Example workspace"].exists)
+    }
+
+    @MainActor
     func testExpandedOutputAtAccessibilityTextSize() {
         let app = fixtureApp()
         app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
@@ -135,8 +169,15 @@ final class LaunchTests: XCTestCase {
         let output = app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "The notebook now has a summary.")).firstMatch
         XCTAssertTrue(output.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(output.frame.height, 100)
-        for _ in 0..<6 where output.frame.maxY > app.frame.maxY - 40 { timeline.swipeUp(velocity: .slow) }
-        XCTAssertTrue(app.frame.insetBy(dx: 0, dy: 35).contains(output.frame))
+        let viewport = timeline.frame.intersection(app.frame).insetBy(dx: 0, dy: 8)
+        for _ in 0..<5 where !viewport.contains(output.frame) {
+            let offset = output.frame.midY - viewport.midY
+            let step = min(abs(offset), viewport.height * 0.50)
+            let start = timeline.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: offset > 0 ? 0.85 : 0.15))
+            let end = start.withOffset(.init(dx: 0, dy: offset > 0 ? -step : step))
+            start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(viewport.contains(output.frame), "\(output.frame) outside \(viewport)")
         XCTAssertLessThan(output.frame.maxY, app.buttons["tool-plan-4"].frame.minY)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Expanded tool at accessibility text size"

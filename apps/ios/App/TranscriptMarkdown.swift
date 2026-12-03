@@ -77,13 +77,16 @@ struct TranscriptMarkdown: View {
             ForEach(blocks.indices, id: \.self) { index in
                 switch blocks[index] {
                 case .prose(let text):
-                    Text(text)
+                    Text(text).font(.body).fixedSize(horizontal: false, vertical: true)
                 case .code(let text):
                     ScrollView(.horizontal) {
-                        Text(verbatim: text).font(.system(.callout, design: .monospaced))
+                        Text(verbatim: text.last == "\n" ? String(text.dropLast()) : text)
+                            .font(.system(.callout, design: .monospaced)).foregroundStyle(.primary)
                             .padding(8).frame(minHeight: 44)
                     }
-                    .background(.quaternary, in: .rect(cornerRadius: 8))
+                    .background(.background.secondary, in: .rect(cornerRadius: 8))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(Text(verbatim: text))
                 case .table(let rows):
                     ScrollView(.horizontal) {
                         Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {

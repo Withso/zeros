@@ -10,7 +10,8 @@ struct TranscriptScreen: View {
     @State private var position = ScrollPosition(idType: String.self, edge: .bottom)
     @State private var atBottom = true
     @Environment(\.dismiss) private var dismiss
-    @ScaledMetric private var titleWidth = 230.0
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSize
     @State private var expanded: Set<String> = []
     @State private var expandedRuns: Set<String> = []
 
@@ -19,6 +20,7 @@ struct TranscriptScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            header
             if case .unavailableInThisVersion = workspaces.detail(key)?.value {
                 Label("Not available in this version", systemImage: "lock")
             } else if workspaces.document(key)?.archivedAt != nil {
@@ -37,47 +39,8 @@ struct TranscriptScreen: View {
                 ProgressView("Loading chat").frame(maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .toolbarVisibility(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    Button { dismiss() } label: {
-                        Label("Back", systemImage: "chevron.backward").labelStyle(.iconOnly)
-                            .frame(minWidth: 44, minHeight: 44)
-                    }
-                    Button { switching = true } label: {
-                        HStack(spacing: 4) {
-                            Text(title).font(.headline).lineLimit(1).frame(maxWidth: titleWidth)
-                            Image(systemName: "chevron.down").imageScale(.small)
-                        }
-                        .fixedSize().padding(.horizontal, 8).frame(minHeight: 44)
-                    }
-                    .accessibilityLabel(title)
-                    .accessibilityHint("Switch sessions")
-                    .accessibilityIdentifier("session-switcher")
-                    Menu {
-                        Section("Sessions") {
-                            ForEach(workspaces.sessions(in: key)?.value?.chats ?? [], id: \.id) { chat in
-                                Button {
-                                    if chat.id != store.key.chatID { select(.init(workspace: key, chatID: chat.id)) }
-                                } label: {
-                                    if chat.id == store.key.chatID { Label(sessionTitle(chat), systemImage: "checkmark") }
-                                    else { Text(sessionTitle(chat)) }
-                                }
-                            }
-                        }
-                        if case .available = workspaces.detail(key)?.value {
-                            Button("Workspace status", systemImage: "info.circle", action: showStatus)
-                        }
-                    } label: {
-                        Label("Workspace menu", systemImage: "ellipsis").labelStyle(.iconOnly)
-                            .frame(minWidth: 44, minHeight: 44)
-                    }
-                }
-                .buttonStyle(.bordered).buttonBorderShape(.capsule)
-                .tint(.primary).padding(.horizontal).padding(.vertical, 4)
-            }.scrollIndicators(.hidden).background(.background)
-        }
         .sheet(isPresented: $switching) {
             NavigationStack {
                 List {
@@ -114,8 +77,75 @@ struct TranscriptScreen: View {
                 .navigationTitle("Sessions")
                 .toolbar { Button("Done") { switching = false } }
             }
-            .presentationDetents([.medium, .large])
+            .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         }
+    }
+
+    private var header: some View {
+        Group {
+            if verticalSize == .compact {
+                HStack(spacing: 8) { back; switcher; workspaceMenu }
+            } else if typeSize.isAccessibilitySize {
+                stackedHeader
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { back; switcher.fixedSize(); workspaceMenu }
+                    stackedHeader
+                }
+            }
+        }
+        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.primary)
+        .padding(.horizontal).padding(.vertical, 4)
+        .frame(maxWidth: .infinity).background(.background)
+    }
+
+    private var stackedHeader: some View {
+        VStack(spacing: 4) {
+            HStack { back; Spacer(); workspaceMenu }
+            switcher
+        }
+    }
+
+    private var back: some View {
+        Button { dismiss() } label: {
+            Label("Back", systemImage: "chevron.backward").labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+        }.fixedSize()
+    }
+
+    private var switcher: some View {
+        Button { switching = true } label: {
+            HStack(spacing: 4) {
+                Text(title).font(.headline).lineLimit(verticalSize == .compact ? 1 : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.down").imageScale(.small)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel(title)
+        .accessibilityHint("Switch sessions")
+        .accessibilityIdentifier("session-switcher")
+    }
+
+    private var workspaceMenu: some View {
+        Menu {
+            Section("Sessions") {
+                ForEach(workspaces.sessions(in: key)?.value?.chats ?? [], id: \.id) { chat in
+                    Button {
+                        if chat.id != store.key.chatID { select(.init(workspace: key, chatID: chat.id)) }
+                    } label: {
+                        if chat.id == store.key.chatID { Label(sessionTitle(chat), systemImage: "checkmark") }
+                        else { Text(sessionTitle(chat)) }
+                    }
+                }
+            }
+            if case .available = workspaces.detail(key)?.value {
+                Button("Workspace status", systemImage: "info.circle", action: showStatus)
+            }
+        } label: {
+            Label("Workspace menu", systemImage: "ellipsis").labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+        }.fixedSize()
     }
 
     private func timeline(_ page: TranscriptPage) -> some View {
@@ -148,9 +178,10 @@ struct TranscriptScreen: View {
                 }
             }
             .scrollTargetLayout()
-            .padding()
         }
+        .contentMargins(16, for: .scrollContent)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
+        .defaultScrollAnchor(.topLeading, for: .alignment)
         .scrollPosition($position, anchor: .top)
         .onAppear { position.scrollTo(edge: .bottom) }
         .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -191,7 +222,8 @@ struct TranscriptScreen: View {
     @ViewBuilder private func message(_ entry: TranscriptEntry) -> some View {
         switch entry.content {
         case .user(let text):
-            Text(verbatim: text).textSelection(.enabled)
+            Text(verbatim: text).font(.body).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(12).background(.quaternary, in: .rect(cornerRadius: 12))
                 .padding(.leading, 36).frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant(_, let blocks):
