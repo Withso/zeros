@@ -33,7 +33,7 @@ number in `project.yml` independently of desktop releases.
 The **iOS Simulator** lane tests the core on macOS, runs the app and UI tests on
 an iPhone simulator, builds Release, and uploads the Debug app. Download its
 **ZerosAlpha-Simulator** artifact, extract the app ZIP, and drag **Zeros.app**
-onto a booted iPhone simulator. Or use:
+onto a booted iPhone simulator on an Apple silicon Mac. Or use:
 
 ```sh
 xcrun simctl install booted Zeros.app
