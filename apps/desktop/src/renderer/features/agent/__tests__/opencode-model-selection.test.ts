@@ -19,6 +19,10 @@ import {
 
 const scope = vi.hoisted(() => ({ owner: "local" }));
 vi.mock("../../settings/settings-navigation", () => ({ openCodeSettingsOwner: () => scope.owner }));
+vi.mock("../../team/team-store", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../team/team-store")>(),
+  useActiveOrganization: () => null,
+}));
 
 const bigPickle = { value: "opencode/big-pickle", label: "OpenCode / Big Pickle" };
 const deepSeek = { value: "opencode/deepseek-v4.1-flash-free", label: "OpenCode / DeepSeek V4.1 Flash Free" };
