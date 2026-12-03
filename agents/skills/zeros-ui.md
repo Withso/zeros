@@ -4,26 +4,24 @@ Use the current shared primitives, token sources, and the checked-in frames in
 `Zeros - Design/` to verify the existing behavior before changing it.
 
 1. **Follow the existing direction.** Use one title and at most one
-   description line, in sentence case. Suggested copy budgets: titles ≤5 words,
-   labels ≤3, hints ≤6, routine statuses ≤4. Avoid restating labels,
-   explanatory paragraphs or sentences under controls, “This will…”, and
-   implementation detail. Keep
-   actionable errors and sign-in/recovery explicit; safety, deadline,
-   data-loss, and recovery facts override the budgets. Keep one status per
-   surface; show shared loading or empty status once at its owner. Put
+   description line, in sentence case. Keep titles ≤5 words, labels ≤3,
+   hints ≤6, and routine statuses ≤4. Avoid restating labels, explanatory
+   paragraphs or sentences under controls, “This will…”, and implementation
+   detail. Keep actionable errors and sign-in/recovery explicit. Preserve
+   safety, deadline, data-loss, and recovery facts even if they exceed those
+   limits. Keep one status per surface; show shared loading or empty status
+   once at its owner. Put
    secondary detail behind progressive disclosure. For data-dense surfaces,
    use a compact labeled graph only when it clarifies a meaningful trend;
    retain current values, units, time range, and a text equivalent. Group
    rows in cards without nesting boxes. Keep row heights consistent, use color
    only for meaning, and show keyboard focus on keyboard input.
    Examples:
-   - [Sleep details, line 106](https://github.com/Withso/zeros/blob/6b56032c43de3424b1f9b7c9b3604fb67c5cbc9f/apps/desktop/src/renderer/shell/conversation/cloud-workspace-details.tsx#L106)
-     “Sleeps after 15 minutes without agent activity. Servers and terminals
-     stop.” → “Sleeps after 15 min idle. Servers and terminals stop.”
-   - [Terminal empty state, line 1332](https://github.com/Withso/zeros/blob/6b56032c43de3424b1f9b7c9b3604fb67c5cbc9f/apps/desktop/src/renderer/shell/workbench/tabs/terminal-tab.tsx#L1332)
-     “Run a dev server or test command in this workspace.” → remove.
-   - [Link toast, line 87](https://github.com/Withso/zeros/blob/6b56032c43de3424b1f9b7c9b3604fb67c5cbc9f/apps/desktop/src/renderer/state/local-link-actions.ts#L87)
-     “Link copied.” → “Copied.”
+   - “Sleeps after 15 minutes without agent activity. Servers and terminals
+     stop.” → “Sleeps after 15 min without agent activity. Servers and terminals
+     stop.”
+   - “Run a dev server or test command in this workspace.” → remove.
+   - “The engine is reconnecting” → “Reconnecting…”.
 2. **Compose, don't restyle.** Use the shared primitives in
    `apps/desktop/src/renderer/shared/ui/primitives/` (Button, IconButton,
    SplitButton, Toolbar, Field, Input, Textarea, Select, Checkbox, RadioGroup,
@@ -81,8 +79,8 @@ Use the current shared primitives, token sources, and the checked-in frames in
    `z-toast`; only `z-0`…`z-2` locally. Give intentional actions immediate,
    restrained feedback through their existing state. New feedback begins
    within one rendered frame, never delays the action, uses transform/opacity
-   only, and never animates layout. Honor reduced
-   motion. Actions seen 100+ times/day get only an instant state change; those
+   only, and never animates layout. Honor reduced motion. Actions seen 100+
+   times/day get only an instant state change; those
    seen tens/day get at most 120ms of opacity. Keyboard-initiated actions never
    animate. Send is the explicit exception: press to scale 0.97 with
    `duration-fast` (120ms), transform only; fade the user's new prompt in over
