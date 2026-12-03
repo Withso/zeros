@@ -21,6 +21,11 @@ if (args.includes("--version")) {
   return;
 }
 const profileFlag = args.indexOf("--gemini-dir");
+const home = join(dirname(process.argv[1]), "home");
+if (process.env.HOME !== home || process.env.APP_AGY_LABEL !== "fixture-ordinary") {
+  process.exitCode = 1;
+  return;
+}
 const geminiRoot = profileFlag === -1 ? join(process.env.HOME, ".gemini") : args[profileFlag + 1];
 const state = join(geminiRoot, "antigravity-cli", "cache", "acp-auth-state.json");
 const emit = (id, fields) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...fields }) + "\\n");
@@ -44,6 +49,13 @@ createInterface({ input: process.stdin }).on("line", line => {
       break;
     }
     case "session/new": {
+      const alternateSelectors = ["GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI", "GOOGLE_APPLICATION_CREDENTIALS",
+        "AGY_ADC_AUTH", "AGY_LLM_GATEWAY_URL", "ANTIGRAVITY_GEMINI_DIR", "JETSKI_OAUTH_TOKEN"];
+      if (alternateSelectors.some(name => Object.hasOwn(process.env, name))
+          || (profileFlag === -1 && Object.hasOwn(process.env, "GEMINI_API_KEY"))) {
+        emit(id, { error: { code: -32000, message: "Fixture inherited an alternate provider selector" } });
+        break;
+      }
       const { methodId } = JSON.parse(readFileSync(state, "utf8"));
       const model = methodId === "gemini-api-key" ? "fixture-api-model" : "fixture-google-model";
       emit(id, { result: { sessionId: "fixture-session", configOptions: [
@@ -61,7 +73,11 @@ createInterface({ input: process.stdin }).on("line", line => {
 });
 `;
 
-it.skipIf(process.platform === "win32")("opens a real ACP connection with the device API key and leaves the Google profile byte-identical", async () => {
+it.skipIf(process.platform === "win32").each([
+  ["Google sign-in uses the original keyring profile", "google", "fixture-google-model"],
+  ["CLI sign-in uses the original keyring profile", "cli", "fixture-google-model"],
+  ["the saved API key uses an isolated profile", "api-key", "fixture-api-model"],
+] as const)("%s through the Local adapter", async (_title, method, model) => {
   const root = await mkdtemp(join(tmpdir(), "zeros-antigravity-profile-"));
   const home = join(root, "home");
   const checkout = join(root, "checkout");
@@ -91,7 +107,7 @@ it.skipIf(process.platform === "win32")("opens a real ACP connection with the de
       ...emptyCredentials,
       acp: {
         antigravity: {
-          method: "api-key", revision: randomUUID(), keys: { [GEMINI_KEY_SLOT]: fixtureKey },
+          method, revision: randomUUID(), keys: { [GEMINI_KEY_SLOT]: fixtureKey },
         },
       },
     })).toBe(true);
@@ -105,17 +121,28 @@ it.skipIf(process.platform === "win32")("opens a real ACP connection with the de
         GEMINI_API_KEY: "fixture-repository-key",
         GOOGLE_API_KEY: "fixture-inherited-google-key",
         GOOGLE_GEMINI_BASE_URL: "https://fixture.invalid",
+        GOOGLE_GENAI_USE_VERTEXAI: "fixture",
+        GOOGLE_APPLICATION_CREDENTIALS: "/fixture/adc.json",
+        AGY_ADC_AUTH: "fixture",
+        AGY_LLM_GATEWAY_URL: "https://fixture.invalid",
+        ANTIGRAVITY_GEMINI_DIR: "/fixture/alternate-profile",
+        JETSKI_OAUTH_TOKEN: "fixture",
+        APP_AGY_LABEL: "fixture-ordinary",
       },
     });
 
     expect(session.providerBinding).toMatchObject({ providerId: "antigravity", resumeId: "fixture-session" });
     expect(session.configOptions?.find(option => option.id === "model")).toMatchObject({
-      currentValue: "fixture-api-model",
+      currentValue: model,
     });
     expect(await readFile(googleState)).toEqual(originalState);
     const profile = antigravityApiKeyDir();
-    expect((await stat(profile)).mode & 0o777).toBe(0o700);
-    expect(JSON.parse(await readFile(join(profile, statePath), "utf8"))).toEqual({ methodId: "gemini-api-key" });
+    if (method === "api-key") {
+      expect((await stat(profile)).mode & 0o777).toBe(0o700);
+      expect(JSON.parse(await readFile(join(profile, statePath), "utf8"))).toEqual({ methodId: "gemini-api-key" });
+    } else {
+      await expect(stat(profile)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   } finally {
     try {
       await adapter.dispose();

@@ -82,7 +82,7 @@ const DANGEROUS_ENV_NAMES = new Set([
 
 // The native CLI and its Google auth/Gen AI libraries read these during startup.
 // Team settings, repository env files and cloud application variables cannot own them.
-const GOOGLE_AGENT_ENV_NAMES = new Set([
+const GOOGLE_AUTH_ENV_NAMES = new Set([
   "GEMINI_API_KEY",
   "GOOGLE_API_KEY",
   "GEMINI_DEFAULT_PROJECT",
@@ -108,16 +108,45 @@ const GOOGLE_AGENT_ENV_NAMES = new Set([
   "GOOGLE_API_USE_MTLS",
   "GOOGLE_API_USE_MTLS_ENDPOINT",
   "EXPERIMENTAL_GOOGLE_API_USE_S2A",
-  "XDG_RUNTIME_DIR",
-  "DBUS_SESSION_BUS_ADDRESS",
 ]);
+
+const ANTIGRAVITY_AUTH_OVERRIDES = new Set([
+  "AGY_ACCOUNT",
+  "AGY_ADC_AUTH",
+  "AGY_ACP_ENABLE_GATEWAY_AUTH",
+  "AGY_CDE_ENTERPRISE_AUTH",
+  "AGY_CDE_SEAMLESS_AUTH",
+  "AGY_CLI_CDE_AUTH_ACTION",
+  "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+  "ANTIGRAVITY_APP_DATA_DIR",
+  "ANTIGRAVITY_CONFIG_REL_DIR",
+  "ANTIGRAVITY_GEMINI_DIR",
+  "ANTIGRAVITY_CDE",
+  "ANTIGRAVITY_CREDENTIAL_SCOPE",
+  "ANTIGRAVITY_PROJECT_ID",
+  "ANTIGRAVITY_REMOTE_OOB_AUTH",
+  "JETSKI_APP_DATA_DIR",
+  "JETSKI_OAUTH_TOKEN",
+  "JETSKI_SERVICE_ENDPOINT_URL",
+  "JETSKI_TEST_GAIA_TOKEN",
+  "GOOGLE_GEMINI_BASE_URL",
+  "GOOGLE_VERTEX_BASE_URL",
+]);
+
+/** Ambient provider authentication and routing must yield to the device's selected method. */
+export function isAntigravityAuthEnvName(name: string): boolean {
+  const upper = name.toUpperCase();
+  return GOOGLE_AUTH_ENV_NAMES.has(upper) || ANTIGRAVITY_AUTH_OVERRIDES.has(upper) || upper.startsWith("AGY_LLM_GATEWAY_");
+}
 
 /** Excludes Zeros control names so trusted admission can still supply engine context. */
 export function isRuntimeInjectionEnvName(name: string): boolean {
   // Windows treats environment names case-insensitively, including CLI overrides.
   const upper = name.toUpperCase();
   return (
-    GOOGLE_AGENT_ENV_NAMES.has(upper) ||
+    GOOGLE_AUTH_ENV_NAMES.has(upper) ||
+    upper === "XDG_RUNTIME_DIR" ||
+    upper === "DBUS_SESSION_BUS_ADDRESS" ||
     upper.startsWith("AGY_") ||
     upper.startsWith("ANTIGRAVITY_") ||
     upper.startsWith("JETSKI_") ||

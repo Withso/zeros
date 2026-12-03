@@ -1,7 +1,8 @@
 import { chmod, lstat, mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { zerosDataDir } from "../../../db/paths";
+import { isAntigravityAuthEnvName } from "@zeros/protocol";
 import type { AcpCredentialSnapshot } from "@zeros/protocol/provider-auth";
+import { zerosDataDir } from "../../../db/paths";
 import { stripEngineAuthorityEnv } from "../shared/config-isolation";
 
 export const GEMINI_KEY_SLOT = "gemini-api-key";
@@ -11,7 +12,9 @@ export function antigravityEnvironment(
   credential: AcpCredentialSnapshot | null,
 ): Record<string, string> {
   const env = stripEngineAuthorityEnv(environment);
-  delete env.GEMINI_API_KEY;
+  for (const name of Object.keys(env)) {
+    if (isAntigravityAuthEnvName(name)) delete env[name];
+  }
   env.AGY_CLI_DISABLE_AUTO_UPDATE = "true";
   if (credential?.method === "api-key") {
     const key = credential.keys[GEMINI_KEY_SLOT];
@@ -19,10 +22,6 @@ export function antigravityEnvironment(
       throw new Error(
         "Save a Gemini API key in Settings → Agents → Antigravity.",
       );
-    // The Gemini SDK prefers GOOGLE_API_KEY when both aliases are set.
-    delete env.GOOGLE_API_KEY;
-    // A repository-selected endpoint must not receive the device's saved key.
-    delete env.GOOGLE_GEMINI_BASE_URL;
     env.GEMINI_API_KEY = key;
   }
   return env;
