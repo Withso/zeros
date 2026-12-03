@@ -1,3 +1,4 @@
+import { ACCOUNT_STREAM_FEATURE } from "./cloud/account-stream-contract.js";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import type pg from "pg";
@@ -387,8 +388,11 @@ export function waitForSecurityEventWake(
 export function createSecurityEventRoutes(
   pool: pg.Pool,
   broker: PostgresSecurityEventBroker,
+  offers: { accountStreamUrl?: string } = {},
 ): Hono {
   const app = new Hono();
+  const ready = { features: ["catalog-events-v1", ...(offers.accountStreamUrl ? [ACCOUNT_STREAM_FEATURE] : [])],
+    ...(offers.accountStreamUrl ? { accountStreamUrl: offers.accountStreamUrl } : {}) };
   app.get("/v1/auth/snapshot", async (c) =>
     c.json(await getSecuritySnapshot(pool, c.get("user"))),
   );
@@ -408,7 +412,7 @@ export function createSecurityEventRoutes(
       const tokenEnd = expiry ? expiry*1000 : Number.POSITIVE_INFINITY;
       const ended = () => signal.aborted || Date.now() >= tokenEnd-TOKEN_END_MARGIN_MS;
       try {
-        await stream.writeSSE({ event: "ready", data: JSON.stringify({ cursor: after, features: ["catalog-events-v1"] }), retry: 3_000 });
+        await stream.writeSSE({ event: "ready", data: JSON.stringify({ cursor: after, ...ready }), retry: 3_000 });
         while (!ended()) {
           const beforeReplay = broker.revision();
           const published = await publishPendingSecurityEvents(pool);

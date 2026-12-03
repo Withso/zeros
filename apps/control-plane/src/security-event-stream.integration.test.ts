@@ -28,6 +28,19 @@ database("security event stream token lifetime through the router and PostgreSQL
   });
   afterEach(async () => { await broker.stop(); vi.restoreAllMocks(); });
 
+  it("announces the account stream and its address only where this deployment offers it", async () => {
+    const ready = async (routes: Hono) => {
+      const controller = new AbortController(), response = await routes.request("/v1/auth/events", { signal: controller.signal });
+      const reader = response.body!.getReader();
+      try { return new TextDecoder().decode((await reader.read()).value); } finally { controller.abort(); await reader.cancel().catch(() => {}); }
+    };
+    expect(await ready(app)).toContain('"features":["catalog-events-v1"]}');
+    const offered = new Hono();
+    offered.use("*", async (c, next) => { c.set("user", user); await next(); });
+    offered.route("/", createSecurityEventRoutes(pool, broker, { accountStreamUrl: "wss://realtime.example.test/v2/cloud/account-stream" }));
+    expect(await ready(offered)).toContain('"features":["catalog-events-v1","account-stream-v1"],"accountStreamUrl":"wss://realtime.example.test/v2/cloud/account-stream"}');
+  });
+
   it("announces catalog events and replays a committed writer across the snapshot-to-stream gap", async () => {
     const org = randomUUID(), controller = new AbortController();
     await grantTestPro(pool, user.id);

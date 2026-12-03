@@ -53,6 +53,8 @@ import { activeRuntimeQualification } from "./runtime-capabilities.js";
 import { executionCreationRuntime } from "./execution/creation.js";
 import { CLOUD_V2_PROXY_PREFIX, type CloudV2ProxyDeps } from "./proxy.js";
 import { CloudV2Relay } from "./relay.js";
+import { ACCOUNT_STREAM_CHANNELS } from "./account-stream.js";
+import { createAccountStream } from "./account-stream-runtime.js";
 import { CloudLiveRecovery } from "./live-recovery.js";
 import { CloudRecovery } from "./recovery.js";
 import { CloudRecoveryStore, RECOVERY_CHANNEL } from "./recovery-store.js";
@@ -661,6 +663,14 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
   }) : null;
   void promptChanges?.start().catch(() => {});
   const receiptChanges = v2.promptOutbox && relay ? startPromptReceiptNotifications(listenerPool, relay) : null;
+  const accountStream = v2.accountStream && roles.relay ? createAccountStream(config, pool, teamSharing.authority) : null;
+  const accountStreamChanges = accountStream ? postgresNotificationSubscription(listenerPool, {
+    channels: ACCOUNT_STREAM_CHANNELS,
+    onReady: () => accountStream.notifications(true),
+    onDisconnect: () => accountStream.notifications(false),
+    onNotification: notice => accountStream.notice(notice.channel, notice.payload),
+  }) : null;
+  void accountStreamChanges?.start().catch(() => {});
   const executionHints = new Map<string, { pending: boolean; flight: Promise<void> }>();
   let executionClosing = false;
   const executionHint = (id: string) => {
@@ -996,7 +1006,7 @@ export function createCloudV2(config: Config, pool: pg.Pool, roles: { relay: boo
     onNotification: notice => { if (notice.channel === RECOVERY_CHANNEL) recovery?.wake(); else lifecycle.wake(); },
   }) : null;
   void lifecycleChanges?.start().catch(() => {});
-  return { store, execution, authorityBarrier, compute, routes, proxy, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
+  return { store, execution, authorityBarrier, compute, routes, proxy, workers, api, relay, connections, lifecycle, runtimeUpdates, loginChanges, promptChanges, receiptChanges, accountStream, accountStreamChanges, lifecycleChanges, promptSignals, localCommandSignals, teamSharing,
     stopLiveRecovery: async () => { await liveRecovery?.close(); await liveSignals.stop(); },
     startAuthority: () => { authorityBarrier.start(); return () => authorityBarrier.close(); },
     startLocalCommands: () => {
