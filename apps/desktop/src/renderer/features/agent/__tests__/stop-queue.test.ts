@@ -9,7 +9,11 @@ describe("running composer submit controls", () => {
       streaming: true,
       hasDraft: true,
       editingQueuedMessage: false,
-    })).toEqual({ primary: "queue", separateStop: true });
+    })).toEqual({
+      primary: "queue",
+      separateStop: true,
+      followUpBehaviorOverride: "queue",
+    });
   });
 
   it("keeps Stop as the primary action when a running composer is empty", () => {

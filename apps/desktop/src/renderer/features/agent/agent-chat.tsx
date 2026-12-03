@@ -5202,7 +5202,11 @@ function AgentChatBody({
                     void saveQueuedEdit();
                     return;
                   }
-                  void submitComposer();
+                  void submitComposer(
+                    composerSubmit.followUpBehaviorOverride
+                      ? { followUpBehavior: composerSubmit.followUpBehaviorOverride }
+                      : undefined,
+                  );
                 }}
               >
                 <PromptInputBody className="items-stretch rounded-none border-0 bg-transparent p-0 shadow-none has-[[data-slot=input-group-control]:focus-visible]:ring-0">

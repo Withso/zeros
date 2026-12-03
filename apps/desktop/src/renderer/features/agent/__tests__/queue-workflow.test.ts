@@ -292,6 +292,26 @@ describe.each(["claude", "codex", "cursor"])("%s follow-up submission", agentId 
     },
   );
 
+  it.each(["/personal/project", "/organization/project", "cloud://11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222"])(
+    "honors an explicit Queue override while a steering-capable turn is working in %s", async folder => {
+      const h = setup(agentId);
+      h.store.sessions.chat.cwd = folder;
+      h.context.cloudComputerV2 = isCloudWorkspace(folder);
+      await h.actions.sendPrompt("chat", "Queue from the primary action", undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "queue");
+      expect(h.requests).toEqual([]);
+      expect(h.queue.get("chat")?.map(entry => entry.args[1])).toEqual([
+        "B",
+        "C",
+        "D",
+        "Queue from the primary action",
+      ]);
+      expect(h.store.sessions.chat.messages.at(-1)).toMatchObject({
+        text: "Queue from the primary action",
+        queued: true,
+      });
+    },
+  );
+
   it("keeps Queue as the default while a turn is working", async () => {
     const h = setup(agentId);
     await h.actions.sendPrompt("chat", "new follow-up");
