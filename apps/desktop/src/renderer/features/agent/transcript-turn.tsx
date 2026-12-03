@@ -73,8 +73,6 @@ export interface TranscriptTurnShared {
   signInAgentId: string | null;
   surfaceActive: boolean;
   deferContent: boolean;
-  transcriptWindowVersion?: number;
-  transcriptAcceptedRevision?: number | null;
   provisionalTranscript: boolean;
   scrollRoot: HTMLElement | null;
   readOnly: boolean;
@@ -255,8 +253,6 @@ export const TranscriptTurn = memo(function TranscriptTurn({
       turn={turn}
       isActive={isVisualTail}
       deferContent={shared.deferContent}
-      transcriptWindowVersion={shared.transcriptWindowVersion}
-      transcriptAcceptedRevision={shared.transcriptAcceptedRevision}
       surfaceActive={shared.surfaceActive}
       scrollRoot={shared.scrollRoot}
       initialContent={initialContent}
