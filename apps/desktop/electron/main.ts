@@ -773,6 +773,7 @@ function createMainWindow(): BrowserWindow {
       : null;
 
   const win = new BrowserWindow({
+    show: false,
     width: restoredBounds?.width ?? 1600,
     height: restoredBounds?.height ?? 1000,
     ...(restoredPosition ?? {}),
@@ -823,6 +824,7 @@ function createMainWindow(): BrowserWindow {
       detail: { epochMs: performance.timeOrigin + performance.now() },
     });
   });
+  win.show();
 
   rendererProcessOwners.track(win.webContents, "Main window");
   // Electron disables visual pinch zoom by default. Keep that host contract

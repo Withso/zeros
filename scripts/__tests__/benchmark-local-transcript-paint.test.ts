@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   deriveRun,
-  overlapFromCommonStart,
+  commonStartIntervalIntersectionMs,
   parseBenchmarkOptions,
   restoreExpectedLocation,
   summarizeBenchmarkRuns,
@@ -109,7 +109,7 @@ describe("local transcript benchmark summary", () => {
     ])).toEqual({ runs: 5, medians: { stageMs: 3 }, observedRuns: { stageMs: 3 } });
   });
 
-  it("reports independent common-clock stage spans and overlap without summing them", () => {
+  it("reports independent common-clock stage spans and their interval intersection without summing them", () => {
     const mark = (name: string, epochMs: number, chatId?: string) => ({
       name,
       entryType: "mark",
@@ -155,7 +155,7 @@ describe("local transcript benchmark summary", () => {
       authoritativeWindowToAuthoritativePaintMs: 80,
       rendererBootToAuthoritativeWindowMs: 120,
       rendererBootToAuthoritativePaintMs: 200,
-      rendererCacheBridgeOverlapMs: 50,
+      rendererCacheBridgeIntervalIntersectionMs: 50,
       paintProbeScanMs: 1.5,
     });
     expect(deriveRun(70, renderer, main, [], chatId).paintProbeOverhead).toMatchObject({
@@ -173,7 +173,7 @@ describe("local transcript benchmark summary", () => {
       ],
     });
     expect(timestampsEpochMs).toMatchObject({ launchRequest: 70, processStart: 80, rendererBoot: 100 });
-    expect(overlapFromCommonStart(null, 180, 100)).toBe(null);
+    expect(commonStartIntervalIntersectionMs(null, 180, 100)).toBe(null);
   });
 
   it("leaves absent common-clock stages null", () => {
@@ -194,7 +194,7 @@ describe("local transcript benchmark summary", () => {
     }, [], chatId);
     expect(run.metrics.bridgeReadyToAuthoritativeWindowMs).toBe(null);
     expect(run.metrics.rendererBootToAuthoritativePaintMs).toBe(null);
-    expect(run.metrics.rendererCacheBridgeOverlapMs).toBe(null);
+    expect(run.metrics.rendererCacheBridgeIntervalIntersectionMs).toBe(null);
     expect(run.timestampsEpochMs.windowShown).toBe(null);
   });
 

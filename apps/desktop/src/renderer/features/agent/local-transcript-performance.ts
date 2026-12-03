@@ -220,8 +220,8 @@ export class LocalTranscriptPerformanceTracker {
       this.markFirstVisiblePaint(run, "authoritative");
       if (mark && this.rendererBootMark) {
         this.timeline?.measure(LOCAL_TRANSCRIPT_PERFORMANCE_MARKS.rendererToAuthoritativePaint, {
-          start: this.rendererBootMark,
-          end: mark,
+          start: this.rendererBootMark.startTime,
+          end: mark.startTime,
           detail: { chatId: run.chatId, sequence: run.sequence },
         });
       }

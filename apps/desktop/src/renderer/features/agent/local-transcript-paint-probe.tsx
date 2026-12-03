@@ -165,6 +165,7 @@ export const LocalTranscriptPaintProbe = React.memo(function LocalTranscriptPain
       transcriptState,
       presentationPresent,
       cachePresentation,
+      windowVersion,
     })) return;
 
     const transcript = scrollRoot.querySelector<HTMLElement>(".zeros-agent-messages");
