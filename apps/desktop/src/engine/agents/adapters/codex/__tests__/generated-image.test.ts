@@ -13,6 +13,7 @@ vi.mock("node:fs/promises", async (original) => ({ ...await original<typeof impo
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4P9MFAAR3Ad0FpxN3AAAAAElFTkSuQmCC", "base64");
 const jpeg = Buffer.from("ffd8ffe000104a4649460001", "hex");
 const webp = Buffer.from("524946460c0000005745425056503820", "hex");
+const gif = Buffer.from("474946383961010001000000002c", "hex");
 const temporary: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -54,7 +55,7 @@ describe("Codex generated image previews", () => {
     expect(t.messages()[0]).toMatchObject({ status: "completed", rawOutput: { savedPath: "/missing/image.png" } });
   });
 
-  it.each([["PNG", png, "image/png"], ["JPEG", jpeg, "image/jpeg"], ["WebP", webp, "image/webp"]] as const)("recovers %s by magic bytes, independent of its filename", async (_, bytes, mimeType) => {
+  it.each([["PNG", png, "image/png"], ["JPEG", jpeg, "image/jpeg"], ["WebP", webp, "image/webp"], ["animated GIF", gif, "image/gif"]] as const)("recovers %s by magic bytes, independent of its filename", async (_, bytes, mimeType) => {
     const path = join(await directory(), "saved.bin");
     await fs.writeFile(path, bytes);
     const t = transcript();
