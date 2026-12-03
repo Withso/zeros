@@ -14,44 +14,53 @@ vi.mock("../../state/use-projects", () => ({
 vi.mock("../../state/use-open-workspace", () => ({ useOpenWorkspace: () => () => {} }));
 vi.mock("../../state/use-warm-workspace-history", () => ({ useWarmWorkspaceHistory: () => () => {} }));
 vi.mock("../../state/archive-actions", () => ({ restoreWorkspaceWithFeedback: vi.fn() }));
-vi.mock("../../features/team/organization-capabilities", () => ({
-  archivedWorkspaceListCompleteForOrganization: (
-    local: boolean,
-    cloud: boolean,
-    organization: { id?: string; isPersonal?: boolean; cloudOrganization?: { id?: string } } | null,
-  ) =>
-    local &&
-    (organization === null
-      ? cloud
-      : organization.isPersonal
-        ? !organization.cloudOrganization?.id || cloud
-        : cloud),
-  filterRowsForOrganization: (rows: unknown[]) => rows,
-  localWorkShowsEverywhere: () => false,
-}));
-
 import { SidebarArchivedSection, sidebarArchivedRows } from "../sidebar-archived-section";
 import { beginWorkspaceArchive, usePendingWorkspacesStore } from "../../state/pending-workspaces";
 import type { Workspace } from "../../platform/git";
 
-const LOCAL_PERSONAL = { id: "personal", isPersonal: true };
-const PERSONAL_CLOUD = { id: "personal", isPersonal: true, cloudOrganization: { id: "cloud-personal" } };
+type SidebarArchivedSectionProps = Parameters<typeof SidebarArchivedSection>[0];
+type SidebarOrganization = NonNullable<SidebarArchivedSectionProps["organization"]>;
+
+const LOCAL_PERSONAL: SidebarOrganization = {
+  id: "personal",
+  slug: "personal",
+  name: "Personal",
+  logo: null,
+  role: "owner",
+  isPersonal: true,
+  defaultTeamId: null,
+  workspaceCapabilities: { local: true, cloud: false },
+  teamCapabilities: { multiple: false, canCreate: false },
+};
+const PERSONAL_CLOUD: SidebarOrganization = {
+  ...LOCAL_PERSONAL,
+  cloudOrganization: {
+    ...LOCAL_PERSONAL,
+    id: "cloud-personal",
+    slug: "personal-cloud",
+    name: "Personal Cloud",
+    isPersonal: false,
+  },
+};
 
 function render(
   variant: "section" | "group",
   density: { compact?: boolean; showProjectName?: boolean } = {},
-  organization: unknown = LOCAL_PERSONAL,
+  organization: SidebarArchivedSectionProps["organization"] = LOCAL_PERSONAL,
+  personalCloudApplicability: SidebarArchivedSectionProps["personalCloudApplicability"] = "confirmed",
 ): string {
   const host = document.createElement("div");
   const root = createRoot(host);
-  act(() => root.render(createElement(SidebarArchivedSection, {
+  const props: SidebarArchivedSectionProps = {
     variant,
-    organization: organization as never,
+    organization,
     collapsed: false,
     compact: density.compact ?? false,
     showProjectName: density.showProjectName ?? false,
+    personalCloudApplicability,
     onToggle: () => {},
-  })));
+  };
+  act(() => root.render(createElement(SidebarArchivedSection, props)));
   const html = host.innerHTML;
   act(() => root.unmount());
   return html;
@@ -85,6 +94,28 @@ describe("the sidebar's Archived list", () => {
     expect(render("section", {}, PERSONAL_CLOUD)).not.toContain("No archived workspaces");
     archive.value.cloudComplete = true;
     expect(render("section", {}, PERSONAL_CLOUD)).toContain("No archived workspaces");
+  });
+
+  it("keeps a cached Personal archive pending while Cloud applicability is pending", () => {
+    archive.value = { workspaces: [], resolved: true, localComplete: true, cloudComplete: true };
+    const section = render("section", {}, LOCAL_PERSONAL, "pending");
+    expect(section).toContain('data-sidebar-section="archived"');
+    expect(section).not.toContain("No archived workspaces");
+    expect(section).not.toContain('aria-label="Archived, 0"');
+    expect(render("group", {}, LOCAL_PERSONAL, "pending")).toContain('data-sidebar-group="group:archived"');
+  });
+
+  it("keeps an attached Personal Cloud archive pending while applicability is pending", () => {
+    archive.value = { workspaces: [], resolved: true, localComplete: true, cloudComplete: true };
+    const section = render("section", {}, PERSONAL_CLOUD, "pending");
+    expect(section).not.toContain("No archived workspaces");
+    expect(render("group", {}, PERSONAL_CLOUD, "pending")).toContain('data-sidebar-group="group:archived"');
+  });
+
+  it("shows account-free Local Personal as empty when Cloud is not applicable", () => {
+    archive.value = { workspaces: [], resolved: true, localComplete: true, cloudComplete: false };
+    expect(render("section", {}, LOCAL_PERSONAL, "not-applicable")).toContain("No archived workspaces");
+    expect(render("group", {}, LOCAL_PERSONAL, "not-applicable")).toBe("");
   });
 
   it("shows a non-empty Archived group with its count", () => {

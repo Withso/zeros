@@ -350,6 +350,22 @@ function writePayload(next: StoredPayload, protectedAt: number): boolean {
   return true;
 }
 
+function removePersistedSectionKey(key: string): void {
+  const payload = readPayload();
+  const originalLength = payload.sections.length;
+  payload.sections = payload.sections.filter(
+    (entry) =>
+      changesSnapshotKey(entry.workspaceId, entry.scope, entry.baseBranch) !==
+      key,
+  );
+  if (payload.sections.length === originalLength) return;
+  if (payload.sections.length === 0 && payload.counts.length === 0) {
+    removeSetting(STORAGE_KEY);
+  } else {
+    writePayload(payload, Number.NaN);
+  }
+}
+
 export function loadPersistedChangesSnapshots(): {
   sections: Map<string, CachedChangesSection[]>;
   counts: Map<string, number>;
@@ -375,10 +391,13 @@ export function persistChangesSections(
   baseBranch?: string,
 ): void {
   if (!workspaceId) return;
-  const confirmed = sanitizeChangesSections(sections);
-  if (!confirmed) return;
-  const payload = readPayload();
   const key = changesSnapshotKey(workspaceId, scope, baseBranch);
+  const confirmed = sanitizeChangesSections(sections);
+  if (!confirmed) {
+    removePersistedSectionKey(key);
+    return;
+  }
+  const payload = readPayload();
   payload.sections = payload.sections.filter(
     (entry) =>
       changesSnapshotKey(entry.workspaceId, entry.scope, entry.baseBranch) !==
@@ -401,7 +420,7 @@ export function persistChangesSections(
     savedAt,
     sections: confirmed,
   });
-  writePayload(payload, savedAt);
+  if (!writePayload(payload, savedAt)) removePersistedSectionKey(key);
 }
 
 export function persistChangesCount(workspaceId: string, count: number): void {

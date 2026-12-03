@@ -1,7 +1,7 @@
 import Foundation
 
-public struct ChatCacheKey: Hashable, Sendable {
-    public struct Account: Hashable, Sendable {
+public struct ChatCacheKey: Hashable, Codable, Sendable {
+    public struct Account: Hashable, Codable, Sendable {
         public let environment: String
         public let accountID: String
 
@@ -11,7 +11,7 @@ public struct ChatCacheKey: Hashable, Sendable {
         }
     }
 
-    public struct Workspace: Hashable, Sendable {
+    public struct Workspace: Hashable, Codable, Sendable {
         public let account: Account
         public let organizationID: String
         public let workspaceID: String
@@ -25,6 +25,11 @@ public struct ChatCacheKey: Hashable, Sendable {
 
     public let workspace: Workspace
     public let chatID: String
+
+    public init(workspace: Workspace, chatID: String) {
+        self.workspace = workspace
+        self.chatID = chatID
+    }
 
     public init(environment: String, accountID: String, organizationID: String, workspaceID: String, chatID: String) {
         workspace = Workspace(account: Account(environment: environment, accountID: accountID),
