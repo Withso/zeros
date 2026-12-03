@@ -1,0 +1,58 @@
+name: ZerosApp
+options:
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  ZerosCore:
+    path: .
+settings:
+  base:
+    SUPPORTED_PLATFORMS: iphonesimulator
+    SUPPORTS_MACCATALYST: NO
+    GENERATE_INFOPLIST_FILE: YES
+    SWIFT_VERSION: "5.0"
+    CODE_SIGNING_ALLOWED: NO
+targets:
+  Zeros:
+    type: application
+    platform: iOS
+    sources: [App]
+    dependencies:
+      - package: ZerosCore
+    settings:
+      base:
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios.alpha
+          INFOPLIST_KEY_CFBundleDisplayName: Zeros Alpha
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios
+          INFOPLIST_KEY_CFBundleDisplayName: Zeros
+  ZerosTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [AppTests]
+    dependencies:
+      - target: Zeros
+      - package: ZerosCore
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios.tests
+  ZerosUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Zeros
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: build.zeros.ios.uitests
+schemes:
+  Zeros:
+    build:
+      targets:
+        Zeros: all
+    test:
+      targets: [ZerosTests, ZerosUITests]

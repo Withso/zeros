@@ -87,6 +87,7 @@
     "desktop-renderer",
     "docs-only",
     "electron",
+    "ios",
     "macos",
     "marketing",
     "model-catalogs",
@@ -98,6 +99,11 @@
     "web"
   ],
   "path_rules": [
+    {
+      "id": "ios-boundary",
+      "include": ["apps/ios/**"],
+      "lanes": ["ios", "repository-contracts"]
+    },
     {
       "id": "web-boundary",
       "include": ["apps/web/**"],
@@ -477,6 +483,16 @@
     "secret-scan": ["commit-range-secrets"]
   },
   "checks": {
+    "ios-simulator": {
+      "when": {
+        "always": false,
+        "full": true,
+        "any_lanes": ["ios"]
+      },
+      "execution_group": "ios",
+      "commands": ["swift test (apps/ios)", "xcodebuild test (iOS Simulator)"],
+      "runs_elsewhere": ".github/workflows/ios.yml:simulator"
+    },
     "cloud-v2-worker": {
       "when": {
         "always": false,

@@ -77,6 +77,14 @@ const jobs = (
   }).jobs;
 
 describe("CI scope job mapping", () => {
+  it("selects the simulator and layout contracts for the iOS app", () => {
+    const decision = decide([change("apps/ios/Sources/ZerosCore/APIClient.swift")]);
+
+    expect(decision.full).toBe(false);
+    expect(selected(decision)).toEqual(["ios", "repository-contracts"]);
+    expect(selectChecks(POLICY, decision)).toContain("ios-simulator");
+  });
+
   it("routes the migration exception registry to its database and contract checks", () => {
     expect(selected(decide([change("scripts/migration-expand-exceptions.ts")]))).toEqual([
       "control-plane", "control-plane-db", "repository-contracts",
